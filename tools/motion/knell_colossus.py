@@ -59,16 +59,19 @@ LANDED = dict(
     grip=(-0.08, 1.5, 0.78), aim=norm((0.0, -0.65, 0.76)), roll=(0.0, 0.76, 0.65), reach=(0.6, 1.0, 0.95),
 )
 
-# Kneeling on its right knee, the staff planted beside it and the head bowed: how it waits, and how
-# it falls.
+# Kneeling on its right knee, the foot behind it on its toes, the staff planted beside it and the head bowed: how it
+# waits, and how it falls.
 KNEELING = dict(
-    hips=(0.0, -0.66, -0.2), pelvis=(8.0, -4.0, 0.0), spine=(10.0, 0.0, 0.0), chest=(10.0, 0.0, 0.0),
+    hips=(0.0, -0.65, -0.2), pelvis=(8.0, -4.0, 0.0), spine=(10.0, 0.0, 0.0), chest=(10.0, 0.0, 0.0),
     head=(30.0, 0.0, 0.0),
-    left_foot=(0.38, 0.5, 0.0, 6.0, 0.0), right_foot=(-0.36, -0.9, 0.28, -6.0, 60.0), knees=(0.1, 0.0),
+    left_foot=(0.38, 0.5, 0.0, 6.0, 0.0), right_foot=(-0.36, -0.9, 0.178, -6.0, 80.0), knees=(0.1, 0.0),
     grip=(-0.7, 1.1, 0.5), aim=norm((0.0, 1.0, 0.05)), roll=(0.0, 0.0, -1.0),
     face=(1.0, 0.0, 0.0), twist=175.0, slant=-10.0, elbow=(-0.09, -0.89, -0.45),
     reach=(0.5, 1.05, 0.55), elbow_l=(0.6, -0.4, 0.4),
 )
+
+# The right foot half risen, forward of that and its heel still off the ground.
+RISING_FOOT = (-0.42, -0.302, 0.124, -14.0, 30.0)
 
 
 def at(tick, *bases, **fields):
@@ -100,7 +103,7 @@ def awaken():
         at(0, KNEELING),
         at(24, KNEELING, ease='Smooth', head=(4.0, 0.0, 0.0)),
         at(60, GUARD, ease='Smooth', hips=(0.0, -0.3, -0.04), pelvis=(4.0, -6.0, 0.0),
-           right_foot=(-0.42, -0.4, 0.0, -14.0, 0.0), left_foot=(LEFT[0], 0.3, 0.0, 8.0, 0.0),
+           right_foot=RISING_FOOT, carried=(0.0, 0.15), left_foot=(LEFT[0], 0.3, 0.0, 8.0, 0.0),
            grip=(-0.66, 1.42, 0.5), twist=176.0, elbow=(0.05, 0.05, -1.0)),
         at(84, GUARD, left_foot=(LEFT[0], 0.3, 0.0, 8.0, 0.0), right_foot=(-0.42, -0.4, 0.0, -14.0, 0.0)),
         at(100, GUARD, ease='Out', left_foot=(LEFT[0], 0.3, 0.0, 8.0, 0.0),
@@ -383,11 +386,11 @@ def stagger_break():
         at(10, GUARD, ease='Out', hips=(0.0, -0.1, -0.12), spine=(-8.0, 0.0, 0.0), chest=(-12.0, 0.0, 0.0),
            head=(-18.0, 0.0, 0.0), grip=(-0.76, 1.8, 0.3), aim=norm((-0.3, 1.0, -0.1)), twist=166.0,
            elbow=(-0.02, -0.98, -0.17)),
-        at(30, KNEELING, ease='In', head=(36.0, 0.0, 0.0)),
-        at(40, KNEELING, ease='Out', hips=(0.0, -0.7, -0.18), head=(38.0, 0.0, 0.0), twist=174.0,
+        at(30, KNEELING, ease='In', carried=(0.0, 0.18), head=(36.0, 0.0, 0.0)),
+        at(40, KNEELING, ease='Out', hips=(0.0, -0.67, -0.18), head=(38.0, 0.0, 0.0), twist=174.0,
            elbow=(0.12, 0.7, -0.71)),
         at(130, KNEELING, ease='Smooth', head=(30.0, 6.0, 0.0)),
-        at(160, GUARD, ease='Smooth', hips=(0.0, -0.3, -0.04), right_foot=(-0.42, -0.4, 0.0, -14.0, 0.0),
+        at(160, GUARD, ease='Smooth', hips=(0.0, -0.3, -0.04), right_foot=RISING_FOOT, carried=(0.0, 0.15),
            left_foot=(LEFT[0], 0.3, 0.0, 8.0, 0.0), slant=-6.0, twist=182.0, elbow=(-0.1, -0.97, 0.24)),
         at(180, GUARD, left_foot=(LEFT[0], 0.3, 0.0, 8.0, 0.0), right_foot=(-0.42, -0.4, 0.0, -14.0, 0.0)),
     ])
@@ -399,8 +402,8 @@ def death():
         at(16, GUARD, ease='Out', hips=(0.0, -0.08, -0.12), spine=(-10.0, 0.0, 0.0), chest=(-14.0, 6.0, 0.0),
            head=(-26.0, 0.0, 0.0), grip=(-0.72, 1.8, 0.4), aim=norm((-0.2, 1.0, 0.0)), reach=(1.1, 1.9, 0.2),
            twist=171.0, elbow=(-0.07, -1.0, 0.05)),
-        at(60, KNEELING, ease='Smooth'),
-        at(110, KNEELING, ease='Smooth', hips=(0.0, -0.76, -0.12), pelvis=(18.0, -4.0, 0.0),
+        at(60, KNEELING, ease='Smooth', carried=(0.0, 0.18)),
+        at(110, KNEELING, ease='Smooth', hips=(0.0, -0.68, -0.12), pelvis=(18.0, -4.0, 0.0),
            spine=(16.0, 0.0, 0.0), chest=(14.0, 0.0, 0.0), head=(44.0, 0.0, 0.0), grip=(-0.6, 1.0, 0.62),
            aim=norm((0.08, 1.0, 0.22)), reach=(0.0, 1.1, 0.95), elbow_l=(0.6, -0.6, 0.2), twist=186.0,
            elbow=(-0.08, -0.9, -0.43)),

@@ -352,22 +352,29 @@ def forearm_twist(lower_rot, hand_rot, axis, share=0.5):
     return qnorm(qmul(qaxis(axis, twist), lower_rot))
 
 
-def set_grip(pose, side, blade, edge, blade_rest, edge_rest):
+def set_grip(pose, side, blade, edge, blade_rest, edge_rest, forearms=None):
+    """Turns a hand to its grip, and its forearm by its part: [`forearm_twist`]'s, or `forearms` of the whole turn."""
     hand, lower = side + 'Hand', side + 'LowerArm'
     forearm = norm(sub(pose.pos[hand], pose.pos[lower]))
     lower_rot = pose.rot[lower]
     rotation = hand_frame(blade, edge if edge is not None else forearm, blade_rest, edge_rest,
                           qrot(lower_rot, edge_rest))
-    set_rot(pose, lower, forearm_twist(lower_rot, rotation, forearm))
+    if forearms is None:
+        lower_rot = forearm_twist(lower_rot, rotation, forearm)
+    else:
+        relative = qmul(rotation, qinv(lower_rot))
+        whole = 2 * math.degrees(math.atan2(dot(relative[:3], forearm), relative[3]))
+        lower_rot = qnorm(qmul(qaxis(forearm, forearms((whole + 180) % 360 - 180)), lower_rot))
+    set_rot(pose, lower, lower_rot)
     set_rot(pose, hand, rotation)
 
 
-def solve_right_arm(pose, wrist, elbow, blade=None, edge=None, hand=None):
+def solve_right_arm(pose, wrist, elbow, blade=None, edge=None, hand=None, forearms=None):
     r_up, r_low, short = solve_chain(pose, 'RightUpperArm', 'RightLowerArm', 'RightHand', wrist, elbow, True)
     set_rot(pose, 'RightUpperArm', r_up)
     set_rot(pose, 'RightLowerArm', r_low)
     if blade is not None:
-        set_grip(pose, 'Right', blade, edge, BLADE_R, EDGE_R)
+        set_grip(pose, 'Right', blade, edge, BLADE_R, EDGE_R, forearms)
     elif hand is not None:
         pose.turns['RightHand'] = hand
         pose.fk()
@@ -456,9 +463,11 @@ class Move:
     def key(self, tick, say, ease='Smooth', root=None, root_turn=None, hips=None, body=None,
             L=None, R=None, knee_L=None, knee_R=None, look=None, neck_share=0.42, fingers=None,
             rh=None, elbow_r=None, blade=None, edge=None, lh=None, elbow_l=None, lhand=None, two_hands=False,
-            shoulder_r=None, shoulder_l=None, raw=None, arms_in_chest=False, hands=None):
+            shoulder_r=None, shoulder_l=None, raw=None, arms_in_chest=False, hands=None,
+            forearms=None):
         # `hands` turns a hand in the model's space once its arm is solved, `{'Left': (rotation, weight)}`: by
-        # the weight, from the forearm's own turn (0) to `rotation` (1).
+        # the weight, from the forearm's own turn (0) to `rotation` (1). `forearms` is the right forearm's part of
+        # its hand's whole turn, as `set_grip` takes it.
         previous = self.keys[-1] if self.keys else None
         pose = Pose()
         if previous:
@@ -507,7 +516,7 @@ class Move:
             pole = qrot(arm_frame, elbow_r if elbow_r is not None else (-0.5, -0.8, -0.3))
             direction = qrot(arm_frame, polar(*blade)) if blade is not None else None
             short = solve_right_arm(pose, wrist, pole, direction,
-                                    qrot(arm_frame, edge) if edge is not None else None)
+                                    qrot(arm_frame, edge) if edge is not None else None, forearms=forearms)
             reach_errors['Right arm'] = short
         pose.fk()
         shoulder = pose.pos['LeftUpperArm']
@@ -669,6 +678,8 @@ class Move:
         held = {}
         held_hips, held_root, held_turn = None, None, None
         for n, key in enumerate(self.keys):
+            turns = key.get('places', 1)
+            lengths = turns + 1 if turns > 1 else 3
             if n:
                 out.append('')
             for line in key['say'].strip().splitlines():
@@ -680,24 +691,24 @@ class Move:
             head = [f"tick: {key['tick']}"]
             if n and key['ease'] != 'Smooth':
                 head.append('ease: ' + ease_text(key['ease']))
-            root3 = tuple(round(v, 3) for v in key['root'])
+            root3 = tuple(round(v, lengths) for v in key['root'])
             if root3 != (held_root or (0.0, 0.0, 0.0)):
-                head.append(f"root: ({', '.join(fmt(v, 3) for v in root3)})")
+                head.append(f"root: ({', '.join(fmt(v, lengths) for v in root3)})")
                 held_root = root3
-            rt = round(key['root_turn'], 1)
+            rt = round(key['root_turn'], turns)
             if rt != (held_turn or 0.0):
-                head.append(f"root_turn: {fmt(rt, 1)}")
+                head.append(f"root_turn: {fmt(rt, turns)}")
                 held_turn = rt
-            hips3 = tuple(round(v, 3) for v in key['pose'].hips)
+            hips3 = tuple(round(v, lengths) for v in key['pose'].hips)
             if hips3 != (held_hips or (0.0, 0.0, 0.0)):
-                head.append(f"hips: ({', '.join(fmt(v, 3) for v in hips3)})")
+                head.append(f"hips: ({', '.join(fmt(v, lengths) for v in hips3)})")
                 held_hips = hips3
             bones = []
             for bone in BONE_ORDER:
-                e = tuple(round(v, 1) for v in key['euler'][bone])
+                e = tuple(round(v, turns) for v in key['euler'][bone])
                 if e != held.get(bone, (0.0, 0.0, 0.0)):
                     held[bone] = e
-                    parts = [f"{axis}: {fmt(v)}" for axis, v in zip('xyz', e) if v != 0.0]
+                    parts = [f"{axis}: {fmt(v, turns)}" for axis, v in zip('xyz', e) if v != 0.0]
                     bones.append((bone, f"{bone}: ({', '.join(parts)}),"))
             fingers = key['fingers']
             lines = [f"            ({', '.join(head)}, pose: {{"]
@@ -711,7 +722,7 @@ class Move:
             if fingers:
                 lines.append('')
                 for bone, values in fingers.items():
-                    parts = [f"{axis}: {fmt(v)}" for axis, v in zip('xyz', values) if v != 0.0]
+                    parts = [f"{axis}: {fmt(v, turns)}" for axis, v in zip('xyz', values) if v != 0.0]
                     lines.append(f"                {bone}: ({', '.join(parts)}),")
             morphs = {name: fmt(value, 6) for name, value in key.get('morphs', {}).items()}
             for name, value in (correctives or {}).get(key['tick'], {}).items():

@@ -33,9 +33,9 @@
                 LeftLowerArm: (x: 9.3, y: -82.5, z: -10.6),
                 LeftHand: (x: 6, y: -5, z: -8),
                 RightShoulder: (y: -0.8, z: 1),
-                RightUpperArm: (x: 2.9, y: 0.2, z: 55.4),
-                RightLowerArm: (x: -2.9, y: 77.8, z: 6.6),
-                RightHand: (x: -148.2, y: -36.5, z: -20.3),
+                RightUpperArm: (x: -75.3, y: 35.8, z: 68.3),
+                RightLowerArm: (x: -44.6, y: 21.3, z: 0.6),
+                RightHand: (x: -38.5, y: 0.3, z: -0.1),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),
@@ -85,9 +85,9 @@
                 LeftUpperArm: (x: -1.2, y: 0.5, z: -37.7),
                 LeftLowerArm: (x: 6.8, y: -80.2, z: -8.1),
                 RightShoulder: (y: -1.3, z: 1),
-                RightUpperArm: (x: 7.2, z: 57.5),
-                RightLowerArm: (x: -4.9, y: 72, z: 4.4),
-                RightHand: (x: -150.1, y: -33.6, z: -17.7),
+                RightUpperArm: (x: -71.6, y: 32.6, z: 71.8),
+                RightLowerArm: (x: -44.7, y: 21.3, z: 0.6),
+                RightHand: (x: -38.5, z: 0.1),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.42}),
 
             // Sit behind the catch and open the free elbow for balance.
@@ -108,9 +108,9 @@
                 LeftUpperArm: (x: 10.9, y: 20.9, z: -27),
                 LeftLowerArm: (x: 8.5, y: -81.8, z: -9.8),
                 RightShoulder: (y: -1.8, z: 1),
-                RightUpperArm: (x: 20.7, y: -22.4, z: 52.3),
-                RightLowerArm: (x: -9.5, y: 75.3, z: 5.4),
-                RightHand: (x: -131.9, y: -25.2, z: -25.4),
+                RightUpperArm: (x: -65, y: 9.2, z: 79.7),
+                RightLowerArm: (x: -33.5, y: 37.2, z: 1.1),
+                RightHand: (x: -38.6, y: -3.6, z: 2.9),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.4}),
 
             // The receiving heel takes weight and the ribs give over it.
@@ -131,9 +131,9 @@
                 LeftUpperArm: (x: 4.8, y: 0.9, z: -39),
                 LeftLowerArm: (x: 18.9, y: -86, z: -20.2),
                 RightShoulder: (y: 1.1, z: 1),
-                RightUpperArm: (x: -5.5, y: -22.4, z: 51.5),
-                RightLowerArm: (x: -9.7, y: 83.7, z: 13.2),
-                RightHand: (x: -107, y: -10.3, z: -30.6),
+                RightUpperArm: (x: -42.9, y: -2.5, z: 70),
+                RightLowerArm: (x: -57.7, y: 64.1, z: 3.1),
+                RightHand: (x: -38.7, y: 5.5, z: -4.4),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.37}),
 
             // The old support can leave. The hilt finally comes forward.
@@ -154,9 +154,9 @@
                 LeftUpperArm: (x: 14, y: 3.4, z: -42.2),
                 LeftLowerArm: (x: 94.1, y: -88.6, z: -95.5),
                 RightShoulder: (y: 1.6, z: 1),
-                RightUpperArm: (x: -7.4, y: -15, z: 51.4),
-                RightLowerArm: (x: -9.2, y: 85.6, z: 19.1),
-                RightHand: (x: -83.6, y: 2.6, z: -21.4),
+                RightUpperArm: (x: -18, y: -9.6, z: 58.3),
+                RightLowerArm: (x: -56.4, y: 78.5, z: 7.4),
+                RightHand: (x: -39.2, y: 10.2, z: -8.2),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.32}),
 
             // Stand up through the closing step while the tip catches the hand.
@@ -178,8 +178,8 @@
                 LeftLowerArm: (x: 6.4, y: -79.6, z: -7.6),
                 RightShoulder: (y: 0.8, z: 1),
                 RightUpperArm: (x: 4.9, y: -8.7, z: 54.7),
-                RightLowerArm: (x: -17.2, y: 83.2, z: 12.3),
-                RightHand: (x: -51.3, y: -1.8, z: 2.3),
+                RightLowerArm: (x: -29.9, y: 83.2, z: 12.4),
+                RightHand: (x: -38.5, y: -2.2, z: 1.9),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.12}),
 
             // The weight and sword settle into guard.

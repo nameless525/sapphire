@@ -334,10 +334,12 @@ fn a_gap_and_a_frame_are_kept() {
 fn a_palm_that_faces_backwards_turns_round() {
     let mut bench = Bench::new();
     for flags in [ContactFlags::ALIGN_NORMAL, ContactFlags::ALIGN_FRAME] {
-        for away in [180.0, 179.9, 179.0, 120.0, -179.0, -120.0f32] {
+        for (away, most) in
+            [(180.0f32, 30), (179.9, 30), (179.0, 30), (120.0, 12), (-179.0, 100), (-120.0, 12)]
+        {
             let scene = palm_turned(quat_from_axis_angle(fingers(), away.to_radians()), flags);
             let palm = scene.goals.len() - 1;
-            for iterations in (1..=12).chain([100]) {
+            for iterations in (1..12).chain([most]) {
                 let report = bench.solve(&scene, iterations);
                 let [a, b] = scene.goals[palm].ends.map(|site| whereabouts(&bench.poses(&scene), &site));
                 let mut off = a.normal.dot(-b.normal);
@@ -346,7 +348,7 @@ fn a_palm_that_faces_backwards_turns_round() {
                 }
                 let right = off > cos(1.0f32.to_radians());
                 assert!(right || !report.settled, "{flags:?}, {away}: settled with a cosine of {off}");
-                if iterations == 100 {
+                if iterations == most {
                     let gap = bench.gap(&scene, palm);
                     assert!(right && gap < 1e-4, "{flags:?}, {away}: a cosine of {off}, {gap} m off");
                 }
@@ -607,7 +609,7 @@ fn a_full_room_leaves_out_the_farthest_limits() {
 fn more_goals_than_the_matrix_holds_are_refused() {
     for (room, least) in [(Room::SIX, 10), (Room::EIGHT, 20)] {
         let mut bench = Bench::with(room);
-        let mut refused = None;
+        let (mut refused, mut left_out) = (None, None);
         for count in 0..=40 {
             // Nobody's hands could be in so many places if arms were in the way.
             let scene = Scene { keep_out: false, ..many_faced(count) };
@@ -615,6 +617,7 @@ fn more_goals_than_the_matrix_holds_are_refused() {
             match solved {
                 Ok(report) => {
                     assert_eq!(refused, None, "{count} fit, and fewer didn't");
+                    left_out = left_out.or((report.left_out > 0).then_some(count));
                     let mut past = 0.0f32;
                     for (member, target) in scene.targets.iter().enumerate() {
                         let widened = scene.body.limits_widened_to(target);
@@ -632,7 +635,10 @@ fn more_goals_than_the_matrix_holds_are_refused() {
                 Err(error) => panic!("{count}: {error}"),
             }
         }
-        eprintln!("{} members' room holds {refused:?} less one", room.members);
+        eprintln!(
+            "{} members' room holds {refused:?} less one, and leaves out limits from {left_out:?} on",
+            room.members
+        );
         assert!(refused.is_some_and(|refused| refused > least), "{refused:?}");
     }
 }

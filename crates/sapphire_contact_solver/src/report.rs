@@ -34,10 +34,11 @@ pub struct Room {
 impl Room {
     /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: the
     /// matrix is full first. With every heel and ball planted it holds some 21 more goals between two members whose
-    /// normals should meet, and the limits of joints and what keeps bodies apart share it.
+    /// normals should meet, and the limits of joints and what keeps bodies apart share it: from the 19th on some limits are
+    /// left out (see [`Report::left_out`]).
     pub const EIGHT: Self =
         Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 280, numbers: 6_000, pairs: 1_600 };
-    /// For up to six: with every heel and ball planted, some 16 more goals of that kind.
+    /// For up to six: with every heel and ball planted, some 16 more goals of that kind, from the 14th on without all limits.
     pub const SIX: Self = Self { members: 6, goals: 72, rows: 180, numbers: 3_500, pairs: 1_400 };
 }
 

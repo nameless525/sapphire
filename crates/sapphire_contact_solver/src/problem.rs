@@ -30,7 +30,8 @@ pub enum Site {
 /// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
 /// two tangents run alongside besides, however far round that is: from a half turn off, the first end goes about its own
 /// tangent. The place comes first. A facing pulls with a quarter of a grip at most, so one that the joints can't give, or
-/// only by turning far from the target, stays open. By then it may have drawn the end some millimetres off its place.
+/// only by turning far from the target, stays open. By then it may have drawn the end some millimetres off its place,
+/// seldom centimetres.
 ///
 /// A [`ContactKind::KeepOut`] asks for no place. It says how near any capsule of one segment may come to any of the
 /// other: [`Self::gap`] in place of what the two would keep by themselves, as far as its weight goes. Above zero they

@@ -673,6 +673,20 @@ fn yard_on_stage(stage: &mut Stage<GameShow>, names: &[u64]) -> Vec<Mat4> {
     places
 }
 
+/// When each mesh at `places` was put in, as the ECS counts.
+fn came_in(stage: &Stage<GameShow>, places: &[Mat4]) -> Vec<String> {
+    let world = stage.scene.world();
+    let at = |place: &Mat4| {
+        let there = world.iter_entities().find(|entity| {
+            entity.contains::<RenderMesh>()
+                && entity.get::<RenderTransform>().is_some_and(|at| at.0.abs_diff_eq(*place, 1.0e-5))
+        });
+        let ticks = there.and_then(|entity| entity.get_change_ticks::<RenderMesh>());
+        format!("{:?}", ticks.expect("drawn there").added)
+    };
+    places.iter().map(at).collect()
+}
+
 /// `yard-trip`'s replay: out of the cooper's yard and over to the hub while the yard's stack comes down. It's started over in
 /// the hub, which takes the stage home, and again in the yard with the stack on its way down. The yard's props are drawn
 /// where the run has them while the stage shows the yard, and none in the hub.
@@ -739,11 +753,21 @@ fn crates_stay_in_their_zone(platform: &mut Platform) -> Result<(), AppInitError
     let home = until(&mut stage, 245)?;
     assert!(home.iter().all(|&frames| frames > 0), "{home:?}");
     assert_eq!(stage.scene.zone_on_stage(), yard);
-    // Over again right there, with no trip.
+    // Over again right there, with no trip. Those that lay elsewhere by then go out and come in again, since another run's
+    // props didn't move there, and moving they'd be smeared over the way. Those still where they were laid aren't sent.
+    let on_its_way = yard_on_stage(&mut stage, &names);
+    let before = came_in(&stage, &on_its_way);
     again(&mut stage)?;
     assert!(stage.show.shown.fight.show.trip_phase().is_none());
     frame(&mut stage)?;
-    assert!(near(&yard_on_stage(&mut stage, &names), &laid), "a run that starts over");
+    let back = yard_on_stage(&mut stage, &names);
+    assert!(near(&back, &laid), "a run that starts over");
+    let after = came_in(&stage, &back);
+    let moved: Vec<bool> = on_its_way.iter().zip(&back).map(|(a, b)| !a.abs_diff_eq(*b, 0.1)).collect();
+    assert!(moved.contains(&true), "the stack was on its way");
+    for ((moved, before), after) in moved.into_iter().zip(before).zip(after) {
+        assert!(!moved || before != after, "one that was elsewhere came in anew: {before:?}, {after:?}");
+    }
     println!("zone_trip: {YARD} props were drawn where they are, by frames {out:?}, {home:?}");
     Ok(())
 }

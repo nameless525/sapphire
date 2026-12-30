@@ -1675,6 +1675,42 @@ fn a_cutscene_holds_the_fight_and_a_skip_lets_it_go() {
     assert_eq!(fight.show.alpha_of_fighters(0.25), 0.25);
 }
 
+/// A run that's another simulation, whose own count starts from 0 again, places its props under new numbers, so none is
+/// taken for one of the last run's that moved. So does one that starts over in place.
+#[test]
+fn no_two_runs_props_have_a_number_in_common() {
+    let option = CombatOption::Run {
+        scenario: "coopers-yard".to_owned(),
+        start: sapphire_gameplay::replay::RunStart::default(),
+        script: None,
+        keep: None,
+    };
+    let yard = || Combat::new(&option).expect("sets up");
+    let mut fight = Fight { combat: Some(yard()), ..Fight::default() };
+    let mut ground = sapphire_ground::Ground::default();
+    let mut placed = |fight: &mut Fight| -> Vec<PropNumber> {
+        ground.place_props(|props| assert!(fight.place_props(1.0, None, props)));
+        let props = fight.combat.as_ref().expect("on").simulation().props();
+        let names = props.iter().map(|prop| prop.name.expect("the document's").as_u64());
+        names.map(|name| ground.prop_named(name, &mut 0).expect("placed").number).collect()
+    };
+    let mut seen = std::collections::HashSet::new();
+    for run in 0..3 {
+        let numbers = placed(&mut fight);
+        assert!(!numbers.is_empty());
+        assert_eq!(placed(&mut fight), numbers, "the same run's keep theirs");
+        for number in numbers {
+            assert!(seen.insert(number), "{number:?} again in run {run}");
+        }
+        fight.combat = Some(yard());
+    }
+    // One that starts over in place, as only the stock fight does, which has no props yet.
+    let mut combat = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("sets up");
+    let first = fight.show.number_run(combat.simulation().run());
+    combat.restart();
+    assert_ne!(fight.show.number_run(combat.simulation().run()), first);
+}
+
 /// A new fight stands everyone somewhere else, so the renderer hears of it once: temporal AA drops
 /// what it drew of the last fight, and velocity counts the camera as unmoved. A swap, which stands
 /// someone new in the same place with the camera going on, isn't a cut.

@@ -614,6 +614,9 @@ pub struct FightShow {
     fighter_jobs: Vec<posing::FighterJob<'static>>,
     /// The run last followed.
     followed_run: Option<RunKey>,
+    /// The run whose props were placed last, and how many runs have had some placed: see [`Self::number_run`].
+    placed_run: Option<RunKey>,
+    placed_runs: u64,
     /// How long the last frame's camera took: the arena's director or plain follow.
     camera_time: Duration,
     /// Zone trips (M3 W4).
@@ -1871,6 +1874,15 @@ impl FightShow {
     /// What a fight's cues ask of the audio system this frame.
     pub fn cue_sounds(&self) -> CueSounds<'_> {
         self.cues.as_ref().map_or(CueSounds::NONE, CueShow::sounds)
+    }
+
+    /// A number for `run` that no other run this shows ever has. A simulation counts its own restarts, and one that's put
+    /// in its place counts from 0 again, so its count wouldn't do.
+    fn number_run(&mut self, run: RunKey) -> u64 {
+        if self.placed_run.replace(run) != Some(run) {
+            self.placed_runs += 1;
+        }
+        self.placed_runs
     }
 
     /// Ends a frame's steps of a fight's cues, `dt` real seconds after the last frame's, for a frame drawn
@@ -3721,7 +3733,7 @@ impl SceneShow for Fight {
         // As whoever stands on them is drawn.
         let alpha = self.show.alpha_of_fighters(alpha);
         // Another run has them where they were added, and they didn't move there.
-        let run = here.run().generation() << 32;
+        let run = self.show.number_run(here.run()) << 32;
         for prop in here.props() {
             // The ground counts those it refuses.
             let _ = props.put(&GroundProp {

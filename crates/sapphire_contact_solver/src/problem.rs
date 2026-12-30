@@ -29,7 +29,7 @@ pub enum Site {
 /// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
 /// two tangents run alongside besides, however far round that is: from a half turn off, the first end goes about its own
 /// tangent. The place comes first. A facing pulls with a third of a grip at most, so one that the joints can't give, or
-/// only by turning far from the target, stays open, and the end stays where it is held.
+/// only by turning far from the target, stays open. By then it may have drawn the end some millimetres off its place.
 ///
 /// [`ContactFlags::REQUIRED`] and [`ContactFlags::LOAD_BEARING`] say what the caller makes of an answer. The solver
 /// ignores them.
@@ -43,7 +43,9 @@ pub struct Goal {
     /// How far apart the ends should be along the surface's normal, in metres. Negative presses together.
     pub gap: f32,
     /// How much it counts, as a hold ramps in and out: at half, about half the way is closed, and half the turn. Two
-    /// goals that carry one foot help each other and close more, and a body that others hold back closes less. At
+    /// goals that carry one foot help each other and close more, and a body that others hold back closes less. **Go through
+    /// a part weight, don't stay at one:** with a facing, a goal that isn't at full weight has no cost behind it. A few
+    /// have two poses at one weight, and one asked from over a metre away and far askew can circle and never settle. At
     /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
     pub weight: ContactLoad,
     /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.

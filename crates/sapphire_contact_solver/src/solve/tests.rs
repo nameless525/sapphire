@@ -256,7 +256,8 @@ fn a_contact_gives_way_by_its_kind() {
     }
 }
 
-/// A contact at one weight has one pose, whether it's ramping in or out.
+/// A handshake and a turned palm have one pose at one weight, whether it's ramping in or out. Not every hold with a
+/// facing does ([`Goal::weight`](crate::Goal::weight)).
 #[test]
 fn a_weight_has_one_pose() {
     let palm = palm_turned(quat_from_axis_angle(fingers(), 0.5), ContactFlags::ALIGN_FRAME);

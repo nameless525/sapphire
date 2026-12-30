@@ -259,8 +259,9 @@ fn lies_still(held: &Pose, drawn: &Pose) -> bool {
 }
 
 impl Placing<'_> {
-    /// Places `prop` where it's drawn. While that's within 0.1 mm and 1e-4 radians of where it was last put it stays
-    /// there and hasn't moved, so whoever puts it needn't care that a blend of two equal steps isn't either of them.
+    /// Places `prop` where it's drawn. While that's within 0.1 mm, or a few of an `f32`'s steps where those are coarser
+    /// (past about 200 m out), and 1e-4 radians of where it was last put, it stays there and hasn't moved. So whoever
+    /// puts it needn't care that a blend of two equal steps isn't either of them.
     /// It's measured from where it stays, so one that creeps has moved as soon as it's that far.
     pub fn put(&mut self, prop: &GroundProp) -> Result<(), PropRefused> {
         let put = self.try_put(prop);

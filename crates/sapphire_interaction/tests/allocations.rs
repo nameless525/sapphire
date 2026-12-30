@@ -39,7 +39,7 @@ fn nothing_allocates_after_the_first_frame() {
                 group.pose(*member, actor.root, Some((clip, actor.stands)), TICK);
             }
             group.solve(work);
-            assert!(group.drawn(members[0]).is_some());
+            assert!(group.drawn(members[0]).is_some() && group.is_drawn_anew());
         }
         groups.close();
         for event in groups.events() {

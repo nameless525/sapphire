@@ -100,7 +100,8 @@ fn check(groups: &mut Groups) {
             }
             let is_finite = |f: &Frame| f.translation.is_finite() && f.rotation.is_finite();
             let is_in = matches!(seat.standing, Standing::In | Standing::Parting);
-            assert!(!is_in || seat.drawn.iter().all(is_finite), "somebody is drawn nowhere");
+            let is_drawn = seat.drawn.is_some_and(|drawn| drawn.iter().all(is_finite));
+            assert!(!is_in || is_drawn, "somebody is drawn nowhere");
         }
     }
     assert!(living <= usize::from(CAPS_HERE.all_members));

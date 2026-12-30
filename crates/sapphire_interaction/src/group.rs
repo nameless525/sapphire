@@ -139,8 +139,8 @@ pub(crate) struct Seat {
     pub(crate) given_clip: Clip,
     /// What the solve has as their target: the last of those that could be read, once they're in.
     pub(crate) target: Clip,
-    /// What was drawn last, and what it adds to the target.
-    pub(crate) drawn: Pose,
+    /// What was drawn last, once anything was, and what it adds to the target.
+    pub(crate) drawn: Option<Pose>,
     pub(crate) added: Kept,
     /// How long they couldn't be led, for a pose that nobody can read or a place that's too far off.
     pub(crate) astray: Patience,
@@ -149,8 +149,6 @@ pub(crate) struct Seat {
     pub(crate) has_place: bool,
     /// Whether this frame counts for `astray`: without a new pose nobody can tell whether the last one would do.
     pub(crate) is_judged: bool,
-    /// Whether `drawn` is this frame's.
-    pub(crate) is_shown: bool,
 }
 
 impl Seat {
@@ -198,6 +196,8 @@ pub struct Group {
     pub(crate) has_news: bool,
     /// Whether a solve could come out otherwise than the last one did, or has something to count.
     pub(crate) is_stale: bool,
+    /// Whether this frame was solved.
+    is_drawn_anew: bool,
     pub(crate) holds: Holds,
     /// How long the solves of those who are in have been bad.
     pub(crate) trouble: Patience,
@@ -572,10 +572,10 @@ impl Group {
     fn show(&mut self, work: &Work, solved: &Solved) {
         let origin = self.origin.unwrap_or_default();
         let has_pose = |seat: &&mut Seat| seat.given != Given::Never && !seat.is_ghost();
+        self.is_drawn_anew = true;
         for seat in self.seats.iter_mut().flatten().filter(has_pose) {
-            seat.is_shown = true;
             let Clip { root, pose: target, .. } = &seat.target;
-            seat.drawn = match solved.lanes[seat.key.slot()] {
+            let drawn = match solved.lanes[seat.key.slot()] {
                 // Who waits is drawn as if there were no group.
                 _ if seat.is_new() => *target,
                 Some(lane) if solved.answer.has_a_pose() => {
@@ -588,6 +588,7 @@ impl Group {
                 // Without an answer they stay as far from their clip as they last were.
                 _ => seat.added.on(target),
             };
+            seat.drawn = Some(drawn);
         }
     }
 
@@ -607,7 +608,7 @@ impl Group {
     /// The clip's part is the segments against the root, as [`Body::segments_from_joints`] gives them, and how much each sole
     /// stands from 0 to 1 (the left heel and ball, then the right). It's the clip's own, with the feet on the ground and
     /// **never with what the group added last**. Whoever's clip has nothing new gives none: it stands still, and they still go
-    /// where their root goes and along with who holds them. So [`Self::drawn`] has joints for them too, and those are to be
+    /// where their root goes and along with who holds them. So [`Self::drawn`] is new for them too, and is to be
     /// written. What a [`Kept`] from an earlier group adds is part of the clip, so it's laid on before this. A stale key does
     /// nothing.
     pub fn pose(
@@ -629,13 +630,21 @@ impl Group {
         self.span = self.span.max(span);
     }
 
-    /// A member's segments as they're to be drawn, against the root it gave. **They're there for every member once the
-    /// group was solved, also for one whose clip had nothing new.** None if nothing had to be solved, as last frame's still
-    /// hold, and for whoever has never given one.
+    /// A member's segments as they're to be drawn, against the root it gave last. A group at rest still has them, and
+    /// [`Self::is_drawn_anew`] says whether they're this frame's. None for whoever has never given a pose, and for whoever is
+    /// out.
     #[must_use]
     pub fn drawn(&self, member: MemberKey) -> Option<&[Frame; SegmentId::COUNT]> {
-        let seat = self.seats[member.slot()].as_ref().filter(|seat| seat.key == member && seat.is_shown)?;
-        Some(&seat.drawn)
+        let seat =
+            self.seats[member.slot()].as_ref().filter(|seat| seat.key == member && !seat.is_ghost())?;
+        seat.drawn.as_ref()
+    }
+
+    /// Whether [`Self::solve`] had something to do in this frame. If so, what's drawn is new **for every member, also for one
+    /// whose clip had nothing new.** If not, it's last frame's for all of them, to the bit.
+    #[must_use]
+    pub fn is_drawn_anew(&self) -> bool {
+        self.is_drawn_anew
     }
 }
 
@@ -655,6 +664,7 @@ impl Group {
             span: 0,
             has_news: false,
             is_stale: true,
+            is_drawn_anew: false,
             holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
             trouble: Patience::default(),
             tries: Tries::default(),
@@ -665,12 +675,11 @@ impl Group {
 
     /// A frame begins: nobody has a pose for it yet.
     pub(crate) fn begin(&mut self) {
-        self.has_news = false;
+        (self.has_news, self.is_drawn_anew) = (false, false);
         for seat in self.seats.iter_mut().flatten() {
             if seat.given == Given::Now {
                 seat.given = Given::Before;
             }
-            seat.is_shown = false;
         }
     }
 
@@ -713,13 +722,12 @@ impl Group {
             standing: Standing::New { told: false, tried_at: None },
             given_clip: rest,
             target: rest,
-            drawn: rest.pose,
+            drawn: None,
             added: Kept::NOTHING,
             astray: Patience::default(),
             given: Given::Never,
             has_place: false,
             is_judged: false,
-            is_shown: false,
         });
         self.tries.begin_afresh();
         Ok(key)

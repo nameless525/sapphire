@@ -143,9 +143,9 @@ impl Falls {
         }
     }
 
-    /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said. They take the place of any it had (a new version of its skeleton), giving back what those held.
-    /// Without a mold the kind has no falls. If not all can be made it has those that could, and an error says why: the
-    /// next [`Self::hold`] tries for the rest.
+    /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said. They take the place of any it
+    /// had (a new version of its skeleton), giving back what those held. Without a mold the kind has no falls. If not
+    /// all can be made it has those that could, and an error says why: the next [`Self::hold`] tries for the rest.
     pub(crate) fn stock(
         &mut self,
         kind: usize,

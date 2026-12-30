@@ -46,8 +46,9 @@
 //!
 //! # Not for the simulation
 //!
-//! The simulation has a world of its own and never names this crate, which `cargo xtask check-layers` holds: props lie
-//! here where they're drawn, between two steps, and two machines draw at different times.
+//! The simulation has a world of its own and never names this crate outside its tests, which `cargo xtask check-layers`
+//! holds: props lie here where they're drawn, between two steps, and two machines draw at different times. Nor does a
+//! solver, which is handed what it needs of the ground by whoever runs it.
 
 mod ask;
 mod props;

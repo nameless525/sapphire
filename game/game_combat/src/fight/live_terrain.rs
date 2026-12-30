@@ -11,8 +11,7 @@
 //!   the cook's ground. A restart keeps its simulation's statics and the scene's ground, so it stands on them
 //!   already. A recording that takes them ends its file at once (W14b's rule: the statics' digest is in its
 //!   tables' hash); a replay takes none, its world and the scene's ground the cook's, as it recorded. The simulation
-//!   and
-//!   the arena take them only standing in the zone on stage, or in a zone no shelf names (a scenario's own, which
+//!   and the arena take them only standing in the zone on stage, or in a zone no shelf names (a scenario's own, which
 //!   is the stage's when the fight stood there, logged, since a scenario's terrain at the same cells would take
 //!   another zone's ground); the cells are found by their fields' corners, so a world without terrain there passes
 //!   them over.

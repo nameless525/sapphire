@@ -556,10 +556,9 @@ impl PhysicsWorld {
     }
 
     /// A world of its static colliders alone, as they stand now, its tree and digest with them, holding no body,
-    /// with room for none and its counters at zero (M6 W14d): what a shared statics-only world (the arena's, which
-    /// the camera, IK and ragdolls read through an `Arc`) is copied to when a `dev` build's terrain push must change
-    /// it while others hold it, so the copy takes the push and the holders are handed it. The colliders are shared,
-    /// not copied, until one of the two is edited.
+    /// with room for none and its counters at zero (M6 W14d): for whoever stands on another's scenery, as
+    /// `sapphire_ground`'s `Ground` does on a fight's. The colliders are shared, not copied, until one of the two is
+    /// edited, and neither sees what the other changes.
     #[must_use]
     pub fn statics_copy(&self) -> Self {
         self.statics_with_room(0)

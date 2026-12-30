@@ -14,8 +14,7 @@
 //! - **Its own key.** A position that repeats skips a pose's evaluation, at no cost. IK adds what else
 //!   can move a pose ([`IkDriver::wants_evaluation`]). Under a clock that ran, that's a control or the
 //!   character's place changing, a prop under its feet, or a solve still settling, so a target moving under a held
-//!   position
-//!   is followed. Under a frozen clock it's only what takes effect with no time passing, a grip: a
+//!   position is followed. Under a frozen clock it's only what takes effect with no time passing, a grip: a
 //!   look's rate limit and the feet's easing run on the owner's clock, so they can't move, and however
 //!   a target moves a frozen character costs nothing and holds its bytes (`IkInput::frozen_key`).
 //!   A graph has its own key, which covers all of that but a grip, since nothing's solved until it
@@ -309,7 +308,8 @@ impl IkDriver {
     }
 
     /// Holds its hands and feet on the face it climbs, `face` (either of a corner's two faces while one carries it,
-    /// M6 A18), or lets them go with `None` (M6 A16b): one ray a limb a solve ([`Self::limb_rays`]). They come and go over their own fade, on its clock.
+    /// M6 A18), or lets them go with `None` (M6 A16b): one ray a limb a solve ([`Self::limb_rays`]). They come and go
+    /// over their own fade, on its clock.
     pub fn set_climb_face(&mut self, face: Option<HeldFace>) {
         self.face = face;
     }
@@ -372,8 +372,8 @@ impl IkDriver {
     }
 
     /// Whether anything it answers for wants the pose evaluated again, its clock now at `ticks` and the
-    /// character at `transform` on `ground`. See the [module docs](self). Only a clip asks, whose IK is told of its controls
-    /// and its body's numbers; a face, a hold and a rest are told to a graph's, which has its own key.
+    /// character at `transform` on `ground`. See the [module docs](self). Only a clip asks, whose IK is told of its
+    /// controls and its body's numbers; a face, a hold and a rest are told to a graph's, which has its own key.
     pub(crate) fn wants_evaluation(&mut self, ticks: f64, transform: Mat4, ground: &Ground) -> bool {
         self.take_time(ticks);
         self.stand_on(ground);

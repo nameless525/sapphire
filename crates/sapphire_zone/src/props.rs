@@ -68,8 +68,10 @@ pub const FRICTION: f32 = 0.5;
 
 /// What the solver takes, which `sapphire_simulation` holds to it.
 pub const MASSES: RangeInclusive<f32> = 0.1..=1_000_000.0;
-/// The least a kind weighs that isn't [`light`](PropKind::light), in kilograms. Someone who walks into one gives it 7.5 kg·m/s
-/// in a step, and so a lighter one would be knocked anew each step it's held against a wall.
+
+/// The least a kind weighs that isn't [`light`](PropKind::light), in kilograms. Someone who walks into one with the default
+/// push force gives it 7.5 kg·m/s in a step, and so a lighter one would be knocked anew each step it's held against a
+/// wall. Several at once, or one with a greater force, still do that to one a little heavier.
 pub const LEAST_HEAVY: f32 = 10.0;
 pub const FRICTIONS: RangeInclusive<f32> = 0.0..=100.0;
 pub const RESTITUTIONS: RangeInclusive<f32> = 0.0..=1.0;

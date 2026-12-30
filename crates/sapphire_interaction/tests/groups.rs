@@ -240,6 +240,36 @@ fn a_ghosts_soles_are_free_in_the_next_frame() {
     assert!(group.drawn(member).is_some());
 }
 
+/// Nothing can become of them until they give another pose.
+#[test]
+fn whoever_gives_nothing_to_go_by_lets_the_others_rest() {
+    let late = |plays: bool, clip: Pose| {
+        let (mut stage, group, _, _) = holding(0.75);
+        stage.actors.push(Actor {
+            who: who(2),
+            root: root(1.5, 0.4, 0.0),
+            plays,
+            clip,
+            ..stage.actors[0].clone()
+        });
+        stage.join(group, 2);
+        stage
+    };
+    let mut unread = holding(0.75).0;
+    unread.actors[1].clip = unreadable();
+    let all = [
+        ("never gave a pose", late(false, standing(1.0))),
+        ("is new and can't be read", late(true, unreadable())),
+        ("gave one that can't be read", unread),
+    ];
+    for (what, mut stage) in all {
+        stage.frame(TICK);
+        let solved = solved_by_time_alone(&mut stage, 50);
+        assert!(solved <= 1, "one who {what}: {solved} solves");
+        assert!(stage.hands() < HELD, "one who {what}");
+    }
+}
+
 #[test]
 fn a_place_that_is_no_number_moves_nobody_in_a_pause() {
     let (mut stage, _, members, _) = holding(0.75);

@@ -241,9 +241,10 @@ impl Group {
     }
 
     /// Whether something will come of it that nothing changes: whoever is new is tried again, and what's bad is borne for
-    /// so long only.
+    /// so long only. Neither goes on for somebody who has to give another pose first.
     fn is_counting(&self) -> bool {
-        let waits = |seat: &Seat| seat.is_new() || seat.astray.is_counting();
+        let waits =
+            |seat: &Seat| (seat.is_new() && seat.has_place) || (seat.is_judged && seat.astray.is_counting());
         self.living().any(waits) || self.trouble.is_counting() || self.holds.are_counting()
     }
 

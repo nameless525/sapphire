@@ -168,3 +168,25 @@ fn let_loose_off_its_target_it_stays_where_it_is() {
         assert!(off < 2.0, "at {frame}: its arm turned {off}°");
     }
 }
+
+/// A segment that no body of a ragdoll has, a neck here, carries the joint past it: a head on a bowed neck may turn as far
+/// from the neck as it may from an upright one, and it hangs from where the neck puts it.
+#[test]
+fn a_segment_with_no_body_carries_the_next_ones_limits() {
+    let (pose, ragdoll, body) = humanoid();
+    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (rest, ground) = (pose.rest().to_vec(), no_ground());
+    let mut target = rest.clone();
+    target[NECK] = turned(&rest[NECK], Vec3::X, 0.45);
+    target[NECK + 1] = turned(&rest[NECK + 1], Vec3::X, 0.9);
+    powered(&mut ragdoll, &rest);
+    // Well over the 1 rad either may bend alone, so its joint moves as the neck does, once, and nothing opens.
+    let moved = [0; 3].map(|_| frame(&mut ragdoll, &target, &ground));
+    assert_eq!(moved, [1, 0, 0]);
+    for _ in 0..60 {
+        frame(&mut ragdoll, &target, &ground);
+    }
+    // How the bodies lie, since a pose has a place for the root alone.
+    let apart = ragdoll.off_target().0;
+    assert!(apart < 2e-3, "its head is {apart} m off its neck");
+}

@@ -292,11 +292,14 @@ impl Ragdoll {
         if !self.is_powered() {
             return;
         }
+        let mut taken = 0_u32;
         self.rig.aim(target, world_from_model, |index, place| {
             if place.0.abs().max_element() <= FARTHEST && (place.1.length_squared() - 1.0).abs() <= 5e-4 {
                 self.targets[index] = place;
+                taken |= 1 << index;
             }
         });
+        self.limbs.carry(target, &self.targets, Some(taken));
         // The drives' own targets, so that no limit is ever between a limb and where it's pulled.
         self.limbs.open_to([&self.targets_from, &self.targets]);
         self.hold_joints();
@@ -610,7 +613,7 @@ struct HeldJoint {
     id: SegmentId,
     /// The segments between the two, the uppermost first: a clavicle, a neck. No ragdoll has a body for one.
     between: Vec<SegmentId>,
-    /// Where those put the child's segment in the parent's, unturned itself, at rest.
+    /// Where those put the child's segment in the parent's, unturned itself, as the pose last given has them.
     seat: Frame,
     /// The parent body's turn in its segment, and the child's.
     turns: [Quat; 2],
@@ -703,19 +706,36 @@ impl Limbs {
         };
         let joints = same.then(|| self.joints.iter().map(held).collect::<Option<Vec<_>>>()).flatten();
         self.held = Some(Held { joints: joints.ok_or(RagdollMakeError::OtherSkeleton)?, body });
-        self.seat(rest);
+        self.carry(rest, &self.places().collect::<Vec<_>>(), None);
         self.open_as_it_stands();
         Ok(())
     }
 
-    /// Takes where the pose `locals` puts each joint's segment in the one its parent body is on.
-    fn seat(&mut self, locals: &[Transform]) {
+    /// Takes what the pose `locals` does with the segments no body moves: how a clavicle turns the arm's limits, and where
+    /// it puts the shoulder. `places` are where the pose has the bodies, and `taken` those it's of, a bit each: a joint
+    /// between any others keeps what it had. So does one whose segments are as they were, to the bit, but at a start, which
+    /// takes them all.
+    fn carry(&mut self, locals: &[Transform], places: &[(Vec3, Quat)], taken: Option<u32>) {
         let Some(Held { body, joints }) = &mut self.held else { return };
+        if joints.iter().all(|held| held.between.is_empty()) {
+            return;
+        }
         let segments = body.segments_from_joints(locals);
-        for held in joints {
+        for (held, joint) in joints.iter_mut().zip(&mut self.joints) {
+            let both = (1 << joint.parent) | (1 << joint.child);
+            if held.between.is_empty() || taken.is_some_and(|taken| taken & both != both) {
+                continue;
+            }
             let hangs = Frame { rotation: Quat::IDENTITY, ..segments[held.id.index()] };
             let above = held.between.iter().map(|id| segments[id.index()]);
-            held.seat = above.chain([hangs]).fold(Frame::IDENTITY, Frame::then);
+            let seat = above.chain([hangs]).fold(Frame::IDENTITY, Frame::then);
+            if taken.is_some() && seat == held.seat {
+                continue;
+            }
+            held.seat = seat;
+            let [parent, child] = [joint.parent, joint.child].map(|body| places[body]);
+            let socket = child.0 + quat_rotate(child.1, joint.anchor[1]) - parent.0;
+            joint.anchor[0] = quat_rotate(quat_conjugate(parent.1), socket);
         }
     }
 
@@ -791,6 +811,7 @@ impl Limbs {
         }
         let mut places = [(Vec3::ZERO, Quat::IDENTITY); MAX_RAGDOLL_BODIES];
         places.iter_mut().zip(self.places()).for_each(|(to, place)| *to = place);
+        self.carry(moving.0, &places, None);
         self.open_as_it_stands();
     }
 

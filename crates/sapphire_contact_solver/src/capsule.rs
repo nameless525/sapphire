@@ -92,6 +92,11 @@ impl<R: Real> Capsule<R> {
         round(line.from, self.radius).with(&round(line.from + line.along, self.radius + self.taper))
     }
 
+    /// How far apart two places on its line are.
+    pub fn run(&self, from: R, to: R) -> R {
+        ((from - to) * (from - to) * self.squared).sqrt()
+    }
+
     /// How thick it is `share` of the way along.
     pub fn thick(&self, share: R) -> R {
         self.radius + self.taper * share
@@ -121,6 +126,11 @@ pub(crate) struct Bounds<R> {
 }
 
 impl<R: Real> Bounds<R> {
+    /// The box that reaches so far from its middle.
+    pub fn round(middle: Vector<R>, reach: Vector<R>) -> Self {
+        Self { least: middle - reach, most: middle + reach }
+    }
+
     /// The box round both.
     pub fn with(&self, other: &Self) -> Self {
         let each = |a: Vector<R>, b: Vector<R>, of: fn(R, R) -> R| {
@@ -349,11 +359,6 @@ impl<'a, R: Real> Between<'a, R> {
             let other = within((self.br + self.ab * share) * b.inverse);
             self.balls([share, other])
         })
-    }
-
-    /// How far apart two places on the first line are.
-    pub fn along(&self, from: R, to: R) -> R {
-        ((from - to) * (from - to) * self.capsules[0].squared).sqrt()
     }
 }
 

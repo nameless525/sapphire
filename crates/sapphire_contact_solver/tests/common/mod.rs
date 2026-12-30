@@ -16,7 +16,9 @@ use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_mul, quat_no
 use sapphire_math::{Quat, Transform, Vec3};
 use sapphire_serialize::AssetId;
 
-use super::{Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve};
+use super::{
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+};
 
 pub const SEGMENTS: usize = SegmentId::COUNT;
 pub type Pose = [Frame; SEGMENTS];
@@ -294,6 +296,7 @@ pub struct Scene {
     pub targets: Vec<Pose>,
     pub free: Vec<Free>,
     pub goals: Vec<Goal>,
+    pub obstacles: Vec<Obstacle>,
     pub keep_out: bool,
 }
 
@@ -303,8 +306,15 @@ impl Scene {
         let pose = standing(1.0);
         let targets: Vec<Pose> = places.iter().map(|&(x, z, yaw)| moved(&pose, x, z, yaw)).collect();
         let free = vec![Free::ALL; targets.len()];
-        let mut scene =
-            Self { body: person(1.0), scale: 1.0, targets, free, goals: Vec::new(), keep_out: true };
+        let mut scene = Self {
+            body: person(1.0),
+            scale: 1.0,
+            targets,
+            free,
+            goals: Vec::new(),
+            obstacles: Vec::new(),
+            keep_out: true,
+        };
         for member in 0..places.len() {
             scene.plant(member, [0.0; 2]);
         }
@@ -342,7 +352,8 @@ impl Scene {
         let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free))
             .map(|(target, &free)| Member { body: &self.body, target, free })
             .collect();
-        with(&Problem { members: &members, goals: &self.goals, keep_out: self.keep_out, iterations })
+        let Self { goals, obstacles, keep_out, .. } = self;
+        with(&Problem { members: &members, goals, obstacles, keep_out: *keep_out, iterations })
     }
 }
 
@@ -504,6 +515,25 @@ pub fn many_faced(count: usize) -> Scene {
     scene
 }
 
+/// A box of that size round `middle`, square to the group.
+pub fn block(middle: Vec3, half: Vec3) -> Obstacle {
+    let at = Frame { translation: middle, rotation: Quat::IDENTITY };
+    Obstacle { shape: Solid::Box { half }, at, key: 1 }
+}
+
+/// One alone at a table whose top is so high and whose edge is so far in front of them, both palms on it.
+pub fn at_a_table(top: f32, edge: f32) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    scene.obstacles.push(block(Vec3::new(0.0, top - 0.02, edge + 0.3), Vec3::new(0.6, 0.02, 0.3)));
+    for (side, x) in [(Left, 0.2), (Right, -0.2)] {
+        let point = Vec3::new(x, top, edge + 0.12);
+        let there = Site::At(Place { point, normal: Vec3::Y, tangent: Vec3::Z });
+        let hand = goal(ContactKind::Touch, [on(0, 1.0, "palm", side), there]);
+        scene.add(Goal { slide: 0.05, ..hand });
+    }
+    scene
+}
+
 /// Every case with a name, and how many iterations it has in a tick.
 pub fn cases() -> Vec<(&'static str, u8, Scene)> {
     vec![
@@ -512,6 +542,7 @@ pub fn cases() -> Vec<(&'static str, u8, Scene)> {
         ("a handshake out of reach", 8, handshake(1.9, 1.0)),
         ("a palm on their own chest", 8, hand_on_heart()),
         ("one alone on low ground", 8, low_ground()),
+        ("palms on a table", 8, at_a_table(1.05, 0.2)),
         ("two back to back", 8, leaning()),
         ("a ring of six", 4, ring_of_six()),
         ("five hold one", 4, five_hold_one()),

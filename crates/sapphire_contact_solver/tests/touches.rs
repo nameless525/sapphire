@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 use sapphire_body::SegmentId;
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
 };
 use sapphire_math::Vec3;
 

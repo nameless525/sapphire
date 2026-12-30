@@ -11,8 +11,9 @@ use crate::figure::{Eases, Figure, Moves, Pose, SEGMENTS};
 use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
 use crate::matrix::Matrix;
+use crate::obstacles;
 use crate::pairs::{Pairs, has_capsule, joined_by_a_joint};
-use crate::problem::{Problem, Site};
+use crate::problem::{Problem, Site, Solid};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
 use crate::rows::{MEMBERS, Row, Rows};
@@ -80,7 +81,10 @@ impl<R: Real> Work<R> {
     /// Takes a problem in, with everybody as their target has them.
     fn take(&mut self, problem: &Problem<'_>) -> Result<(), Unsolved> {
         let Problem { members, goals, .. } = *problem;
-        if members.len() > self.room.members.min(MEMBERS) || goals.len() > self.room.goals {
+        if members.len() > self.room.members.min(MEMBERS)
+            || goals.len() > self.room.goals
+            || problem.obstacles.len() > self.room.obstacles.min(obstacles::MOST)
+        {
             return Err(Unsolved::NoRoom);
         }
         check(problem)?;
@@ -164,7 +168,8 @@ impl<R: Real> Work<R> {
             let omega = self.take_step(self.relaxation(omega));
             self.pairs.follow(&self.figures);
             // Where all of them have their rows already, they go round each other.
-            if tries == 0 || !self.pairs.find_crossed(&self.figures, |pair| self.rows.has(pair)) {
+            if tries == 0 || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))
+            {
                 break (omega, went);
             }
             tries -= 1;
@@ -407,6 +412,18 @@ fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
         }
         check_point(Vec3::splat(goal.gap))?;
         check_point(Vec3::splat(goal.slide))?;
+    }
+    for obstacle in problem.obstacles {
+        check_point(obstacle.at.translation)?;
+        check_unit(&obstacle.at.rotation.to_array())?;
+        let size = match obstacle.shape {
+            Solid::Capsule { half, radius } => Vec3::new(half, radius, 0.0),
+            Solid::Box { half } => half,
+        };
+        check_point(size)?;
+        if size.min_element() < 0.0 {
+            return Err(Unsolved::Malformed);
+        }
     }
     Ok(())
 }

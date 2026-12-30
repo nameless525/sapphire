@@ -182,7 +182,13 @@ impl<'a> Case<'a> {
             .map(|(who, target)| Member { body: &who.body, target, free: Free::ALL })
             .collect();
         solve(
-            &Problem { members: &members, goals: &self.goals, keep_out: false, iterations: 200 },
+            &Problem {
+                members: &members,
+                goals: &self.goals,
+                obstacles: &[],
+                keep_out: false,
+                iterations: 200,
+            },
             scratch,
             out,
         )

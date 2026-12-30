@@ -16,7 +16,7 @@ use crate::figure::{Eases, Figure, PATH, SEGMENTS};
 use crate::limits::{LimitRow, Limits, SIDES};
 use crate::maths::{Motion, Vector, Wrench};
 use crate::matrix::TOUCH;
-use crate::pairs::{self, Name, Near, Pairs};
+use crate::pairs::{self, Name, Near, PAST, Pairs};
 use crate::problem::{Goal, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
@@ -136,7 +136,7 @@ pub(crate) enum Why {
     /// its room.
     Round,
     Limit,
-    /// Two capsules keep off each other, there at that one of the pair's places.
+    /// Two capsules, or one and an obstacle, keep off each other, there at that one of the pair's places.
     Pair {
         pair: [Name; 2],
         place: u8,
@@ -207,6 +207,9 @@ impl<R: Real> Row<R> {
     fn pair(near: &Near<R>, figures: &[Figure<R>], pull: R) -> Self {
         let Near { pair, place, balls, room, joined, .. } = near;
         let end = |k: usize, force: Vector<R>| {
+            if pairs::obstacle(pair[k]).is_some() {
+                return None;
+            }
             let (member, c) = pairs::whose(pair[k]);
             let by = figures[member].moved_by(RIDDEN[c])?;
             Some(End::pushed(On::new(member, by), &figures[member], balls.at[k], force))
@@ -222,6 +225,9 @@ impl<R: Real> Row<R> {
     /// as far as that place runs along them, their push finds another lever.
     fn roll(near: &Near<R>, roll: &Roll<R>, figures: &[Figure<R>], pull: R) -> Self {
         let end = |k: usize, force: Vector<R>| {
+            if pairs::obstacle(near.pair[k]).is_some() {
+                return None;
+            }
             let (member, c) = pairs::whose(near.pair[k]);
             let by = figures[member].moved_by(RIDDEN[c])?;
             let mut end = End::pushed(On::new(member, by), &figures[member], near.balls.at[k], force);
@@ -903,9 +909,12 @@ impl<R: Real> Rows<R> {
         left_out
     }
 
-    /// Whether two capsules have a row.
-    pub fn has(&self, two: [Name; 2]) -> bool {
-        self.list.iter().any(|row| matches!(row.why, Why::Pair { pair, .. } if pair == two))
+    /// Whether two have a row: that of an end which a step would take past the other, or any.
+    pub fn has(&self, two: [Name; 2], at: u8) -> bool {
+        let there = |place| at != PAST || place == PAST;
+        self.list
+            .iter()
+            .any(|row| matches!(row.why, Why::Pair { pair, place } if pair == two && there(place)))
     }
 
     /// Adds the pairs that a step would take through each other, in force: `spreads` is what the pulls of that step meet,

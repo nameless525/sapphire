@@ -9,7 +9,8 @@ use std::thread;
 use sapphire_body::{Body, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, Unsolved, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
+    solve,
 };
 use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Quat, Vec3};
@@ -579,7 +580,7 @@ fn a_full_room_leaves_out_the_farthest_limits() {
     let whole = bench.solve(&scene, 200);
     assert_eq!(whole.left_out, 0);
     // The feet's four places are twelve rows, six of each leg's own.
-    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15, pairs: 200 };
+    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15, obstacles: 0, pairs: 200 };
     let mut last = usize::from(u16::MAX);
     for more in [0, 3, 8] {
         let mut small = Bench::with(Room { rows: goals.rows + more, ..Room { numbers: 400, ..goals } });
@@ -702,7 +703,7 @@ fn a_bad_problem_moves_nothing() {
 
     let target = &scene.targets[0][..18];
     let members = [Member { body: &scene.body, target, free: Free::ALL }];
-    let problem = Problem { members: &members, goals: &[], keep_out: true, iterations: 8 };
+    let problem = Problem { members: &members, goals: &[], obstacles: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }
 

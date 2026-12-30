@@ -121,16 +121,17 @@ fn price(scene: &Scene, iterations: u8) -> ([u64; 2], u8) {
 /// goal that's under way costs 5 more: its rows ask of each entry how it was before the legs were folded.
 ///
 /// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross.
-const CEILINGS: [(&str, [u64; 2]); 9] = [
-    ("a handshake", [224, 25]),
-    ("a handshake at half weight", [164, 14]),
-    ("a handshake out of reach", [321, 44]),
-    ("a palm on their own chest", [311, 30]),
-    ("one alone on low ground", [182, 25]),
+const CEILINGS: [(&str, [u64; 2]); 10] = [
+    ("a handshake", [224, 24]),
+    ("a handshake at half weight", [164, 13]),
+    ("a handshake out of reach", [321, 41]),
+    ("a palm on their own chest", [309, 29]),
+    ("one alone on low ground", [182, 24]),
+    ("palms on a table", [247, 26]),
     ("two back to back", [95, 12]),
-    ("a ring of six", [521, 82]),
-    ("five hold one", [313, 67]),
-    ("seven hold one", [498, 76]),
+    ("a ring of six", [513, 71]),
+    ("five hold one", [307, 61]),
+    ("seven hold one", [494, 71]),
 ];
 
 #[test]

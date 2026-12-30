@@ -26,8 +26,10 @@ pub struct Room {
     pub rows: usize,
     /// The numbers in the matrix.
     pub numbers: usize,
-    /// Pairs of capsules that are near each other, four bytes each. With fewer the list goes less far, and is made more
-    /// often.
+    /// 64 at most.
+    pub obstacles: usize,
+    /// Pairs of capsules, or of one and an obstacle, that are near each other, four bytes each. With fewer the list goes
+    /// less far, and is made more often.
     pub pairs: usize,
 }
 
@@ -36,10 +38,17 @@ impl Room {
     /// matrix is full first. With every heel and ball planted it holds some 21 more goals between two members whose
     /// normals should meet, and the limits of joints and what keeps bodies apart share it: from the 19th on some limits are
     /// left out (see [`Report::left_out`]).
-    pub const EIGHT: Self =
-        Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 280, numbers: 6_000, pairs: 1_600 };
+    pub const EIGHT: Self = Self {
+        members: 8,
+        goals: ContactSet::MAX_ROWS,
+        rows: 280,
+        numbers: 6_000,
+        obstacles: 16,
+        pairs: 1_150,
+    };
     /// For up to six: with every heel and ball planted, some 16 more goals of that kind, from the 14th on without all limits.
-    pub const SIX: Self = Self { members: 6, goals: 72, rows: 180, numbers: 3_500, pairs: 1_400 };
+    pub const SIX: Self =
+        Self { members: 6, goals: 72, rows: 180, numbers: 3_500, obstacles: 16, pairs: 1_000 };
 }
 
 /// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads.
@@ -176,7 +185,7 @@ pub struct Report {
     /// answers to one problem, and nothing else, and only while every goal has its full weight: one that's under way is
     /// in it by about what it costs.
     pub cost: f32,
-    /// How deep one capsule is in another at most, in metres, past what their flesh gives, what the clips have of one
+    /// How deep one capsule is in another or in an obstacle at most, in metres, past what their flesh gives, what the clips have of one
     /// body and what a [`KeepOut`](sapphire_contact::ContactKind::KeepOut) asks. A pair that a contact joins isn't in it.
     pub deepest: f32,
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to

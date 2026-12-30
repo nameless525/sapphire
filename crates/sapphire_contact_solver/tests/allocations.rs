@@ -6,7 +6,7 @@
 use std::alloc::System;
 
 use sapphire_contact_solver::{
-    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
 };
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 
@@ -23,7 +23,7 @@ fn a_solve_allocates_nothing() {
         return;
     }
     let cases = cases();
-    let tight = Room { members: 8, goals: 46, rows: 150, numbers: 3000, pairs: 400 };
+    let tight = Room { members: 8, goals: 46, rows: 150, numbers: 3000, obstacles: 2, pairs: 400 };
     for room in [Room::EIGHT, tight] {
         let (mut scratch, mut out) = (Scratch::new(room), Solution::new(room));
         for (name, _, scene) in &cases {

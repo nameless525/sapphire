@@ -111,6 +111,28 @@ pub struct Member<'a> {
     pub free: Free,
 }
 
+/// Something in the world that bodies keep out of. Nothing pushes it.
+///
+/// What a contact lays on one is told as with a body: a goal whose [`Site::At`] is on its surface or within 2 cm of it
+/// joins the capsule that acts with it. All of the body's others still keep out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Obstacle {
+    pub shape: Solid,
+    /// Where it is in the group's frame.
+    pub at: Frame,
+    /// Unique in its problem, such as its collider's. Obstacles are taken in the order of their keys.
+    pub key: u64,
+}
+
+/// An [`Obstacle`]'s shape, in metres, round its middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Solid {
+    /// Along its own y, `half` each way to the middles of its two ends. A ball has none.
+    Capsule { half: f32, radius: f32 },
+    /// Half its size along each of its own axes.
+    Box { half: Vec3 },
+}
+
 /// One tick of one group, whole. Everything is in metres in a frame of the group's own, whose origin stays near its
 /// members wherever they are in the world. At 256 m `f32` has hardly room left for
 /// [`Report::settled`](crate::Report::settled)'s 0.05 mm, and what's farther is refused.
@@ -118,12 +140,13 @@ pub struct Member<'a> {
 pub struct Problem<'a> {
     pub members: &'a [Member<'a>],
     pub goals: &'a [Goal],
-    /// Whether bodies keep out of each other and of themselves, but for how deep their flesh gives. What a contact joins
-    /// doesn't, as far as its weight goes: what acts, and the surface with all within 2 cm of its place. One body's own
-    /// capsules may be as deep in each other as its target has them. Off only to look for a better start.
+    pub obstacles: &'a [Obstacle],
+    /// Whether bodies keep out of each other, of themselves and of obstacles, but for how deep their flesh gives. What a
+    /// contact joins doesn't, as far as its weight goes: what acts, and the surface with all within 2 cm of its place. One
+    /// body's own capsules may be as deep in each other as its target has them. Off only to look for a better start.
     pub keep_out: bool,
     /// The most iterations. Eight are enough for one or two members in a tick and four from three members on, 12 for a
-    /// repair, and up to 200 for a cold start that has the time. With none
-    /// the targets come back as they are, and how far off each goal is there.
+    /// repair, and up to 200 for a cold start that has the time. With none the targets come back as they are, and how far
+    /// off each goal is there.
     pub iterations: u8,
 }

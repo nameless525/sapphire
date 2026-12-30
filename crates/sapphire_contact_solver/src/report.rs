@@ -60,10 +60,13 @@ impl Room {
     /// 172 ticks. With 8,000 the longest was 10.
     pub const SIX: Self =
         Self { members: 6, goals: 72, rows: 260, numbers: 8_000, obstacles: 16, pairs: 800 };
-    /// For up to four, the most in a group on a phone, with some 20 more goals of that kind, from the 15th on without
-    /// all limits. Four who each lay both hands on others do no better with more numbers.
+    /// For up to four, the most in a group on a phone, with some 22 more goals of that kind, from the 17th on without
+    /// all limits.
+    ///
+    /// The closest groups that shipped bodies stood in fit it. Four who each lay both hands on others don't always, and do no
+    /// better in a larger one: some limits wait, and nobody stands in anybody for longer.
     pub const FOUR: Self =
-        Self { members: 4, goals: 40, rows: 200, numbers: 5_400, obstacles: 16, pairs: 600 };
+        Self { members: 4, goals: 40, rows: 210, numbers: 6_500, obstacles: 16, pairs: 600 };
 
     /// What a [`Scratch`] and a [`Solution`] of it take together, in bytes. They're allocated as they are made, and never
     /// grow.

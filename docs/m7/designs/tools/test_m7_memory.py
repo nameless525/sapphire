@@ -158,7 +158,7 @@ class MemoryLedgerTests(unittest.TestCase):
         self.assertEqual([r[0].split(".")[0] for r in rows], ["1", "2", "3", "4", "5", "6", "6b"])
         selected_line, = (s for s in CAPACITY.splitlines() if "ML Selected M7 Pools Total" in s)
         parts = [int(n) for n in re.findall(r"`(\d+)`p", selected_line)]
-        self.assertEqual(parts, [640, 272, 144, 160, 32, 96, 22, 36, 45, 352, 389])
+        self.assertEqual(parts, [640, 272, 144, 160, 32, 96, 23, 36, 45, 352, 388])
         selected = sum(parts) * PAGE
         base = (400 + 385 + 64) * MIB + (171 * MIB + 9) // 10
         backed = base + selected + 65_926_464 + 12 * MIB + 48 * PAGE

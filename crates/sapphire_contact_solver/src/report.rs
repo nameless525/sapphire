@@ -157,7 +157,8 @@ pub struct Report {
     /// What was made least: how far every pose is from its target, and what the goals leave open. It compares two
     /// answers to one problem, and nothing else.
     pub cost: f32,
-    /// The most a joint is past its limit, in radians. The limits reach to wherever the target has a joint.
+    /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
+    /// wherever the target has a joint.
     pub past_limit: f32,
     /// A bit a member whose root stands at its limit, 0.25 m or 20° from its target. [`Solution::root_wants`] says where
     /// it would go.
@@ -178,11 +179,10 @@ impl Report {
         let (mut past_limit, mut root_stopped) = (R::ZERO, 0);
         for (m, figure) in figures.iter().enumerate() {
             cost = cost + figure.cost();
+            past_limit = past_limit.max(work.limits[m].past(figure));
             for row in rows.limits_of(m) {
-                match row.push {
-                    Push::Joints { .. } => past_limit = past_limit.max(-row.error),
-                    Push::Ends(_) if row.pull > R::ZERO => root_stopped |= 1 << m,
-                    Push::Ends(_) => {}
+                if matches!(row.push, Push::Ends(_)) && row.pull > R::ZERO {
+                    root_stopped |= 1 << m;
                 }
             }
         }
@@ -203,7 +203,7 @@ impl Report {
 pub enum Unsolved {
     /// A target or a goal has a number that isn't one.
     NotFinite,
-    /// There are more members or goals than room, or the goals' rows are.
+    /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
     NoRoom,
     /// A target isn't a body's 19 segments, or a goal is on a member that isn't there.
     Mismatched,

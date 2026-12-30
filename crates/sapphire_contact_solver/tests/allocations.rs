@@ -36,6 +36,24 @@ fn a_solve_allocates_nothing() {
     }
 }
 
+/// As full as a room gets: each contact more that still fits, up to the first that doesn't.
+#[test]
+fn a_full_room_allocates_nothing() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    for room in [Room::SIX, Room::EIGHT] {
+        let (mut scratch, mut out) = (Scratch::new(room), Solution::new(room));
+        for count in 0..=40 {
+            many_faced(count).problem(8, |problem| {
+                let (report, made) = alloc::count_in_scope(|| solve(problem, &mut scratch, &mut out));
+                assert_eq!(made.allocations, 0, "{count}: {report:?}");
+            });
+        }
+    }
+}
+
 /// The room for eight is 164 KiB and the one for six 107, the answer's in it.
 #[test]
 fn a_room_is_as_small_as_was_planned() {

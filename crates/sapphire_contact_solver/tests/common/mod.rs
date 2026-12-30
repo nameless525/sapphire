@@ -437,6 +437,19 @@ pub fn seven_hold_one() -> Scene {
     scene
 }
 
+/// Two who face each other, with `count` more contacts between them than their feet's, all to be faced: each has its hand
+/// on a place of the other's, over and over.
+pub fn many_faced(count: usize) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.5, PI)]);
+    let places = ["shoulder", "chest", "breastbone", "waist", "upper arm"];
+    for at in 0..count {
+        let (one, side) = (at % 2, if at / 2 % 2 == 0 { Left } else { Right });
+        let hand = scene.grip((one, "palm", side), (1 - one, places[at % places.len()], side));
+        scene.goals[hand].flags = ContactFlags::ALIGN_NORMAL;
+    }
+    scene
+}
+
 /// Every case with a name, and how many iterations it has in a tick.
 pub fn cases() -> Vec<(&'static str, u8, Scene)> {
     vec![

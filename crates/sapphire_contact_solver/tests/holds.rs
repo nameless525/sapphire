@@ -528,6 +528,41 @@ fn a_full_room_leaves_out_the_farthest_limits() {
     refuse(Room { members: 0, ..goals });
 }
 
+/// Goals that don't fit the matrix are refused, and never at the cost of the joints' limits. What's past a limit is
+/// said, listed or not.
+#[test]
+fn more_goals_than_the_matrix_holds_are_refused() {
+    for (room, least) in [(Room::SIX, 10), (Room::EIGHT, 20)] {
+        let mut bench = Bench::with(room);
+        let mut refused = None;
+        for count in 0..=40 {
+            let scene = many_faced(count);
+            let solved = scene.problem(40, |problem| solve(problem, &mut bench.scratch, &mut bench.out));
+            match solved {
+                Ok(report) => {
+                    assert_eq!(refused, None, "{count} fit, and fewer didn't");
+                    let mut past = 0.0f32;
+                    for (member, target) in scene.targets.iter().enumerate() {
+                        let widened = scene.body.limits_widened_to(target);
+                        let read = scene.body.read_limits(&bench.pose(member));
+                        for (s, read) in read.iter().enumerate() {
+                            if widened[s] == scene.body.segment(SegmentId::ALL[s]).limit {
+                                past = past.max(read.map_or(0.0, |read| read.past()));
+                            }
+                        }
+                    }
+                    assert!((report.past_limit - past).abs() < 1e-3, "{count}: {past} past, {report:?}");
+                    assert!(report.left_out > 0 || past < 1e-3, "{count}: {past} past, {report:?}");
+                }
+                Err(Unsolved::NoRoom) => refused = refused.or(Some(count)),
+                Err(error) => panic!("{count}: {error}"),
+            }
+        }
+        eprintln!("{} members' room holds {refused:?} less one", room.members);
+        assert!(refused.is_some_and(|refused| refused > least), "{refused:?}");
+    }
+}
+
 /// A problem that can't be read is refused, and the last answer stays.
 #[test]
 fn a_bad_problem_moves_nothing() {

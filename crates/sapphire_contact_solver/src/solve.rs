@@ -35,7 +35,7 @@ pub(crate) struct Ended {
 pub(crate) struct Work<R> {
     room: Room,
     pub figures: Vec<Figure<R>>,
-    limits: Vec<Limits<R>>,
+    pub limits: Vec<Limits<R>>,
     pub rows: Rows<R>,
     /// This iteration's eases, stiffened.
     eases: Vec<Eases<R>>,

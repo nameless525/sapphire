@@ -272,6 +272,15 @@ impl<R: Real> Limits<R> {
         }
     }
 
+    /// How far past its bounds the farthest joint of `figure` is, in radians: every joint is read, near a bound or not.
+    pub fn past(&self, figure: &Figure<R>) -> R {
+        let mut past = R::ZERO;
+        for s in 1..SEGMENTS {
+            self.read(figure, s, |row| past = past.max(-row.room));
+        }
+        past
+    }
+
     /// Reads joint `s` of `figure` and gives `out` each side it has.
     fn read(&self, figure: &Figure<R>, s: usize, mut out: impl FnMut(LimitRow<R>)) {
         let from = figure.past_pelvis(s);

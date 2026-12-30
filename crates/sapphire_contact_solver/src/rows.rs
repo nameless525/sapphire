@@ -583,11 +583,18 @@ impl<R: Real> Rows<R> {
         }
         self.list.resize(next, Row::EMPTY);
         for aim in &self.aims {
-            let ([Some(on), None] | [None, Some(on)]) = aim.movers() else { continue };
-            if let Some(leg) = folded_leg(&self.joined, on) {
-                for row in &mut self.list[aim.rows.clone()] {
-                    row.block = Block::Leg(leg);
+            let movers = aim.movers();
+            let block = match movers {
+                [Some(on), None] | [None, Some(on)] => {
+                    folded_leg(&self.joined, on).map_or(Block::Rest, Block::Leg)
                 }
+                _ => Block::Rest,
+            };
+            // Whose they are is enough to count by. What they push comes with the pose.
+            let push =
+                Push::Ends(movers.map(|on| Some(End { on: on?, wrench: Wrench::default(), from: None })));
+            for row in &mut self.list[aim.rows.clone()] {
+                (row.push, row.block) = (push, block);
             }
         }
         if self.numbers() > self.most[1] { Err(Unsolved::NoRoom) } else { Ok(()) }

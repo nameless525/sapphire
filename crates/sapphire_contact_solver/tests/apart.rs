@@ -208,6 +208,25 @@ fn a_huddle_that_overfills_its_room_stays_apart() {
     }
 }
 
+/// Six who stand half a metre to three quarters from each other, arms over their neighbours' shoulders, have more rows than
+/// their room at every distance. A report says so, and nobody's limb goes through another's unless it says that too.
+#[test]
+fn a_crowd_of_six_goes_through_nobody_without_a_word() {
+    let mut bench = Bench::with(Room::SIX);
+    for apart in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75] {
+        let mut left_out = 0;
+        for up in [0.6, 0.9, 1.2, 1.5] {
+            let scene = huddle(6, apart, up);
+            for tick in (0..60).step_by(12) {
+                let (_, full, two) = go_through(&mut bench, &playing(&scene, tick));
+                assert_eq!(two, None, "{apart}, arms up by {up}, {tick}");
+                left_out += full;
+            }
+        }
+        assert!(left_out > 20, "{apart}: {left_out}");
+    }
+}
+
 /// A row as close as people stand fits the room of its size, and a report says so of each solve of it.
 #[test]
 fn a_row_fits_its_room() {

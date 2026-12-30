@@ -97,6 +97,11 @@ pub const MAX_STEPS: u32 = 6;
 /// badly. The profile's own share is less.
 const LEAST_INERTIA: f32 = 0.7;
 
+/// How far a body's rest may lie from its character's, in metres and in radians: more than any rounding, and less than two
+/// skeletons differ by.
+const SAME_PLACE: f32 = 1e-3;
+const SAME_TURN: f32 = 1e-2;
+
 /// The solver's bounds for how far an elbow strays, in radians: some, and under a quarter turn.
 const LEAST_SLACK: f32 = 1e-3;
 const MOST_SLACK: f32 = 1.5;
@@ -167,8 +172,9 @@ pub enum RagdollMakeError {
     /// A body too small or too light for the solver, or a processor it can't run on.
     #[error(transparent)]
     Figure(#[from] FigureError),
-    /// A body on another skeleton than the character's.
-    #[error("its body is on a skeleton of other joints")]
+    /// A body whose segments don't rest where the character's skeleton does, or that has no segment for one of the
+    /// ragdoll's.
+    #[error("its body is on another skeleton")]
     OtherSkeleton,
 }
 
@@ -689,7 +695,14 @@ impl Limbs {
     fn hold_to(&mut self, body: Arc<Body>, rig: &RagdollRig) -> Result<(), RagdollMakeError> {
         let rest = rig.pose();
         let joints = rest.len() as u16;
-        let same = body.segment_of_joint(joints).is_none() && body.segment_of_joint(joints - 1).is_some();
+        let same =
+            body.segment_of_joint(joints).is_none() && body.segment_of_joint(joints - 1).is_some() && {
+                let stands = Body::in_model(&body.segments_from_joints(rest));
+                stands.iter().zip(body.rest()).all(|(a, b)| {
+                    a.translation.distance(b.translation) < SAME_PLACE
+                        && quat_angle_between(a.rotation, b.rotation) < SAME_TURN
+                })
+            };
         // A segment the ragdoll has a body for: its joint moves both.
         let own = |id: SegmentId| Some(body.ride(id)).filter(|ride| ride.on == id).map(|ride| ride.joint);
         let held = |joint: &Joint| {

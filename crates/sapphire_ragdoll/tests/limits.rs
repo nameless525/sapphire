@@ -5,8 +5,10 @@ use sapphire_anim::ragdoll::RagdollReactions;
 use sapphire_anim::{CharacterPose, Skeleton, Transform};
 use sapphire_body::Body;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, sin};
-use sapphire_math::{Mat4, Vec3};
-use sapphire_ragdoll::{Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
+use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_ragdoll::{
+    Ragdoll, RagdollGround, RagdollMakeError, RagdollProfile, RagdollQuality, RagdollShape,
+};
 
 mod held;
 #[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
@@ -16,6 +18,7 @@ mod humanoid;
 /// The joints that the tests turn: the test humanoid's own.
 const SPINE: usize = 1;
 const NECK: usize = 4;
+const SHIN: usize = 7;
 const ARM: usize = 14;
 const FOREARM: usize = 15;
 
@@ -189,4 +192,24 @@ fn a_segment_with_no_body_carries_the_next_ones_limits() {
     // How the bodies lie, since a pose has a place for the root alone.
     let apart = ragdoll.off_target().0;
     assert!(apart < 2e-3, "its head is {apart} m off its neck");
+}
+
+/// A body is taken only on the skeleton it rests on, however many joints another has.
+#[test]
+fn a_body_on_another_skeleton_is_refused() {
+    let (pose, _, _) = humanoid();
+    let on = |rest: &[Transform]| {
+        let (_, ragdoll, _) = humanoid();
+        ragdoll.held_to(held::body(&pose, rest).into())
+    };
+    let rest = pose.rest().to_vec();
+    assert!(on(&rest).is_ok());
+    let refused = |rest: &[Transform]| matches!(on(rest), Err(RagdollMakeError::OtherSkeleton));
+    assert!(refused(&rest[..rest.len() - 1]), "a joint fewer");
+    let mut taller = rest.clone();
+    taller[SHIN].translation.y -= 0.02;
+    assert!(refused(&taller), "the same joints, one of them 2 cm lower");
+    let mut askew = rest;
+    askew[ARM].rotation = Quat::from_rotation_z(0.05);
+    assert!(refused(&askew), "the same joints, one of them turned");
 }

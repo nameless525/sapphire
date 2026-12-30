@@ -239,7 +239,7 @@ class ApocalypseTests(unittest.TestCase):
         self.assertEqual((16 + 21, 16 + 26, 91 + 104), (37, 42, 195))
         self.assertIn("| Pages beside `NetRollbackRingV3` | 37 | 42 | 195 |", CONTRACT)
         self.assertIn("owns `37` of these pages (`606,208 B`", CAP)
-        self.assertEqual((37 * 16_384, 395 - 37, 401 + 42), (606_208, 358, 443))
+        self.assertEqual((37 * 16_384, 388 - 37, 401 + 42), (606_208, 351, 443))
         self.assertIn("uses `443` of its `768` pages", CAP)
         # Four Jolt patches, and a dense pile among the measured scenes.
         self.assertIn("Four small patches gave `0` of", CONTRACT)

@@ -5,11 +5,11 @@
 //! # Owns
 //!
 //! - **The question** ([`Problem`]): who may move and from where ([`Member`], [`Free`]), and what is asked ([`Goal`],
-//!   between two [`Site`]s).
+//!   between two [`Site`]s), and what stands in the way ([`Obstacle`]).
 //! - **The answer** ([`Solution`]): each member's pose and what it adds to its target, how each goal came out ([`Met`]),
 //!   and what a caller may make of the whole ([`Report`]).
 //! - **How firmly a contact holds.** Of two that can't both be met, a support beats a grip and a grip a touch, and
-//!   none pulls a joint past its limit.
+//!   none pulls a joint past its limit, or a body into another or an obstacle.
 //!
 //! # Does not own
 //!
@@ -20,7 +20,7 @@
 //!   [`REQUIRED`](sapphire_contact::ContactFlags::REQUIRED) and
 //!   [`LOAD_BEARING`](sapphire_contact::ContactFlags::LOAD_BEARING), which this ignores.
 //! - **Time.** A solve has no velocity, no mass and no tick. A push is `sapphire_response`'s, to come.
-//! - **Finding the ground,** and fingers.
+//! - **Finding the ground and what stands near,** and fingers.
 //!
 //! # Use
 //!
@@ -43,11 +43,12 @@
 //!         kind: ContactKind::Touch,
 //!         flags: ContactFlags::ALIGN_NORMAL,
 //!         gap: 0.0,
+//!         slide: 0.05,
 //!         weight: ContactLoad::FULL,
 //!         key: 1,
 //!     };
 //!     let members = [Member { body, target: clip, free: Free::ALL }];
-//!     let problem = Problem { members: &members, goals: &[goal], iterations: 8 };
+//!     let problem = Problem { members: &members, goals: &[goal], obstacles: &[], keep_out: true, iterations: 8 };
 //!
 //!     // A caller that solves each tick keeps these two.
 //!     let (mut scratch, mut out) = (Scratch::new(Room::SIX), Solution::new(Room::SIX));
@@ -68,29 +69,31 @@
 //! and of what each contact leaves open, by its softness. A contact at part weight asks for its share of the way, which
 //! together with a facing is no cost to make least, only a balance to find. Each iteration works on the last one's pose:
 //!
-//! 1. **Rows** (`rows`, `limits`). Each contact is three numbers that should be zero, two or three more if it asks for a
-//!    facing, and each joint near its limit is one that shouldn't be below zero. A row is kept as the push that changes it:
-//!    one force and torque on a segment.
+//! 1. **Rows** (`rows`, `limits`, `slide`, `pairs`). Each contact is three numbers that should be zero, or two where it may
+//!    slide. A facing is two or three more, and each joint near its limit is one that shouldn't be below zero, as is
+//!    the gap of each two capsules (`capsule`) that are near each other, or of one and an obstacle (`obstacles`). A row
+//!    is kept as the push that changes it: one force and torque on a segment.
 //! 2. **Stiffness** (`curvature`). A pulled arm swings on an arc, so its joints are stiffened a little, by how hard the
 //!    last step pulled.
 //! 3. **The matrix** (`spread`, `matrix`, `factor`). How far a pull along one row moves another's number comes from one
 //!    6×6 matrix where the two rows' ways through a body part. Planted legs are folded in first, and what's left is a
-//!    few rows a member, solved for all of them at once. A goal that ramps in has its weight here. Limits that would pull
-//!    are let go and those that break are taken up, until none is wrong (`solve`).
+//!    few rows a member, solved for all of them at once. A goal that ramps in has its weight here. Limits and pairs that
+//!    would pull are let go and those that break are taken up, until none is wrong (`solve`).
 //! 4. **The step** (`sweeps`, `figure`). The pulls go through each body once, from the tips in, and give every joint's
-//!    turn. How much of it is taken depends on how it agrees with the last.
+//!    turn. How much of it is taken depends on how it agrees with the last. Where it would take two capsules through
+//!    each other, or one through an obstacle, they get a row and it's worked out again, a few times over
+//!    ([`Report::crossing`]).
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
-//! has had its iterations. Every number that was chosen is in `tuning`, with its unit and its reason. Everything is
-//! written over a number type (`real`), so that a test can count what a solve costs with the code that runs.
+//! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
+//! ([`Report::gave_up`]). Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a
+//! length of nothing from being divided by stands beside the shapes that need it. Everything is written over a number
+//! type (`real`), so that a test can count what a solve costs with the code that runs.
 //!
 //! **To add a kind of row,** see the page of `rows`.
 //!
 //! # Not built yet (M7 I4's next steps)
 //!
-//! - **Nothing keeps bodies apart.** A hug's arms go through its backs. A goal of kind
-//!   [`KeepOut`](sapphire_contact::ContactKind::KeepOut) is refused.
-//! - **Every goal is a pin.** A contact's room to slide isn't in [`Goal`] yet.
 //! - **Every solve begins at the clips.** A group's tick will go on from the last one's pose, which takes fewer
 //!   iterations.
 //! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight
@@ -98,22 +101,26 @@
 //!
 //! # Determinism
 //!
-//! An answer depends on the problem alone: not on what the scratch solved before, on the order of the goals, or on the
-//! thread. Angles go through `sapphire_math::det`. `[simulation]` in `xtask/layers.toml` forbids it to the simulation all
-//! the same, as poses are what is drawn.
+//! An answer depends on the problem alone: not on what the scratch solved before, on the order of the goals or the
+//! obstacles, or on the thread. Angles go through `sapphire_math::det`. `[simulation]` in `xtask/layers.toml` forbids it
+//! to the simulation all the same, as poses are what is drawn.
 
 #![forbid(unsafe_code)]
 
+mod capsule;
 mod curvature;
 mod factor;
 mod figure;
 mod limits;
 mod maths;
 mod matrix;
+mod obstacles;
+mod pairs;
 mod problem;
 mod real;
 mod report;
 mod rows;
+mod slide;
 mod solve;
 mod spread;
 mod straight;
@@ -126,7 +133,7 @@ mod common;
 #[cfg(test)]
 mod operations;
 
-pub use problem::{Free, Goal, Member, Place, Problem, Site};
+pub use problem::{Free, Goal, Member, Obstacle, Place, Problem, Site, Solid};
 pub use report::{Met, Report, Room, Scratch, Solution, Unsolved};
 pub use solve::check_target;
 

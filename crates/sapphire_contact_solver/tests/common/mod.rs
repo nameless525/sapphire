@@ -9,14 +9,16 @@ use std::f32::consts::PI;
 
 use sapphire_body::{
     ANCHORS, AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, Joints,
-    Physique, ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, Span,
+    Physique, ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, SoftRegion, Span,
 };
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Quat, Transform, Vec3};
 use sapphire_serialize::AssetId;
 
-use super::{Free, Goal, Member, Place, Problem, Site};
+use super::{
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+};
 
 pub const SEGMENTS: usize = SegmentId::COUNT;
 pub type Pose = [Frame; SEGMENTS];
@@ -123,8 +125,34 @@ fn anchored(name: &str, scale: f32) -> (SegmentId, Place) {
     (segment, place)
 }
 
+/// The ends of a capsule in its segment, and its radius at each, for a person of 1.7 m. The [`spot`]s lie on them.
+fn capsule(id: ProxyId) -> ([[f32; 3]; 2], [f32; 2]) {
+    use ProxyId as P;
+    let across = |half: f32, y: f32| [[-half, y, 0.0], [half, y, 0.0]];
+    let down = |from: f32, to: f32| [[0.0, -from, 0.0], [0.0, -to, 0.0]];
+    match id {
+        P::Pelvis => (across(0.06, 0.0), [0.1; 2]),
+        P::Abdomen => (across(0.04, 0.05), [0.1; 2]),
+        P::LowerChest => (across(0.05, 0.03), [0.1; 2]),
+        P::UpperChest => (across(0.07, 0.13), [0.1; 2]),
+        P::Neck => (down(0.0, -0.08), [0.055; 2]),
+        P::Head => ([[0.0, 0.06, 0.01], [0.0, 0.13, 0.01]], [0.08, 0.09]),
+        P::LeftUpperArm | P::RightUpperArm => (down(0.0, 0.28), [0.045, 0.035]),
+        P::LeftForearm | P::RightForearm => (down(0.0, 0.25), [0.04, 0.028]),
+        P::LeftHand | P::RightHand => (down(0.03, 0.15), [0.02; 2]),
+        P::LeftThigh | P::RightThigh => (down(0.0, 0.42), [0.075, 0.055]),
+        P::LeftShin | P::RightShin => (down(0.0, 0.4), [0.052, 0.04]),
+        P::LeftFoot | P::RightFoot => ([[0.0, -0.02, -0.03], [0.0, -0.025, 0.13]], [0.03, 0.025]),
+    }
+}
+
 /// A person `scale` × 1.7 m tall.
 pub fn person(scale: f32) -> Body {
+    person_with_flesh(scale, &[])
+}
+
+/// The same, and those of their capsules give so deep, in metres.
+pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
     let rig = AssetId::from_bytes([7; 16]);
     let segments = SegmentId::ALL.iter().map(|&id| Segment {
         id,
@@ -139,13 +167,20 @@ pub fn person(scale: f32) -> Body {
         limit: limit(id),
         pose_weight: POSE_WEIGHTS[id.index()],
     });
-    let proxies = ProxyId::ALL.iter().map(|&id| BodyProxy {
-        id,
-        segment: id.segment(),
-        a: [0.0; 3],
-        b: [0.0, -0.1, 0.0],
-        radius_a: 0.05,
-        radius_b: 0.04,
+    let proxies = ProxyId::ALL.iter().map(|&id| {
+        let ([a, b], [radius_a, radius_b]) = capsule(id);
+        let [a, b] = [a, b].map(|end| end.map(|x| x * scale));
+        BodyProxy { id, segment: id.segment(), a, b, radius_a: radius_a * scale, radius_b: radius_b * scale }
+    });
+    let soft = flesh.iter().map(|&(proxy, compression_m)| SoftRegion {
+        proxy,
+        center: [0.0; 3],
+        extent: [0.1; 3],
+        compression_m,
+        rest_depth_m: 0.0,
+        falloff_m: 0.02,
+        bulge: 0.0,
+        bulge_width_m: 0.02,
     });
     let anchors = AnchorId::standard().map(|id| {
         let (segment, Place { point, normal, tangent }) = anchored(ANCHORS[id.index()], scale);
@@ -170,6 +205,7 @@ pub fn person(scale: f32) -> Body {
         segments: segments.collect(),
         proxies: proxies.collect(),
         anchors: anchors.collect(),
+        soft: soft.collect(),
         measures: BodyMeasures {
             stature: 1.7 * scale,
             hip_height: 0.87 * scale,
@@ -295,7 +331,8 @@ pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
 }
 
 pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
-    Goal { ends, kind, flags: ContactFlags::NONE, gap: 0.0, weight: ContactLoad::FULL, key: 0 }
+    let (flags, weight) = (ContactFlags::NONE, ContactLoad::FULL);
+    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key: 0 }
 }
 
 /// A problem that owns what it's made of.
@@ -306,6 +343,8 @@ pub struct Scene {
     pub targets: Vec<Pose>,
     pub free: Vec<Free>,
     pub goals: Vec<Goal>,
+    pub obstacles: Vec<Obstacle>,
+    pub keep_out: bool,
 }
 
 impl Scene {
@@ -314,7 +353,15 @@ impl Scene {
         let pose = standing(1.0);
         let targets: Vec<Pose> = places.iter().map(|&(x, z, yaw)| moved(&pose, x, z, yaw)).collect();
         let free = vec![Free::ALL; targets.len()];
-        let mut scene = Self { body: person(1.0), scale: 1.0, targets, free, goals: Vec::new() };
+        let mut scene = Self {
+            body: person(1.0),
+            scale: 1.0,
+            targets,
+            free,
+            goals: Vec::new(),
+            obstacles: Vec::new(),
+            keep_out: true,
+        };
         for member in 0..places.len() {
             scene.plant(member, [0.0; 2]);
         }
@@ -352,7 +399,8 @@ impl Scene {
         let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free))
             .map(|(target, &free)| Member { body: &self.body, target, free })
             .collect();
-        with(&Problem { members: &members, goals: &self.goals, iterations })
+        let Self { goals, obstacles, keep_out, .. } = self;
+        with(&Problem { members: &members, goals, obstacles, keep_out: *keep_out, iterations })
     }
 }
 
@@ -389,6 +437,15 @@ pub fn hand_on_a_shin() -> Scene {
     scene
 }
 
+/// Two who stand face to face, the first with a palm on that place of the other's, where it may slide so far.
+pub fn hand_slides(place: &str, slide: f32, flags: ContactFlags) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.55, PI)]);
+    let ends = [on(0, 1.0, "palm", Right), on(1, 1.0, place, Left)];
+    let hand = scene.add(goal(ContactKind::Touch, ends));
+    (scene.goals[hand].flags, scene.goals[hand].slide) = (flags, slide);
+    scene
+}
+
 /// Two who lean back to back.
 pub fn leaning() -> Scene {
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, -0.35, PI)]);
@@ -405,12 +462,12 @@ pub fn low_ground() -> Scene {
     scene
 }
 
-/// One alone with their right palm on their own breastbone.
+/// One alone with their right palm on their own breastbone, where it may slide.
 pub fn hand_on_heart() -> Scene {
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
     let ends = [on(0, 1.0, "palm", Right), on(0, 1.0, "breastbone", Left)];
     let hand = scene.add(goal(ContactKind::Touch, ends));
-    scene.goals[hand].flags = ContactFlags::ALIGN_NORMAL;
+    (scene.goals[hand].flags, scene.goals[hand].slide) = (ContactFlags::ALIGN_NORMAL, 0.05);
     scene
 }
 
@@ -492,6 +549,40 @@ pub fn seven_hold_one() -> Scene {
     scene
 }
 
+/// So many in a ring, that far from the next, each with an arm over both neighbours' shoulders. Their clips have the arms
+/// up from their sides by `up`.
+pub fn huddle(count: usize, apart: f32, up: f32) -> Scene {
+    let radius = apart * 0.5 / sapphire_math::det::sin(PI / count as f32);
+    let places: Vec<_> = circle(count, radius).collect();
+    let mut scene = Scene::standing(&places);
+    for target in &mut scene.targets {
+        turn(target, SegmentId::LeftUpperArm, Vec3::Z, up);
+        turn(target, SegmentId::RightUpperArm, Vec3::Z, -up);
+    }
+    for at in 0..count {
+        for (side, other) in [(Left, at + 1), (Right, at + count - 1)] {
+            let ends = [on(at, 1.0, "palm", side), on(other % count, 1.0, "shoulder", side)];
+            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
+        }
+    }
+    scene
+}
+
+/// So many shoulder to shoulder, each with an arm round both neighbours.
+pub fn row(count: usize) -> Scene {
+    let places: Vec<_> = (0..count).map(|at| (0.45 * at as f32, 0.0, 0.0)).collect();
+    let mut scene = Scene::standing(&places);
+    for right in 1..count {
+        for (at, side, other, place) in
+            [(right - 1, Left, right, "lower back"), (right, Right, right - 1, "shoulder blade")]
+        {
+            let ends = [on(at, 1.0, "palm", side), on(other, 1.0, place, Left)];
+            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
+        }
+    }
+    scene
+}
+
 /// Two who face each other, with `count` more contacts between them than their feet's, all to be faced: each has its hand
 /// on a place of the other's, over and over.
 pub fn many_faced(count: usize) -> Scene {
@@ -505,6 +596,25 @@ pub fn many_faced(count: usize) -> Scene {
     scene
 }
 
+/// A box of that size round `middle`, square to the group.
+pub fn block(middle: Vec3, half: Vec3) -> Obstacle {
+    let at = Frame { translation: middle, rotation: Quat::IDENTITY };
+    Obstacle { shape: Solid::Box { half }, at, key: 1 }
+}
+
+/// One alone at a table whose top is so high and whose edge is so far in front of them, both palms on it.
+pub fn at_a_table(top: f32, edge: f32) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    scene.obstacles.push(block(Vec3::new(0.0, top - 0.02, edge + 0.3), Vec3::new(0.6, 0.02, 0.3)));
+    for (side, x) in [(Left, 0.2), (Right, -0.2)] {
+        let point = Vec3::new(x, top, edge + 0.12);
+        let there = Site::At(Place { point, normal: Vec3::Y, tangent: Vec3::Z });
+        let hand = goal(ContactKind::Touch, [on(0, 1.0, "palm", side), there]);
+        scene.add(Goal { slide: 0.05, ..hand });
+    }
+    scene
+}
+
 /// Every case with a name, and how many iterations it has in a tick.
 pub fn cases() -> Vec<(&'static str, u8, Scene)> {
     vec![
@@ -513,6 +623,7 @@ pub fn cases() -> Vec<(&'static str, u8, Scene)> {
         ("a handshake out of reach", 8, handshake(1.9, 1.0)),
         ("a palm on their own chest", 8, hand_on_heart()),
         ("one alone on low ground", 8, low_ground()),
+        ("palms on a table", 8, at_a_table(1.05, 0.2)),
         ("two back to back", 8, leaning()),
         ("a ring of six", 4, ring_of_six()),
         ("five hold one", 4, five_hold_one()),
@@ -549,6 +660,11 @@ pub fn angle(rotation: Quat) -> f32 {
     2.0 * sapphire_math::det::atan2(sine, q.w.abs())
 }
 
+/// The angle between two unit vectors, in radians.
+pub fn angle_between(a: Vec3, b: Vec3) -> f32 {
+    sapphire_math::det::atan2(a.cross(b).length(), a.dot(b))
+}
+
 /// The turn from `a` to `b`.
 pub fn between(a: Quat, b: Quat) -> f32 {
     angle(quat_mul(b, quat_conjugate(a)))
@@ -566,4 +682,131 @@ impl Dice {
     pub fn vector(&mut self) -> Vec3 {
         Vec3::new(self.next(), self.next(), self.next())
     }
+}
+
+/// `scene` with a clip playing, `tick` ticks of 60 on: everybody sways and breathes, looks about and moves their arms. A
+/// place on them moves by up to 16 mm a tick.
+pub fn playing(scene: &Scene, tick: usize) -> Scene {
+    let mut now = scene.clone();
+    for (member, target) in now.targets.iter_mut().enumerate() {
+        let wave = |times: f32| {
+            let share = tick as f32 / 60.0 * times + member as f32 * 0.3;
+            sapphire_math::det::sin_cos(share * 2.0 * PI).0
+        };
+        target[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
+        turn(target, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
+        for (id, axis, most) in [
+            (SegmentId::Head, Vec3::Y, 0.1),
+            (SegmentId::LeftUpperArm, Vec3::X, 0.1),
+            (SegmentId::RightUpperArm, Vec3::Z, 0.1),
+            (SegmentId::RightForearm, Vec3::X, 0.15),
+            (SegmentId::LeftHand, Vec3::Z, 0.1),
+        ] {
+            turn(target, id, axis, most * wave(2.0));
+        }
+    }
+    now
+}
+
+/// People who stand anywhere within `wide` of one place, their joints bent any way by up to `bent`, each with both hands on
+/// one of the others. Nobody asks for it, and a caller's mistake can.
+pub fn heap(dice: &mut Dice, people: usize, wide: f32, bent: f32) -> Scene {
+    let mut places = Vec::new();
+    for _ in 0..people {
+        places.push((dice.next() * wide, dice.next() * wide, dice.next() * PI));
+    }
+    let mut scene = Scene::standing(&places);
+    for target in &mut scene.targets {
+        for &id in SegmentId::ALL.iter().skip(1) {
+            let Vec3 { x, y, z } = dice.vector() * bent;
+            for (axis, angle) in [(Vec3::X, x), (Vec3::Y, y), (Vec3::Z, z)] {
+                turn(target, id, axis, angle);
+            }
+        }
+    }
+    let spots = ["breastbone", "upper back", "waist", "shoulder", "upper arm", "elbow", "palm", "shin"];
+    let mut any = |n: usize| (((dice.next() + 1.0) * 0.5 * n as f32) as usize).min(n - 1);
+    for hand in 0..people {
+        for side in [Left, Right] {
+            let other = (hand + 1 + any(people - 1)) % people;
+            let place = on(other, 1.0, spots[any(spots.len())], [Left, Right][any(2)]);
+            let kind = [ContactKind::Touch, ContactKind::Grip][any(2)];
+            let mut goal = goal(kind, [on(hand, 1.0, "palm", side), place]);
+            goal.slide = if kind == ContactKind::Touch { 0.05 } else { 0.0 };
+            scene.add(goal);
+        }
+    }
+    scene
+}
+
+/// Room for a solve, and its answer.
+pub struct Bench {
+    pub scratch: Scratch,
+    pub out: Solution,
+}
+
+impl Bench {
+    pub fn new() -> Self {
+        Self::with(Room::EIGHT)
+    }
+
+    pub fn with(room: Room) -> Self {
+        Self { scratch: Scratch::new(room), out: Solution::new(room) }
+    }
+
+    pub fn solve(&mut self, scene: &Scene, iterations: u8) -> Report {
+        scene.problem(iterations, |problem| solve(problem, &mut self.scratch, &mut self.out)).expect("solved")
+    }
+
+    pub fn pose(&self, member: usize) -> Pose {
+        self.out.pose(member).try_into().expect("a frame a segment")
+    }
+
+    pub fn poses(&self, scene: &Scene) -> Vec<Pose> {
+        (0..scene.targets.len()).map(|member| self.pose(member)).collect()
+    }
+
+    /// How far a goal is from being met in the poses it gave, in metres, by the frames and the capsules alone.
+    pub fn gap(&self, scene: &Scene, goal: usize) -> f32 {
+        let poses = self.poses(scene);
+        let Goal { ends, gap, slide, flags, .. } = scene.goals[goal];
+        let [a, b] = ends.map(|site| whereabouts(&poses, &site));
+        let apart = a.point.distance(b.point + b.normal * gap);
+        if slide < 1e-3 || flags.contains(ContactFlags::PIN_TANGENT) {
+            return apart;
+        }
+        let off = match &ends[1] {
+            Site::At(_) => (a.point - b.point).dot(b.normal),
+            // As deep in the capsule that the place is on as the place is.
+            Site::On { member, segment, place } => {
+                let frame = Body::in_model(&poses[usize::from(*member)])[segment.index()];
+                let there = frame.inverse().point(a.point);
+                let capsules = ProxyId::ALL.iter().map(|&id| scene.body.proxy(id));
+                let on = capsules.filter(|capsule| capsule.segment == *segment);
+                let off = |capsule: &&BodyProxy| capsule.distance(place.point).abs();
+                let touched = on.min_by(|a, b| off(a).total_cmp(&off(b))).expect("a capsule");
+                touched.distance(there) - touched.distance(place.point)
+            }
+        };
+        (off - gap).abs().max(apart - slide)
+    }
+
+    /// The widest gap of the goals `scene` has.
+    pub fn widest(&self, scene: &Scene) -> f32 {
+        (0..scene.goals.len()).map(|goal| self.gap(scene, goal)).fold(0.0, f32::max)
+    }
+}
+
+/// Every bit of an answer.
+pub fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
+    let mut bits = vec![report.cost.to_bits(), u32::from(report.iterations), report.past_limit.to_bits()];
+    for frame in (0..scene.targets.len()).flat_map(|m| [bench.out.pose(m), bench.out.offsets(m)].concat()) {
+        bits.extend(frame.translation.to_array().map(f32::to_bits));
+        bits.extend(frame.rotation.to_array().map(f32::to_bits));
+    }
+    for goal in 0..scene.goals.len() {
+        let met = bench.out.goal(goal);
+        bits.extend([met.gap, met.slid, met.turn_left, met.pull].map(f32::to_bits));
+    }
+    bits
 }

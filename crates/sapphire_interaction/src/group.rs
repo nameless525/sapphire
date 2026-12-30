@@ -407,7 +407,13 @@ impl Group {
         let lanes = figures.map(|figure| figure.map(|figure| figure.lane));
         let answer = if let Some(first) = members[0] {
             let members = members.map(|member| member.unwrap_or(first));
-            let problem = Problem { members: &members[..count], goals, iterations: STEPS };
+            let problem = Problem {
+                members: &members[..count],
+                goals,
+                obstacles: &[],
+                keep_out: false,
+                iterations: STEPS,
+            };
             Answer::of(&solve(&problem, scratch, solution))
         } else {
             Answer::Good

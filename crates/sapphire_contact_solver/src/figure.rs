@@ -3,6 +3,7 @@
 use sapphire_body::{Frame, JointLimit, SegmentId};
 use sapphire_math::{Quat, Vec3};
 
+use crate::capsule::{CAPSULES, Capsule};
 use crate::maths::{Axes, Rotation, Vector};
 use crate::problem::Member;
 use crate::real::Real;
@@ -117,6 +118,18 @@ pub(crate) struct Eases<R> {
     pub turns: [R; SEGMENTS],
 }
 
+/// How many hinges a body has: two elbows and two knees.
+const HINGES: usize = 4;
+
+/// What a step changes of a [`Figure`], and nothing that follows from it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pose<R> {
+    root: Vector<R>,
+    local: [Rotation<R>; SEGMENTS],
+    /// How far each hinge is bent and turned.
+    hinges: [[Half<R>; 2]; HINGES],
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Figure<R> {
     pub joints: [Joint<R>; SEGMENTS],
@@ -124,6 +137,8 @@ pub(crate) struct Figure<R> {
     pub turning: u32,
     /// How easily each joint turns and the root moves, by the body's pose weights: zero for what is held.
     pub eases: Eases<R>,
+    /// Its capsules, each in its own segment's space.
+    pub capsules: [Capsule<R>; CAPSULES],
     target: [Rotation<R>; SEGMENTS],
     /// Each segment's joint in its parent's space. The pelvis's is where the target has the root.
     from_parent: [Vector<R>; SEGMENTS],
@@ -170,6 +185,7 @@ impl<R: Real> Figure<R> {
             joints,
             turning,
             eases: Eases { root, turns },
+            capsules: Capsule::all(member.body),
             target,
             from_parent,
             root: from_parent[0],
@@ -198,6 +214,13 @@ impl<R: Real> Figure<R> {
             self.at[s] = self.at[parent] + self.axes[parent].out(self.from_parent[s]);
             self.axes[s] = self.axes[parent].then(&self.local[s].axes());
         }
+    }
+
+    /// Whether every number of its pose is one.
+    pub fn is_somewhere(&self) -> bool {
+        let turns = self.local.iter().flat_map(|turn| turn.v.0.into_iter().chain([turn.w]));
+        let numbers = self.at.iter().flat_map(|at| at.0).chain(turns);
+        numbers.fold(R::ZERO, |sum, number| sum + number).get().is_finite()
     }
 
     /// `point` of segment `s`, in the group's frame.
@@ -314,6 +337,29 @@ impl<R: Real> Figure<R> {
             }
         }
         self.hold_root();
+        self.place();
+    }
+
+    pub fn pose(&self) -> Pose<R> {
+        let bent = self.joints.iter().filter_map(|joint| match joint {
+            Joint::Hinge { bent, turned, .. } => Some([*bent, *turned]),
+            _ => None,
+        });
+        let mut hinges = [[Half::NONE; 2]; HINGES];
+        hinges.iter_mut().zip(bent).for_each(|(hinge, bent)| *hinge = bent);
+        Pose { root: self.root, local: self.local, hinges }
+    }
+
+    /// Back to `pose`, and places the segments.
+    pub fn go_back(&mut self, pose: &Pose<R>) {
+        (self.root, self.local) = (pose.root, pose.local);
+        let hinges = self.joints.iter_mut().filter_map(|joint| match joint {
+            Joint::Hinge { bent, turned, .. } => Some([bent, turned]),
+            _ => None,
+        });
+        for (now, then) in hinges.zip(pose.hinges) {
+            now.into_iter().zip(then).for_each(|(now, then)| *now = then);
+        }
         self.place();
     }
 

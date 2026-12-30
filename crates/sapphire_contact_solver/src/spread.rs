@@ -138,9 +138,10 @@ pub(crate) fn spread<R: Real>(
 }
 
 impl<R: Real> Push<R> {
-    /// How far a pull of 1 at its ends brings them, by what each segment `spreads`. A limit's is its own joints' alone.
-    pub fn give(&self, spreads: &[[Spread<R>; SEGMENTS]]) -> R {
-        let Self::Ends(ends) = self else { return R::ZERO };
+    /// How far a pull of 1 at its ends brings them, by what each segment `spreads`, and how far it moves both by
+    /// themselves: more, where two ends of one body go along with each other. A limit's is its own joints' alone.
+    pub fn give(&self, spreads: &[[Spread<R>; SEGMENTS]]) -> [R; 2] {
+        let Self::Ends(ends) = self else { return [R::ZERO; 2] };
         let own = ends.iter().flatten().fold(R::ZERO, |sum, end| {
             sum + end.wrench.dot(&spreads[end.on.member()][end.on.segment()].answer(&end.wrench))
         });
@@ -148,9 +149,9 @@ impl<R: Real> Push<R> {
             [Some(a), Some(b)] if a.on.member() == b.on.member() => {
                 let across = &spreads[a.on.member()][fork(a.on.segment(), b.on.segment())];
                 let both = a.wrench.dot(&across.answer(&b.wrench));
-                own + both + both
+                [own + both + both, own]
             }
-            _ => own,
+            _ => [own; 2],
         }
     }
 }

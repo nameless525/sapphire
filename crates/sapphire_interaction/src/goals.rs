@@ -164,6 +164,7 @@ fn contact(row: &Row, weight: f32, figures: &Figures<'_>) -> Option<Goal> {
         kind: spec.kind,
         flags: spec.flags,
         gap: spec.gap,
+        slide: 0.0,
         weight,
         key: u64::from(key.contact.number()) << 32 | u64::from(key.generation),
     })
@@ -192,6 +193,7 @@ fn stand(figure: &Figure<'_>, taken: [f32; 2], goals: &mut Vec<Goal>) {
             kind: ContactKind::Support,
             flags: ContactFlags::NONE,
             gap: 0.0,
+            slide: 0.0,
             weight,
             // After every contact.
             key: 1 << 63 | (figure.key.slot() * SOLES.len() + place) as u64,

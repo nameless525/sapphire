@@ -1006,16 +1006,16 @@ impl FightShow {
         let ground = ArenaGround::at(set, terrain, water, place).map_err(AppInitError::msg)?;
         // The kinds of ground its colliders are (M6 A6), by name against the set the world stands, so a footstep
         // hears grass over the lawn: presentation's half of the zone, read once here.
-        let surfaces = content.read(&zone).and_then(|zone| zone.presentation.surfaces.as_ref());
+        let presentation = content.read(&zone).map(|zone| &zone.presentation);
+        let surfaces = presentation.and_then(|presentation| presentation.surfaces.as_ref());
         let names = set.colliders.iter().map(|collider| collider.name.as_str());
         // Past the set and the terrain's cells, the ice reads no kind (M6 V6b).
         let cells = terrain.map_or(0, |field| field.cells.len());
-        let ground = match surfaces {
-            Some(surfaces) => {
-                ground.with_surfaces(SurfaceMap::new(surfaces, names).with_terrain_cells(cells))
-            }
-            None => ground,
-        };
+        let map = surfaces.map_or_else(SurfaceMap::default, |surfaces| {
+            SurfaceMap::new(surfaces, names).with_terrain_cells(cells)
+        });
+        // What its props are made of, in a zone that names no ground too (M7 D3b).
+        let ground = ground.with_surfaces(map.with_props(presentation.map_or(&[], |zone| &zone.props)));
         // The layers its terrain's tiles paint, where its surfaces name a layer's kind (M6 W13b), so a foot on the
         // rock hears rock: its tiles held until they're in and read once here, none for a zone naming none.
         let tiles = content
@@ -1830,9 +1830,10 @@ impl FightShow {
         let place = scene.world().get::<RenderTransform>(scene.character());
         let stand = place.map_or(Vec3::ZERO, |place| place.0.w_axis.truncate());
         let (posed, player_blade) = (self.fighters_posed, self.blade.is_some_and(|blade| blade.shown));
+        let here = self.trips.shows(sim, scene.zone_on_stage());
         let stage = match &mut self.arena {
             Some(arena) => {
-                let (director, fighters, kinds) = arena.cue_stage();
+                let (director, fighters, kinds, surfaces) = arena.cue_stage();
                 let player = fighters.first().and_then(Option::as_ref).map(|actor| actor.id);
                 let elements = Elements {
                     kinds,
@@ -1840,7 +1841,13 @@ impl FightShow {
                     player: player.zip(self.player_name.as_deref()),
                 };
                 let fighters = if posed { fighters } else { &[] };
-                CueStage::Actors { director, fighters, player_blade, elements }
+                CueStage::Actors {
+                    director,
+                    fighters,
+                    player_blade,
+                    elements,
+                    props: here.then_some(surfaces),
+                }
             }
             None => CueStage::OneCharacter { stand },
         };

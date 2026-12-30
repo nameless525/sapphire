@@ -341,6 +341,13 @@
             // The ultimate's close-up (M5 L10) as its cinematic opens: the character's cut-in, `ultimate` in
             // `sapphire_world`'s `default_cutins.ron`, for whoever plays it.
             (cue: "ultimate_cutin", cutin: Some("ultimate")),
+            // Crates, barrels and baskets (M7 D3b), where it happens, by what they're made of and how hard: one that's
+            // knocked, kicked or shoved off, and one that comes down or runs into something.
+            (cue: "prop_hit", sounds: ["efd76eea-29f4-4e60-aa2c-4dc287a9e293"]),
+            (cue: "prop_landed", sounds: ["49d02fcc-e143-4133-a8a4-4cde724dd7ec"]),
+            // Loops on the prop, which `PropRubs` starts and ends: sliding, and a barrel's rolling.
+            (cue: "prop_scrape", sounds: ["53e3e376-c725-4e75-8c6e-898d260fd38f"]),
+            (cue: "prop_roll", sounds: ["a3ad5fef-cf18-4be8-95a4-f897c47eb156"]),
         ],
         // What a character's graph sends from the pose it shows (M6 A6): presentation's events, never the
         // simulation's cues. A footstep is a foot's contact marker (the heroine's graph sends one for each foot),

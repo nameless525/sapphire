@@ -552,6 +552,8 @@ fn zone_ground(content: &Content, zone: AssetId) -> Result<Arrived, String> {
         (Some(surfaces), None) => SurfaceMap::new(surfaces, std::iter::empty()),
         (None, _) => SurfaceMap::default(),
     };
+    // What its props are made of, in a zone that names no ground too (M7 D3b).
+    let surfaces = surfaces.with_props(&read.presentation.props);
     let simulation = &read.simulation;
     // Past the set and the terrain's cells, the ice reads no kind (M6 V6b).
     let surfaces =

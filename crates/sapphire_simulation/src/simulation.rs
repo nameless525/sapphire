@@ -572,6 +572,13 @@ impl Simulation {
         shelf.waiting_props(id.zone())?.get(id)
     }
 
+    /// What the document of the zone the simulation is in calls a prop of that zone, one that has fallen out of the world
+    /// too. None for one of another zone, and for one a caller added.
+    #[must_use]
+    pub fn prop_name(&self, id: PropId) -> Option<Name> {
+        self.ecs.world().resource::<CharacterWorld>().props().name(id)
+    }
+
     /// The prop that the document of the zone the simulation is in calls `name`.
     #[must_use]
     pub fn prop_named(&self, name: Name) -> Option<PropId> {

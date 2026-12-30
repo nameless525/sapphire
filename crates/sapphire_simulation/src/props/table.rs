@@ -169,6 +169,11 @@ impl Props {
         self.holders.get(slot.0 as usize)?.map(|holder| holder.id)
     }
 
+    /// What its zone's document calls one, in the world or fallen out of it.
+    pub(crate) fn name(&self, id: PropId) -> Option<Name> {
+        self.holders.get(id.slot as usize)?.as_ref().filter(|holder| holder.id == id)?.name
+    }
+
     /// The prop its zone's document calls this.
     pub(crate) fn named(&self, name: Name) -> Option<PropId> {
         let mut holders = self.holders.iter().flatten();

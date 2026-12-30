@@ -1,0 +1,10 @@
+(
+    type: "sapphire::assets::PhysiqueOverride",
+    version: 1,
+    data: (
+        skin: (
+            // The coat's hem and the collar.
+            within: {Pelvis: 0.16, Neck: 0.07, LeftThigh: 0.09},
+        ),
+    ),
+)

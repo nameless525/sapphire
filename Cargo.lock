@@ -4782,6 +4782,7 @@ dependencies = [
  "sapphire_assets",
  "sapphire_bytecode",
  "sapphire_colliders",
+ "sapphire_contact",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_document",

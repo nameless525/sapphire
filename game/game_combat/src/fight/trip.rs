@@ -707,6 +707,7 @@ mod tests {
         for held in [false, true] {
             let target = ZoneTarget { zone: AssetId::from_bytes([1; 16]), pack: String::new(), arrive: 1 };
             fight.begin_trip(target, false, None);
+            assert!(fight.show.cue_sounds().held, "under a trip's wipe the fight's loops wait");
             let trip = fight.show.trips.trip.as_mut().unwrap();
             trip.asked = true;
             trip.phase = TripPhase::Uncovering;
@@ -720,6 +721,7 @@ mod tests {
             fight.advance_trip(&mut scene, &mut content);
             assert_eq!(fight.show.holds_simulation(), held);
             assert_eq!(fight.show.alpha_of_fighters(0.25), if held { 1.0 } else { 0.25 });
+            assert_eq!(fight.show.cue_sounds().held, held);
             assert_eq!(fight.show.trip_phase(), None);
         }
     }

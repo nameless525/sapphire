@@ -119,6 +119,9 @@ pub struct Emitter {
     /// Whether its owner's clock is stopped by hitstop: attached voices do what their cue's
     /// `hitstop` says. An emitter no frame reports any more is out of hitstop.
     pub hitstop: bool,
+    /// Whether its owner's world stands still, as a fight does under a conversation: its loops wait where they are, whatever
+    /// their cue's `hitstop` says, and go on once it doesn't. What plays once rings out.
+    pub held: bool,
     /// How closed it is to the listener (M6 U6), 0 open to 1 closed, as its caller last measured: its attached
     /// voices close toward it by the mix's [`OcclusionCurve`], over its attack or release while one of them
     /// sounds and at once while none does. A value that isn't a number is open, and one outside 0 to 1 is held
@@ -137,7 +140,15 @@ impl Emitter {
     /// An emitter at `position`, open to the listener, with no parameters of its own.
     #[must_use]
     pub const fn new(id: EmitterId, position: Vec3, hitstop: bool) -> Self {
-        Self { id, position, hitstop, occlusion: 0.0, parameters: EmitterParameters::NONE, share: 1.0 }
+        Self {
+            id,
+            position,
+            hitstop,
+            held: false,
+            occlusion: 0.0,
+            parameters: EmitterParameters::NONE,
+            share: 1.0,
+        }
     }
 
     /// Its [`Self::share`] in decibels, from [`SILENCE_DB`] up to 0.
@@ -2394,9 +2405,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.mix.now(BusId::category(voice.bus).index()).pitch != 1.0
     }
 
-    /// Whether `voice` should wait where it is: held by its speech, or frozen by its emitter's hitstop.
+    /// Whether `voice` should wait where it is: held by its speech, a loop whose emitter is held, or frozen by its
+    /// emitter's hitstop.
     fn is_frozen(&self, voice: &Voice) -> bool {
-        voice.held || (self.in_hitstop(voice) && voice.hitstop == HitstopResponse::Freeze)
+        voice.held
+            || (voice.looped && self.tracked(voice).is_some_and(|tracked| tracked.emitter.held))
+            || (self.in_hitstop(voice) && voice.hitstop == HitstopResponse::Freeze)
     }
 
     fn count_unknown(&mut self, message: impl FnOnce() -> String) {
@@ -4748,6 +4762,30 @@ mod tests {
         system.update(&frame(&[], &[]), &mut rng);
         assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(0), STOP_FADE)]);
         assert_eq!(system.stats().voices, 1, "fading out");
+    }
+
+    /// Where the world stands still a loop waits, whatever its cue does in a hitstop, and goes on from there. What plays
+    /// once rings out.
+    #[test]
+    fn a_held_emitters_loops_wait_and_go_on() {
+        for hitstop in [HitstopResponse::Ignore, HitstopResponse::Freeze] {
+            let mut system = system_with(Cue { looped: true, hitstop, ..plain_cue() });
+            system.add_cue(OTHER, Cue { hitstop: HitstopResponse::Freeze, ..plain_cue() });
+            let mut rng = CueRng::new(1);
+            let goes = [actor_at(Vec3::ZERO)];
+            let held = [Emitter { held: true, ..goes[0] }];
+            let both =
+                [CueRequest::new(CUE, CueTarget::On(ACTOR)), CueRequest::new(OTHER, CueTarget::On(ACTOR))];
+            system.update(&frame(&goes, &both), &mut rng);
+            system.backend_mut().take_calls();
+            for (emitters, frozen) in [(&held, true), (&goes, false)] {
+                for _ in 0..3 {
+                    system.update(&frame(emitters, &[]), &mut rng);
+                }
+                let calls = system.backend_mut().take_calls();
+                assert_eq!(calls, [MockCall::FreezeVoice { slot: VoiceSlot(0), frozen }], "{hitstop:?}");
+            }
+        }
     }
 
     /// A loop's playhead goes round with its sound, so its mouth ducks the music each time round, not only the first.

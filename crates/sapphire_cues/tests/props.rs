@@ -6,7 +6,7 @@
 
 mod support;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use sapphire_assets::AssetId;
@@ -50,10 +50,14 @@ struct Ears {
     audio: AudioSystem<MockBackend>,
     random: CueRng,
     emitters: Vec<Emitter>,
+    /// The simulation waits, as a stage tells the mixer it does.
+    held: bool,
     /// What each sound's file is called.
     files: HashMap<AssetId, String>,
     /// What's playing, as it last was told to.
     playing: BTreeMap<u32, (String, VoiceParams)>,
+    /// Which of those wait where they are.
+    waiting: BTreeSet<u32>,
 }
 
 impl Ears {
@@ -79,8 +83,10 @@ impl Ears {
             audio,
             random: CueRng::new(7),
             emitters: Vec::with_capacity(MAX_RUBS),
+            held: false,
             files,
             playing: BTreeMap::new(),
+            waiting: BTreeSet::new(),
         }
     }
 
@@ -105,6 +111,9 @@ impl Ears {
 
     /// Ends the frame: the names of the sounds that started in it. One that isn't a loop is over at once.
     fn hear(&mut self) -> Vec<String> {
+        for emitter in &mut self.emitters {
+            emitter.held = self.held;
+        }
         let frame = AudioFrame {
             cues: self.cues.sounds(),
             emitters: &self.emitters,
@@ -131,6 +140,13 @@ impl Ears {
                 }
                 MockCall::StopVoice { slot, .. } => {
                     self.playing.remove(&slot.0);
+                    self.waiting.remove(&slot.0);
+                }
+                MockCall::FreezeVoice { slot, frozen: true } => {
+                    self.waiting.insert(slot.0);
+                }
+                MockCall::FreezeVoice { slot, frozen: false } => {
+                    self.waiting.remove(&slot.0);
                 }
                 _ => {}
             }
@@ -260,6 +276,73 @@ fn what_slides_scrapes_and_what_rolls_rumbles_until_it_stops() {
         }
         assert!(ears.loops().is_empty(), "{:?}", ears.loops());
     }
+}
+
+/// Two crates that slide down a ramp and out over the floor, one from higher up. While the simulation waits, as it does for a
+/// conversation, both scrapes wait. Then the one that still slides goes on, the same loop, and the one that has stopped ends.
+#[test]
+fn a_scrape_waits_with_the_simulation_and_goes_on_or_ends() {
+    // From where the ramp meets the floor, up along it.
+    let (steep, up) =
+        (Quat::from_rotation_z(0.35), |far: f32| Vec3::new(0.35_f32.cos(), 0.35_f32.sin(), 0.0) * far);
+    let start = || {
+        let ramp = Shape::Box { half_extents: Vec3::new(4.0, 0.5, 4.0) };
+        let slab = |id, shape, middle, rotation| StaticCollider {
+            id: ColliderId(id),
+            shape: StaticShape::Convex(shape),
+            pose: Pose::new(middle, rotation),
+            memberships: Group::World.mask(),
+        };
+        let floor = Shape::Box { half_extents: Vec3::new(50.0, 0.5, 50.0) };
+        let slabs = vec![
+            slab(0, floor, Vec3::NEG_Y * 0.5, Quat::IDENTITY),
+            slab(1, ramp, up(4.0) + steep * (Vec3::NEG_Y * 0.5), steep),
+        ];
+        let mut sim = Simulation::new(SimConfig::default());
+        sim.set_physics_world(PhysicsWorld::new(slabs, 2048).expect("a world")).expect("no one's there yet");
+        let ids = [(6.0, -2.0), (1.5, 2.0)].map(|(far, aside)| {
+            let at = up(far) + steep * (Vec3::Y * 0.4) + Vec3::Z * aside;
+            let mut desc = PropDesc { friction: 0.02, ..PropDesc::new(CRATE, at, 60.0) };
+            desc.pose.rotation = steep;
+            sim.add_prop(&desc).expect("there's room")
+        });
+        (sim, ids)
+    };
+    let (mut sim, [_, near]) = start();
+    let slides = |sim: &Simulation, id| sim.prop(id).expect("it's there").slides;
+    let last = (1..900).filter(|_| {
+        sim.step(&TickActions::NEUTRAL);
+        slides(&sim, near) > 0.0
+    });
+    let last = last.last().expect("it slides");
+
+    let (mut sim, [far, near]) = start();
+    let mut ears = Ears::new();
+    let mut starts = Vec::new();
+    let step = |sim: &mut Simulation, ears: &mut Ears| -> Vec<String> {
+        sim.step(&TickActions::NEUTRAL);
+        ears.step(sim, Some(None));
+        ears.hear().into_iter().filter(|name| name == "scrape").collect()
+    };
+    for _ in 1..=last {
+        starts.extend(step(&mut sim, &mut ears));
+    }
+    assert!(slides(&sim, far) > 0.5 && slides(&sim, near) > 0.0);
+    assert_eq!((starts.len(), ears.loops().len(), ears.waiting.len()), (2, 2, 0));
+    ears.held = true;
+    for _ in 0..120 {
+        assert_eq!(ears.hear(), [""; 0]);
+        assert_eq!((ears.loops().len(), ears.waiting.len()), (2, 2), "both wait");
+    }
+    ears.held = false;
+    assert_eq!(step(&mut sim, &mut ears), [""; 0], "none starts over");
+    assert_eq!(slides(&sim, near), 0.0, "it has stopped by now");
+    assert_eq!(ears.waiting.len(), 0);
+    for _ in 0..30 {
+        assert_eq!(step(&mut sim, &mut ears), [""; 0]);
+    }
+    assert!(slides(&sim, far) > 0.1);
+    assert_eq!(ears.loops().len(), 1, "only the one that still slides");
 }
 
 /// Of many that slide the two loudest are heard, and one that's only a little louder doesn't take the place of another.

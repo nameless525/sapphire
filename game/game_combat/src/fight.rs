@@ -598,6 +598,7 @@ pub struct FightShow {
     frame_focus: Focus,
     /// Fighters draw on the latest step, not between it and the one before: something has held the
     /// simulation, and the next step hasn't come. Past that, a frame can't draw earlier than this one did.
+    /// The fight's loops wait for that step too ([`Self::cue_sounds`]).
     draws_latest: bool,
     /// Made once: a query made each frame would allocate.
     graph_players: Option<GraphPlayers>,
@@ -1690,8 +1691,9 @@ impl FightShow {
         }
     }
 
-    /// Draws the fighters and what's on their clocks on the latest step until the next one follows: for whoever
-    /// holds a step, since the frames' alphas go round through held steps as through any others.
+    /// Draws the fighters and what's on their clocks on the latest step until the next one follows, and has the
+    /// fight's loops wait for it: for whoever holds a step, since the frames' alphas go round through held steps as
+    /// through any others.
     pub fn draw_latest(&mut self) {
         self.draws_latest = true;
     }
@@ -1871,9 +1873,11 @@ impl FightShow {
         self.cues.iter().flat_map(CueShow::captions)
     }
 
-    /// What a fight's cues ask of the audio system this frame.
+    /// What a fight's cues ask of the audio system this frame. While something holds the simulation its loops wait where
+    /// they are.
     pub fn cue_sounds(&self) -> CueSounds<'_> {
-        self.cues.as_ref().map_or(CueSounds::NONE, CueShow::sounds)
+        let sounds = self.cues.as_ref().map_or(CueSounds::NONE, CueShow::sounds);
+        CueSounds { held: self.draws_latest, ..sounds }
     }
 
     /// A number for `run` that no other run this shows ever has. A simulation counts its own restarts, and one that's put

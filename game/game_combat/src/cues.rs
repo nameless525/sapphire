@@ -987,13 +987,15 @@ impl CueShow {
         self.stepping = Duration::ZERO;
     }
 
-    /// What this frame's steps asked of the audio system.
+    /// What this frame's steps asked of the audio system. Whether one was held is [`FightShow`](crate::fight::FightShow)'s
+    /// to say.
     pub(crate) fn sounds(&self) -> CueSounds<'_> {
         CueSounds {
             requests: self.dispatcher.sounds(),
             lines: self.dispatcher.lines(),
             speech: None,
             emitters: &self.emitters,
+            held: false,
             controlled: self.controlled,
             world_time_scale: self.world_time_scale,
             started_over: self.started_over,

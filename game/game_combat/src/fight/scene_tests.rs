@@ -1630,6 +1630,7 @@ fn a_conversation_isnt_slowed_by_the_dodge_before_it() {
     fight.dialogue.open(sapphire_gameplay::DialogueId::from_raw(0), run).expect("it opens");
     for _ in 0..3 {
         assert!(fight.holds_step());
+        assert!(fight.show.cue_sounds().held, "its loops wait too");
         assert_eq!(frame(&mut fight, &mut staged.scene), (1.0, 1.0), "held, at the world's own speed");
     }
 
@@ -1641,6 +1642,7 @@ fn a_conversation_isnt_slowed_by_the_dodge_before_it() {
     }
     assert!(!fight.holds_step());
     step(&mut sim, &mut fight, &mut staged.scene);
+    assert!(!fight.show.cue_sounds().held);
     assert_eq!(frame(&mut fight, &mut staged.scene), (slowed, slowed), "the fight goes on as it was");
 }
 
@@ -1660,6 +1662,8 @@ fn a_cutscene_holds_the_fight_and_a_skip_lets_it_go() {
     fight.step_alone(&mut staged.scene, &mut laps);
     let started = tick(&fight);
     assert_eq!(fight.show.alpha_of_fighters(0.25), 0.25, "a fight going on draws between its steps");
+    let waits = |fight: &Fight, scene: &Scene| fight.cue_sounds(false, scene).held;
+    assert!(!waits(&fight, &staged.scene));
 
     fight.show.play_timeline(square_look(), Origin::default());
     for _ in 0..30 {
@@ -1667,12 +1671,14 @@ fn a_cutscene_holds_the_fight_and_a_skip_lets_it_go() {
     }
     assert_eq!(tick(&fight), started, "held");
     assert_eq!(fight.show.alpha_of_fighters(0.25), 1.0, "on the latest step");
+    assert!(waits(&fight, &staged.scene), "and its loops with it");
 
     fight.show.skip_timeline().expect("playing");
     assert_eq!(fight.show.alpha_of_fighters(0.25), 1.0, "and still, until there's another");
     fight.step_alone(&mut staged.scene, &mut laps);
     assert_eq!(tick(&fight), started + 1);
     assert_eq!(fight.show.alpha_of_fighters(0.25), 0.25);
+    assert!(!waits(&fight, &staged.scene));
 }
 
 /// A run that's another simulation, whose own count starts from 0 again, places its props under new numbers, so none is

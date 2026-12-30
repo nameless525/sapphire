@@ -8,11 +8,12 @@ use crate::props::Weights;
 /// one doesn't compile until it has said so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    /// Where a sole stands, and the floor a character's springs lie on.
+    /// Where a sole stands, and the floor a character's springs lie on: [`UNDERFOOT`], which the simulation's mover and the
+    /// bodies it poses stand on too.
     Foot,
     /// Where a hand or a foot goes on a face or a ledge it holds.
     Hold,
-    /// What a footstep is heard and prints on.
+    /// What a footstep is heard and prints on, so what a sole stands on.
     Step,
     /// What a falling body lies on.
     Fall,
@@ -24,10 +25,11 @@ pub enum Purpose {
     Raft,
 }
 
-// A foot that's drawn stands on what one that the simulation poses does.
+// A foot that's drawn stands on what one that the simulation poses does, and is heard on it.
 const _: () = {
-    let foot = Purpose::Foot.takes();
+    let (foot, step) = (Purpose::Foot.takes(), Purpose::Step.takes());
     assert!(foot.groups().bits() == UNDERFOOT.bits() && foot.but.bits() == GroupMask::NONE.bits());
+    assert!(step.groups().bits() == UNDERFOOT.bits() && step.but.bits() == GroupMask::NONE.bits());
 };
 
 /// What a purpose meets.

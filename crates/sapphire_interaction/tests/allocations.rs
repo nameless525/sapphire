@@ -1,5 +1,5 @@
-//! Once a group is made, its members are in and a frame has gone by, a frame allocates nothing: posing, taking and
-//! letting go, waiting, and reading what happened.
+//! Once a group is made and its members are in, a frame allocates nothing: posing, taking and letting go, waiting, leaving,
+//! and reading what happened.
 //! Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
@@ -17,7 +17,7 @@ use common::*;
 static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
 
 #[test]
-fn nothing_allocates_after_the_first_frame() {
+fn no_frame_allocates() {
     assert!(alloc::is_installed());
     if !PER_THREAD_COUNTS {
         return;
@@ -48,7 +48,6 @@ fn nothing_allocates_after_the_first_frame() {
         }
         (met, ended)
     };
-    frame(groups, false);
     let ((met, ended), counts) = alloc::count_in_scope(|| {
         let mut all = (0, 0);
         for tick in 0..300 {
@@ -60,12 +59,12 @@ fn nothing_allocates_after_the_first_frame() {
             let (met, ended) = frame(groups, tick >= 20);
             all = (all.0 + met, all.1 + ended);
         }
+        groups.tear(actors[0].who, Torn::Fell);
+        groups.settle(|_, _| ());
         all
     });
     assert_eq!((met, ended), (2, 1), "both were met, and the hands let go");
     assert_eq!(counts.allocations, 0, "a frame allocated");
-    // Somebody who leaves may cost one.
-    groups.tear(actors[0].who, Torn::Fell);
 }
 
 /// What `docs/m7/designs/m7-capacity.md` counts for the largest group of a phone and of a desktop: the solver's part, this

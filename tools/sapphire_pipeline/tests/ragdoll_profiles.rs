@@ -617,9 +617,7 @@ fn an_override_changes_what_it_names_and_is_refused_by_its_field() {
         let text = format!("(type: \"sapphire::assets::RagdollOverride\", version: 1, data: ({data}))");
         fs::write(&document, text).unwrap();
     };
-    write(
-        "bodies: { Chest: (mass: 20.0, half_extents: (0.2, 0.15, 0.12)), LeftLowerArm: (radius: 0.05) }, joints: { LeftLowerLeg: Hinge(min: 0.0, max: 120.0) }",
-    );
+    write("bodies: { Chest: (mass: 20.0, half_extents: (0.2, 0.15, 0.12)), LeftLowerArm: (radius: 0.05) }");
     let files = cook_tree(&tree.0, Cook::Desktop).unwrap();
     let skeleton = aligned(&files["warrior.sskel"]);
     let joints = Skeleton::read(&skeleton).unwrap().len();
@@ -636,14 +634,11 @@ fn an_override_changes_what_it_names_and_is_refused_by_its_field() {
         (chest.mass, chest.shape),
         (20.0, BodyShape::Box { half_extents: Vec3::new(0.2, 0.15, 0.12) })
     );
-    let joints_differ =
-        (0..plain.joints.len()).filter(|&joint| plain.joints[joint] != changed.joints[joint]).count();
-    assert_eq!(joints_differ, 1, "the left knee");
+    assert_eq!(changed.joints, plain.joints);
 
     for (data, field) in [
         ("bodies: { Hips: (radius: 0.1) }", "bodies.Hips.radius"),
         ("bodies: { LeftHand: (mass: 1.0) }", "bodies.LeftHand"),
-        ("joints: { Head: Hinge(min: 0.0, max: 10.0) }", "joints.Head"),
         ("bodies: { Chest: (mass: -1.0) }", "bodies.Chest.mass"),
     ] {
         write(data);

@@ -9,8 +9,8 @@
 //! - [`report`]: how well it all fits, for whoever tunes it.
 //!
 //! Every skinned mesh whose skeleton has a humanoid map cooks one beside it (`lady.sphysique` beside `lady.smesh`),
-//! whether the skeleton is its own or another source's. The masses, joints and limits are the skeleton's ragdoll's
-//! ([`crate::ragdoll`]), after its document. `<name>.body.ron` beside the mesh's source ([`document_path`], a
+//! whether the skeleton is its own or another source's. The masses are the skeleton's ragdoll's ([`crate::ragdoll`]),
+//! after its document. The limits are made here, and nowhere else. `<name>.body.ron` beside the mesh's source ([`document_path`], a
 //! [`PhysiqueOverride`]) changes that mesh's profile alone.
 //!
 //! - **With no document,** a skeleton that makes no body, or none that the format takes, cooks the "none" and a
@@ -30,7 +30,7 @@ use sapphire_assets::physique::{
     PHYSIQUE_DOCUMENT_EXTENSION, PHYSIQUE_EXTENSION, PhysiqueDocumentError, PhysiqueOverride, body_on,
     on_either_side,
 };
-use sapphire_assets::ragdoll::{CookedRagdoll, RagdollAssetError, RagdollOverride};
+use sapphire_assets::ragdoll::{CookedRagdoll, RagdollAssetError};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton, SkeletonError};
 use sapphire_body::{
@@ -155,8 +155,6 @@ pub struct Inputs<'a> {
     /// The skeleton's humanoid map.
     pub bones: &'a [(HumanBone, usize)],
     pub ragdoll: &'a [u8],
-    /// The text of the ragdoll's own document, if it has one.
-    pub ragdoll_document: Option<&'a str>,
     /// The mesh on that skeleton's joints.
     pub mesh: &'a ImportedMesh,
     /// The skeleton's clips, each by the name the report calls it.
@@ -186,10 +184,6 @@ fn none(rig: AssetId, warning: String) -> Result<Cooked, PhysiqueCookError> {
 pub fn cook(inputs: &Inputs<'_>) -> Result<Cooked, PhysiqueCookError> {
     let skeleton = Skeleton::read(inputs.skeleton).map_err(PhysiqueCookError::Skeleton)?;
     let ragdoll = CookedRagdoll::from_cooked(inputs.ragdoll).map_err(PhysiqueCookError::Ragdoll)?;
-    let locked = match inputs.ragdoll_document.map(RagdollOverride::parse) {
-        Some(document) => limits::locked_by(&document.map_err(PhysiqueCookError::Ragdoll)?),
-        None => Vec::new(),
-    };
     let clips = inputs.clips.iter().map(|&(_, clip)| Clip::read(clip)).collect::<Result<Vec<_>, _>>();
     let clips = clips.map_err(PhysiqueCookError::Clip)?;
     let blame = |path: &Path, source| PhysiqueCookError::Document { path: path.to_owned(), source };
@@ -202,7 +196,6 @@ pub fn cook(inputs: &Inputs<'_>) -> Result<Cooked, PhysiqueCookError> {
         skeleton,
         bones: inputs.bones,
         ragdoll: &ragdoll,
-        locked: &locked,
         mesh: inputs.mesh,
         clips: &clips,
         document: &document,
@@ -253,8 +246,6 @@ pub struct Source<'a> {
     pub bones: &'a [(HumanBone, usize)],
     /// The skeleton's ragdoll, after its document.
     pub ragdoll: &'a CookedRagdoll,
-    /// The segments whose limits that document set.
-    pub locked: &'a [SegmentId],
     /// The mesh, on that skeleton's joints.
     pub mesh: &'a ImportedMesh,
     /// The skeleton's clips.
@@ -409,7 +400,7 @@ pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
     anchors_in_reach(&body, document, &places)?;
     anchors::set(&mut places, document, &capsules, middle);
 
-    let mut bounds = limits::seeds(&body, source.ragdoll, &rest, source.locked);
+    let mut bounds = limits::seeds(&body, source.skeleton, source.bones, source.ragdoll, &rest);
     for (id, limit) in &document.limits {
         bounds[id.index()].set(limit).map_err(|problem| invalid(format!("limits.{id:?}"), problem))?;
     }
@@ -540,9 +531,9 @@ mod tests {
     #[test]
     fn a_body_is_a_profile_its_format_takes() {
         let figure = figure();
-        let made = figure.make(&[], &[]);
+        let made = figure.make(&[]);
         let bytes = made.physique.to_cooked().expect("the format takes it");
-        let again = figure.make(&[], &[]).physique.to_cooked().expect("cooks");
+        let again = figure.make(&[]).physique.to_cooked().expect("cooks");
         assert_eq!(bytes.as_slice(), again.as_slice(), "twice the same");
         let read = Physique::from_cooked(&bytes).expect("reads");
         assert_eq!(read, made.physique);
@@ -593,7 +584,7 @@ mod tests {
     fn a_mesh_with_no_skin_keeps_the_skeletons_proportions_and_says_so() {
         let mut figure = figure();
         figure.mesh.materials[0].name = "Hair".into();
-        let made = figure.make(&[], &[]);
+        let made = figure.make(&[]);
         assert_eq!(made.physique.fit, FitSource::RigOnly);
         made.physique.to_cooked().expect("still a profile");
         assert_eq!(made.capsules[0].radius_a, fit::ratios(&figure.body)[0].radius_a);
@@ -604,7 +595,7 @@ mod tests {
     fn a_small_body_is_a_profile_its_format_takes() {
         for size in [0.1, 1.0 / 3.0, 0.5] {
             for bare in [&[][..], &[ProxyId::LeftHand, ProxyId::RightHand]] {
-                let made = figure_of(Shape { size, bare, ..Shape::T_POSE }).make(&[], &[]);
+                let made = figure_of(Shape { size, bare, ..Shape::T_POSE }).make(&[]);
                 made.physique.to_cooked().unwrap_or_else(|error| panic!("{size} {bare:?}: {error}"));
                 let stature = f64::from(made.physique.measures.stature);
                 assert!((stature / size - 1.7).abs() < 0.2, "{size} {bare:?}: {stature} m");
@@ -620,7 +611,6 @@ mod tests {
             skeleton: &figure.skeleton,
             bones: &figure.bones,
             ragdoll: &ragdoll,
-            ragdoll_document: None,
             mesh: &figure.mesh,
             clips: &[],
             document: document.map(|text| (Path::new("giant.body.ron"), text)),
@@ -696,9 +686,9 @@ mod tests {
     #[test]
     fn a_document_changes_what_it_names() {
         let figure = figure();
-        let plain = figure.make(&[], &[]);
+        let plain = figure.make(&[]);
         let made = |data: &str| {
-            let made = figure.try_make(&[], &[], &document(data)).unwrap_or_else(|error| panic!("{error}"));
+            let made = figure.try_make(&[], &document(data)).unwrap_or_else(|error| panic!("{error}"));
             made.physique.to_cooked().expect("still a profile");
             made
         };
@@ -807,7 +797,7 @@ mod tests {
                 "limits.LeftClavicle",
             ),
         ] {
-            match figure.try_make(&[], &[], &document(data)).map(|_| ()) {
+            match figure.try_make(&[], &document(data)).map(|_| ()) {
                 Err(MakeError::Document(PhysiqueDocumentError::Invalid { field: named, .. })) => {
                     assert_eq!(named, field, "{data}");
                 }
@@ -818,7 +808,7 @@ mod tests {
         let third = figure.body.height() / 3.0;
         let head =
             format!("a: (0.0, 1.5, 0.0), b: (0.0, 1.6, 0.0), radius_a: {third:.3}, radius_b: {third:.3}");
-        let set = figure.try_make(&[], &[], &document(&format!("proxies: {{Head: ({head})}}")));
+        let set = figure.try_make(&[], &document(&format!("proxies: {{Head: ({head})}}")));
         assert!((set.expect("a big head").capsules[ProxyId::Head.index()].radius_a - third).abs() < 1e-3);
     }
 }

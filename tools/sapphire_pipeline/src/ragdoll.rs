@@ -15,10 +15,10 @@
 //!   as none, and a cook warning naming the source and why ([`Cooked::warning`]).
 //!   The fault is the source's, and its kinds play their authored defeats, as before M6 A13.
 //! - **With one,** that is a refusal, since the fault is the document's to fix; so is a document that doesn't
-//!   read, names a bone with no body or joint, gives a box a radius, a joint limits of the other kind, or leaves
-//!   a profile the solver would refuse, each by its field. A document beside a source that plans no profile
-//!   is refused when the cook plans ([`RagdollCookError::Unplanned`]): one sharing another's skeleton (its
-//!   document is the owner's), one with no skin, and one with no humanoid map ([`RagdollCookError::NoMap`]).
+//!   read, names a bone with no body, gives a box a radius, or leaves a profile the solver would refuse, each by
+//!   its field. A document beside a source that plans no profile is refused when the cook plans
+//!   ([`RagdollCookError::Unplanned`]): one sharing another's skeleton (its document is the owner's), one with no
+//!   skin, and one with no humanoid map ([`RagdollCookError::NoMap`]).
 //!
 //! The document isn't a source of its own: no sidecar, no asset, read only by its source's ragdoll.
 

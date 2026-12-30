@@ -1,5 +1,6 @@
-//! How far each segment turns against its parent: the ragdoll's limits where it has a joint, seeds where it has
-//! none (a clavicle, a neck, a wrist), and wider where the kind's own clips go further, up to what a body can do.
+//! How far each segment turns against its parent: a seed for each joint a body has ([`seeds`]), and wider where the
+//! kind's own clips go further, up to what a body can do. Nobody else has limits: a ragdoll's joints, a contact's and a
+//! driven body's read these.
 //!
 //! **A clip can be wrong.** A pose can turn a head past its neck and a hand that holds a spear can lie along its
 //! forearm, and a limit that took all of it in would stop nothing. So a clip widens a bound to [`Bound::most`] at
@@ -17,11 +18,15 @@
 use std::f64::consts::PI;
 
 use glam::{DQuat, DVec3};
+use sapphire_anim::ragdoll::{Frame as RagdollFrame, rest_frames, unit};
 use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::physique::{LimitOverride, segment_of};
-use sapphire_assets::ragdoll::{CookedLimit, CookedRagdoll, RagdollOverride};
+use sapphire_assets::physique::LimitOverride;
+use sapphire_assets::ragdoll::CookedRagdoll;
+use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_body::{JointLimit, SegmentId, Turn, across, swing_excess, swing_sides};
+use sapphire_math::det::{quat_conjugate, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::{Quat, Vec3};
 
 use super::rig::{Body, Frame, Moves, SEGMENTS};
 
@@ -43,6 +48,41 @@ const SHIN_TURN: f64 = degrees(5.0);
 
 const fn degrees(degrees: f64) -> f64 {
     degrees * PI / 180.0
+}
+
+/// How far a joint turns before any clip, from how it rests, in degrees.
+#[derive(Clone, Copy)]
+enum Seed {
+    /// So far every way, and so far about its length either way.
+    Cone { swing: f32, twist: f32 },
+    /// From the first, a little back, to the second, closed.
+    Hinge(f32, f32),
+}
+
+impl Seed {
+    /// Segment `id`'s. None for the pelvis, which hangs from nothing, and for a hand, whose limit counts its forearm's
+    /// turn.
+    fn of(id: SegmentId) -> Option<Self> {
+        use SegmentId as S;
+        let cone = |swing, twist| Some(Self::Cone { swing, twist });
+        match id {
+            S::Pelvis | S::LeftHand | S::RightHand => None,
+            S::Abdomen | S::Chest => cone(30.0, 25.0),
+            S::Neck => cone(30.0, 30.0),
+            S::Head => cone(45.0, 60.0),
+            S::LeftClavicle | S::RightClavicle => cone(25.0, 15.0),
+            S::LeftUpperArm | S::RightUpperArm => cone(100.0, 80.0),
+            S::LeftForearm | S::RightForearm => Some(Self::Hinge(-5.0, 145.0)),
+            S::LeftThigh | S::RightThigh => cone(80.0, 35.0),
+            S::LeftShin | S::RightShin => Some(Self::Hinge(-5.0, 150.0)),
+            S::LeftFoot | S::RightFoot => cone(35.0, 15.0),
+        }
+    }
+
+    /// `degrees` of a seed in radians: rounded in `f32`, whose last bits every cooked body holds.
+    fn radians(degrees: f32) -> f64 {
+        f64::from(degrees * (std::f32::consts::PI / 180.0))
+    }
 }
 
 /// A limit under work: [`JointLimit`] in `f64`.
@@ -240,25 +280,88 @@ fn human(body: &Body, id: SegmentId, way: Way) -> Option<f64> {
     })
 }
 
-/// The limits of `body` before any clip: `locked` says which the ragdoll's own document set.
-pub fn seeds(body: &Body, ragdoll: &CookedRagdoll, rest: &[Frame], locked: &[SegmentId]) -> Vec<Bound> {
+/// What each joint turns about.
+struct Axes<'a> {
+    body: &'a Body,
+    bones: &'a [(HumanBone, usize)],
+    /// The skeleton's, for how its bodies are turned.
+    ragdoll: &'a CookedRagdoll,
+    /// Every joint's frame at rest, and the same in `f32`.
+    rest: &'a [Frame],
+    single: Vec<RagdollFrame>,
+}
+
+impl Axes<'_> {
+    /// What the joint of segment `id`, on `joint`, turns about as the skeleton rests, in the model's space: its bone, a
+    /// head's up, a foot's the way to its toes, and of an elbow and a knee what they bend about.
+    ///
+    /// In `f32`, and turned into the frame of its ragdoll's body and back, as the first cook of it was. That rounds its
+    /// last bits, and every cooked body holds them. A cook that changes bodies anyway can take it from [`Body::bone`].
+    fn of(&self, id: SegmentId, joint: u16) -> DVec3 {
+        use SegmentId as S;
+        let at = |id: SegmentId| match self.body.segment(id).moves {
+            Moves::Joint { joint, .. } => Some(self.single[usize::from(joint)].position),
+            Moves::Parent => None,
+        };
+        let toes = |bone: HumanBone| {
+            let (_, joint) = self.bones.iter().find(|(named, _)| *named == bone)?;
+            Some(self.single[*joint].position)
+        };
+        let top = || at(S::Neck).or_else(|| at(S::Head));
+        let end = match id {
+            S::Abdomen => at(S::Chest).or_else(top),
+            S::Chest => top(),
+            S::LeftUpperArm => at(S::LeftForearm),
+            S::RightUpperArm => at(S::RightForearm),
+            S::LeftForearm => at(S::LeftHand),
+            S::RightForearm => at(S::RightHand),
+            S::LeftThigh => at(S::LeftShin),
+            S::RightThigh => at(S::RightShin),
+            S::LeftShin => at(S::LeftFoot),
+            S::RightShin => at(S::RightFoot),
+            S::LeftFoot => toes(HumanBone::LeftToes),
+            S::RightFoot => toes(HumanBone::RightToes),
+            _ => None,
+        };
+        let frame = &self.single[usize::from(joint)];
+        let bone = match end {
+            Some(end) => unit(end - frame.position).unwrap_or(Vec3::Y),
+            None if matches!(id, S::LeftFoot | S::RightFoot) => Vec3::Z,
+            None => Vec3::Y,
+        };
+        let axis = match id {
+            S::LeftForearm | S::RightForearm => unit(bone.cross(Vec3::Z)).unwrap_or(Vec3::X),
+            S::LeftShin | S::RightShin => unit(bone.cross(Vec3::NEG_Z)).unwrap_or(Vec3::X),
+            _ => bone,
+        };
+        let turn = self.ragdoll.bodies.iter().find(|body| body.joint == joint).map(|body| body.turn);
+        let turn = turn.expect("the segment got its mass from the ragdoll's body on this joint");
+        let body = quat_normalize(quat_mul(frame.rotation, Quat::from_array(turn)));
+        let axis = quat_rotate(quat_conjugate(body), axis).as_dvec3();
+        (self.rest[usize::from(joint)].rotation * (DQuat::from_array(turn.map(f64::from)) * axis)).normalize()
+    }
+}
+
+/// The limits of `body` before any clip. It was made of `ragdoll`, on `skeleton`, which rests as `rest` and whose humanoid
+/// map is `bones`.
+pub fn seeds(
+    body: &Body,
+    skeleton: &ArchivedSkeleton,
+    bones: &[(HumanBone, usize)],
+    ragdoll: &CookedRagdoll,
+    rest: &[Frame],
+) -> Vec<Bound> {
+    let axes = Axes { body, bones, ragdoll, rest, single: rest_frames(skeleton) };
     let mut bounds: Vec<Bound> = Vec::with_capacity(SEGMENTS);
     for &id in SegmentId::ALL {
         let above = id.parent().map(|above| &bounds[above.index()].limit);
-        bounds.push(seed(body, ragdoll, rest, locked.contains(&id), id, above));
+        bounds.push(seed(body, &axes, id, above));
     }
     bounds
 }
 
 /// The limit of `body`'s segment `id` before any clip, where its parent's is `above`.
-fn seed(
-    body: &Body,
-    ragdoll: &CookedRagdoll,
-    rest: &[Frame],
-    locked: bool,
-    id: SegmentId,
-    above: Option<&Limit>,
-) -> Bound {
+fn seed(body: &Body, axes: &Axes<'_>, id: SegmentId, above: Option<&Limit>) -> Bound {
     let segment = body.segment(id);
     let (Some(parent), Some(above)) = (id.parent(), above) else {
         return Bound {
@@ -275,37 +378,29 @@ fn seed(
     let (from, to) = body.bone(id);
     let along = (to - from).try_normalize().unwrap_or(DVec3::Y);
     let ball = |axis: DVec3, swing: [f64; 4], twist: [f64; 2]| {
-        Ball::new(body, id, axis).bound(body, resting, parent, swing, twist, locked)
+        Ball::new(body, id, axis).bound(body, resting, parent, swing, twist)
     };
-    let cone = |swing: f64, twist: f64| {
-        let (swing, twist) = (degrees(swing), degrees(twist));
-        ball(along, [-swing, swing, -swing, swing], [-twist, twist])
-    };
+    let cone =
+        |axis: DVec3, swing: f64, twist: f64| ball(axis, [-swing, swing, -swing, swing], [-twist, twist]);
     let Moves::Joint { joint, .. } = segment.moves else {
-        return Bound { locked: true, rides: true, ..cone(0.0, 0.0) }.held();
+        return Bound { locked: true, rides: true, ..cone(along, 0.0, 0.0) }.held();
     };
-    if id.is_hand() {
-        // Its twist is about its forearm's length, as the forearm's own turn is, or the two wouldn't add up.
-        let along = if let Limit::Hinge { along, .. } = above { over * *along } else { along };
-        // A palm bends to its forearm and back, and less from side to side.
-        return ball(along, [-75.0, 75.0, -35.0, 35.0].map(degrees), [-80.0, 80.0].map(degrees));
-    }
-    let link = ragdoll.joints.iter().find(|link| ragdoll.bodies[usize::from(link.child)].joint == joint);
-    let Some(link) = link else {
-        // A neck, or a clavicle.
-        return if id == SegmentId::Neck { cone(30.0, 30.0) } else { cone(25.0, 15.0) };
-    };
-    // The ragdoll's axis, out of its body's frame.
-    let turn = DQuat::from_array(ragdoll.bodies[usize::from(link.child)].turn.map(f64::from));
-    let axis = glam::Vec3::from(link.axis_in_child).as_dvec3();
-    let axis = (rest[usize::from(joint)].rotation * (turn * axis)).normalize();
-    match link.limit {
-        CookedLimit::ConeTwist { swing, twist_min, twist_max } => {
-            let swing = f64::from(swing);
-            ball(axis, [-swing, swing, -swing, swing], [f64::from(twist_min), f64::from(twist_max)])
+    match Seed::of(id) {
+        None => {
+            // A hand's twist is about its forearm's length, as the forearm's own turn is, or the two wouldn't add up.
+            let along = if let Limit::Hinge { along, .. } = above { over * *along } else { along };
+            // A palm bends to its forearm and back, and less from side to side.
+            ball(along, [-75.0, 75.0, -35.0, 35.0].map(degrees), [-80.0, 80.0].map(degrees))
         }
-        CookedLimit::Hinge { min, max } => {
-            let range = [f64::from(min), f64::from(max)];
+        Some(Seed::Cone { swing, twist }) => {
+            // No body of a ragdoll's is on a neck or a clavicle.
+            let own = matches!(id, SegmentId::Neck | SegmentId::LeftClavicle | SegmentId::RightClavicle);
+            let axis = if own { along } else { axes.of(id, joint) };
+            cone(axis, Seed::radians(swing), Seed::radians(twist))
+        }
+        Some(Seed::Hinge(back, closed)) => {
+            let axis = axes.of(id, joint);
+            let range = [back, closed].map(Seed::radians);
             let local = |v: DVec3| segment.frame.local_direction(v).normalize();
             // The table's zero is a straight limb, and some rest with theirs a little bent.
             let above = id.parent().map_or(along, |above| {
@@ -331,10 +426,9 @@ fn seed(
                 limit: hinge(range, turn),
                 most: hinge([range[0].min(-bent - HINGE), range[1].max(far - bent + HINGE)], turns),
                 reference: resting,
-                locked,
+                locked: false,
                 rides: false,
             }
-            .held()
         }
     }
 }
@@ -354,7 +448,7 @@ impl Ball {
     fn new(body: &Body, id: SegmentId, axis: DVec3) -> Self {
         let (from, to) = body.bone(id);
         let twist = match middle(id) {
-            // The ragdoll's axis can run up a thigh as well as down it.
+            // The axis can run up a thigh as well as down it.
             Some(middle) => middle * if axis.dot(to - from) < 0.0 { -1.0 } else { 1.0 },
             None => axis,
         };
@@ -372,15 +466,7 @@ impl Ball {
 
     /// Its limit of `swing` and `twist` from how it rests, `resting` against its parent, whose rotation back is
     /// `parent`.
-    fn bound(
-        &self,
-        body: &Body,
-        resting: DQuat,
-        parent: DQuat,
-        swing: [f64; 4],
-        twist: [f64; 2],
-        locked: bool,
-    ) -> Bound {
+    fn bound(&self, body: &Body, resting: DQuat, parent: DQuat, swing: [f64; 4], twist: [f64; 2]) -> Bound {
         let local = |v: DVec3| (self.rotation.conjugate() * v).normalize();
         let (twist_axis, swing_axis) = (local(self.twist), local(self.swing[0]));
         let reference = (parent * self.rotation).normalize();
@@ -425,10 +511,9 @@ impl Ball {
             limit: Limit::Swing { twist_axis, swing_axis, swing, twist, wrist },
             most: Limit::Swing { twist_axis, swing_axis, swing: most_swing, twist: most_twist, wrist },
             reference,
-            locked,
+            locked: false,
             rides: false,
         }
-        .held()
     }
 }
 
@@ -439,14 +524,9 @@ fn least_or_most(side: usize, value: f64) -> f64 {
     0.0 + if side.is_multiple_of(2) { value.min(0.0) } else { value.max(0.0) }
 }
 
-/// The segments whose limits a ragdoll's document sets.
-pub fn locked_by(document: &RagdollOverride) -> Vec<SegmentId> {
-    document.joints.keys().filter_map(|&bone| segment_of(bone)).collect()
-}
-
 impl Bound {
-    /// It, where a limit that a document set takes in no clip. A ragdoll's hinge says nothing of a turn, so that stays
-    /// open.
+    /// It, where a limit that a document set takes in no clip. What the document leaves out of a hinge stays open: its
+    /// turn.
     fn held(mut self) -> Self {
         if self.locked {
             self.most = match (self.limit, self.most) {
@@ -774,7 +854,7 @@ impl Bound {
 #[cfg(test)]
 mod tests {
     use sapphire_assets::clip::{Clip, PackedRotation, RotationTrack};
-    use sapphire_assets::physique::body_on;
+    use sapphire_assets::physique::{PhysiqueOverride, body_on};
     use sapphire_assets::rig::HumanBone;
     use sapphire_assets::skeleton::Skeleton;
     use sapphire_body::LimitReading;
@@ -813,7 +893,7 @@ mod tests {
     #[test]
     fn a_limit_widens_to_what_a_clip_reaches_and_three_degrees() {
         let figure = figure();
-        let still = figure.make(&[], &[]);
+        let still = figure.make(&[]);
         assert!(still.limits.iter().all(|limit| !limit.passed()));
         let Limit::Hinge { range, .. } = still.limits[SegmentId::LeftForearm.index()].bound.limit else {
             panic!("an elbow is a hinge")
@@ -826,14 +906,24 @@ mod tests {
         let wrist = clip(&figure, HumanBone::RightHand, DQuat::from_scaled_axis(axis));
         let clips = [&elbow, &wrist].map(|clip| Clip::read(clip).expect("reads"));
         let near = |a: f64, b: f64| (a - b).abs() < degrees(0.05);
-        for locked in [&[][..], &[SegmentId::LeftForearm, SegmentId::RightHand]] {
-            let made = figure.make(locked, &clips);
+        let set = [
+            (SegmentId::LeftForearm, LimitOverride::Hinge { range: [-5.0, 145.0], turn: None }),
+            (
+                SegmentId::RightHand,
+                LimitOverride::Wrist { swing: [-75.0, 75.0, -35.0, 35.0], twist: [-80.0, 80.0] },
+            ),
+        ];
+        let set = PhysiqueOverride { limits: set.into(), ..PhysiqueOverride::default() };
+        for locked in [false, true] {
+            let document = if locked { &set } else { &PhysiqueOverride::default() };
+            let made = figure.try_make(&clips, document).expect("a body");
+            let still = figure.try_make(&[], document).expect("a body");
             for (&id, (now, before)) in SegmentId::ALL.iter().zip(made.limits.iter().zip(&still.limits)) {
                 let moved = [SegmentId::LeftForearm, SegmentId::RightHand].contains(&id);
                 // One that a document set stays, and what goes past it is told.
                 assert_eq!(now.passed(), moved, "{id:?}");
-                assert_eq!(!now.past.is_empty(), moved && !locked.is_empty(), "{id:?}");
-                if !moved || !locked.is_empty() {
+                assert_eq!(!now.past.is_empty(), moved && locked, "{id:?}");
+                if !moved || locked {
                     assert_eq!(now.bound.limit, before.bound.limit, "{id:?}");
                     continue;
                 }
@@ -869,7 +959,7 @@ mod tests {
         let wrist = clip(&figure, HumanBone::RightHand, DQuat::from_scaled_axis(axis));
         let clips = [&elbow, &wrist].map(|clip| Clip::read(clip).expect("reads"));
         let body = |clips: &[&ArchivedClip]| {
-            let physique = figure.make(&[], clips).physique;
+            let physique = figure.make(clips).physique;
             body_on(physique, RIG, skeleton).expect("its own skeleton").expect("a body")
         };
         let (still, widened) = (body(&[]), body(&clips));
@@ -927,7 +1017,7 @@ mod tests {
         use HumanBone::{LeftFoot, LeftHand, RightFoot, RightHand};
         for arms_down in [0.0, 45.0, 90.0] {
             let figure = figure_of(Shape { arms_down, ..Shape::T_POSE });
-            let limits = figure.make(&[], &[]).limits;
+            let limits = figure.make(&[]).limits;
             let skeleton = Skeleton::from_cooked(&figure.skeleton).expect("reads");
             let map = figure.bones.iter().map(|&(bone, joint)| (bone, joint as u16)).collect();
             let rig = Rig { skeleton: &skeleton, map: &HumanMap::from_joints(map) };
@@ -964,7 +1054,7 @@ mod tests {
     fn a_hinge_bends_by_a_positive_turn() {
         for (arms_down, apart) in [(0.0, 180.0), (45.0, 90.0), (90.0, 0.0)] {
             let figure = figure_of(Shape { arms_down, ..Shape::T_POSE });
-            let limits = figure.make(&[], &[]).limits;
+            let limits = figure.make(&[]).limits;
             let axis = |id: SegmentId, toward: DVec3| {
                 let Limit::Hinge { axis, range, .. } = limits[id.index()].bound.limit else {
                     panic!("{id:?} is a hinge")
@@ -1006,7 +1096,7 @@ mod tests {
         let knee = clip(&figure, HumanBone::LeftLowerLeg, DQuat::from_rotation_x(-degrees(34.0)));
         let wrist = clip(&figure, HumanBone::RightHand, DQuat::from_rotation_z(degrees(168.0)));
         let clips = [&nod, &knee, &wrist].map(|clip| Clip::read(clip).expect("reads"));
-        let made = figure.make(&[], &clips);
+        let made = figure.make(&clips);
         let near = |a: f64, b: f64| (a - b).abs() < degrees(0.05);
 
         let shin = &made.limits[SegmentId::LeftShin.index()];
@@ -1034,7 +1124,7 @@ mod tests {
     fn a_forearms_turn_and_its_hands_are_held_as_one() {
         let figure = figure();
         let (forearm, hand) = (SegmentId::LeftForearm, SegmentId::LeftHand);
-        let still = figure.make(&[], &[]);
+        let still = figure.make(&[]);
         let roll = |bone, by| clip(&figure, bone, DQuat::from_rotation_x(degrees(by)));
         // As the test's clips turn one bone each, one plays with the other's keys added.
         let both = |elbow: f64, wrist: f64| {
@@ -1070,7 +1160,7 @@ mod tests {
             (60.0, 60.0, 105.0, Some(120.0)),
         ] {
             let clip = both(elbow, wrist);
-            let made = figure.make(&[], &[Clip::read(&clip).expect("reads")]);
+            let made = figure.make(&[Clip::read(&clip).expect("reads")]);
             assert_eq!(made.limits[forearm.index()].bound, still.limits[forearm.index()].bound);
             let hand = &made.limits[hand.index()];
             let Limit::Swing { twist, wrist: true, .. } = hand.bound.limit else { panic!("a wrist") };
@@ -1084,7 +1174,7 @@ mod tests {
         }
         // By the forearm alone, past what one does: its own limit tells it, and the hand's whole turn.
         let clip = roll(HumanBone::LeftLowerArm, 110.0);
-        let made = figure.make(&[], &[Clip::read(&clip).expect("reads")]);
+        let made = figure.make(&[Clip::read(&clip).expect("reads")]);
         let parts =
             |id: SegmentId| made.limits[id.index()].past.iter().map(|past| past.part).collect::<Vec<_>>();
         assert_eq!((parts(forearm), parts(hand)), (vec![Part::Turn], vec![Part::WholeTurn]));
@@ -1096,7 +1186,7 @@ mod tests {
         let figure = figure();
         let shin = |turn: DQuat| {
             let clip = clip(&figure, HumanBone::LeftLowerLeg, turn);
-            let mut made = figure.make(&[], &[Clip::read(&clip).expect("reads")]);
+            let mut made = figure.make(&[Clip::read(&clip).expect("reads")]);
             let limit = made.limits.swap_remove(SegmentId::LeftShin.index());
             let Limit::Hinge { slack, turn, .. } = limit.bound.limit else { panic!("a hinge") };
             assert_eq!(slack, SLACK);
@@ -1115,26 +1205,29 @@ mod tests {
         assert!(past.len() == 1 && past[0].part == Part::Sideways, "{past:?}");
     }
 
-    /// A ragdoll's document says how far a knee bends and nothing of its turn. So a clip widens the turn alone, up to
-    /// what a body does.
+    /// A document can say how far a knee bends and nothing of its turn. Then a clip widens the turn alone, up to what a
+    /// body does.
     #[test]
     fn a_hinge_set_by_its_bend_still_widens_its_turn() {
         let figure = figure();
         let id = SegmentId::LeftShin;
-        let still = figure.make(&[], &[]).limits.swap_remove(id.index()).bound.limit;
+        let bend = LimitOverride::Hinge { range: [-5.0, 150.0], turn: None };
+        let set = PhysiqueOverride { limits: [(id, bend)].into(), ..PhysiqueOverride::default() };
+        let made = |clips: &[&ArchivedClip]| {
+            figure.try_make(clips, &set).expect("a body").limits.swap_remove(id.index()).bound
+        };
+        let still = made(&[]).limit;
         let Limit::Hinge { turn: from, .. } = still else { panic!("a hinge") };
         for (out, most) in [(12.0, 15.0), (30.0, 22.0)] {
             // A little of a bend past the straight knee's bound too, which has to stay.
             let turn = DQuat::from_rotation_x(degrees(-20.0)) * DQuat::from_rotation_y(degrees(out));
             let clip = clip(&figure, HumanBone::LeftLowerLeg, turn);
-            let made =
-                figure.make(&[id], &[Clip::read(&clip).expect("reads")]).limits.swap_remove(id.index());
-            let (Limit::Hinge { range, turn, .. }, Limit::Hinge { range: was, .. }) =
-                (made.bound.limit, still)
+            let made = made(&[Clip::read(&clip).expect("reads")]);
+            let (Limit::Hinge { range, turn, .. }, Limit::Hinge { range: was, .. }) = (made.limit, still)
             else {
                 panic!("a hinge")
             };
-            assert!(made.bound.locked);
+            assert!(made.locked);
             assert_eq!((range, turn[1]), (was, from[1]), "{out}");
             assert!((turn[0].to_degrees() + most).abs() < 1.0, "{out}: {turn:?}");
         }
@@ -1145,7 +1238,7 @@ mod tests {
     #[test]
     fn a_pose_near_a_ranges_end_has_a_steady_twist() {
         let figure = figure();
-        let made = figure.make(&[], &[]);
+        let made = figure.make(&[]);
         for (id, sign) in [(SegmentId::LeftUpperArm, 1.0), (SegmentId::RightUpperArm, -1.0)] {
             let bound = made.limits[id.index()].bound;
             let Limit::Swing { twist_axis, swing_axis, .. } = bound.limit else {
@@ -1268,7 +1361,7 @@ mod tests {
             [0.0, 44.0, 46.0, 60.0, 85.0, 90.0].map(hanging).into_iter().chain([85.0, 95.0].map(ahead))
         {
             let figure = figure_of(Shape { arms_down, arms_ahead, ..Shape::T_POSE });
-            let made = figure.make(&[], &[]);
+            let made = figure.make(&[]);
             let rest =
                 turns(&figure.body, &figure.rest.iter().map(|joint| joint.rotation).collect::<Vec<_>>());
             for (id, side) in [(SegmentId::LeftHand, 1.0), (SegmentId::RightHand, -1.0)] {
@@ -1310,7 +1403,7 @@ mod tests {
     #[test]
     fn a_segment_that_rides_its_parent_never_turns() {
         let figure = figure();
-        let made = figure.make(&[], &[]);
+        let made = figure.make(&[]);
         for id in [SegmentId::LeftClavicle, SegmentId::RightClavicle] {
             let Widened { bound, past, .. } = &made.limits[id.index()];
             assert!(bound.locked && bound.rides && past.is_empty());

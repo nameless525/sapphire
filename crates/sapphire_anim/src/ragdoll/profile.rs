@@ -7,10 +7,10 @@ use std::f32::consts::PI;
 
 use sapphire_assets::ragdoll::{
     ArchivedCookedRagdoll, BodyOverride, CookedBody, CookedJoint, CookedLimit, CookedRagdoll, CookedShape,
-    JointOverride, RagdollOverride,
+    RagdollOverride,
 };
 use sapphire_assets::rig::HumanBone;
-use sapphire_assets::skeleton::ArchivedSkeleton;
+use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_math::det::{
     quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_normalize_as_neon, quat_rotate,
 };
@@ -251,30 +251,7 @@ impl RagdollProfile {
         }
         let bone = |name: HumanBone| mapped[name as usize];
         let required = |name: HumanBone| bone(name).ok_or(RagdollError::MissingBone(name));
-        let parents: Vec<Option<usize>> = skeleton
-            .parents
-            .iter()
-            .map(|parent| parent.to_native())
-            .map(|parent| (parent != sapphire_assets::skeleton::NO_PARENT).then_some(usize::from(parent)))
-            .collect();
-        let locals: Vec<Transform> = skeleton
-            .rest
-            .iter()
-            .map(|joint| {
-                let joint = joint.to_native();
-                Transform {
-                    translation: Vec3::from(joint.translation),
-                    rotation: quat_normalize_as_neon(Quat::from_array(joint.rotation)),
-                    scale: Vec3::from(joint.scale),
-                }
-            })
-            .collect();
-        // The rest pose's joints in the model's space.
-        let mut rest = vec![Frame::IDENTITY; joints];
-        for joint in 0..joints {
-            let parent = parents[joint].map_or(Frame::IDENTITY, |parent| rest[parent]);
-            rest[joint] = parent.then(&locals[joint]);
-        }
+        let rest = rest_frames(skeleton);
         let at = |joint: usize| rest[joint].position;
 
         let hips = required(HumanBone::Hips)?;
@@ -461,14 +438,12 @@ impl RagdollProfile {
 }
 
 impl RagdollProfile {
-    /// Changes the bodies and joints `document` names (M6 A13): each body, by the humanoid bone it rides in
-    /// `bones`, takes the document's mass, its capsule's radius (its ends where they were, unless the radius is
-    /// past half its length: then a sphere, its middle kept) or its box's half extents; each joint, by the
-    /// bone of the body it holds, the document's limits in degrees, of the kind it has. What it leaves out stays as it was, and the result is checked against a skeleton of `joints`.
-    /// Refuses a bone with no body or joint, a radius for a box or extents for a capsule, and limits of the
-    /// other kind, by the document's field; a bone no body rides is refused naming the one that does, where
-    /// that is the chest's other bone. On error the profile stays as it was. Allocates. A change to what
-    /// it gives changes cooked profiles: bump
+    /// Changes the bodies `document` names (M6 A13): each, by the humanoid bone it rides in `bones`, takes the document's
+    /// mass, its capsule's radius (its ends where they were, unless the radius is past half its length: then a sphere, its
+    /// middle kept) or its box's half extents. What it leaves out stays as it was, and the result is checked against a
+    /// skeleton of `joints`. Refuses a bone with no body and a radius for a box or extents for a capsule, by the
+    /// document's field; a bone no body rides is refused naming the one that does, where that is the chest's other bone.
+    /// On error the profile stays as it was. Allocates. A change to what it gives changes cooked profiles: bump
     /// `sapphire_pipeline::ragdoll::COOKER` with it, or caches keep the old ones.
     pub fn apply(
         &mut self,
@@ -524,32 +499,6 @@ impl RagdollProfile {
                     ));
                 }
             }
-        }
-        let degrees = |degrees: f32| degrees * (PI / 180.0);
-        for (&bone, &limit) in &document.joints {
-            let field = format!("joints.{bone:?}");
-            let joint = body_of(bone)
-                .and_then(|body| self.joints.iter().position(|joint| usize::from(joint.child) == body))
-                .ok_or_else(|| refuse(field.clone(), "no joint of this ragdoll holds that bone's body"))?;
-            let joint = &mut candidate.joints[joint];
-            joint.limit = match (joint.limit, limit) {
-                (JointLimit::ConeTwist { .. }, JointOverride::ConeTwist { swing, twist }) => {
-                    JointLimit::ConeTwist {
-                        swing: degrees(swing),
-                        twist_min: -degrees(twist),
-                        twist_max: degrees(twist),
-                    }
-                }
-                (JointLimit::Hinge { .. }, JointOverride::Hinge { min, max }) => {
-                    JointLimit::Hinge { min: degrees(min), max: degrees(max) }
-                }
-                (JointLimit::ConeTwist { .. }, JointOverride::Hinge { .. }) => {
-                    return Err(refuse(field, "the joint is a ball joint: give its `ConeTwist`"));
-                }
-                (JointLimit::Hinge { .. }, JointOverride::ConeTwist { .. }) => {
-                    return Err(refuse(field, "the joint is a hinge: give its `Hinge`"));
-                }
-            };
         }
         candidate.check(joints)?;
         *self = candidate;
@@ -646,6 +595,24 @@ impl RagdollProfile {
         profile.check(joints)?;
         Ok(profile)
     }
+}
+
+/// Every joint's frame in the model's space as `skeleton` rests, what a cook places a character's bodies and joints by.
+/// Its rest rotations are normalized as [`quat_normalize_as_neon`] says, so they're the same on every architecture.
+#[must_use]
+pub fn rest_frames(skeleton: &ArchivedSkeleton) -> Vec<Frame> {
+    let mut rest: Vec<Frame> = Vec::with_capacity(skeleton.len());
+    for (parent, joint) in skeleton.parents.iter().zip(skeleton.rest.iter()) {
+        let (parent, joint) = (parent.to_native(), joint.to_native());
+        let local = Transform {
+            translation: Vec3::from(joint.translation),
+            rotation: quat_normalize_as_neon(Quat::from_array(joint.rotation)),
+            scale: Vec3::from(joint.scale),
+        };
+        let above = if parent == NO_PARENT { Frame::IDENTITY } else { rest[usize::from(parent)] };
+        rest.push(above.then(&local));
+    }
+    rest
 }
 
 /// A body on `joint`, whose rest frame in the model is `joint_rest`, with its middle and turn in the

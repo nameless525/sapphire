@@ -2,7 +2,7 @@
 //! besides a solver. Presentation only: nothing here reaches a hit volume, the simulation or a checksum.
 //!
 //! - **[`RagdollProfile`]** says what a ragdoll is made of: capsules and boxes on bones, with masses, joined by
-//!   cone-twist and hinge joints with limits. The cook builds one from a skinned source's humanoid map with
+//!   cone-twist and hinge joints. The cook builds one from a skinned source's humanoid map with
 //!   [`RagdollProfile::humanoid`], changes it by the source's override document ([`RagdollProfile::apply`]) and writes it
 //!   as a [`CookedRagdoll`] beside the skeleton (M6 A13), which the stage reads back with
 //!   [`RagdollProfile::from_cooked`].
@@ -49,9 +49,10 @@ mod rig;
 
 pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
-pub use maths::{held, spin};
+pub use maths::{Frame, held, spin, unit};
 pub use profile::{
     BodyShape, JointLimit, MAX_RAGDOLL_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
+    rest_frames,
 };
 pub use reactions::{ComingBack, RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 pub use rig::{RagdollMotion, RagdollRest, RagdollRig, RagdollStart};

@@ -14,8 +14,8 @@
 //!   and its kinds play their authored defeats.
 //! - **[`RagdollOverride`]** is `<name>.ragdoll.ron` beside the source (`warrior.ragdoll.ron` beside
 //!   `warrior.glb`), read by that cook and nothing else: per body, by the humanoid bone it rides, a mass, a
-//!   capsule's radius or a box's half extents, and per joint, by the bone of the body it holds, its limits in
-//!   degrees. A body or joint left out keeps the generator's. The chest's box rides `UpperChest` where the map
+//!   capsule's radius or a box's half extents. A body left out keeps the generator's. How far a joint goes is said in the
+//!   mesh's `<name>.body.ron` ([`crate::physique`]). The chest's box rides `UpperChest` where the map
 //!   has one and `Chest` where it doesn't (the look-dev character's rides `UpperChest`), and a document
 //!   naming a bone no body rides is refused, naming the bone that does.
 //!
@@ -28,10 +28,6 @@
 //!             // The chest's box, as wide and deep as its plates.
 //!             Chest: (half_extents: (0.5, 0.3, 0.38), mass: 20.0),
 //!             RightLowerArm: (mass: 2.5),
-//!         },
-//!         joints: {
-//!             Head: ConeTwist(swing: 30.0, twist: 40.0),
-//!             LeftLowerLeg: Hinge(min: -5.0, max: 120.0),
 //!         },
 //!     ),
 //! )
@@ -235,9 +231,6 @@ pub struct RagdollOverride {
     /// Bodies by the humanoid bone each rides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bodies: BTreeMap<HumanBone, BodyOverride>,
-    /// Joints by the humanoid bone of the body each holds to its parent.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub joints: BTreeMap<HumanBone, JointOverride>,
 }
 
 impl Versioned for RagdollOverride {
@@ -256,15 +249,6 @@ pub struct BodyOverride {
     pub radius: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub half_extents: Option<[f32; 3]>,
-}
-
-/// A joint's limits, in degrees: the kind the generator gives that joint (a ball joint's cone and twist each
-/// way, or a hinge's range from where it rests).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum JointOverride {
-    ConeTwist { swing: f32, twist: f32 },
-    Hinge { min: f32, max: f32 },
 }
 
 impl RagdollOverride {
@@ -308,29 +292,6 @@ impl RagdollOverride {
                 positive(format!("{field}.half_extents[{axis}]"), *value)?;
             }
         }
-        for (bone, joint) in &self.joints {
-            let field = format!("joints.{bone:?}");
-            let in_range =
-                |value: f32, low: f32, high: f32| value.is_finite() && value >= low && value <= high;
-            match *joint {
-                JointOverride::ConeTwist { swing, twist } => {
-                    if !(in_range(swing, 0.0, 180.0) && swing > 0.0) {
-                        return Err(invalid(format!("{field}.swing"), "a cone's swing is over 0° to 180°"));
-                    }
-                    if !in_range(twist, 0.0, 180.0) {
-                        return Err(invalid(format!("{field}.twist"), "a twist each way is 0° to 180°"));
-                    }
-                }
-                JointOverride::Hinge { min, max } => {
-                    if !(in_range(min, -180.0, 180.0) && in_range(max, -180.0, 180.0) && min <= max) {
-                        return Err(invalid(
-                            field,
-                            "a hinge turns from `min` to `max`, in order, within ±180°",
-                        ));
-                    }
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -350,10 +311,6 @@ mod tests {
             bodies: {
                 Chest: (half_extents: (0.5, 0.3, 0.38), mass: 20.0),
                 RightLowerArm: (mass: 2.5),
-            },
-            joints: {
-                Head: ConeTwist(swing: 30.0, twist: 40.0),
-                LeftLowerLeg: Hinge(min: -5.0, max: 120.0),
             },
         ),
     )"#;
@@ -436,7 +393,6 @@ mod tests {
     fn an_override_reads_and_writes() {
         let document = RagdollOverride::parse(DOCUMENT).expect("parses");
         assert_eq!(document.bodies[&HumanBone::Chest].mass, Some(20.0));
-        assert_eq!(document.joints[&HumanBone::LeftLowerLeg], JointOverride::Hinge { min: -5.0, max: 120.0 });
         let text = sapphire_serialize::to_ron(&document).expect("writes");
         assert_eq!(RagdollOverride::parse(&text).expect("reads what it wrote"), document);
     }
@@ -446,6 +402,10 @@ mod tests {
         let text = DOCUMENT.replacen("(mass: 2.5)", "(mass: 2.5, friction: 0.5)", 1);
         let error = RagdollOverride::parse(&text).expect_err("no such field").to_string();
         assert!(error.contains("friction"), "{error}");
+        let text =
+            DOCUMENT.replacen("bodies:", "joints: {Head: ConeTwist(swing: 30.0, twist: 40.0)}, bodies:", 1);
+        let error = RagdollOverride::parse(&text).expect_err("a joint's limits are its body's").to_string();
+        assert!(error.contains("joints"), "{error}");
         let text = DOCUMENT.replacen("Chest:", "Tail:", 1);
         assert!(RagdollOverride::parse(&text).is_err(), "nor a bone no humanoid has");
     }
@@ -470,15 +430,6 @@ mod tests {
                     HumanBone::Head,
                     BodyOverride { radius: Some(f32::NAN), ..BodyOverride::default() },
                 );
-            }),
-            ("`joints.Head.swing`", |d| {
-                d.joints.insert(HumanBone::Head, JointOverride::ConeTwist { swing: 0.0, twist: 10.0 });
-            }),
-            ("`joints.Head.twist`", |d| {
-                d.joints.insert(HumanBone::Head, JointOverride::ConeTwist { swing: 10.0, twist: 200.0 });
-            }),
-            ("`joints.LeftLowerLeg`", |d| {
-                d.joints.insert(HumanBone::LeftLowerLeg, JointOverride::Hinge { min: 90.0, max: 10.0 });
             }),
         ];
         for (field, spoil) in cases {

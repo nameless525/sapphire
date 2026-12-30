@@ -128,24 +128,18 @@ pub(super) fn figure_of(shape: Shape) -> Figure {
 }
 
 impl Figure {
-    /// Its body profile with the clips `clips`, the segments `locked` set by its ragdoll's document.
-    pub fn make(&self, locked: &[SegmentId], clips: &[&ArchivedClip]) -> Made {
-        self.try_make(locked, clips, &PhysiqueOverride::default()).expect("a body")
+    /// Its body profile with the clips `clips`.
+    pub fn make(&self, clips: &[&ArchivedClip]) -> Made {
+        self.try_make(clips, &PhysiqueOverride::default()).expect("a body")
     }
 
     /// [`Self::make`] with a body document.
-    pub fn try_make(
-        &self,
-        locked: &[SegmentId],
-        clips: &[&ArchivedClip],
-        document: &PhysiqueOverride,
-    ) -> Result<Made, MakeError> {
+    pub fn try_make(&self, clips: &[&ArchivedClip], document: &PhysiqueOverride) -> Result<Made, MakeError> {
         make(&Source {
             rig: RIG,
             skeleton: Skeleton::read(&self.skeleton).expect("reads"),
             bones: &self.bones,
             ragdoll: &self.ragdoll,
-            locked,
             mesh: &self.mesh,
             clips,
             document,

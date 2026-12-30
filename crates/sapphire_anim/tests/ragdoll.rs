@@ -5,7 +5,7 @@ use sapphire_anim::Skeleton;
 use sapphire_anim::ragdoll::{
     BodyShape, CookedRagdoll, JointLimit, RagdollError, RagdollOverride, RagdollProfile,
 };
-use sapphire_assets::ragdoll::{BodyOverride, JointOverride};
+use sapphire_assets::ragdoll::BodyOverride;
 use sapphire_assets::rig::HumanBone;
 
 #[expect(dead_code, reason = "a profile needs the test humanoid's bones but not its IK")]
@@ -41,8 +41,8 @@ fn a_profile_that_isnt_a_tree_is_refused() {
 }
 
 /// A profile cooked (M6 A13) reads back number for number, and is checked as it reads: against a skeleton
-/// with fewer joints than its bodies ride it is refused. An override changes the bodies and joints it names
-/// alone, and one naming a bone no body rides is refused by its field.
+/// with fewer joints than its bodies ride it is refused. An override changes the bodies it names alone, and one
+/// naming a bone no body rides is refused by its field.
 #[test]
 fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names() {
     let (skeleton, bones) = humanoid::humanoid(0);
@@ -59,7 +59,6 @@ fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names()
     document
         .bodies
         .insert(HumanBone::Head, BodyOverride { mass: Some(6.0), radius: Some(0.08), half_extents: None });
-    document.joints.insert(HumanBone::LeftLowerLeg, JointOverride::Hinge { min: 0.0, max: 90.0 });
     let mut changed = profile.clone();
     changed.apply(&document, &bones, cooked.len()).expect("it takes it");
     let head =
@@ -77,13 +76,7 @@ fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names()
         assert_eq!((after.mass, radius), (6.0, 0.08));
         assert!((half_height + radius - (was + r0)).abs() < 1e-6, "its ends stay where they were");
     }
-    let knees: Vec<_> =
-        (0..profile.joints.len()).filter(|&j| profile.joints[j] != changed.joints[j]).collect();
-    assert_eq!(knees.len(), 1);
-    assert_eq!(
-        changed.joints[knees[0]].limit,
-        JointLimit::Hinge { min: 0.0, max: std::f32::consts::FRAC_PI_2 }
-    );
+    assert_eq!(changed.joints, profile.joints);
 
     let mut document = RagdollOverride::default();
     document

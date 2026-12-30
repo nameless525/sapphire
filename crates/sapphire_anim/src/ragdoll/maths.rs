@@ -6,10 +6,10 @@ use sapphire_math::{Quat, Transform, Vec3};
 
 /// A place, a turn and a uniform scale: a joint's or a body's frame. Composed in scalars.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Frame {
-    pub(crate) position: Vec3,
-    pub(crate) rotation: Quat,
-    pub(crate) scale: f32,
+pub struct Frame {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub scale: f32,
 }
 
 impl Frame {
@@ -53,7 +53,8 @@ impl Frame {
 }
 
 /// `v` at unit length, or `None` for one too short to have a direction.
-pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
+#[must_use]
+pub fn unit(v: Vec3) -> Option<Vec3> {
     let length = v.length();
     (length > 1e-9).then(|| v / length)
 }

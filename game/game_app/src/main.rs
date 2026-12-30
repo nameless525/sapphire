@@ -15,7 +15,8 @@ use sapphire_platform::RunOptions;
 fn main() -> ExitCode {
     // Must come first: when this process was relaunched as the crash monitor, it serves
     // minidump requests here and never returns.
-    sapphire_crash::run_monitor_if_requested();
+    #[cfg(feature = "crash-capture")]
+    game_app::run_monitor_if_requested();
     // `--help` and `--version`: before logging, crash capture or SDL.
     if let Some(answer) = game_app::help_requested().map(str::to_owned).or_else(game_app::version_requested) {
         return print_line(&answer);

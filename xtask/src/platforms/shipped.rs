@@ -1,0 +1,546 @@
+//! `cargo xtask check-shipped`: what a built artifact must not hold, read from its bytes (M7 ED13, D41).
+//!
+//! `check-layers` holds the crates Cargo would link. This holds what was made: an executable, an `.app` or a
+//! package's folder, an APK, an AAB, or the symbols of one. It opens every file, and every archive inside, and looks for
+//! each [`Rule`]'s marks: strings a compiler can't drop while what they belong to still works, and names only
+//! symbols keep. `package` runs it on what a store gets and on the symbols of that link, where even a function whose
+//! strings were optimized away still has its name.
+//!
+//! A gate that has never refused anything proves nothing, so each mark has a crafted artifact that leaks it alone in
+//! the tests here, and `--must-leak <rules>` turns the check round for a real one: it passes only if every rule
+//! named refuses the artifact, which CI asks of a QA build.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use anyhow::{Context as _, bail, ensure};
+use memchr::memmem;
+
+use crate::workspace;
+
+/// One thing that must not ship, and how it shows.
+pub struct Rule {
+    /// What `--must-leak` and a refusal call it.
+    pub name: &'static str,
+    /// What finding it means.
+    pub what: &'static str,
+    /// Marks in native code and in anything else that isn't Java's: text, notices, symbols.
+    pub native: &'static [&'static str],
+    /// Marks in Java's code (DEX and class files), which holds the names of all it calls.
+    pub managed: &'static [&'static str],
+}
+
+/// The engine's own crash capture (`sapphire_crash`), which `game_app`'s `crash-capture` feature links. The operating
+/// system's own reporting is none of this, and stays. `tombstone` alone is no mark: hash tables have them.
+pub const CRASH_CAPTURE: &[Rule] = &[
+    Rule {
+        name: "crash-crates",
+        what: "links the crash writer or what it's made of",
+        native: &[
+            "sapphire_crash",
+            "sapphire::crash",
+            "crash_handler",
+            "crash-handler",
+            "minidumper",
+            "minidump_writer",
+            "minidump-writer",
+            "minidump_common",
+            "minidump-common",
+        ],
+        managed: &[],
+    },
+    Rule {
+        name: "crash-monitor",
+        what: "can start itself as the crash monitor",
+        native: &["--sapphire-crash-monitor", "SAPPHIRE_CRASH_MONITOR", "sapphire-crash-"],
+        managed: &[],
+    },
+    Rule { name: "crash-option", what: "takes --crash", native: &["--crash"], managed: &["--crash"] },
+    Rule {
+        name: "crash-property",
+        what: "reads the property that asks for a crash",
+        native: &["debug.sapphire.crash"],
+        managed: &["debug.sapphire.crash"],
+    },
+    Rule {
+        name: "tombstone-importer",
+        what: "copies the system's tombstones",
+        native: &["tombstones.last", "tombstone.pb"],
+        managed: &["tombstones.last", "tombstone.pb", "keepTombstones", "CrashCapture"],
+    },
+    Rule {
+        name: "exit-history",
+        what: "reads or marks the app's exit history",
+        // Native code could call it through JNI, by the same names.
+        native: EXIT_HISTORY,
+        managed: EXIT_HISTORY,
+    },
+];
+
+const EXIT_HISTORY: &[&str] = &[
+    "getHistoricalProcessExitReasons",
+    "ApplicationExitInfo",
+    "getTraceInputStream",
+    "setProcessStateSummary",
+];
+
+/// Whether native code holds any of [`CRASH_CAPTURE`].
+pub fn captures_natively(code: &[u8]) -> bool {
+    CRASH_CAPTURE.iter().any(|rule| find(code, rule.native).is_some())
+}
+
+/// Whether DEX files hold any of [`CRASH_CAPTURE`].
+pub fn captures_in_dex(code: &[u8]) -> bool {
+    CRASH_CAPTURE.iter().any(|rule| find(code, rule.managed).is_some())
+}
+
+fn find(bytes: &[u8], marks: &[&'static str]) -> Option<&'static str> {
+    marks.iter().copied().find(|mark| memmem::find(bytes, mark.as_bytes()).is_some())
+}
+
+/// What a file is, by its first bytes: an artifact's names say what its maker meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Content {
+    /// Machine code or its symbols: ELF, Mach-O, PE, PDB, or a static library.
+    Native,
+    /// DEX or a class file.
+    Managed,
+    /// An APK, an AAB, a JAR, or any other ZIP.
+    Archive,
+    /// Compressed some other way, so what it holds can't be read here.
+    Closed,
+    Other,
+}
+
+impl Content {
+    fn of(bytes: &[u8]) -> Self {
+        const NATIVE: [&[u8]; 9] = [
+            b"\x7fELF",
+            b"MZ",
+            b"Microsoft C/C++ MSF 7.00",
+            b"!<arch>\n",
+            // Mach-O: 32 and 64 bits, each byte order, and 64-bit universal.
+            b"\xfe\xed\xfa\xce",
+            b"\xfe\xed\xfa\xcf",
+            b"\xce\xfa\xed\xfe",
+            b"\xcf\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbf",
+        ];
+        if bytes.starts_with(b"PK\x03\x04") {
+            return Self::Archive;
+        }
+        const CLOSED: [&[u8]; 5] = [
+            b"\x1f\x8b",
+            b"\xfd7zXZ\0",
+            // Zstandard.
+            b"\x28\xb5\x2f\xfd",
+            b"BZh",
+            b"7z\xbc\xaf\x27\x1c",
+        ];
+        if CLOSED.iter().any(|magic| bytes.starts_with(magic)) {
+            return Self::Closed;
+        }
+        if bytes.starts_with(b"dex\n") {
+            return Self::Managed;
+        }
+        // A universal Mach-O and a class file begin alike. The next word counts the one's architectures, and is
+        // the other's version, 45 at the least.
+        if let Some(rest) = bytes.strip_prefix(b"\xca\xfe\xba\xbe") {
+            let word = rest.first_chunk().map_or(0, |word| u32::from_be_bytes(*word));
+            return if word < 45 { Self::Native } else { Self::Managed };
+        }
+        if NATIVE.iter().any(|magic| bytes.starts_with(magic)) { Self::Native } else { Self::Other }
+    }
+}
+
+/// A rule's mark, and where it was.
+#[derive(Debug, PartialEq, Eq)]
+struct Leak {
+    rule: &'static str,
+    what: &'static str,
+    mark: &'static str,
+    /// The file, a `!` before each step into an archive.
+    file: String,
+}
+
+/// What reading an artifact found.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Reading {
+    leaks: Vec<Leak>,
+    native: usize,
+    managed: usize,
+}
+
+impl Reading {
+    fn of(artifact: &Path) -> anyhow::Result<Self> {
+        let mut reading = Self::default();
+        // A link given as the artifact stands for what it names. Those inside one are left alone.
+        let artifact =
+            &fs::canonicalize(artifact).with_context(|| format!("failed to read {}", artifact.display()))?;
+        let name = artifact
+            .file_name()
+            .map_or_else(|| artifact.display().to_string(), |n| n.to_string_lossy().into());
+        reading.visit(artifact, &name)?;
+        // One that was built, but holds none of what's looked for in, was read wrong.
+        ensure!(reading.native > 0, "{} holds no native code: it isn't a built artifact", artifact.display());
+        let apk = artifact.extension().is_some_and(|e| e == "apk" || e == "apks");
+        ensure!(!apk || reading.managed > 0, "{} holds no DEX file", artifact.display());
+        Ok(reading)
+    }
+
+    fn visit(&mut self, path: &Path, shown: &str) -> anyhow::Result<()> {
+        let reading = || format!("failed to read {}", path.display());
+        let kind = fs::symlink_metadata(path).with_context(reading)?.file_type();
+        let base = shown.rsplit(['/', '!']).next().unwrap_or(shown).to_lowercase();
+        if kind.is_dir() {
+            let mut entries: Vec<_> =
+                fs::read_dir(path).and_then(Iterator::collect::<Result<_, _>>).with_context(reading)?;
+            entries.sort_by_key(fs::DirEntry::file_name);
+            for entry in entries {
+                self.visit(&entry.path(), &format!("{shown}/{}", entry.file_name().to_string_lossy()))?;
+            }
+            return Ok(());
+        }
+        // A link's target is read where it is, if the artifact holds it.
+        if !kind.is_file() {
+            return Ok(());
+        }
+        let bytes = fs::read(path).with_context(reading)?;
+        match Content::of(&bytes) {
+            Content::Archive => {
+                drop(bytes);
+                let unpacked = Unpacked::new(path)?;
+                let before = self.managed;
+                self.visit_unpacked(&unpacked.0, &format!("{shown}!"))?;
+                // Wherever it is: a package's folder has one. A split APK may hold a library alone.
+                ensure!(self.managed > before || !base.ends_with(".aab"), "{shown} holds no DEX file");
+                Ok(())
+            }
+            Content::Closed => {
+                bail!("{shown} is compressed in a way this can't open, so nothing is known of it")
+            }
+            Content::Managed => {
+                self.managed += 1;
+                self.look(shown, |rule| find(&bytes, rule.managed));
+                Ok(())
+            }
+            content => {
+                self.native += usize::from(content == Content::Native);
+                self.look(shown, |rule| find(&bytes, rule.native));
+                Ok(())
+            }
+        }
+    }
+
+    fn visit_unpacked(&mut self, dir: &Path, shown: &str) -> anyhow::Result<()> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
+            .with_context(|| format!("failed to list {}", dir.display()))?;
+        entries.sort();
+        for entry in entries {
+            let name = entry.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.visit(&entry, &format!("{shown}{name}"))?;
+        }
+        Ok(())
+    }
+
+    fn look(&mut self, file: &str, marked: impl Fn(&Rule) -> Option<&'static str>) {
+        self.leaks.extend(CRASH_CAPTURE.iter().filter_map(|rule| {
+            let mark = marked(rule)?;
+            Some(Leak { rule: rule.name, what: rule.what, mark, file: file.to_owned() })
+        }));
+    }
+}
+
+/// An archive's files, in a folder of their own until dropped.
+struct Unpacked(PathBuf);
+
+impl Unpacked {
+    fn new(archive: &Path) -> anyhow::Result<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("xtask-shipped-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(name);
+        workspace::remove_dir_if_exists(&dir)?;
+        fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+        let unpacked = Self(dir);
+        // Overwriting: resources are named by letters whose case differs, and a Mac's disk takes `aB` for `Ab`.
+        // Those hold no code, and code is named by the build.
+        workspace::output(Command::new("unzip").args(["-qq", "-o"]).arg(archive).arg("-d").arg(&unpacked.0))
+            .with_context(|| format!("failed to unpack {}", archive.display()))?;
+        Ok(unpacked)
+    }
+}
+
+impl Drop for Unpacked {
+    fn drop(&mut self) {
+        if let Err(error) = workspace::remove_dir_if_exists(&self.0) {
+            eprintln!("warning: {error:#}");
+        }
+    }
+}
+
+fn read_all(artifacts: &[&Path]) -> anyhow::Result<Vec<Leak>> {
+    let mut leaks = Vec::new();
+    for artifact in artifacts {
+        let reading = Reading::of(artifact)?;
+        eprintln!(
+            "read {}: {} native and {} DEX or class files, {} leaks",
+            artifact.display(),
+            reading.native,
+            reading.managed,
+            reading.leaks.len()
+        );
+        leaks.extend(reading.leaks);
+    }
+    Ok(leaks)
+}
+
+fn listed(leaks: &[Leak]) -> String {
+    leaks.iter().fold(String::new(), |mut list, Leak { rule, what, mark, file }| {
+        let _ = write!(list, "\n  {rule}: {file} {what} ({mark:?})");
+        list
+    })
+}
+
+/// Fails, naming each leak, if any of `artifacts` holds what a rule refuses.
+pub fn check(artifacts: &[&Path]) -> anyhow::Result<()> {
+    ensure!(!artifacts.is_empty(), "nothing to check");
+    let leaks = read_all(artifacts)?;
+    ensure!(leaks.is_empty(), "this can't ship:{}", listed(&leaks));
+    Ok(())
+}
+
+/// The check's own control: fails unless every rule `names` lists refuses something in `artifacts`.
+pub fn check_refused(artifacts: &[&Path], names: &[String]) -> anyhow::Result<()> {
+    ensure!(
+        !names.is_empty() && !artifacts.is_empty(),
+        "a control names an artifact and the rules that refuse it"
+    );
+    for name in names {
+        if !CRASH_CAPTURE.iter().any(|rule| rule.name == name) {
+            let known: Vec<_> = CRASH_CAPTURE.iter().map(|rule| rule.name).collect();
+            bail!("no rule `{name}`; the rules are: {}", known.join(", "));
+        }
+    }
+    let leaks = read_all(artifacts)?;
+    let missed: Vec<_> = names
+        .iter()
+        .filter(|name| !leaks.iter().any(|leak| leak.rule == name.as_str()))
+        .map(String::as_str)
+        .collect();
+    ensure!(missed.is_empty(), "nothing refused by {}, only:{}", missed.join(", "), listed(&leaks));
+    eprintln!("refused, as it should be:{}", listed(&leaks));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ELF: &[u8] = b"\x7fELF\x02\x01\x01 a library \0";
+    const DEX: &[u8] = b"dex\n039\0 classes \0";
+
+    /// A folder of the test's own, removed afterwards.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("xtask-shipped-test-{name}-{}", std::process::id()));
+            workspace::remove_dir_if_exists(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = workspace::remove_dir_if_exists(&self.0);
+        }
+    }
+
+    fn with(code: &[u8], mark: &str) -> Vec<u8> {
+        [code, mark.as_bytes(), b"\0"].concat()
+    }
+
+    /// The rules that refuse `artifact`, in the list's order, each once.
+    fn refusals(artifact: &Path) -> Vec<&'static str> {
+        let mut names: Vec<_> = Reading::of(artifact).unwrap().leaks.iter().map(|leak| leak.rule).collect();
+        names.dedup();
+        names
+    }
+
+    /// Each mark on its own, in the one kind of file it's looked for in, against the same artifact without it.
+    #[test]
+    fn every_mark_is_refused_alone_and_nothing_else_is() {
+        let dir = Dir::new("marks");
+        let library = dir.write("app/lib/libgame_app.so", ELF);
+        let classes = dir.write("app/dex/classes.dex", DEX);
+        let app = dir.0.join("app");
+        let clean = Reading::of(&app).unwrap();
+        assert_eq!(clean, Reading { leaks: Vec::new(), native: 1, managed: 1 });
+        check(&[&app]).unwrap();
+
+        for rule in CRASH_CAPTURE {
+            assert!(!rule.native.is_empty() || !rule.managed.is_empty(), "{} looks for nothing", rule.name);
+            for (file, code, marks) in [(&library, ELF, rule.native), (&classes, DEX, rule.managed)] {
+                for mark in marks {
+                    fs::write(file, with(code, mark)).unwrap();
+                    assert!(refusals(&app).contains(&rule.name), "{}: {mark}", rule.name);
+                    let error = check(&[&app]).unwrap_err().to_string();
+                    assert!(error.contains(rule.name) && error.contains(rule.what), "{error}");
+                    check_refused(&[&app], &[rule.name.to_owned()]).unwrap();
+                }
+                fs::write(file, code).unwrap();
+            }
+            assert_eq!(refusals(&app), [""; 0]);
+        }
+    }
+
+    /// A library with the native half beside clean Java, and the reverse: neither hides behind the other.
+    #[test]
+    fn either_half_alone_is_refused() {
+        let dir = Dir::new("halves");
+        let library = dir.write("app/libgame_app.so", &with(ELF, "SAPPHIRE_CRASH_MONITOR"));
+        let classes = dir.write("app/classes.dex", DEX);
+        let app = dir.0.join("app");
+        assert_eq!(refusals(&app), ["crash-monitor"]);
+        assert!(
+            captures_natively(&fs::read(&library).unwrap()) && !captures_in_dex(&fs::read(&classes).unwrap())
+        );
+        fs::write(&library, ELF).unwrap();
+        fs::write(&classes, with(DEX, "getHistoricalProcessExitReasons")).unwrap();
+        assert_eq!(refusals(&app), ["exit-history"]);
+        assert!(
+            !captures_natively(&fs::read(&library).unwrap()) && captures_in_dex(&fs::read(&classes).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_file_is_what_its_first_bytes_say() {
+        for (bytes, content) in [
+            (ELF, Content::Native),
+            (b"MZ\x90", Content::Native),
+            (b"Microsoft C/C++ MSF 7.00\r\n\x1aDS", Content::Native),
+            (b"!<arch>\nx", Content::Native),
+            (b"\xcf\xfa\xed\xfe", Content::Native),
+            (b"\xca\xfe\xba\xbe\0\0\0\x02", Content::Native),
+            (b"\xca\xfe\xba\xbe\0\0\0\x3d", Content::Managed),
+            (DEX, Content::Managed),
+            (b"PK\x03\x04", Content::Archive),
+            (b"\x1f\x8b\x08", Content::Closed),
+            (b"\xfd7zXZ\0", Content::Closed),
+            (b"\x28\xb5\x2f\xfd", Content::Closed),
+            (b"BZh9", Content::Closed),
+            (b"7z\xbc\xaf\x27\x1c", Content::Closed),
+            (b"Info", Content::Other),
+            (b"", Content::Other),
+        ] {
+            assert_eq!(Content::of(bytes), content, "{bytes:?}");
+        }
+    }
+
+    /// An empty folder, a script and an APK with no classes are each something other than what was built.
+    #[test]
+    fn what_isnt_an_artifact_doesnt_pass() {
+        let dir = Dir::new("none");
+        assert!(check(&[]).is_err());
+        assert!(check(&[&dir.0.join("missing")]).is_err());
+        assert!(check(&[&dir.0]).unwrap_err().to_string().contains("no native code"));
+        let script = dir.write("game_app.sh", b"#!/bin/sh");
+        assert!(check(&[&script]).unwrap_err().to_string().contains("no native code"));
+        let apk = dir.write("Game.apk", ELF);
+        assert!(check(&[&apk]).unwrap_err().to_string().contains("no DEX file"));
+    }
+
+    /// One it can't open is refused, clean code beside it or not.
+    #[test]
+    fn a_compressed_file_it_cant_open_is_refused() {
+        let dir = Dir::new("closed");
+        dir.write("app/game_app", ELF);
+        dir.write("app/data/helpers.tar.zst", b"\x28\xb5\x2f\xfd and more");
+        let error = check(&[&dir.0.join("app")]).unwrap_err().to_string();
+        assert!(error.contains("app/data/helpers.tar.zst is compressed"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_an_artifact_is_read_as_the_artifact() {
+        let dir = Dir::new("link");
+        dir.write("app/game_app", &with(ELF, "--crash"));
+        for (target, link) in [("app", "latest"), ("app/game_app", "game")] {
+            let link = dir.0.join(link);
+            std::os::unix::fs::symlink(dir.0.join(target), &link).unwrap();
+            assert_eq!(refusals(&link), ["crash-option"], "{target}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_finds_nothing_fails() {
+        let dir = Dir::new("control");
+        let clean = dir.write("game_app", ELF);
+        let named = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let error = check_refused(&[&clean], &named(&["crash-option"])).unwrap_err().to_string();
+        assert!(error.contains("nothing refused by crash-option"), "{error}");
+        let error = check_refused(&[&clean], &named(&["crash"])).unwrap_err().to_string();
+        assert!(error.contains("no rule `crash`; the rules are: crash-crates, "), "{error}");
+        assert!(check_refused(&[&clean], &[]).is_err());
+        let leaking = dir.write("leaking", &with(ELF, "--crash"));
+        assert!(check_refused(&[&leaking], &named(&["crash-option", "crash-crates"])).is_err(), "one of two");
+        check_refused(&[&leaking], &named(&["crash-option"])).unwrap();
+    }
+
+    /// Packages with archives are made on macOS and Linux, which have `unzip`.
+    #[cfg(not(windows))]
+    #[test]
+    fn it_reads_an_archive_inside_an_archive() {
+        let dir = Dir::new("archives");
+        let apk = |dex: &[u8]| zip(&[("lib/arm64-v8a/libgame_app.so", ELF), ("classes2.dex", dex)]);
+        let clean = dir.write("Clean.apks", &zip(&[("splits/base.apk", &apk(DEX))]));
+        check(&[&clean]).unwrap();
+        let leaking = zip(&[("splits/base.apk", &apk(&with(DEX, "keepTombstones")))]);
+        let leaking = dir.write("Leaking.apks", &leaking);
+        let error = check(&[&leaking]).unwrap_err().to_string();
+        assert!(error.contains("tombstone-importer: Leaking.apks!splits/base.apk!classes2.dex"), "{error}");
+        let bundle = dir.write("package/Game.aab", &zip(&[("base/lib/arm64-v8a/libgame_app.so", ELF)]));
+        assert!(check(&[bundle.parent().unwrap()]).unwrap_err().to_string().contains("no DEX file"));
+        let torn = dir.write("Torn.apk", b"PK\x03\x04 and no more");
+        assert!(format!("{:#}", check(&[&torn]).unwrap_err()).contains("failed to unpack"));
+    }
+
+    /// A ZIP of `files`, stored.
+    #[cfg(not(windows))]
+    fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let crc = |bytes: &[u8]| {
+            !bytes.iter().fold(!0u32, |crc, byte| {
+                (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                    (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
+                })
+            })
+        };
+        let word = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+        let (mut out, mut directory) = (Vec::new(), Vec::new());
+        for (name, bytes) in files {
+            let mut entry = vec![20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            entry.extend(crc(bytes).to_le_bytes());
+            entry.extend([word(bytes.len()), word(bytes.len()), word(name.len())].concat());
+            directory.extend(
+                [b"PK\x01\x02\x14\0", &entry[..], &[0; 10], &word(out.len()), name.as_bytes()].concat(),
+            );
+            out.extend([b"PK\x03\x04", &entry[..], name.as_bytes(), bytes].concat());
+        }
+        let count = u16::try_from(files.len()).unwrap().to_le_bytes();
+        let end =
+            [&b"PK\x05\x06\0\0\0\0"[..], &count, &count, &word(directory.len()), &word(out.len()), &[0, 0]];
+        [&out[..], &directory, &end.concat()].concat()
+    }
+}

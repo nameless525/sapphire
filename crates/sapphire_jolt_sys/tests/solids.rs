@@ -112,6 +112,63 @@ fn heap(solids: &Solids, order: impl Iterator<Item = u32>) {
     }
 }
 
+/// However much room there is for others, a heap that a walker goes through ends the same, to the bit.
+#[test]
+fn room_that_goes_unused_changes_nothing() {
+    const COUNT: u32 = 90;
+    const FIRST_STATIC: u32 = 128;
+    let (slab, under) = ground();
+    let walker = character(at(-3.0, 0.9, 0.0));
+    let run = |falling, driven| {
+        let room = Room { falling, first_static: FIRST_STATIC, driven };
+        let solids = Solids::try_new(&config(FIRST_STATIC + 1 + driven), &room, &[(&slab, under, GROUND)]);
+        let solids = solids.unwrap();
+        let number = FIRST_STATIC + 1;
+        heap(&solids, 0..COUNT);
+        assert_eq!(solids.put(number, &walker), Status::OK);
+        let mut told = Vec::new();
+        for step in 0..240 {
+            let there = at(-3.0 + f64::from(step) * 0.05, 0.9, 0.0);
+            assert_eq!(solids.drive(number, &there, [3.0, 0.0, 0.0]), Status::OK);
+            solids.world.step();
+            told.extend(solids.moved());
+        }
+        told
+    };
+    let expected = run(COUNT, 1);
+    for (falling, driven) in [(FIRST_STATIC, 1), (COUNT, 60), (COUNT + 7, 9)] {
+        assert!(run(falling, driven) == expected, "room for {falling} and {driven}");
+    }
+}
+
+#[test]
+fn a_number_is_for_one_kind_of_body() {
+    let (slab, under) = ground();
+    let room = Room { falling: 2, first_static: 4, driven: 2 };
+    let full = Solids::try_new(&config(6), &room, &[(&slab, under, GROUND)]);
+    assert_eq!(full.err(), Some(Status::WORLD_FULL));
+    let early = Room { first_static: 1, ..room };
+    let early = Solids::try_new(&config(7), &early, &[(&slab, under, GROUND)]);
+    assert_eq!(early.err(), Some(Status::INVALID_VALUE));
+
+    let solids = Solids::try_new(&config(7), &room, &[(&slab, under, GROUND)]).unwrap();
+    let falls = falling(SHAPE_BOX, BOX, at(0.0, 0.5, 0.0));
+    let walker = |x| character(at(x, 0.9, 0.0));
+    for nobodys in [2, 3, 7, u32::MAX] {
+        assert_eq!(solids.put(nobodys, &walker(9.0)), Status::BAD_BODY, "{nobodys}");
+    }
+    assert_eq!(solids.put(4, &walker(9.0)), Status::BAD_BODY, "the ground's");
+    assert_eq!(solids.put(5, &falls), Status::BAD_BODY, "a driven one's");
+    assert_eq!([solids.put(5, &walker(5.0)), solids.put(6, &walker(7.0))], [Status::OK; 2]);
+    assert_eq!([solids.put(0, &falls), solids.put(1, &walker(3.0))], [Status::OK; 2]);
+    solids.world.step();
+    assert_eq!(solids.moved().iter().map(|solid| solid.number).collect::<Vec<_>>(), [0]);
+    assert_eq!(
+        [solids.take(5), solids.take(5), solids.take(4)],
+        [Status::OK, Status::BAD_BODY, Status::BAD_BODY]
+    );
+}
+
 #[test]
 fn what_was_there_before_changes_nothing() {
     const COUNT: u32 = 90;
@@ -271,6 +328,256 @@ fn a_driven_solid_carries_and_lets_go() {
     solids.moved();
     assert_eq!(solids.drive(0, &at(20.0, 3.0, 0.0), [0.0; 3]), Status::OK);
     assert_eq!(solids.moved()[0].awake, 1);
+}
+
+/// A driven cylinder pushes a crate all the way down its side, so it slides, and one that comes down on a crate pushes it
+/// aside. A capsule's round foot turns the first over and presses the second into the ground.
+#[test]
+fn a_driven_cylinder_pushes_level() {
+    let run = |shape, size, from: Pose, linear: [f32; 3], steps: u32| {
+        let solids = on_a_slab(2);
+        assert_eq!(solids.put(0, &falling(SHAPE_BOX, [0.2; 3], at(0.0, 0.2, 0.0))), Status::OK);
+        settle(&solids);
+        assert_eq!(solids.put(1, &Solid { shape, size, ..character(from) }), Status::OK);
+        let (mut pose, mut last, mut upright) = (from, Moved::default(), 1.0_f64);
+        for _ in 0..steps {
+            assert_eq!(solids.drive(1, &pose, linear), Status::OK);
+            solids.world.step();
+            for (place, speed) in pose.position.iter_mut().zip(linear) {
+                *place += f64::from(speed) / 60.0;
+            }
+            if let Some(&moved) = solids.moved().first() {
+                last = moved;
+                let [x, _, z, _] = moved.pose.rotation.map(f64::from);
+                upright = upright.min(1.0 - 2.0 * (x * x + z * z));
+            }
+        }
+        (last, upright)
+    };
+    let (capsule, cylinder) = ((SHAPE_CAPSULE, [0.5, 0.3, 0.0]), (SHAPE_CYLINDER, [0.8, 0.3, 0.0]));
+    let ahead = |(shape, size)| run(shape, size, at(-1.0, 0.81, 0.0), [6.0, 0.0, 0.0], 60);
+    let (slid, upright) = ahead(cylinder);
+    assert!(upright > 0.999 && (height(&slid) - 0.2).abs() < 0.01, "{upright}, {slid:?}");
+    assert!(slid.pose.position[0] > 5.0, "{slid:?}");
+    assert!(ahead(capsule).1 < 0.0, "a capsule turns it over");
+
+    let down = |(shape, size)| run(shape, size, at(0.05, 1.7, 0.0), [0.0, -2.0, 0.0], 26);
+    let (pushed, _) = down(cylinder);
+    assert!((height(&pushed) - 0.2).abs() < 0.01, "{pushed:?}");
+    assert!(pushed.pose.position[0] < -0.4, "{pushed:?}");
+    assert!(height(&down(capsule).0) < 0.15, "a capsule presses it down");
+}
+
+/// Over the whole of a run, how high the middle of a crate of this half-size goes over where it lay. A cylinder 0.6 m wide
+/// comes at it from 1.5 m away, and stops at the wall if there's one at `wall`.
+fn hop(half: f32, pose: Pose, speed: f64, wall: Option<f64>) -> f64 {
+    let (slab, under) = ground();
+    let side = Held::convex(SHAPE_BOX, [0.5, 2.0, 20.0]).unwrap();
+    let wall = wall.unwrap_or(30.0);
+    let statics = [(&slab, under, GROUND), (&side, place([wall as f32 + 0.5, 0.0, 0.0]), GROUND)];
+    let solids = Solids::new(2, &statics);
+    assert_eq!(solids.put(0, &falling(SHAPE_BOX, [half; 3], pose)), Status::OK);
+    settle(&solids);
+    let mut from = pose.position[0] - 1.5;
+    let cylinder = Solid { shape: SHAPE_CYLINDER, size: [0.8, 0.3, 0.0], ..character(at(from, 0.81, 0.0)) };
+    assert_eq!(solids.put(1, &cylinder), Status::OK);
+    let mut highest = 0.0_f64;
+    for _ in 0..(180.0 / speed) as u32 + 30 {
+        let to = (from + speed / 60.0).min(wall - 0.3);
+        let velocity = [((to - from) * 60.0) as f32, 0.0, 0.0];
+        assert_eq!(solids.drive(1, &at(from, 0.81, 0.0), velocity), Status::OK);
+        solids.world.step();
+        from = to;
+        highest = solids.moved().iter().map(height).fold(highest, f64::max);
+    }
+    highest - f64::from(half)
+}
+
+/// About y.
+fn turned(angle: f64) -> [f32; 4] {
+    [0.0, (angle / 2.0).sin() as f32, 0.0, (angle / 2.0).cos() as f32]
+}
+
+/// Edge to edge Jolt gives one point, at any height, and pushed there crates went up to 1.2 m up.
+#[test]
+fn a_driven_cylinder_throws_no_crate_it_meets_by_the_corner() {
+    for half in [0.2_f32, 0.4] {
+        for speed in [6.0, 8.0] {
+            let up = |start: u8| {
+                let mut pose = at(0.01 * f64::from(start), f64::from(half), 0.0);
+                pose.rotation = turned(std::f64::consts::FRAC_PI_4);
+                hop(half, pose, speed, None)
+            };
+            let most = (0..40).map(up).fold(0.0, f64::max);
+            assert!(most < 0.01, "{half} at {speed} m/s: {most} m up");
+        }
+    }
+}
+
+/// Neither the cylinder nor the wall gives way, so the crate has to go along the wall.
+#[test]
+fn a_driven_cylinder_throws_no_crate_that_a_wall_holds() {
+    let mut random = Random(11);
+    for speed in [2.0, 8.0] {
+        let mut most = 0.0_f64;
+        for _ in 0..200 {
+            let half = random.between(0.1, 0.4);
+            let mut pose = at(0.0, half, random.between(-0.9, 0.9) * (half + 0.3));
+            pose.rotation = turned(random.between(0.0, std::f64::consts::PI));
+            most = most.max(hop(half as f32, pose, speed, Some(random.between(1.5, 2.5) * half)));
+        }
+        assert!(most < 0.01, "at {speed} m/s: {most} m up");
+    }
+}
+
+/// Between a kerb and the cylinder the solver sent a lying barrel off half as fast again as it was pushed.
+#[test]
+fn a_driven_cylinder_makes_no_barrel_faster_than_itself() {
+    let (slab, under) = ground();
+    let kerb = Held::convex(SHAPE_BOX, [0.5, 0.1, 20.0]).unwrap();
+    let mut random = Random(11);
+    for speed in [2.0_f32, 4.0, 8.0] {
+        for _ in 0..200 {
+            let (radius, angle) = (random.between(0.1, 0.4), random.between(0.0, std::f64::consts::PI));
+            let edge = place([(radius * random.between(1.5, 2.5)) as f32 + 0.5, 0.0, 0.0]);
+            let solids = Solids::new(2, &[(&slab, under, GROUND), (&kerb, edge, GROUND)]);
+            let mut pose = at(0.0, radius, random.between(-0.9, 0.9) * (radius + 0.3));
+            pose.rotation = lying(angle);
+            let size = [(radius * random.between(0.3, 1.5)) as f32, radius as f32, 0.0];
+            assert_eq!(solids.put(0, &falling(SHAPE_CAPSULE, size, pose)), Status::OK);
+            for _ in 0..30 {
+                solids.world.step();
+            }
+            let (mut from, mut was) = (-1.5, 0.0);
+            let cylinder =
+                Solid { shape: SHAPE_CYLINDER, size: [0.8, 0.3, 0.0], ..character(at(from, 0.81, 0.0)) };
+            assert_eq!(solids.put(1, &cylinder), Status::OK);
+            for _ in 0..(180.0 / speed) as u32 {
+                assert_eq!(solids.drive(1, &at(from, 0.81, 0.0), [speed, 0.0, 0.0]), Status::OK);
+                solids.world.step();
+                from += f64::from(speed) / 60.0;
+                let Some(barrel) = solids.moved().first().copied() else { continue };
+                let goes = pace(&barrel);
+                // Its own is what it had and what gravity gave it. Once the cylinder lets go of it, its spin may add to that.
+                let pushed = (barrel.pose.position[0] - from).hypot(barrel.pose.position[2]) < 0.3 + radius;
+                let most = speed.max(was + 9.81 / 60.0) * 1.0001;
+                assert!(!pushed || goes <= most, "{goes} m/s, pushed at {speed}, and it went at {was}");
+                was = goes;
+            }
+        }
+    }
+}
+
+fn pace(solid: &Moved) -> f32 {
+    solid.velocity.linear.iter().map(|along| along * along).sum::<f32>().sqrt()
+}
+
+/// On its side, and turned about y.
+fn lying(angle: f64) -> [f32; 4] {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let (sine, cosine) = ((angle / 2.0).sin(), (angle / 2.0).cos());
+    [half * cosine, half * sine, -half * sine, half * cosine].map(|part| part as f32)
+}
+
+/// One that stands 1 cm from a solid touches it, as Jolt has it, and changes no bit of what a blow or a fall gives the
+/// solid, and hardly what it gets from something that runs into it. It does hold back a blow that comes through a third
+/// body, which was still at rest when the bound was set.
+#[test]
+fn a_cylinder_beside_a_solid_changes_nothing_else_it_meets() {
+    let (slab, under) = ground();
+    for shape in [(SHAPE_BOX, [0.2; 3]), (SHAPE_SPHERE, [0.2, 0.0, 0.0]), (SHAPE_CYLINDER, [0.2, 0.2, 0.0])] {
+        for restitution in [0.0, 0.5, 1.0] {
+            for what in ["hit", "falls", "is run into", "is swept off"] {
+                let run = |beside: bool| {
+                    let solids = Solids::new(3, &[(&slab, under, GROUND)]);
+                    let from = if what == "falls" { 4.0 } else { 0.5 };
+                    let solid = Solid { restitution, ..falling(shape.0, shape.1, at(0.0, from, 0.0)) };
+                    assert_eq!(solids.put(0, &solid), Status::OK);
+                    if beside {
+                        let stands = at(0.0, 1.0, -0.51);
+                        let cylinder = Solid {
+                            shape: SHAPE_CYLINDER,
+                            size: [4.0, 0.3, 0.0],
+                            filter: PROP,
+                            ..character(stands)
+                        };
+                        assert_eq!(solids.put(1, &cylinder), Status::OK);
+                        assert_eq!(solids.drive(1, &stands, [0.0, 0.0, 0.0]), Status::OK);
+                    }
+                    // End on, or with an end that comes round. It isn't the cylinder's to push.
+                    let beam = |middle| Solid {
+                        mass: 100.0,
+                        filter: GROUND | PROP,
+                        memberships: PROP,
+                        ..falling(SHAPE_BOX, [0.5, 0.1, 0.1], middle)
+                    };
+                    match what {
+                        "hit" => assert_eq!(solids.push(0, [200.0, 0.0, 20.0], [0.0, 0.5, 0.0]), Status::OK),
+                        "is run into" => {
+                            assert_eq!(solids.put(2, &beam(at(-0.75, 0.5, 0.0))), Status::OK);
+                            assert_eq!(solids.push(2, [900.0, 0.0, 0.0], [-0.75, 0.5, 0.0]), Status::OK);
+                        }
+                        "is swept off" => {
+                            assert_eq!(solids.put(2, &beam(at(0.45, 0.5, -0.33))), Status::OK);
+                            for (along, push) in [(-0.4, 180.0), (0.4, -180.0)] {
+                                assert_eq!(
+                                    solids.push(2, [0.0, 0.0, push], [0.45 + along, 0.5, -0.33]),
+                                    Status::OK
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                    let mut all = Vec::new();
+                    // Till it has fallen, or been run into.
+                    for _ in 0..if what == "falls" { 50 } else { 4 } {
+                        solids.world.step();
+                        all.extend(solids.moved().into_iter().filter(|moved| moved.number == 0));
+                    }
+                    all
+                };
+                let (beside, alone) = (run(true), run(false));
+                let fastest = alone.iter().map(pace).fold(0.0, f32::max);
+                assert!(fastest > 5.0, "{shape:?} {what}: {fastest} m/s");
+                for (one, other) in beside.iter().zip(&alone) {
+                    // Beside a cylinder what its own spin would add to its speed is lost.
+                    let same = if what.starts_with("is") {
+                        (pace(one) - pace(other)).abs() < 0.01 * pace(other)
+                    } else {
+                        one == other
+                    };
+                    assert!(same, "{shape:?} {what}, restitution {restitution}: {one:?}, alone {other:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A ramp of 35 degrees isn't a wall: a crate is pushed up it.
+#[test]
+fn a_driven_cylinder_pushes_a_crate_up_a_ramp() {
+    let (slab, under) = ground();
+    let (rotation, cosine) = leaning(0.574);
+    let sine = 0.574;
+    // Its upper face goes up from the origin along X.
+    let ramp = Held::convex(SHAPE_BOX, [5.0, 0.5, 5.0]).unwrap();
+    let middle = [5.0 * cosine + 0.5 * sine, 5.0 * sine - 0.5 * cosine, 0.0].map(|along| along as f32);
+    let leans = Place { rotation, ..place(middle) };
+    let solids = Solids::new(2, &[(&slab, under, GROUND), (&ramp, leans, GROUND)]);
+    assert_eq!(solids.put(0, &falling(SHAPE_BOX, [0.2; 3], at(-0.5, 0.2, 0.0))), Status::OK);
+    settle(&solids);
+    let cylinder = Solid { shape: SHAPE_CYLINDER, size: [0.8, 0.3, 0.0], ..character(at(-1.5, 0.81, 0.0)) };
+    assert_eq!(solids.put(1, &cylinder), Status::OK);
+    let mut from = [-1.5, 0.81];
+    for _ in 0..90 {
+        let way = if from[0] < 0.0 { [3.0, 0.0] } else { [3.0 * cosine, 3.0 * sine] };
+        let velocity = [way[0] as f32, way[1] as f32, 0.0];
+        assert_eq!(solids.drive(1, &at(from[0], from[1], 0.0), velocity), Status::OK);
+        solids.world.step();
+        from = [from[0] + way[0] / 60.0, from[1] + way[1] / 60.0];
+    }
+    let crate_ = solids.moved()[0].pose.position;
+    assert!(crate_[1] > 1.2 && crate_[0] > from[0], "at {crate_:?}, pushed from {from:?}");
 }
 
 #[test]
@@ -826,16 +1133,16 @@ fn any_number_come_and_go_without_a_step() {
 fn what_is_wrong_is_refused_and_changes_nothing() {
     let (slab, under) = ground();
     let statics = [(&slab, under, GROUND)];
-    let refused = |config: &WorldConfig, count| Solids::try_new(config, count, &statics).err();
+    let refused = |config: &WorldConfig, count| Solids::try_new(config, &falling_only(count), &statics).err();
     assert_eq!(refused(&config(2), 2), Some(Status::WORLD_FULL), "two and the ground don't fit two");
     assert_eq!(refused(&config(2), 0), Some(Status::INVALID_VALUE));
     let nowhere = [(&slab, place([f32::NAN; 3]), GROUND)];
-    assert_eq!(Solids::try_new(&config(2), 1, &nowhere).err(), Some(Status::INVALID_VALUE));
+    assert_eq!(Solids::try_new(&config(2), &falling_only(1), &nowhere).err(), Some(Status::INVALID_VALUE));
 
     // Solids, a figure and a world's own bodies keep to themselves.
     let plain = World::try_new(&config(4)).unwrap();
-    // SAFETY: a null pointer to no statics is allowed.
-    let create = |world: &World| unsafe { sj_solids_create(world.0, 1, ptr::null(), 0) };
+    // SAFETY: a room, and a null pointer to no statics is allowed.
+    let create = |world: &World| unsafe { sj_solids_create(world.0, &falling_only(1), ptr::null(), 0) };
     // SAFETY: takes no pointer.
     assert_eq!(unsafe { sj_solids_take(plain.0, 0) }, Status::NO_SOLIDS);
     let own = plain.add(&body(SHAPE_BOX, BOX, MOTION_STATIC, at(0.0, 0.0, 0.0)));
@@ -851,12 +1158,17 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
     let good = falling(SHAPE_BOX, BOX, at(0.0, 0.5, 0.0));
     let walker = character(at(5.0, 0.9, 0.0));
     assert_eq!(solids.put(0, &good), Status::OK);
+    // SAFETY: a `Solid`, valid for the call.
+    let check = |solid: &Solid| unsafe { sj_solid_check(solid) };
+    assert_eq!([&good, &walker].map(check), [Status::OK; 2]);
     let before = solids.world.state();
     for bad in [
         Solid { motion: MOTION_STATIC, ..good },
         Solid { motion: 3, ..good },
         Solid { shape: 3, ..good },
         Solid { size: [0.5, 0.5, 0.0], ..good },
+        Solid { shape: SHAPE_CYLINDER, size: [0.5; 3], ..good },
+        Solid { shape: SHAPE_CYLINDER, size: [0.5, 0.0, 0.0], ..good },
         Solid { size: [0.5, 0.5, 100.1], ..good },
         Solid { size: [1.0e-3; 3], mass: 0.5, ..good }, // too small for Jolt to turn
         Solid { mass: 0.0, ..good },
@@ -872,6 +1184,7 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
         Solid { pose: Pose { rotation: [0.0; 4], ..good.pose }, ..good },
     ] {
         assert_eq!(solids.put(1, &bad), Status::INVALID_VALUE, "{bad:?}");
+        assert_eq!(check(&bad), Status::INVALID_VALUE, "{bad:?}");
     }
     assert_eq!(solids.put(0, &good), Status::TAKEN);
     assert_eq!(solids.put(2, &good), Status::BAD_BODY, "there's room for two");
@@ -903,7 +1216,8 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
         assert_eq!(sj_solids_push(world, 0, ptr::null(), [0.0; 3].as_ptr()), Status::NULL_POINTER);
         assert_eq!(sj_solids_drive(world, 1, &walker.pose, ptr::null()), Status::NULL_POINTER);
         assert_eq!(sj_solids_static(world, 0, ptr::null()), Status::NULL_POINTER);
-        assert_eq!(sj_solids_create(world, 1, ptr::null(), 1), Status::NULL_POINTER);
+        assert_eq!(sj_solids_create(world, &falling_only(1), ptr::null(), 1), Status::NULL_POINTER);
+        assert_eq!(sj_solids_create(world, ptr::null(), ptr::null(), 0), Status::NULL_POINTER);
     }
 }
 

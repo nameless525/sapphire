@@ -51,6 +51,7 @@ use sapphire_document::{
     Document, DocumentSet, Kind, ObjectId, PropertyPath, Step, StepId, spans, walk, write,
 };
 use sapphire_math::{Mat4, Vec2, Vec3};
+use sapphire_reflect::Versioned;
 use sapphire_time::Stopwatch;
 use sapphire_zone::{IdList, ZoneDocument, ZoneLayer};
 
@@ -1409,7 +1410,7 @@ impl Editor {
         self.after_property_edit(Some(id), Ok(()));
         match self.save() {
             Ok(()) => self.say(Notice {
-                text: "migrated the zone to version 2 and saved it".to_owned(),
+                text: format!("migrated the zone to version {} and saved it", ZoneDocument::VERSION),
                 trouble: false,
             }),
             Err(text) => self.refuse(text),

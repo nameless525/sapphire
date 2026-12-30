@@ -35,7 +35,7 @@ fn zone_text() -> String {
 /// A zone of so many placements, instances and lights.
 fn zone_of(placements: usize, instances: usize, lights: usize) -> String {
     let mut text = String::from(
-        "(\n    type: \"sapphire::zone::ZoneDocument\",\n    version: 2,\n    data: (\n        grid: (cell_size: 32.0),\n        placements: [\n",
+        "(\n    type: \"sapphire::zone::ZoneDocument\",\n    version: 3,\n    data: (\n        grid: (cell_size: 32.0),\n        placements: [\n",
     );
     for at in 0..placements {
         let (x, z) = placed(at);

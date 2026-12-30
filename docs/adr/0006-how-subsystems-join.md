@@ -178,7 +178,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 
 ### 6. Props
 
-- **`PropId`** is a slot, a generation and the zone it belongs to, made by the simulation. Until then a caller picks the number, and two zones share it.
+- **`PropId`** is a slot, a serial number and the zone it belongs to, made by the simulation. The serial is counted over the whole simulation and never goes back, not in a restart either, since the next zone takes a removed one's row on the shelf. So `PropId::serial()` alone is a key for a prop, for who shouldn't know what a `PropId` is.
 - **`Simulation::props()`** gives the last two states, and `bodies` places props with the same `alpha` as characters.
 - **`Ground`** (`sapphire_ground`) is the one thing presentation asks about surfaces: the scenery, and the props lying in it where they're drawn. IK, ragdolls, the camera, footsteps, floaters, water, springs and sound take a `&Ground`, not an `Arc` and a filter. A question names its `Purpose`, and that says in one place which groups and which props it meets.
 - **The scene owns it, always.** A fight hands its scenery over as its fighters are stood, and a zone trip and a terrain push each change it by one call, which reaches everyone. A frame lends out the same one, so whoever asks the scene midway hears what the frame says. It changes between frames only. Midway a debug build panics. In a release build whoever is listed or posed stays on the one the frame began with, and whoever asks the scene (footsteps, the camera, floaters, water) gets the new one, with no props in it until the next frame places them.

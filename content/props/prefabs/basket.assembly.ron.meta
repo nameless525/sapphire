@@ -1,0 +1,10 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "0ec7b5a2-b0a4-465f-afea-d6dcdeaddb5c",
+        importer: Assembly((
+            materials: {"wicker": "ab18dce4-bda4-48cd-bb6c-0be62a28a1db"},
+        )),
+    ),
+)

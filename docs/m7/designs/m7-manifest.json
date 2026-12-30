@@ -22651,7 +22651,7 @@
         "I0"
       ],
       "record": "m7-plan.md#pkg-d1",
-      "specification": "**Spike C++17 bridge & scheduler.** Build static `libJolt.a` (`DOUBLE_PRECISION`, `CROSS_PLATFORM_DETERMINISTIC`, `OBJECT_LAYER_BITS=64`, `JPH_CACHE_LINE_SIZE=128` public definition, `JPH_VERSION_ID` verification, `TLS_JPH_ARENA_SCOPE`, effective `-ffp-contract=off` after the FP model selection or MSVC `/fp:precise` + forced-include `/FI` `#pragma fp_contract(off)` C/C++ + `-C llvm-args=-fp-contract=off` Rust + `-C target-feature=-fma` x86-64) as M7's sole added shipping C++ lib. Before the bridge, add `DVec3` and `WorldPos` to `sapphire_math`. Enforce `ScopedDeterministicFpMode`, `SIM_STEP_ALLOC_GUARD`, `SapphireL2TempAllocator` (`4×192 KiB` including `64 KiB` hot prefixes), `LargeIslandSplitter` off, 4-tree broadphase, `W→SF1→SF2`, and `sapphire_jobs v2` ([m7-capacity.md](m7-capacity.md)). **Stop** above the [100 µs per-round benchmark step p95](m7-acceptance.md#query-bench) in `physics_bench`, tick alloc, FMA, or `1/N`/arch drift. [Active 11.5 owner-days](m7-delivery.md#job-d1). **Integration** Prepay worker tails for separate pair, manifold and point pools. Flush sub-threshold damping velocities without masking NaNs and refresh reference digests. Implement exact body retests and tie rules for valid bodies, character peers, wheels and CCD. Keep traversal slack separate from exact ranking. Sort semantic callbacks after join.",
+      "specification": "**Spike C++17 bridge & scheduler.** Build static `libJolt.a` (`DOUBLE_PRECISION`, `CROSS_PLATFORM_DETERMINISTIC`, `OBJECT_LAYER_BITS=64`, `JPH_CACHE_LINE_SIZE=128` public definition, `JPH_VERSION_ID` verification, `TLS_JPH_ARENA_SCOPE`, effective `-ffp-contract=off` after the FP model selection or MSVC `/fp:precise` + forced-include `/FI` `#pragma fp_contract(off)` C/C++ + `-C llvm-args=-fp-contract=off` Rust + `-C target-feature=-fma` x86-64) as M7's sole added shipping C++ lib. Before the bridge, add `DVec3` and `WorldPos` to `sapphire_math`. Enforce `ScopedDeterministicFpMode` (built round `Simulation::step`, as `sapphire_math::float_state`; owed on each worker), `SIM_STEP_ALLOC_GUARD`, `SapphireL2TempAllocator` (`4×192 KiB` including `64 KiB` hot prefixes), `LargeIslandSplitter` off, 4-tree broadphase, `W→SF1→SF2`, and `sapphire_jobs v2` ([m7-capacity.md](m7-capacity.md)). **Stop** above the [100 µs per-round benchmark step p95](m7-acceptance.md#query-bench) in `physics_bench`, tick alloc, FMA, or `1/N`/arch drift. [Active 11.5 owner-days](m7-delivery.md#job-d1). **Integration** Prepay worker tails for separate pair, manifold and point pools. Flush sub-threshold damping velocities without masking NaNs and refresh reference digests. Implement exact body retests and tie rules for valid bodies, character peers, wheels and CCD. Keep traversal slack separate from exact ranking. Sort semantic callbacks after join.",
       "done_when": "`spike-d1-jolt-core` passes the 1,000-body pile in a dedicated stress world and the admitted profiles separately, recording soak and binary size. **Regression** Compare restored bytes with uninterrupted runs across 1/2/3/4/8 workers, reordered peers, ignored contacts, sub-shapes and tile corners. Retain fight seed 89 tick 6 and test opposite movers far from origin. Keep the vertical column projection isolated from Jolt pile qualification.",
       "verification_and_fallback": "Review the patch (b) portable C++17 lock-free `std::atomic<uint64>` circular `BodyPair` ring (exact pair coverage at any inline share, zero TSan reports and the [memory-order check](tools/jolt/queue/README.md#memory-orders); the retired linear-cap queue, `8,064/8,192` inline, stays only as a model in `test_m7_physics.py`) alongside the layer leases. Audit skew, wrap-safe circular-ring drain, `1/2/3/4/8`-worker parity, IEEE-754 RN, the [five private probes and joined game rerun](#first-shipping-build), CCD, and zero heap traffic. Build the four [exact-restore parts](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#collector-ties) of patch (a) and prove in `S17` that each is needed. Fallback: serial ref + bounded jobs. **Recovery** Refuse overflow before publication and block migration on any native replay divergence. [S17](m7-integration.md#work-d1)",
       "original_days": 3.0,
@@ -22710,7 +22710,7 @@
         "W12b"
       ],
       "record": "m7-plan.md#pkg-d3",
-      "specification": "**Migrate `sapphire_physics::SimPhysicsWorld`.** `D3a` moves the [inherited queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#inherited-query) onto Jolt's own narrow phase under the M6 mover, with bounded results, 4-tree broadphase (`BP_SLEEPING`), `static_bp_epoch: u64`, and off-step `HeightField`. `D3b` comes in three parts: A, [rigid bodies in a `PhysicsWorld`](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#rigid-bodies); B, the tick, characters and hits that push them, and the checksum; C, props in a zone's document (document version 3), cooked in its simulation half (`Zone` 34, that half's version still 5) and drawn. The rest comes with what needs it. It runs 1 `S1` step (8 vel iters, one thread, `LargeIslandSplitter` off until more threads are timed), applies fixture fracture deltas and executes Two-Tier Physics LOD (`44/48 m` `G8`-invariant anchors, pure-Rust Tier-2 with M6/fixture floor data, parked layers [later](#after-m7-a)) under [M6's mover](#m6-mover), `W→SF1→SF2` + `XXH3-64` digest, and replaces runtime `parry3d`. Own the solo `u64` control index and [four-slot L4 writer](m7-architecture.md#clocks-and-receipts). Reserve before each control, join all writers and seal even a no-carry receipt before the next step. Land the solo v6 reader, finalized writer and layout-12 digest over canonical layout-2 inputs. Keep the historical G1 reader and checksum path isolated. Capture both sets of traces before comparing migration deltas. [Active 18.5 owner-days](m7-delivery.md#job-d3). **Integration** Give exact ties to the lower ID. For native queries certify rounded frame bounds, fill unfiltered outward-rounded windows and recheck containment, tags and live filters. Limit static shortcuts to straight horizontal chords with both endpoints inside a skin-adjusted clearance disk with clear flags and matching epochs. Merge by both chunks and materials. Export bounded post-Update crush loads separately. Sum forces in ID order and classify closed sphere sweeps before rounding entry. Canonicalize typed values on write, preserve native bits and fold identity-tagged body leaves independently of islands. Preflight split deltas and decode privately before binding.",
+      "specification": "**Migrate `sapphire_physics::SimPhysicsWorld`.** `D3a` moves the [inherited queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#inherited-query) onto Jolt's own narrow phase under the M6 mover, with bounded results, 4-tree broadphase (`BP_SLEEPING`), `static_bp_epoch: u64`, and off-step `HeightField`. `D3b` comes in three parts: A, [rigid bodies in a `PhysicsWorld`](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#rigid-bodies); B, [the tick, characters and hits that push them, and the checksum](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#props-in-the-tick); C, props in a zone's document (document version 3), cooked in its simulation half (`Zone` 34, that half's version still 5) and drawn. The rest comes with what needs it. It runs 1 `S1` step (8 vel iters, one thread, `LargeIslandSplitter` off until more threads are timed), applies fixture fracture deltas and executes Two-Tier Physics LOD (`44/48 m` `G8`-invariant anchors, pure-Rust Tier-2 with M6/fixture floor data, parked layers [later](#after-m7-a)) under [M6's mover](#m6-mover), `W→SF1→SF2` + `XXH3-64` digest, and replaces runtime `parry3d`. Own the solo `u64` control index and [four-slot L4 writer](m7-architecture.md#clocks-and-receipts). Reserve before each control, join all writers and seal even a no-carry receipt before the next step. Land the solo v6 reader, finalized writer and layout-12 digest over canonical layout-2 inputs. Keep the historical G1 reader and checksum path isolated. Capture both sets of traces before comparing migration deltas. [Active 18.5 owner-days](m7-delivery.md#job-d3). **Integration** Give exact ties to the lower ID. For native queries certify rounded frame bounds, fill unfiltered outward-rounded windows and recheck containment, tags and live filters. Limit static shortcuts to straight horizontal chords with both endpoints inside a skin-adjusted clearance disk with clear flags and matching epochs. Merge by both chunks and materials. Export bounded post-Update crush loads separately. Sum forces in ID order and classify closed sphere sweeps before rounding entry. Canonicalize typed values on write, preserve native bits and fold identity-tagged body leaves independently of islands. Preflight split deltas and decode privately before binding.",
       "done_when": "at least 66 mover tests, the [marks for native queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) against the frozen M6 suite covering Sapphire milestones 1–6, 0 tick allocs, and cross-host replays pass before the [re-baseline of the rest of `D3`](#replay-compatibility). For layout 12 pin both [D40 assist roots](subsystems/05-ux-studio-and-liveops/m7-d40-desktop-scaling-coop-liveops.md) and the solo slot 0 owner first. **Regression** Measure cost and compare direct, cold and warm paths on signed-zero grazing edges at ±50 km, embedded separation, hash collisions, head strikes and static commits. Check cancelling force bits and near-tangent casts against exact controls. Match full serial and parallel layout-12 digests, first read and next update across every split. Charge CRC, prior-image checks, product XXH3 and private restore reserves. Require agreement with the scalar solver on all 655,360 grazing probes including the 105,464 previously missed hits. Retain the rejected P4 island shortcut as a negative control.",
       "verification_and_fallback": "Reserve the final half day after ED12–ED14 for integration. Before landing, rerun [D1 on the ED12–ED14 game build](#first-shipping-build). Verify sharp-box witnesses and equal-depth ties with a third nonhit, reordered streams, platform unload (`<=1 mm`), `G2` parity, mandatory promotion vs exhaustive oracle, per-operation hit overflow and `TLS_JPH_ARENA_SCOPE`. Give every own query the [tie rule](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#collector-ties) and enforce the [world limits](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#world-limits). Repeat the [S17](m7-acceptance.md#scenario-register) parity, change, overflow, cost and restore tests with M5/M9 in C, WL4/WL5/WL12 in E, AI1/AI2 `.snav v5` in J, WS2 in P, WK0 and FD0/FD1 in Q and BS2 in R. Fallback: canonical state rebuild; keep prior replay reader. **Recovery** Use full queries and scans on regression. Keep malformed restores unpublished and replay active Jolt steps in full. [S17](m7-integration.md#work-d3)",
       "original_days": 6.5,
@@ -38713,8 +38713,8 @@
       "passages": [
         "L5",
         "L36",
-        "L242",
-        "L246-L247"
+        "L269",
+        "L273-L274"
       ],
       "scenarios": {
         "S17": [
@@ -38744,8 +38744,8 @@
       "passages": [
         "L5",
         "L36",
-        "L242-L247",
-        "L259"
+        "L269-L274",
+        "L286"
       ],
       "scenarios": {
         "S17": [
@@ -38773,7 +38773,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L329"
+        "L356"
       ],
       "scenarios": {
         "S1": [
@@ -38814,10 +38814,10 @@
         "L162",
         "L164-L165",
         "L173-L175",
-        "L242-L245",
-        "L249-L254",
-        "L256-L257",
-        "L259"
+        "L269-L272",
+        "L276-L281",
+        "L283-L284",
+        "L286"
       ],
       "scenarios": {
         "S17": [
@@ -38846,7 +38846,7 @@
       ],
       "groups": [],
       "passages": [
-        "L329"
+        "L356"
       ],
       "scenarios": {
         "S1": [
@@ -38870,8 +38870,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L329",
-        "L333"
+        "L356",
+        "L360"
       ],
       "scenarios": {
         "S1": [
@@ -38898,8 +38898,8 @@
       ],
       "groups": [],
       "passages": [
-        "L333",
-        "L349"
+        "L360",
+        "L376"
       ],
       "scenarios": {
         "S12": [
@@ -62628,7 +62628,7 @@
     },
     "G2": {
       "scope": "Determinism and replay",
-      "checks": "Match CPU outputs bitwise on repeated builds of identical configuration across worker counts and claim orders. Match each authoritative closing digest and state across ARM64 and x86-64 for a frozen `SimulationProfileRecord`, replaying recorded external inputs. Run [numerical controls](m7-architecture.md#parallel-and-physics) on every participant, restoring control and status after nested scopes, recoverable abort and protected VM errors. Test caught panic only under unwinding. In a subprocess force a fatal shipping abort, check for no partial publication and recheck FP state on fresh startup. Use nearest-even with subnormals, `MXCSR = 0x1F80` and the ARM64 equivalents (`FEAT_AFP`-gated `FPCR.AH/FIZ` + canonical `+qNaN` `0x7FC00000`). Route all authoritative L2–L4 and Luau `SimVm` `math.*` transcendentals through `sapphire_math::det` CR-libm (`≤0.5 ULP`; offline `rerecast` default `glam` unaffected) and enforce dual-ISA zero-FMA (`-C llvm-args=-fp-contract=off` on both `x86_64` and `aarch64`) plus `xtask check-det-math` banning `mul_add` and host `std` transcendentals. Apply `abs(x) < 2^-52` only to named damped accumulators. Test equality, signed zero, subnormals, nonfinite rejection, `K11_sat` sign extension and `K14` saturation (exclude `INT16_MIN × INT16_MIN` by validated range or correct it). Reject a [Jolt control](m7-optimization.md#jolt-build) where option de-duplication has moved the last contraction switch before the FP model. Verify `symbols::link_env()`, including that it keeps `-ffp-contract=off` in every target `CXXFLAGS` value that it sets, zero-FMA in native archives and after the final link, the five Luau patches, interpreter-only Sim and [eager metered Wasm](m7-optimization.md#wasmi-probe) with the final linked dependency closure. Audit desktop-generated code separately. Reject [direct and imported fused helpers](tools/fp_gate/README.md), including tail calls and dormant dispatch arms, and [undecoded instruction words](tools/glam/README.md). Require a clean whole-image report under each actual LTO profile. Force late latch off here and in FM4. Compare CG6, cooldowns, MD3, BS2, BI8, WS2, ED11 and `W→SF1→SF2` against independent full runs. Use decoded CPU/GPU tolerances only on the named presentation surfaces, ordinarily `≤0.05 mm` with S21's specific limits."
+      "checks": "Match CPU outputs bitwise on repeated builds of identical configuration across worker counts and claim orders. Match each authoritative closing digest and state across ARM64 and x86-64 for a frozen `SimulationProfileRecord`, replaying recorded external inputs. Run [numerical controls](m7-architecture.md#parallel-and-physics) on every participant, restoring control after nested scopes, recoverable abort and protected VM errors. Test caught panic only under unwinding. In a subprocess force a fatal shipping abort, check for no partial publication and recheck FP state on fresh startup. Use nearest-even with subnormals (`MXCSR = 0x1F80`, or `FPCR = 0` on ARM64) and canonical `+qNaN` `0x7FC00000`. Route all authoritative L2–L4 and Luau `SimVm` `math.*` transcendentals through `sapphire_math::det` CR-libm (`≤0.5 ULP`; offline `rerecast` default `glam` unaffected) and enforce dual-ISA zero-FMA (`-C llvm-args=-fp-contract=off` on both `x86_64` and `aarch64`) plus `xtask check-det-math` banning `mul_add` and host `std` transcendentals. Apply `abs(x) < 2^-52` only to named damped accumulators. Test equality, signed zero, subnormals, nonfinite rejection, `K11_sat` sign extension and `K14` saturation (exclude `INT16_MIN × INT16_MIN` by validated range or correct it). Reject a [Jolt control](m7-optimization.md#jolt-build) where option de-duplication has moved the last contraction switch before the FP model. Verify `symbols::link_env()`, including that it keeps `-ffp-contract=off` in every target `CXXFLAGS` value that it sets, zero-FMA in native archives and after the final link, the five Luau patches, interpreter-only Sim and [eager metered Wasm](m7-optimization.md#wasmi-probe) with the final linked dependency closure. Audit desktop-generated code separately. Reject [direct and imported fused helpers](tools/fp_gate/README.md), including tail calls and dormant dispatch arms, and [undecoded instruction words](tools/glam/README.md). Require a clean whole-image report under each actual LTO profile. Force late latch off here and in FM4. Compare CG6, cooldowns, MD3, BS2, BI8, WS2, ED11 and `W→SF1→SF2` against independent full runs. Use decoded CPU/GPU tolerances only on the named presentation surfaces, ordinarily `≤0.05 mm` with S21's specific limits."
     },
     "G3": {
       "scope": "Fixed-step memory",

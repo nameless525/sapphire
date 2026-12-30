@@ -12,15 +12,26 @@
 //! - **A heavy one**'s takes [`Group::Character`]: a character stands on it and is stopped by it.
 //! - **A light one**'s doesn't: a character walks through it, as far as its own move goes, and kicks it aside.
 //!
-//! In the solver a character pushes both, if its own filter takes [`Group::Prop`], and nothing pushes a character: it's
-//! where [`PhysicsWorld::move_and_collide`] left it. What it does to a heavy one it walks into is the caller's, as a
-//! [`PhysicsWorld::push_rigid`].
+//! In the solver a character that is in [`Group::Character`] meets both, if its own filter takes [`Group::Prop`], and
+//! nothing pushes a character: it's where [`PhysicsWorld::move_and_collide`] left it. What it does to a heavy one it walks
+//! into is the caller's, as a [`PhysicsWorld::push_rigid`].
+//!
+//! A light one meets the upright cylinder around a character's capsule, which pushes it level, all along its side, so that
+//! it slides. One that the character comes down on goes aside, and so does one with a wall, a heavy body or another
+//! character behind it, since neither side would give way. It takes the nearer side that has room, so it leaves a corner. One
+//! that's shut in on every side is walked through, and ends up behind the character. A step leaves what a character touches no
+//! faster than it was itself, or than the fastest of what touched it.
+//!
+//! The last of the marks a game may tell bodies apart by ([`GroupMask::mark`]) means nothing in the solver, which has it for
+//! itself.
 //!
 //! # What a step depends on
 //!
-//! The world's contents, and the steps these bodies have been through together: a stack stands on what held it in the step
-//! before. What was in the world before them changes nothing, nor does the order they or the characters came in. The
-//! exception is a step past [`RigidLimits::pairs`] or [`RigidLimits::contacts`]: which it drops does depend on that.
+//! The world's contents, the numbers of its rigid bodies and of its statics, since the solver goes in an order of their
+//! numbers, and the steps these bodies have been through together: a stack stands on what held it in the step before. What
+//! was in the world before them changes nothing, nor does the order they or the characters came in, nor the room the world
+//! was made with. The exception is a step past [`RigidLimits::pairs`] or [`RigidLimits::contacts`]: which it drops does
+//! depend on that.
 //!
 //! A body added, removed or pushed changes only what it touches or lies near. A character that comes or goes may also wake
 //! what's near those of a higher [`BodyId`], and restarts the contacts of awake bodies that touch them.
@@ -39,6 +50,31 @@
 //!   crate of 0.5 m hopped over 2 cm in none at 10 degrees, 3 at 20 and 10 at 30, and a ball of 0.6 m in 8, 15 and none.
 //! - It still catches on a wall of flush boxes. It can catch where a height field meets a box or a mesh, and on a mesh so
 //!   fine that over 40 of its squares lie under the body side by side.
+//! - A light box kicked at up to 8 m/s rises no more than 5 cm off level ground, against a wall too, and a barrel, which
+//!   tumbles, 15 cm.
+//! - It trips over a kerb. Of 1,000 of a shape kicked over one of 10 cm at 6 m/s, 95 in 100 rose less than 42 cm if they were
+//!   boxes and 55 if they were barrels, and the worst 71 and 86. At 8 m/s the worst rose 1.3 and 1.6 m.
+//! - A light box kicked against a wall at 8 m/s may rest up to 4 cm in the character's side. The solver leaves 2 cm of any
+//!   touch. The rest isn't accounted for.
+//! - A light one can stay in the character:
+//!   - One that's shut in on every side is walked through. One wider than the character ends up behind it, and a smaller one
+//!     can stay in it for as long as the character stands at the wall.
+//!   - In a corner sharper than a right angle, from about 4 m/s up at 60° and at any speed at 45°, by up to 7 and 11 cm.
+//!   - A tile lying at a wall whose foot is level with the floor. At 8 m/s, of 1,000 of 4, 6 and 10 cm thick, 41, 17 and 3
+//!     did, up to 35 cm deep, and hardly any where the wall goes 10 cm into the ground.
+//!   - Between boxes laid flush. In a corner of them up to 8 of 400 balls or barrels did at 8 m/s. In a corridor of them
+//!     hardly wider than a crate, it catches on the seams and is shoved on inside the character.
+//!   - Of several loose crates in a corner some are still in it when it stops, the more the faster it came. They leave it
+//!     within 2 s, but for a few by 6 cm at most.
+//! - Of light boxes in a row at a wall one is squeezed up. Of two, by 42 cm at worst at 4 m/s, and by over 30 cm in a few of
+//!   1,000 at 8, the worst 1.1 m. Of five or eight, 95 in 100 rows rose less than 14 cm at 4 m/s and 64 at 8, and the worst
+//!   77 cm and 3 m. Of twelve laid neatly, 6 cm at 4 m/s and 65 at 8, and the worst 52 cm and 2.9 m. A row of more than 32
+//!   is pushed as if it could go, and thrown some metres up.
+//! - A blow that reaches a light one through another at rest gives it less while a character touches it: 1.6 m/s in place of
+//!   2.5, where all three were light.
+//! - A light one at a wall that's clipped by more than about 2 cm is carried along the wall at the walker's pace. One that
+//!   goes aside begins with a jump, of 8 cm as a rule and up to 18 at 8 m/s. A barrel that leans in a corner may sink
+//!   slowly, to be put back 10 cm at once.
 //! - A body a few centimetres thick, or one that lands on its very edge, can sink into a crack of under 2 mm between two
 //!   boxes.
 //!
@@ -49,8 +85,10 @@
 use glam::{DVec3, Quat, Vec3};
 use sapphire_colliders::{CollisionGroups, GroupMask};
 use sapphire_jolt_sys::Status;
+use sapphire_math::float_state::DefaultFloats;
 
-use crate::native::rigid::{NativeSolids, takes_character};
+use crate::bounds::Aabb;
+use crate::native::rigid::{NativeSolids, takes_character, takes_rigid};
 use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
 use crate::world::{BodyEntry, BodyId, PhysicsWorld, WorldError, write_f64s, write_floats, write_shape};
@@ -63,6 +101,10 @@ pub const STATIC_FRICTION: f32 = 0.5;
 
 /// m: the most for a radius or a half extent of a rigid body, or of a character among them.
 pub const MAX_RIGID_SIZE: f32 = 100.0;
+
+/// The most rigid bodies a world has room for. Its statics' numbers in the solver begin here, so a step doesn't depend on
+/// [`RigidLimits::bodies`], and another value here changes what every world of rigid bodies does.
+pub const MAX_RIGID_BODIES: u32 = 256;
 
 /// The first of the rigid bodies' [`BodyId`]s, which go up to twice this: over any actor's, and under the hurtboxes'.
 const FIRST_BODY: u32 = 1 << 30;
@@ -88,13 +130,13 @@ impl RigidId {
 /// The room a world has for rigid bodies. It's all taken when the world is made, so a step takes none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RigidLimits {
-    /// At least 1. With [`Self::characters`] and the static colliders, at most 65,536.
+    /// 1 to [`MAX_RIGID_BODIES`].
     pub bodies: u32,
     /// Pairs of bodies near enough to touch in one step, 4 to 262,144.
     pub pairs: u32,
     /// Pairs that do touch, 4 to 131,072.
     pub contacts: u32,
-    /// Characters that push them.
+    /// Characters that push them. Twice as many, the static colliders and [`MAX_RIGID_BODIES`] together, at most 65,536.
     pub characters: u32,
 }
 
@@ -117,6 +159,22 @@ pub struct RigidDesc {
     pub damping: f32,
     /// The same of its spin.
     pub spin_damping: f32,
+}
+
+impl RigidDesc {
+    /// Whether a world with room for it takes a body like this: [`PhysicsWorld::add_rigid`]. Needs no world, so nothing has
+    /// to be made for one that it won't take.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let _floats = DefaultFloats::hold();
+        self.bounds().is_some()
+    }
+
+    /// The box around it as it goes in, if it's one that a world takes.
+    fn bounds(&self) -> Option<Aabb> {
+        let sound = self.shape.is_valid() && self.pose.is_valid() && takes_rigid(self);
+        sound.then(|| self.shape.bounds(&self.pose))?
+    }
 }
 
 /// Where a rigid body is and how it moves.
@@ -157,6 +215,9 @@ pub(crate) struct Rigid {
     entries: Vec<BodyEntry>,
     /// Every group one of them is in, and some that one was.
     groups: GroupMask,
+    /// Each as it was added, but for those [`PhysicsWorld::remove_rigid`] took out: what
+    /// [`PhysicsWorld::restart_rigid_bodies`] puts back. Sorted by ID, within their reserved space.
+    given: Vec<(RigidId, RigidDesc)>,
     /// Sorted by ID, within their reserved space.
     characters: Vec<Character>,
     /// What each character is in the solver, by its place there: the one of that place among [`Self::characters`], as of
@@ -267,6 +328,18 @@ impl Rigid {
         }
     }
 
+    fn take_out(&mut self, slot: usize) {
+        self.solver.remove(self.bodies[slot].id.0);
+        self.bodies.remove(slot);
+        self.entries.remove(slot);
+        if self.bodies.is_empty() {
+            self.groups = GroupMask::NONE;
+            // What each was told is of a world that's gone, and whoever moves them may say nothing while there's no body.
+            self.forget_characters();
+        }
+        self.read_back();
+    }
+
     pub(crate) fn has_bodies(&self) -> bool {
         !self.bodies.is_empty()
     }
@@ -282,10 +355,17 @@ impl PhysicsWorld {
     /// Makes room for rigid bodies in a world that has no such room yet, on the static colliders it has now. Allocates
     /// all they'll ever take.
     pub fn with_rigid_bodies(mut self, limits: &RigidLimits) -> Result<Self, WorldError> {
+        self.make_rigid_room(limits)?;
+        Ok(self)
+    }
+
+    /// The same as [`Self::with_rigid_bodies`], in place.
+    pub fn make_rigid_room(&mut self, limits: &RigidLimits) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         if self.rigid.is_some() {
             return Err(WorldError::HasRigidBodies);
         }
-        if limits.bodies == 0 {
+        if !(1..=MAX_RIGID_BODIES).contains(&limits.bodies) {
             return Err(WorldError::InvalidRigidLimits(*limits));
         }
         let statics = self.statics.entries.iter();
@@ -304,10 +384,16 @@ impl PhysicsWorld {
             bodies: Vec::with_capacity(limits.bodies as usize),
             entries: Vec::with_capacity(limits.bodies as usize),
             groups: GroupMask::NONE,
+            given: Vec::with_capacity(limits.bodies as usize),
             characters: Vec::with_capacity(limits.characters as usize),
             placed,
         }));
-        Ok(self)
+        Ok(())
+    }
+
+    /// The room it has for rigid bodies, if any was made.
+    pub fn rigid_limits(&self) -> Option<RigidLimits> {
+        self.rigid.as_deref().map(|rigid| rigid.limits)
     }
 
     fn rigid(&mut self) -> Result<&mut Rigid, WorldError> {
@@ -316,17 +402,14 @@ impl PhysicsWorld {
 
     /// Adds a rigid body, at rest. What sleeps near it wakes.
     pub fn add_rigid(&mut self, id: RigidId, desc: &RigidDesc) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         let rigid = self.rigid()?;
         if id.0 >= rigid.limits.bodies {
             return Err(WorldError::TooManyRigidBodies { capacity: rigid.limits.bodies });
         }
         let Err(slot) = rigid.slot(id) else { return Err(WorldError::DuplicateBody(id.body())) };
-        let invalid = || WorldError::InvalidRigidBody(id);
-        if !desc.shape.is_valid() || !desc.pose.is_valid() {
-            return Err(invalid());
-        }
-        let aabb = desc.shape.bounds(&desc.pose).ok_or_else(invalid)?;
-        rigid.solver.add(id.0, desc).map_err(|_| invalid())?;
+        let aabb = desc.bounds().ok_or(WorldError::InvalidRigidBody(id))?;
+        rigid.solver.add(id.0, desc).expect("it has just been checked, and there's room for it");
         let Pose { position, rotation } = desc.pose;
         let state = RigidState {
             position: position.into(),
@@ -340,26 +423,58 @@ impl PhysicsWorld {
             BodyEntry { id: id.body(), shape: desc.shape, position, rotation, groups: desc.groups, aabb };
         rigid.entries.insert(slot, entry);
         rigid.groups |= desc.groups.memberships;
+        match rigid.given.binary_search_by_key(&id, |&(given, _)| given) {
+            Ok(slot) => rigid.given[slot].1 = *desc,
+            Err(slot) => rigid.given.insert(slot, (id, *desc)),
+        }
         rigid.read_back();
         Ok(())
     }
 
-    /// Removes a rigid body, returning whether it was there. What slept on it wakes.
+    /// Removes a rigid body, returning whether it was there. What slept on it wakes. One that [`Self::remove_rigid_under`]
+    /// took out before stays out of a restart from here on.
     pub fn remove_rigid(&mut self, id: RigidId) -> bool {
+        let _floats = DefaultFloats::hold();
         let Some(rigid) = self.rigid.as_deref_mut() else { return false };
+        rigid.given.retain(|&(given, _)| given != id);
         let Ok(slot) = rigid.slot(id) else { return false };
-        rigid.solver.remove(id.0);
-        rigid.bodies.remove(slot);
-        rigid.entries.remove(slot);
-        if rigid.bodies.is_empty() {
-            rigid.groups = GroupMask::NONE;
-        }
-        rigid.read_back();
+        rigid.take_out(slot);
         true
+    }
+
+    /// Removes every rigid body whose middle is lower than `height`, in ID order, and says how many: what has fallen out
+    /// of the world. Allocates nothing.
+    pub fn remove_rigid_under(&mut self, height: f32) -> u32 {
+        let _floats = DefaultFloats::hold();
+        let Some(rigid) = self.rigid.as_deref_mut() else { return 0 };
+        let mut removed = 0;
+        while let Some(slot) = rigid.bodies.iter().position(|body| body.state.position.y < f64::from(height))
+        {
+            rigid.take_out(slot);
+            removed += 1;
+        }
+        removed
+    }
+
+    /// Puts every rigid body back as it was added, at rest and awake, those [`Self::remove_rigid_under`] removed too, and
+    /// leaves no trace of the steps since: a fight that starts over. One that [`Self::remove_rigid`] took out stays out.
+    /// No body is a character until [`Self::set_character`] says so again.
+    pub fn restart_rigid_bodies(&mut self) {
+        let _floats = DefaultFloats::hold();
+        let Some(rigid) = self.rigid.as_deref_mut() else { return };
+        rigid.forget_characters();
+        while let Some(last) = rigid.bodies.len().checked_sub(1) {
+            rigid.take_out(last);
+        }
+        for at in 0..rigid.given.len() {
+            let (id, desc) = self.rigid.as_deref().expect("it has room for them").given[at];
+            self.add_rigid(id, &desc).expect("it went in before");
+        }
     }
 
     /// Changes a rigid body's velocity and spin at once, as a blow of `impulse` N s at `point` does, and wakes it.
     pub fn push_rigid(&mut self, id: RigidId, impulse: Vec3, point: Vec3) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         let rigid = self.rigid()?;
         rigid.slot(id).map_err(|_| WorldError::UnknownBody(id.body()))?;
         rigid.solver.push(id.0, impulse, point.into()).map_err(|_| WorldError::InvalidPush(id))?;
@@ -368,13 +483,16 @@ impl PhysicsWorld {
     }
 
     /// Says that a body of the world is a character, or anything else that pushes rigid bodies, and how fast it's moving,
-    /// in m/s and at most 500. At the next step it's where the body is by then, and pushes the rigid bodies it meets at
+    /// in m/s and at most 500. At the next step it's where the body is by then, and pushes the light ones it meets at
     /// that velocity. At every step after that it stands still, wherever its body is, unless it's said again. It's a
-    /// character until its body is removed or the statics are swapped.
+    /// character until its body is removed, the last rigid body goes, the statics are swapped or
+    /// [`Self::unset_character`].
+    ///
+    /// To a heavy one it always stands still. Its own move will stop at it, and the step, which doesn't know that, would
+    /// run it into a crate it had only come near.
     ///
     /// Give it what's left of its velocity once it has moved, without what stopped it, and not how far it went in the
-    /// step. One that ran into a crate would hit it with all its speed otherwise, and one that landed on it would throw
-    /// it off.
+    /// step.
     pub fn set_character(&mut self, id: BodyId, velocity: Vec3) -> Result<(), WorldError> {
         let slot = self.body_slot(id).map_err(|_| WorldError::UnknownBody(id))?;
         let body = self.bodies[slot];
@@ -392,12 +510,21 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Says that a body is no character any more, though it's still in the world: rigid bodies pass through it from the
+    /// next step on. Nothing changes for one that isn't.
+    pub fn unset_character(&mut self, id: BodyId) {
+        if let Some(rigid) = &mut self.rigid {
+            rigid.forget_character(id);
+        }
+    }
+
     /// Moves the rigid bodies on by `seconds`, 0.0001 to 0.1. 0 does nothing. Allocates nothing. One that falls
     /// past the ground falls until it's removed.
     ///
     /// Contacts past [`RigidLimits::pairs`] or [`RigidLimits::contacts`] are dropped, so bodies may sink into each other,
     /// and [`PhysicsStats::rigid_steps_overflowed`](crate::PhysicsStats::rigid_steps_overflowed) counts the step.
     pub fn step(&mut self, seconds: f32) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         profiling::scope!("PhysicsWorld::step");
         if seconds == 0.0 {
             return Ok(());

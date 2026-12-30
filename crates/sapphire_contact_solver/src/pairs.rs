@@ -16,7 +16,7 @@ use std::ops::Range;
 use sapphire_body::ProxyId;
 use sapphire_contact::{ContactKind, ContactLoad};
 
-use crate::capsule::{Balls, Between, CAPSULES, Capsule, Line, RIDDEN, Roll, touched};
+use crate::capsule::{Balls, Between, Bounds, CAPSULES, Capsule, Line, RIDDEN, Roll, touched};
 use crate::figure::{Figure, PARENT};
 use crate::maths::Vector;
 use crate::problem::{Goal, Problem, Site};
@@ -162,11 +162,15 @@ pub(crate) struct Pairs<R> {
     /// Where the pose has the capsules, and where the step takes them.
     lines: Each<Line<R>>,
     next: Each<Line<R>>,
+    /// The boxes round them where the pose has them, once [`Self::begin`] has begun with it.
+    boxes: Each<Bounds<R>>,
     /// How far each has gone at most since the list was made, and how far the step takes it.
     moved: Each<R>,
     step: Each<R>,
     /// Each member's own pairs, in the order of their names, and after them those between two.
     list: Vec<Listed>,
+    /// Those that the step takes through each other, by their places there.
+    found: Vec<u16>,
     own: [Range<usize>; MEMBERS],
     shared: Range<usize>,
     /// How far from being too near the list goes, and the rows.
@@ -187,9 +191,11 @@ impl<R: Real> Pairs<R> {
             own_room: Vec::with_capacity(room.members),
             lines: Vec::with_capacity(room.members),
             next: Vec::with_capacity(room.members),
+            boxes: Vec::with_capacity(room.members),
             moved: Vec::with_capacity(room.members),
             step: Vec::with_capacity(room.members),
             list: Vec::with_capacity(room.pairs),
+            found: Vec::with_capacity(room.rows),
             ..Self::default()
         }
     }
@@ -206,6 +212,8 @@ impl<R: Real> Pairs<R> {
             lines.clear();
             lines.resize(count, [Line::default(); CAPSULES]);
         }
+        self.boxes.clear();
+        self.boxes.resize(count, [Bounds::default(); CAPSULES]);
         for numbers in [&mut self.moved, &mut self.step] {
             numbers.clear();
             numbers.resize(count, [R::ZERO; CAPSULES]);
@@ -233,16 +241,16 @@ impl<R: Real> Pairs<R> {
         }
         // The hands are as long as they'll stay.
         place(figures, &self.hands, &mut self.lines);
-        for (m, own_room) in self.own_room.iter_mut().enumerate() {
+        for m in 0..count {
+            let boxes = boxes_of(figures, &self.hands, &self.lines, m);
+            let own_room = &mut self.own_room[m];
             let capsules = |c| capsule(figures, &self.hands, m, c);
             for (high, low) in (1..CAPSULES).flat_map(|high| (0..high).map(move |low| (high, low))) {
                 let pair = [capsules(low), capsules(high)];
                 let gives = -(pair[0].gives + pair[1].gives);
                 let lines = [&self.lines[m][low], &self.lines[m][high]];
-                let [a, b] = [0, 1].map(|k| pair[k].ball_round(lines[k]));
-                let reach = a.1 + b.1;
                 let no_pair = self.kept.is_empty() && beside(RIDDEN[low], RIDDEN[high]);
-                let clear = no_pair || (a.0 - b.0).squared() > reach * reach;
+                let clear = no_pair || !boxes[low].meets(&boxes[high]);
                 own_room[own_pair([low, high])] =
                     if clear { gives } else { gives.min(Between::new(pair, lines).nearest().gap) };
             }
@@ -340,41 +348,35 @@ impl<R: Real> Pairs<R> {
     /// room for so many it goes less far.
     fn list(&mut self, figures: &[Figure<R>], reach: R) {
         self.reach = reach;
-        while !self.list_within(figures) && self.reach > R::of(CLOSE) {
+        let mut left_out = self.list_within(figures);
+        while left_out > 0 && self.reach > R::of(CLOSE) {
             self.reach = (self.reach * R::of(0.7)).max(R::of(CLOSE));
+            left_out = self.list_within(figures);
         }
+        self.left_out = self.left_out.max(left_out);
         self.moved.fill([R::ZERO; CAPSULES]);
     }
 
-    /// False where there was no room for all.
-    fn list_within(&mut self, figures: &[Figure<R>]) -> bool {
+    /// Gives how many there was no room for.
+    fn list_within(&mut self, figures: &[Figure<R>]) -> usize {
         self.list.clear();
         let mut left_out = 0;
-        // A ball round each capsule and one round each member, and what moves each capsule.
-        let mut balls = [[(Vector::default(), R::ZERO); CAPSULES]; MEMBERS];
-        let mut whole = [(Vector::default(), R::ZERO); MEMBERS];
+        // A box round each capsule and one round each member, and what moves each capsule.
+        let mut boxes = [[Bounds::default(); CAPSULES]; MEMBERS];
+        let mut whole = [Bounds::default(); MEMBERS];
         let mut movers = [[None; CAPSULES]; MEMBERS];
         for (m, figure) in figures.iter().enumerate() {
-            let middle = figure.at[0];
-            let mut most = R::ZERO;
-            for c in 0..CAPSULES {
-                let ball = capsule(figures, &self.hands, m, c).ball_round(&self.lines[m][c]);
-                most = most.max((ball.0 - middle).length() + ball.1);
-                (balls[m][c], movers[m][c]) = (ball, figure.moved_by(RIDDEN[c]).map(|s| (m, s)));
-            }
-            whole[m] = (middle, most);
+            boxes[m] = boxes_of(figures, &self.hands, &self.lines, m);
+            whole[m] = boxes[m].iter().skip(1).fold(boxes[m][0], |whole, bounds| whole.with(bounds));
+            movers[m] = RIDDEN.map(|segment| figure.moved_by(segment).map(|s| (m, s)));
         }
-        // Nothing of `a` is nearer than this to anything of `b`, but for what goals ask.
-        let apart = |a: (Vector<R>, R), b: (Vector<R>, R), reach: R| {
-            let reach = reach + a.1 + b.1;
-            (a.0 - b.0).squared() >= reach * reach
-        };
         // A goal may ask for more room than the list goes.
         let most_asked = self.kept.iter().fold(R::ZERO, |most, kept| most.max(kept.gap));
+        // Nothing that these don't meet is as near as the list goes.
+        let wide = whole.map(|bounds| bounds.widened(self.reach + most_asked));
         let mut add = |this: &mut Self, m: usize, a: usize, n: usize, b: usize| {
             let pair = [name(m, a), name(n, b)];
-            let wide = this.reach + most_asked;
-            if movers[m][a] == movers[n][b] || apart(balls[m][a], balls[n][b], wide) {
+            if movers[m][a] == movers[n][b] {
                 return;
             }
             let joined = this.joined(pair);
@@ -383,8 +385,7 @@ impl<R: Real> Pairs<R> {
             if joined > R::of(JOINED) || (m == n && beside(RIDDEN[a], RIDDEN[b]) && !kept) {
                 return;
             }
-            let between = (balls[m][a].0 - balls[n][b].0).length() - balls[m][a].1 - balls[n][b].1;
-            let room = between - this.wanted(pair, figures, asked);
+            let room = boxes[m][a].apart(&boxes[n][b]) - this.wanted(pair, figures, asked);
             if room >= this.reach {
                 return;
             }
@@ -394,10 +395,11 @@ impl<R: Real> Pairs<R> {
                 this.list.push(Listed::new(pair, room, R::ZERO, asked));
             }
         };
-        for m in 0..figures.len() {
+        for (m, boxes) in boxes.iter().enumerate().take(figures.len()) {
             let first = self.list.len();
             for a in 0..CAPSULES {
-                for b in a + 1..CAPSULES {
+                let near = boxes[a].widened(self.reach + most_asked);
+                for b in (a + 1..CAPSULES).filter(|&b| near.meets(&boxes[b])) {
                     add(self, m, a, m, b);
                 }
             }
@@ -405,28 +407,30 @@ impl<R: Real> Pairs<R> {
         }
         let first = self.list.len();
         for m in 0..figures.len() {
-            for n in m + 1..figures.len() {
-                let wide = self.reach + most_asked;
-                if apart(whole[m], whole[n], wide) {
-                    continue;
-                }
-                for a in (0..CAPSULES).filter(|&a| !apart(balls[m][a], whole[n], wide)) {
-                    for b in (0..CAPSULES).filter(|&b| !apart(balls[n][b], whole[m], wide)) {
+            for n in (m + 1..figures.len()).filter(|&n| wide[m].meets(&whole[n])) {
+                for a in (0..CAPSULES).filter(|&a| wide[n].meets(&boxes[m][a])) {
+                    let near = boxes[m][a].widened(self.reach + most_asked);
+                    for b in (0..CAPSULES).filter(|&b| near.meets(&boxes[n][b])) {
                         add(self, m, a, n, b);
                     }
                 }
             }
         }
         self.shared = first..self.list.len();
-        self.left_out = self.left_out.max(left_out);
-        left_out == 0
+        left_out
     }
 
     /// Makes ready to measure, as the capsules are now. Whatever is asked after is by the same pose.
     pub fn begin(&mut self, figures: &[Figure<R>]) {
         self.deepest = R::ZERO;
+        if !self.keep_out {
+            return;
+        }
+        for (m, boxes) in self.boxes.iter_mut().enumerate() {
+            *boxes = boxes_of(figures, &self.hands, &self.lines, m);
+        }
         let gone = self.farthest(|m, c| self.moved[m][c]);
-        if self.keep_out && gone + gone > self.reach - R::of(CLOSE) {
+        if gone + gone > self.reach - R::of(CLOSE) {
             self.list(figures, R::of(CLOSE + LISTED_BY));
         }
     }
@@ -441,8 +445,14 @@ impl<R: Real> Pairs<R> {
             if listed.room(gone) >= self.close {
                 continue;
             }
-            let between = self.between(pair, figures);
             let wanted = self.wanted(pair, figures, listed.asked());
+            let [a, b] = pair.map(whose).map(|(m, c)| &self.boxes[m][c]);
+            let room = a.apart(b) - wanted;
+            if room >= self.close {
+                self.list[at] = Listed::new(pair, room, gone, listed.asked());
+                continue;
+            }
+            let between = self.between(pair, figures);
             let nearest = between.nearest();
             let room = nearest.gap - wanted;
             if room >= self.close {
@@ -482,18 +492,28 @@ impl<R: Real> Pairs<R> {
         }
     }
 
-    /// Calls `each` with every pair that the step would take through each other, or into each other from outside what
-    /// [`Self::near`] gave: from its room to less than none, by as much as the two go.
-    pub fn crossed(&mut self, figures: &[Figure<R>], mut each: impl FnMut(Near<R>)) {
+    /// Finds every pair that the step would take through each other, or into each other from outside what
+    /// [`Self::near`] gave: from its room to less than none, by as much as the two go. Those that somebody `knows` don't
+    /// count. False if there's none.
+    pub fn find_crossed(&mut self, figures: &[Figure<R>], knows: impl Fn([Name; 2]) -> bool) -> bool {
+        self.found.clear();
         let farthest = self.farthest(|m, c| self.step[m][c]);
         if !self.keep_out || farthest + farthest < self.close {
-            return;
+            return false;
         }
         let gone = self.farthest(|m, c| self.moved[m][c] + self.step[m][c]);
         if gone + gone > self.reach {
             self.list(figures, R::of(CLOSE) + R::of(LISTED_BY).max(farthest + farthest));
         }
-        for &listed in &self.list {
+        // The box round the way that each capsule goes.
+        let mut ways = [[Bounds::default(); CAPSULES]; MEMBERS];
+        for (m, ways) in ways.iter_mut().enumerate().take(figures.len()) {
+            *ways = boxes_of(figures, &self.hands, &self.next, m);
+            for (way, before) in ways.iter_mut().zip(&self.boxes[m]) {
+                *way = way.with(before);
+            }
+        }
+        for (at, &listed) in self.list.iter().enumerate() {
             let pair = listed.pair;
             let [(m, a), (n, b)] = pair.map(whose);
             let go = self.step[m][a] + self.step[n][b];
@@ -501,6 +521,9 @@ impl<R: Real> Pairs<R> {
                 continue;
             }
             let wanted = self.wanted(pair, figures, listed.asked());
+            if ways[m][a].apart(&ways[n][b]) >= wanted.max(R::ZERO) {
+                continue;
+            }
             let balls = self.between(pair, figures).nearest();
             let room = balls.gap - wanted;
             if room < self.close || room >= go {
@@ -509,18 +532,24 @@ impl<R: Real> Pairs<R> {
             // Where the two nearest places are after the step, along the way they lay apart before it.
             let [x, y] = [self.next[m][a].at(balls.shares[0]), self.next[n][b].at(balls.shares[1])];
             let left = room + balls.apart.dot((x - y) - (balls.at[0] - balls.at[1]));
-            if left < R::ZERO {
-                let joined = if listed.asked() { self.joined(pair) } else { R::ZERO };
-                each(Near { pair, place: 0, balls, room, joined, rolls: [None; 2] });
+            // More than there are rows for can't be told apart from more by one.
+            if left < R::ZERO && !knows(pair) && self.found.len() < self.found.capacity() {
+                self.found.push(at as u16);
             }
         }
+        !self.found.is_empty()
     }
 
-    /// Whether there's any such pair.
-    pub fn any_crossed(&mut self, figures: &[Figure<R>]) -> bool {
-        let mut any = false;
-        self.crossed(figures, |_| any = true);
-        any
+    /// What [`Self::find_crossed`] found, as it was before the step.
+    pub fn crossed(&self, figures: &[Figure<R>]) -> impl Iterator<Item = Near<R>> {
+        self.found.iter().map(|&at| {
+            let listed = self.list[usize::from(at)];
+            let pair = listed.pair;
+            let balls = self.between(pair, figures).nearest();
+            let room = balls.gap - self.wanted(pair, figures, listed.asked());
+            let joined = if listed.asked() { self.joined(pair) } else { R::ZERO };
+            Near { pair, place: 0, balls, room, joined, rolls: [None; 2] }
+        })
     }
 
     /// The step is taken.
@@ -564,6 +593,16 @@ fn capsule<'a, R: Real>(
 ) -> &'a Capsule<R> {
     let hand = HANDS.iter().position(|&hand| hand == c);
     hand.map_or(&figures[m].capsules[c], |hand| &hands[m][hand])
+}
+
+/// The box round each capsule of member `m`, by their `lines`.
+fn boxes_of<R: Real>(
+    figures: &[Figure<R>],
+    hands: &[[Capsule<R>; 2]],
+    lines: &Each<Line<R>>,
+    m: usize,
+) -> [Bounds<R>; CAPSULES] {
+    std::array::from_fn(|c| capsule(figures, hands, m, c).bounds(&lines[m][c]))
 }
 
 /// Works out where the poses have every capsule.

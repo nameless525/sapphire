@@ -162,15 +162,13 @@ impl<R: Real> Work<R> {
             }
             let omega = self.take_step(self.relaxation(omega));
             self.pairs.follow(&self.figures);
-            if tries == 0 || !self.pairs.any_crossed(&self.figures) {
+            // Where all of them have their rows already, they go round each other.
+            if tries == 0 || !self.pairs.find_crossed(&self.figures, |pair| self.rows.has(pair)) {
                 break (omega, went);
             }
             self.go_back();
-            let [added, more] =
-                self.rows.add_crossed(&self.figures, &mut self.pairs, &mut self.matrix.spreads);
-            left_out += more;
-            // Where they have their rows already, they go round each other.
-            tries = if added == 0 { 0 } else { tries - 1 };
+            tries -= 1;
+            left_out += self.rows.add_crossed(&self.figures, &self.pairs, &mut self.matrix.spreads);
         };
         self.pairs.arrive();
         // One that was cut short is kept too: two of them to and fro would never be damped otherwise.

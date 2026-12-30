@@ -913,34 +913,33 @@ impl<R: Real> Rows<R> {
         left_out
     }
 
-    /// Adds the pairs that a step would take through each other, which had no row. Gives how many, and how many more there
-    /// was no room for.
+    /// Whether two capsules have a row.
+    pub fn has(&self, two: [Name; 2]) -> bool {
+        self.list.iter().any(|row| matches!(row.why, Why::Pair { pair, .. } if pair == two))
+    }
+
+    /// Adds the pairs that a step would take through each other. Gives how many there was no room for.
     pub fn add_crossed(
         &mut self,
         figures: &[Figure<R>],
-        pairs: &mut Pairs<R>,
+        pairs: &Pairs<R>,
         free: &mut [[Spread<R>; SEGMENTS]],
-    ) -> [usize; 2] {
+    ) -> usize {
         let (listed, mut left_out) = (self.list.len(), 0);
-        pairs.crossed(figures, |near| {
-            let has_it = |row: &Row<R>| matches!(row.why, Why::Pair { pair, .. } if pair == near.pair);
-            if !self.list.iter().any(has_it) {
-                if self.list.len() == self.most[0] {
-                    left_out += 1;
-                } else {
-                    self.list.push(Row::pair(&near, figures, R::ZERO));
-                    self.apart.end += 1;
-                }
+        for near in pairs.crossed(figures) {
+            if self.list.len() == self.most[0] {
+                left_out += 1;
+            } else {
+                self.list.push(Row::pair(&near, figures, R::ZERO));
+                self.apart.end += 1;
             }
-        });
-        if self.list.len() > listed {
-            self.carry(listed);
-            for (m, figure) in figures.iter().enumerate() {
-                spread(figure, &figure.eases, self.carrying[m] | 1, &mut free[m]);
-            }
-            self.soften(listed, figures, free);
         }
-        [self.list.len() - listed, left_out]
+        self.carry(listed);
+        for (m, figure) in figures.iter().enumerate() {
+            spread(figure, &figure.eases, self.carrying[m] | 1, &mut free[m]);
+        }
+        self.soften(listed, figures, free);
+        left_out
     }
 
     /// Adds a row of `member`'s, or of two. With no room, the one with the most room left is left out: false.

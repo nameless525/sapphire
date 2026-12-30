@@ -105,15 +105,15 @@ fn price(scene: &Scene, iterations: u8) -> (u64, u8) {
 ///
 /// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross.
 const CEILINGS: [(&str, u64); 9] = [
-    ("a handshake", 356),
-    ("a handshake at half weight", 239),
-    ("a handshake out of reach", 471),
-    ("a palm on their own chest", 458),
-    ("one alone on low ground", 262),
-    ("two back to back", 161),
-    ("a ring of six", 1118),
-    ("five hold one", 914),
-    ("seven hold one", 1687),
+    ("a handshake", 245),
+    ("a handshake at half weight", 176),
+    ("a handshake out of reach", 308),
+    ("a palm on their own chest", 387),
+    ("one alone on low ground", 194),
+    ("two back to back", 101),
+    ("a ring of six", 788),
+    ("five hold one", 587),
+    ("seven hold one", 1135),
 ];
 
 #[test]

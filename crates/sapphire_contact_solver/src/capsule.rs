@@ -86,10 +86,10 @@ impl<R: Real> Capsule<R> {
         self.squared
     }
 
-    /// A ball that holds all of it, in the space that its line is told in: its middle and its radius.
-    pub fn ball_round(&self, line: &Line<R>) -> (Vector<R>, R) {
-        let half = R::of(0.5);
-        (line.at(half), self.squared.sqrt() * half + self.radius.max(self.radius + self.taper))
+    /// The box round it, in the space that its line is told in.
+    pub fn bounds(&self, line: &Line<R>) -> Bounds<R> {
+        let round = |at: Vector<R>, radius: R| Bounds { least: at, most: at }.widened(radius);
+        round(line.from, self.radius).with(&round(line.from + line.along, self.radius + self.taper))
     }
 
     /// How thick it is `share` of the way along.
@@ -110,6 +110,37 @@ impl<R: Real> Capsule<R> {
         let way = by - line.along.times(share);
         let far = way.length();
         Nearest { share, way, far, gap: far - self.thick(share) }
+    }
+}
+
+/// A box along the group's axes that holds something.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Bounds<R> {
+    least: Vector<R>,
+    most: Vector<R>,
+}
+
+impl<R: Real> Bounds<R> {
+    /// The box round both.
+    pub fn with(&self, other: &Self) -> Self {
+        let each = |a: Vector<R>, b: Vector<R>, of: fn(R, R) -> R| {
+            Vector(std::array::from_fn(|k| of(a.0[k], b.0[k])))
+        };
+        Self { least: each(self.least, other.least, R::min), most: each(self.most, other.most, R::max) }
+    }
+
+    pub fn widened(&self, by: R) -> Self {
+        Self { least: Vector(self.least.0.map(|x| x - by)), most: Vector(self.most.0.map(|x| x + by)) }
+    }
+
+    pub fn meets(&self, other: &Self) -> bool {
+        (0..3).all(|k| self.least.0[k] < other.most.0[k] && other.least.0[k] < self.most.0[k])
+    }
+
+    /// What's in the two is at least this far apart. Below zero it says nothing.
+    pub fn apart(&self, other: &Self) -> R {
+        let [a, b] = [self.least - other.most, other.least - self.most];
+        a.0.into_iter().chain(b.0).fold(-R::ONE, R::max)
     }
 }
 
@@ -396,7 +427,7 @@ mod tests {
     #[test]
     fn the_nearest_balls_of_two_are_the_nearest() {
         let mut dice = Dice(5);
-        let mut between = 0;
+        let (mut between, mut clear) = (0, 0);
         for k in 0..2000 {
             let (x, mut y) = (any(&mut dice), any(&mut dice));
             if k % 4 == 0 {
@@ -416,6 +447,12 @@ mod tests {
             assert!((nearest.gap - wanted).abs() < 2e-6, "{k}: {nearest:?}, not {wanted}: {x:?}, {y:?}");
             between += usize::from(nearest.shares.iter().all(|share| *share > 0.0 && *share < 1.0));
 
+            // What the two boxes say is never more.
+            let [a, b] = [&x, &y].map(|c| c.bounds(&Line::own(c)));
+            assert!(a.apart(&b) < wanted.max(0.0) + 1e-9, "{k}: {} of {wanted}", a.apart(&b));
+            assert_eq!(a.meets(&b), a.apart(&b) < 0.0, "{k}");
+            clear += usize::from(!a.meets(&b));
+
             // The same in the number that a game uses.
             let single = |c: &Capsule<f64>| {
                 let [from, along] = [c.from, c.along].map(|v| Vector::of(v.get()));
@@ -426,6 +463,7 @@ mod tests {
             assert!((f64::from(near) - wanted).abs() < 5e-5, "{k}: {near}, not {wanted}, in single numbers");
         }
         assert!(between > 50, "{between} between their ends");
+        assert!(clear > 50, "{clear} with boxes that don't meet");
     }
 
     /// How much faster than its own two balls come nearer a pair does, to the second order of a move.

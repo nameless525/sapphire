@@ -57,7 +57,8 @@
 //! # Coming and going
 //!
 //! - **Whoever joins** is drawn as their clip has them until a solve with them is good. They're tried on five ticks in a
-//!   row, each time from where the last try stopped. Then they wait and are tried again, and the others go on without them.
+//!   row, each time from where the last try stopped. Then they wait and are tried again, and the others go on without them:
+//!   in the frame of a bad try there's a second solve, so nobody sees it.
 //! - **[`Groups::part`]** lets go of them first, at the pace of their hands. They leave with the last contact.
 //! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* with their last pose while it lets go, for as
 //!   long as its hands need, 18 ticks at most.

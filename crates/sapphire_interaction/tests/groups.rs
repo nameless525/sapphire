@@ -970,6 +970,29 @@ fn a_try_goes_on_from_the_last() {
 }
 
 #[test]
+fn a_bad_try_shows_on_nobody() {
+    // Two hold hands while one of them slides to the side, and a third turns up in the middle of the first.
+    let (mut stage, group, _, _) = holding(0.75);
+    let (mut alone, ..) = holding(0.75);
+    stage.actors.push(Actor { who: who(2), ..stage.actors[0].clone() });
+    stage.join(group, 2);
+    let mut waited = 0;
+    for _ in 0..5 {
+        for stage in [&mut stage, &mut alone] {
+            stage.actors[1].root.translation.x += 0.01;
+            stage.frame(TICK);
+        }
+        if stage.actors[2].drawn != stage.actors[2].clip {
+            break;
+        }
+        waited += 1;
+        assert!(stage.hands() < HELD, "{} m", stage.hands());
+        assert!((0..2).all(|one| stage.actors[one].drawn == alone.actors[one].drawn), "to the bit");
+    }
+    assert!(waited >= 2, "only {waited} bad tries");
+}
+
+#[test]
 fn whoever_cant_be_read_waits_and_keeps_nobody_up() {
     // Their clip is none, or they're farther off than a solve reaches.
     for (clip, away) in [(unreadable(), 0.0), (standing(1.0), 300.0)] {

@@ -243,7 +243,12 @@ impl Group {
         let waiting = |seat: &&Seat| seat.is_new() && seat.has_place;
         let waiting = self.living().filter(waiting).fold(0, |places, seat| places | 1 << seat.key.slot());
         let tried = self.tries.pick(self.clock.tick(), waiting);
-        let solved = self.pose_all(work, tried);
+        let mut solved = self.pose_all(work, tried);
+        if tried != 0 && solved.answer != Answer::Good {
+            // The others were moved for those who don't come in, so nothing of that is shown.
+            self.wait(work, tried);
+            solved = self.pose_all(work, 0);
+        }
         // Whatever comes from here on is for the next solve.
         self.is_stale = false;
         self.judge(work, &solved);
@@ -482,13 +487,10 @@ impl Group {
         }
     }
 
-    /// Step 4: who's in, what's met, and what's let go from the next tick on.
+    /// Step 4: who's in, what's met, and what's let go from the next tick on. An answer that somebody new was tried for is a
+    /// good one.
     fn judge(&mut self, work: &Work, solved: &Solved) {
         let now = self.clock.tick();
-        if solved.tried != 0 && solved.answer != Answer::Good {
-            self.wait(work, solved.tried);
-            return;
-        }
         if solved.tried != 0 {
             let mut still = false;
             for seat in self.seats.iter_mut().flatten().filter(|seat| seat.is_new()) {

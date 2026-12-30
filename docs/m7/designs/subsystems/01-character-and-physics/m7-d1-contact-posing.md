@@ -308,7 +308,7 @@ Six members, 1 solved group, `2` converged sweeps. The post-`AK8` schedule targe
 
 | Stage / Component | 4-Lane DL Wall | Cross-Tier / Notes |
 |---|---:|---|
-| `I4` coupled `K` solve (steady / rank-1) | `4.05–5.62 µs`, not of the solver that was built | Mode 0 `4.05–5.17`, Mode 1 `4.45–5.62`, Mode 2 cold `4.85–6.17 µs`; `5.18–7.90 µs` 2L Deck; `6.85–9.40 µs` serial DL; `3.44–5.24` DH; `2.92–4.44` MH; `4.66–7.10` ML 1t / `9.31–14.19 µs` 2t; `S9` serial ÷ 6 **`1.14–1.57 µs/mem`** (`≤12.0 µs/mem` gate) |
+| `I4` coupled `K` solve (steady / rank-1) | `4.05–5.62 µs`, not of the solver that was built | Mode 0 `4.05–5.17`, Mode 1 `4.45–5.62`, Mode 2 cold `4.85–6.17 µs`; `5.18–7.90 µs` 2L Deck; `6.85–9.40 µs` serial DL; `3.44–5.24` DH; `2.92–4.44` MH; `4.66–7.10` ML 1t / `9.31–14.19 µs` 2t; `S9` serial ÷ 6 `1.14–1.57 µs/mem`, of the model too (gate `≤12.0 µs/mem`, which the solver that was built is still to be timed against) |
 | `Q2`–`Q4` clock / decode / placement (post-`AK8`) | `3.25–4.35 µs` | `5.35–7.05 µs` serial DL ([D2](m7-d2-multi-actor-scenes.md)) |
 | `I8` root pre-pass + post-`D` re-seat + `I19` detail chains | `≤16 µs` | Aggregate across both stages |
 | `I18` 12-hand finger curl-stop | `≤12 µs` | `≤2 µs/hand` kernel stop, `≤5 µs/hand` inclusive |
@@ -345,7 +345,7 @@ A group runs all of a frame's ticks before Step 12, so no group waits between tw
 - **Regression oracles.** [Contact test vectors](../../tools/test_m7_contacts.py) independently enumerate pair indices, negative marker seams, helper motion, tapered capsule witnesses, pad and fluid sizes, and camera and sample boundaries. Reproduce these on the engine's scalar and accelerated paths.
 - **Gates & regressions** ([spike gates](../../m7-acceptance.md#spike-gates), [scenario register](../../m7-acceptance.md#scenario-register)):
   - `I1` stop lines: `>0.40 ms` DL (6×8), `>5 mm` ring median at 12 sweeps, `>0.5°` or `>1 mm` jitter, or serial mismatch.
-  - `S9`: `≤12.0 µs/member` DL (`1.14–1.57 µs/mem` steady), `≤5 mm` worst active explicit gap error at Step 8, `100%` `G2` bit-exact.
+  - `S9`: `≤12.0 µs/member` DL (the solver that was built isn't timed yet), `≤5 mm` worst active explicit gap error at Step 8, `100%` `G2` bit-exact.
   - `I18`: stop `>2 µs/hand` kernel; require `≤5 µs/hand` inclusive, `≤1.5 mm` wrap, `0` knuckle pierce.
   - Qualification matrix: 3 builds (`1.52/1.70/2.02 m` incl. wide), unified `±25%` stature (`[0.75, 1.25]`: `S11` at `0.75×`, `1.00×` and `1.25×` per member, nine cells for a pair; `S125-Stature25` repeats the sweep at S and final), `S118-FBIK` stretching-link sagitta and AK13b (zero underestimated sagittas and ≤2 mm wrist error on the full solve, with [separate two-link controls](../02-rendering-and-world/m7-d16-studio-anime-animation.md#limb-lock)), 3 desktop hosts/2 archs (`<0.1 mm` residual delta, identical digests), 0–4 tick partitions, 100 frozen draws, 10-min zero-alloc soak, corrupted-sweep rollback, and physical Android/iOS sign-off (`I11`).
 

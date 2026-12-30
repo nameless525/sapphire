@@ -88,9 +88,6 @@ WRENCHED = {
         'death': {('Right', 'shoulder'): 2.1, ('Left', 'shoulder'): 52.3, ('Right', 'ankle'): 14.8},
     },
     'knell_colossus': {
-        'awaken': {('Right', 'ankle'): 9.9},
-        'break': {('Right', 'ankle'): 13.9},
-        'death': {('Right', 'ankle'): 19.4},
         'turn_left': {('Right', 'ankle'): 0.7},
         'turn_right': {('Right', 'ankle'): 0.7},
         'slam': {('Left', 'shoulder'): 9.6, ('Right', 'ankle'): 2.4},
@@ -272,6 +269,27 @@ class FigureClipTests(unittest.TestCase):
             past = {'shoulder': 0, 'ankle': 0, 'shoulder' if joint.endswith('Arm') else 'ankle': row['past']}
             for part, want in past.items():
                 self.assertAlmostEqual(got[part], want, delta=0.01, msg=f"{joint}, {row['what']}: its {part}")
+
+    def test_a_foot_is_carried_over_the_way_to_its_key(self):
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        ahead = dict(tick=10, ease='Linear', right_foot=(-0.1, 0.4, 0.0, 0.0, 0.0))
+        lifts = {}
+        for name, key in (('straight', ahead), ('carried', dict(ahead, carried=(0.0, 0.1)))):
+            keys = fp.keys_of(rig, [dict(tick=0), key, dict(tick=20, right_foot=(-0.1, 0.8, 0.0, 0.0, 0.0))])
+            lifts[name] = [fp.at_tick(keys, tick)['right_foot'][2] for tick in (0, 5, 10, 15)]
+            self.assertEqual(fp.at_tick(keys, 5)['left_foot'][2], 0)
+        self.assertEqual(lifts['straight'], [0, 0, 0, 0])
+        # Only the way to the key that says so.
+        for got, want in zip(lifts['carried'], (0, 0.1, 0, 0)):
+            self.assertAlmostEqual(got, want)
+        # A key with a share would cut that way in two, and carry the foot over each.
+        with self.assertRaisesRegex(ValueError, 'hop: .* at tick 5, where the feet are carried to tick 10'):
+            fp.keys_of(rig, [dict(tick=0), dict(tick=5, share=0.5), dict(ahead, carried=(0.0, 0.1))], 'hop')
+        for wrong in (0.1, (0.1,), (0.0, 0.1, 0.0), (0.0, -0.1), (math.nan, 0.0), (0.0, math.inf), (None, 0.0)):
+            with self.assertRaisesRegex(ValueError, "hop: carried .* at tick 10 isn't two heights of 0 or more"):
+                fp.keys_of(rig, [dict(tick=0), dict(ahead, carried=wrong)], 'hop')
+        with self.assertRaisesRegex(ValueError, 'hop: the first key has no way to it'):
+            fp.keys_of(rig, [dict(tick=0, carried=(0.0, 0.1)), ahead], 'hop')
 
     def test_what_is_listed_is_a_clips(self):
         clips = {name: {clip.name for clip in module.CLIPS} for module, name in FIGURES}

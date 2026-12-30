@@ -168,6 +168,8 @@ DEFAULTS = {
     # Each foot's ankle in the clip's world: (x, z, lift, yaw, pitch).
     'left_foot': None,
     'right_foot': None,
+    # How high each foot, left and right, is carried over the straight way to this key, at the middle of it.
+    'carried': (0.0, 0.0),
     'knees': (0.0, 0.0),        # how far each knee's pole leans out, left and right
     # The right hand's slot: where, in model space, and which way the weapon points and its top faces.
     'grip': None,
@@ -221,6 +223,12 @@ def keys_of(rig, keys, name='a clip'):
         now = dict(before)
         now.update(key)
         now['ease'] = key.get('ease', 'Smooth')
+        now['carried'] = carried = key.get('carried', DEFAULTS['carried'])
+        if not (isinstance(carried, tuple) and len(carried) == 2 and
+                all(isinstance(high, (int, float)) and 0 <= high < math.inf for high in carried)):
+            raise ValueError(f"{name}: carried {carried!r} at tick {key['tick']} isn't two heights of 0 or more")
+        if 'carried' in key and not filled:
+            raise ValueError(f'{name}: the first key has no way to it for its feet to be carried over')
         filled.append(now)
         before = now
     for a, b in zip(filled, filled[1:]):
@@ -245,6 +253,9 @@ def keys_of(rig, keys, name='a clip'):
             raise ValueError(f"{name}: share {key['share']} at tick {tick} outside 0..1")
         if tick in ticks:
             raise ValueError(f'{name}: two keys with a share at tick {tick}')
+        if any(b['carried']):
+            raise ValueError(f"{name}: a key with a share at tick {tick}, where the feet are carried to tick "
+                             f"{b['tick']}")
         at = at_tick(filled, tick)
         if 'leaves' in at:
             raise ValueError(f"{name}: a key with a share at tick {tick}, where the left hand's grasp of {b['grasp']} "
@@ -295,7 +306,11 @@ def at_tick(keys, tick):
     for a, b in zip(keys, keys[1:]):
         if a['tick'] <= tick <= b['tick']:
             u = (tick - a['tick']) / (b['tick'] - a['tick'])
-            key = blend(a, b, weight(b['ease'], u))
+            share = weight(b['ease'], u)
+            key = blend(a, b, share)
+            for field, high in zip(('left_foot', 'right_foot'), b['carried']):
+                x, z, lift, *turned = key[field]
+                key[field] = (x, z, lift + high * 4 * share * (1 - share), *turned)
             if key['hold'] is None and a['hold'] is not b['hold']:
                 # Between a key that holds the weapon and one that doesn't.
                 free, held, since = (a, b, b['tick'] - tick) if a['hold'] is None else (b, a, tick - a['tick'])

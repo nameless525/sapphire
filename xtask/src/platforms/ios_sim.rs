@@ -17,7 +17,7 @@ use crate::{version, workspace};
 const TARGET: &str = "aarch64-apple-ios-sim";
 const IOS_RUNTIME_PREFIX: &str = "com.apple.CoreSimulator.SimRuntime.iOS-";
 /// Matches `MinimumOSVersion` in `platform/ios/Info.plist` (spec §2).
-const MINIMUM_IOS: (u32, u32) = (17, 0);
+const MINIMUM_IOS: (u32, u32) = (26, 0);
 
 /// Builds `target/ios-sim/<Name>.app` with the mobile cook in `content/`.
 pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {

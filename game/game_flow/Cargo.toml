@@ -56,7 +56,9 @@ ed25519-dalek.workspace = true
 sapphire_loc.workspace = true
 # A move's phase, which the whole walk's player reads to time its dodges.
 sapphire_moves.workspace = true
-# Each conversation's conditions, cooked as the pipeline cooks them, for the whole walk's test to answer.
+# Each conversation's conditions, checked as the pipeline cooks them. `sapphire_script` stays without its `compile`,
+# so the whole walk's test asks the baked ones, as a shipping game does.
+sapphire_bytecode = { workspace = true, features = ["compile"] }
 sapphire_script.workspace = true
 # The zone's `tour` spline, which the whole walk's player walks.
 sapphire_zone.workspace = true

@@ -86,6 +86,14 @@ class SetupRustTests(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.run.call_args_list[0].args[0][6:], ["--component", "rustfmt", "--component", "clippy"])
 
+    def test_the_disassembler_comes_only_where_asked_for(self):
+        self.env["SAPPHIRE_RUST_LLVM_TOOLS"] = "true"
+        self.invoke()
+        self.assertEqual(self.run.call_args_list[0].args[0][6:], ["--component", "llvm-tools"])
+        self.env["SAPPHIRE_RUST_LLVM_TOOLS"] = "yes"
+        with self.assertRaises(ValueError):
+            self.invoke()
+
     def test_no_uninstall_if_pinned_inventory_is_missing(self):
         self.installed = [f"stable-{self.host}"]
         with self.assertRaisesRegex(RuntimeError, "refusing to remove"):

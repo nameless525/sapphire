@@ -419,7 +419,7 @@ dependencies = [
  "crossbeam-queue",
  "derive_more",
  "futures-lite",
- "heapless 0.9.3",
+ "heapless",
  "web-task",
 ]
 
@@ -1189,15 +1189,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
-name = "ena"
-version = "0.14.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eabffdaee24bd1bf95c5ef7cec31260444317e72ea56c4c91750e8b7ee58d5f1"
-dependencies = [
- "log",
-]
-
-[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1631,6 +1622,7 @@ dependencies = [
  "game_ui",
  "png",
  "sapphire_assets",
+ "sapphire_bytecode",
  "sapphire_controls",
  "sapphire_core",
  "sapphire_dialogue",
@@ -1858,8 +1850,6 @@ version = "0.33.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
 dependencies = [
- "approx",
- "libm",
  "serde_core",
 ]
 
@@ -1870,18 +1860,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54af5066834d6c2d404eb26ea036a15b15d9ff80db510b9a73ff95ab07f30831"
 dependencies = [
  "mint",
-]
-
-[[package]]
-name = "glamx"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28d74079318e3a077bd3d15faa90fde24fa37bb9f157f92f853e6019a15fd413"
-dependencies = [
- "approx",
- "glam 0.33.12",
- "num-traits",
- "simba 0.10.2",
 ]
 
 [[package]]
@@ -2026,16 +2004,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "foldhash",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32",
- "stable_deref_trait",
 ]
 
 [[package]]
@@ -2873,8 +2841,6 @@ dependencies = [
 [[package]]
 name = "mlua-sys"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1631cda17bd6486410ab751d91f5fd4484f441589278cdad879eb3afc721a285"
 dependencies = [
  "cc",
  "cfg-if",
@@ -3004,7 +2970,7 @@ dependencies = [
  "num-complex",
  "num-rational",
  "num-traits",
- "simba 0.9.1",
+ "simba",
  "typenum",
 ]
 
@@ -3516,34 +3482,6 @@ dependencies = [
  "parley_data",
  "parley_emoji",
  "skrifa 0.44.0",
-]
-
-[[package]]
-name = "parry3d"
-version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b626edc0b497dba4bdf6e1e0797895294ed9f61dac2bd28cb5d34d37ad2ca7e"
-dependencies = [
- "approx",
- "arrayvec",
- "bitflags",
- "downcast-rs",
- "either",
- "ena",
- "foldhash",
- "glamx",
- "hashbrown 0.17.1",
- "log",
- "num-derive 0.5.1",
- "num-traits",
- "ordered-float",
- "rstar",
- "simba 0.10.2",
- "slab",
- "smallvec",
- "spade",
- "static_assertions",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4075,12 +4013,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "robust"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
-
-[[package]]
 name = "ron"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4098,17 +4030,6 @@ name = "rpkg-config"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a2d2f3481209a6b42eec2fbb49063fb4e8d35b57023401495d4fe0f85c817f0"
-
-[[package]]
-name = "rstar"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90e7279515baf3838062fa9c495a408bc2f3abbf9cd2ac8c2d4108b90fa29b89"
-dependencies = [
- "heapless 0.8.0",
- "num-traits",
- "smallvec",
-]
 
 [[package]]
 name = "rtrb"
@@ -4255,15 +4176,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "safe_arch"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4366,6 +4278,7 @@ version = "0.3.0"
 dependencies = [
  "bevy_reflect",
  "mlua",
+ "mlua-sys",
  "rkyv",
  "sapphire_reflect",
  "sapphire_serialize",
@@ -4400,6 +4313,15 @@ dependencies = [
  "sapphire_reflect",
  "sapphire_serialize",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sapphire_contact"
+version = "0.3.0"
+dependencies = [
+ "sapphire_core",
+ "sapphire_math",
  "thiserror 2.0.21",
 ]
 
@@ -4588,6 +4510,7 @@ dependencies = [
  "sapphire_reflect",
  "sapphire_render",
  "sapphire_rhi",
+ "sapphire_script",
  "sapphire_sequencer",
  "sapphire_serialize",
  "sapphire_stage",
@@ -4609,6 +4532,7 @@ name = "sapphire_editor_script"
 version = "0.3.0"
 dependencies = [
  "mlua",
+ "mlua-sys",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -4681,6 +4605,17 @@ dependencies = [
  "sapphire_platform",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sapphire_jolt_sys"
+version = "0.3.0"
+dependencies = [
+ "cc",
+ "goblin",
+ "sapphire_core",
+ "sha2",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4806,10 +4741,10 @@ version = "0.3.0"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
- "parry3d",
  "profiling",
  "sapphire_colliders",
  "sapphire_core",
+ "sapphire_jolt_sys",
  "sapphire_math",
  "sapphire_serialize",
  "sapphire_time",
@@ -4840,6 +4775,7 @@ dependencies = [
  "lewton",
  "libm",
  "meshopt",
+ "mlua",
  "read-fonts 0.46.0",
  "rerecast",
  "sapphire_anim",
@@ -4858,6 +4794,7 @@ dependencies = [
  "sapphire_nav",
  "sapphire_navmesh",
  "sapphire_physics",
+ "sapphire_ragdoll",
  "sapphire_reflect",
  "sapphire_sequencer",
  "sapphire_serialize",
@@ -4933,6 +4870,18 @@ dependencies = [
  "sapphire_reflect",
  "sapphire_serialize",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sapphire_ragdoll"
+version = "0.3.0"
+dependencies = [
+ "sapphire_anim",
+ "sapphire_assets",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_physics",
  "thiserror 2.0.21",
 ]
 
@@ -5092,6 +5041,7 @@ name = "sapphire_script"
 version = "0.3.0"
 dependencies = [
  "bevy_ecs",
+ "blake3",
  "mlua",
  "sapphire_bytecode",
  "sapphire_core",
@@ -5100,6 +5050,7 @@ dependencies = [
  "sapphire_gameplay",
  "sapphire_math",
  "sapphire_save",
+ "sapphire_script",
  "sapphire_time",
  "thiserror 2.0.21",
 ]
@@ -5199,6 +5150,7 @@ dependencies = [
  "sapphire_physics",
  "sapphire_pipeline",
  "sapphire_platform",
+ "sapphire_ragdoll",
  "sapphire_reflect",
  "sapphire_render",
  "sapphire_rhi",
@@ -5646,19 +5598,7 @@ dependencies = [
  "num-complex",
  "num-traits",
  "paste",
- "wide 0.7.33",
-]
-
-[[package]]
-name = "simba"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1a7200d82ff1c7b4235efd12f11e2537a402c91cf83a5cb97ce80eef787fde7"
-dependencies = [
- "approx",
- "num-complex",
- "num-traits",
- "wide 1.7.1",
+ "wide",
 ]
 
 [[package]]
@@ -5768,18 +5708,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "spade"
-version = "2.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9699399fd9349b00b184f5635b074f9ec93afffef30c853f8c875b32c0f8c7fa"
-dependencies = [
- "hashbrown 0.16.1",
- "num-traits",
- "robust",
- "smallvec",
 ]
 
 [[package]]
@@ -6681,17 +6609,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ce5da8ecb62bcd8ec8b7ea19f69a51275e91299be594ea5cc6ef7819e16cd03"
 dependencies = [
  "bytemuck",
- "safe_arch 0.7.4",
-]
-
-[[package]]
-name = "wide"
-version = "1.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f"
-dependencies = [
- "bytemuck",
- "safe_arch 1.2.0",
+ "safe_arch",
 ]
 
 [[package]]
@@ -6954,6 +6872,8 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "blake3",
+ "memchr",
  "sapphire_time",
  "sapphire_watch",
  "serde",

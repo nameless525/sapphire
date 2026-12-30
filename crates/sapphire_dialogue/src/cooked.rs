@@ -10,12 +10,15 @@
 //! bytecheck rules out a bad archive, and [`Dialogue::validate`] everything the walk would otherwise have
 //! to trust.
 //!
-//! **No bytecode in the file (M3 Q2b):** the conditions ship as the Luau source the cook made of them, and
-//! whoever asks them compiles that with the build's own pinned compiler as it binds them
-//! (`sapphire_script::ScriptHost::bind_conditions`). Luau's loader trusts its bytecode's structure, so
-//! bytes read from a file could only be run behind an `unsafe` promise about where they came from, and a
-//! pack's hashes say only that it's the file that was written, not who wrote it. Compiling a few
-//! conditions costs tens of microseconds, once per dialogue, so nothing here has to be trusted.
+//! **No bytecode in the file (M3 Q2b, M7 ED12):** the conditions ship as the Luau source the cook made of them,
+//! and nothing here says how to run it. Luau's loader trusts its bytecode's structure, so bytes read from a
+//! file could only be run behind an `unsafe` promise about where they came from, and a pack's hashes say only
+//! that it's the file that was written, not who wrote it. So the bytecode is in the executable, made before it
+//! was built (`content/baked/`), and the source is what finds it: `sapphire_script::ScriptHost::bind_conditions`
+//! takes the bytecode of the source with this one's digest, holds it to this file's count and to the names it
+//! was baked with, and refuses a dialogue it has none for. A file can then only choose among conditions the
+//! build was made with. A shipping build has no compiler to give the source to; a development build compiles
+//! one it doesn't know, which is an edit.
 
 use bevy_reflect::TypePath;
 use sapphire_core::Name;
@@ -80,7 +83,8 @@ pub struct DialoguePresentation {
     /// How many functions the chunk's `conditions` holds, by [`ConditionId`](crate::ConditionId).
     pub conditions: u16,
     /// The conditions' chunk in Luau source, as [`DialogueDocument::conditions_source`] wrote it, or empty
-    /// with no conditions: see the [module docs](self) for why it isn't bytecode.
+    /// with no conditions. What runs is the bytecode baked from it, which its digest finds: see the
+    /// [module docs](self).
     ///
     /// [`DialogueDocument::conditions_source`]: crate::DialogueDocument::conditions_source
     pub source: String,

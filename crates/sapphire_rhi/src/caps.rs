@@ -341,7 +341,7 @@ impl FormatSupport {
     }
 }
 
-/// The limits every Sapphire device is created with.
+/// The limits every Sapphire device is created with, but for the three groups that come from its adapter.
 ///
 /// The engine requests a fixed floor rather than everything the adapter offers, for two
 /// reasons: device creation can't fail on a Vulkan 1.1 phone because a desktop-sized limit was
@@ -351,21 +351,22 @@ impl FormatSupport {
 /// The floor is wgpu's `downlevel_defaults` (every value at or below the Vulkan 1.1 core
 /// minimum: 4 bind groups, 4 storage buffers per stage, 16 KiB uniform bindings, 128 MiB
 /// storage bindings, 4 color attachments) with compute workgroups lowered to the Vulkan
-/// minimum of 128 invocations and 128×128×64. Three groups come from the adapter instead:
+/// minimum of 128 invocations and 128×128×64. `sapphire_render`'s tests hold its shaders to these too.
+pub const FLOOR_LIMITS: Limits = Limits {
+    max_compute_invocations_per_workgroup: 128,
+    max_compute_workgroup_size_x: 128,
+    max_compute_workgroup_size_y: 128,
+    max_compute_workgroup_size_z: 64,
+    ..Limits::downlevel_defaults()
+};
+
+/// The limits of a device on `adapter` with `features`: [`FLOOR_LIMITS`], with three groups from the adapter:
 /// - texture resolution, so swapchains on 5K/6K desktop displays work (asset textures are
 ///   capped by the content budgets in spec §3.4, not by this limit);
 /// - buffer offset alignments, where the adapter's value is always at least as permissive;
 /// - binding-array sizes, when the bindless features were enabled.
 pub(crate) fn required_limits(adapter: &Limits, features: Features) -> Limits {
-    let mut limits = Limits {
-        max_compute_invocations_per_workgroup: 128,
-        max_compute_workgroup_size_x: 128,
-        max_compute_workgroup_size_y: 128,
-        max_compute_workgroup_size_z: 64,
-        ..Limits::downlevel_defaults()
-    }
-    .using_resolution(adapter.clone())
-    .using_alignment(adapter.clone());
+    let mut limits = FLOOR_LIMITS.using_resolution(adapter.clone()).using_alignment(adapter.clone());
     if features.contains(binding_array_features()) {
         limits.max_binding_array_elements_per_shader_stage =
             adapter.max_binding_array_elements_per_shader_stage;

@@ -1026,12 +1026,12 @@ fn a_slide_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
     }
 }
 
-/// A character come down in a pit whose faces leave no way down where it stops in the air, though a fall from a
-/// hair above would find one, if it stopped so with the stick held that way and let go: it neither falls nor
-/// counts as wedged.
-fn hung_in_a_pit(stick: Vec2) -> Option<Rig> {
-    let pit = [0.0, 115.0, 180.0, 270.0];
-    let pit = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 39.0, 0.1)).collect();
+/// A character come down in a pit of five faces, each `away` from its middle, that leave no way down where it
+/// stops in the air, though a fall from a hair above would find one, if it stopped so with the stick held that
+/// way and let go: it neither falls nor counts as wedged.
+fn hung_in_a_pit(away: f32, stick: Vec2) -> Option<Rig> {
+    let pit = [-10.0, 82.0, 149.0, 206.0, 288.0];
+    let pit = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 31.0, away)).collect();
     let profile = ControllerProfile { gravity: 5.0, jump_speed: 3.0, ..ControllerProfile::default() };
     let mut rig = Rig::with_profile(pit, Vec3::new(0.0, 1.5, 0.0), profile);
     rig.sticks(stick, 120);
@@ -1042,22 +1042,33 @@ fn hung_in_a_pit(stick: Vec2) -> Option<Rig> {
 }
 
 /// Once the stick is let go a press jumps from there too, but for one gliding, whose press is the glide's.
+///
+/// Rounding decides whether a pit does this, so no one pit is counted on: there are fifteen, each fallen into with
+/// the stick held eight ways and let go. On Jolt 24 of the 135 falls stop in the air. The one pit here before, four
+/// faces 39° off upright, did it by `parry3d`'s rounding, and nothing stops in it on Jolt.
 #[test]
 fn a_fall_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
-    let hung: Vec<Vec2> = eight_ways_and_none().filter(|stick| hung_in_a_pit(*stick).is_some()).collect();
-    assert!(!hung.is_empty(), "none stops in the air");
-    for stick in hung {
-        for (traversal, jumps) in [(TraversalMode::default(), true), (TraversalMode::Gliding, false)] {
-            let mut rig = hung_in_a_pit(stick).unwrap();
-            rig.state.traversal = traversal;
-            rig.jump(Vec2::ZERO);
-            assert_eq!(
-                rig.state.events.jumped, jumps,
-                "stick {stick}, {traversal:?}: {}",
-                rig.state.velocity
-            );
+    let mut hung = 0;
+    for away in (1..=15).map(|step| step as f32 * 0.02) {
+        for stick in eight_ways_and_none() {
+            if hung_in_a_pit(away, stick).is_none() {
+                continue;
+            }
+            hung += 1;
+            for (traversal, jumps) in [(TraversalMode::default(), true), (TraversalMode::Gliding, false)] {
+                let mut rig = hung_in_a_pit(away, stick).unwrap();
+                rig.state.traversal = traversal;
+                rig.jump(Vec2::ZERO);
+                assert_eq!(
+                    rig.state.events.jumped, jumps,
+                    "faces {away} m away, stick {stick}, {traversal:?}: {}",
+                    rig.state.velocity
+                );
+            }
         }
     }
+    println!("{hung} of 135 stop in the air");
+    assert!(hung > 0, "none stops in the air");
 }
 
 /// While a move has the stick, or moves the body itself, a slide that gets nowhere isn't at rest: it may be the

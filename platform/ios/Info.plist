@@ -47,7 +47,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
-	<string>17.0</string>
+	<string>26.0</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Photo mode saves the pictures you take to your photo library.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

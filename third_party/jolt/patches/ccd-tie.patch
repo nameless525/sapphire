@@ -1,0 +1,71 @@
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 6cf2b07..278a1f9 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -1830,7 +1830,7 @@ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, Ph
+ 			{
+ 				// Check if this is a possible earlier hit than the one before
+ 				float fraction = inResult.mFraction;
+-				if (fraction < mCCDBody.mFractionPlusSlop)
++				if (fraction <= mCCDBody.mFractionPlusSlop)
+ 				{
+ 					// Normalize normal
+ 					Vec3 normal = inResult.mPenetrationAxis.Normalized();
+@@ -1844,7 +1844,10 @@ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, Ph
+ 					if (denominator > mCCDBody.mMaxPenetration) // Avoid dividing by zero, if extra hit fraction > 1 there's also no point in continuing
+ 					{
+ 						float fraction_plus_slop = fraction + mCCDBody.mMaxPenetration / denominator;
+-						if (fraction_plus_slop < mCCDBody.mFractionPlusSlop)
++						// Of two hits at the same fraction the lower (body, sub-shape) wins, so the order in which the broadphase reports the bodies does not reach the result
++						bool tie = fraction_plus_slop == mCCDBody.mFractionPlusSlop && !mCCDBody.mBodyID2.IsInvalid()
++							&& (inResult.mBodyID2 < mCCDBody.mBodyID2 || (inResult.mBodyID2 == mCCDBody.mBodyID2 && inResult.mSubShapeID2.GetValue() < mCCDBody.mSubShapeID2.GetValue()));
++						if (fraction_plus_slop < mCCDBody.mFractionPlusSlop || tie)
+ 						{
+ 							const Body &body2 = mBodyManager.GetBody(inResult.mBodyID2);
+ 
+@@ -1998,11 +2001,16 @@ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, Ph
+ 				bounds.mMin -= mBody1Extent;
+ 				bounds.mMax += mBody1Extent;
+ 				float hit_fraction = RayAABox(mShapeCast.mShapeWorldBounds.GetCenter(), RayInvDirection(direction), bounds.mMin, bounds.mMax);
+-				if (hit_fraction > GetPositiveEarlyOutFraction()) // If early out fraction <= 0, we have the possibility of finding a deeper hit so we need to clamp the early out fraction
++				if (hit_fraction > 1.0f) // Do not compare with the best fraction: a cast against a rounded shape can stop well before the two bounds touch
++					return;
++
++				// The broadphase tested its own box of body 2, which can be wider than the body, against the movement of body 1 alone.
++				// Repeat that test with the bounds of the body, or a body with its own cast is found or missed depending on that box.
++				if (RayAABox(mShapeCast.mShapeWorldBounds.GetCenter(), RayInvDirection(mShapeCast.mDirection), bounds.mMin, bounds.mMax) > 1.0f)
+ 					return;
+ 
+ 				// Reset collector (this is a new body pair)
+-				mCollector.ResetEarlyOutFraction(GetEarlyOutFraction());
++				mCollector.ResetEarlyOutFraction(mBestFraction);
+ 				mCollector.mValidateBodyPair = true;
+ 				mCollector.mRejectAll = false;
+ 
+@@ -2016,11 +2024,13 @@ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, Ph
+ 				RShapeCast relative_cast(mShapeCast.mShape, mShapeCast.mScale, mShapeCast.mCenterOfMassStart, direction, mShapeCast.mShapeWorldBounds);
+ 				body2.GetTransformedShape().CastShape(relative_cast, mShapeCastSettings, mShapeCast.mCenterOfMassStart.GetTranslation(), mCollector, mShapeFilter.GetFilter());
+ 
+-				// Update early out fraction based on narrow phase collector
++				// Keep the best fraction here. The early out fraction of the broadphase stays, because it is measured along
++				// the movement of body 1 alone and would skip bodies depending on the order.
+ 				if (!mCollector.mRejectAll)
+-					UpdateEarlyOutFraction(mCollector.GetEarlyOutFraction());
++					mBestFraction = mCollector.GetEarlyOutFraction();
+ 			}
+ 
++			float						mBestFraction = 1.0f + FLT_EPSILON;
+ 			const CCDBody &				mCCDBody;
+ 			const Body &				mBody1;
+ 			Vec3						mBody1Extent;
+@@ -2043,7 +2053,9 @@ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, Ph
+ 		// Check if we collide with any other body. Note that we use the non-locking interface as we know the broadphase cannot be modified at this point.
+ 		RShapeCast shape_cast(body.GetShape(), Vec3::sOne(), body.GetCenterOfMassTransform(), ccd_body.mDeltaPosition);
+ 		CCDBroadPhaseCollector bp_collector(ccd_body, body, shape_cast, settings, shape_filter, np_collector, mBodyManager, ioStep, ioContext->mStepDeltaTime);
+-		mBroadPhase->CastAABoxNoLock({ shape_cast.mShapeWorldBounds, shape_cast.mDirection }, bp_collector, broadphase_layer_filter, object_layer_filter);
++		AABox cast_bounds = shape_cast.mShapeWorldBounds;
++		cast_bounds.ExpandBy(Vec3::sReplicate(1.0e-3f) + 0x1.0p-21f * Vec3::sMax(cast_bounds.mMin.Abs(), cast_bounds.mMax.Abs())); // More than the rounding of the exact tests in the collector
++		mBroadPhase->CastAABoxNoLock({ cast_bounds, shape_cast.mDirection }, bp_collector, broadphase_layer_filter, object_layer_filter);
+ 
+ 	#ifdef JPH_TRACK_SIMULATION_STATS
+ 		uint64 num_ticks = GetProcessorTickCount() - start_tick;

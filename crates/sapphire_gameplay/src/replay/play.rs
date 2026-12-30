@@ -1063,7 +1063,9 @@ mod tests {
 
     #[test]
     fn legacy_replay_keeps_the_exact_unconfigured_path() {
-        let (current, recorded) = record(30, sweep());
+        // Long enough for characters to run into each other, first at tick 45. Over open floor the two sweeps come
+        // to the same bits on Jolt, and it's only in how they stop beside something that they part.
+        let (current, recorded) = record(120, sweep());
         assert!(current.exact_timing());
         let mut now = Player::new(current.clone(), &SCENARIOS).unwrap();
         now.run_to_end();

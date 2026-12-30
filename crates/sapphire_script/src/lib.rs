@@ -12,11 +12,12 @@
 //! - [`scenarios`]: replay scenarios with a script in them.
 //!
 //! Doesn't own: compiling and scanning, which are `sapphire_bytecode`'s, for the cooker to link without a
-//! simulation (re-exported here as [`cook`] and [`scan`]); or what a script reads and asks for, which is
+//! simulation (re-exported here as `cook` and [`scan`]); or what a script reads and asks for, which is
 //! `sapphire_gameplay::script`'s. It depends on `sapphire_gameplay` and not the other way round, and adds
 //! itself with `Simulation::add_combat_system`.
 
 mod api;
+mod baked;
 pub mod bindings;
 pub mod host;
 pub mod scenarios;
@@ -24,9 +25,15 @@ pub mod vm;
 
 pub use bindings::{API, Binding, Declared, HOOKS};
 pub use host::{
-    ConditionSet, ReloadError, Reloaded, ScriptHost, ScriptStats, ask, attach, host_of, host_of_mut, rebind,
-    reload,
+    ConditionSet, ReloadError, ScriptHost, ScriptStats, ask, attach, host_of, host_of_mut, rebind,
 };
-pub use sapphire_bytecode::compile::{self, CookedScript, cook};
-pub use sapphire_bytecode::{CookError, scan};
+#[cfg(feature = "compile")]
+pub use host::{Reloaded, reload};
+#[cfg(feature = "compile")]
+pub use sapphire_bytecode::compile::{self, cook};
+pub use sapphire_bytecode::{CookError, CookedScript, scan};
+
+/// Whether this build has Luau's compiler, and so can take an edit of a script or of a dialogue's conditions.
+pub const COMPILES: bool = cfg!(feature = "compile");
+
 pub use vm::{Hook, HookArgs, HookEnd, HookTable, Limits, ScriptVm, VmError};

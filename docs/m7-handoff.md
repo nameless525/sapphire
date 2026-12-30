@@ -50,7 +50,7 @@ By track, with where the design is and which rows of [m6-plan.md](m6-plan.md) §
 
 ### Crates
 
-66 packages in the workspace: 51 in `crates/`, four in `game/`, nine in `tools/`, the sandbox and `xtask`. [xtask/layers.toml](../xtask/layers.toml) places each, and `cargo xtask check-layers` enforces it. Formats that used to sit in `sapphire_assets` for skeletons, clips, rigs and graphs are in `sapphire_pose_formats`, and what plays them on a body is in `sapphire_body_pose`.
+At v0.3.0, 66 packages in the workspace: 51 in `crates/`, four in `game/`, nine in `tools/`, the sandbox and `xtask`. [xtask/layers.toml](../xtask/layers.toml) places each, and `cargo xtask check-layers` enforces it. Formats that used to sit in `sapphire_assets` for skeletons, clips, rigs and graphs are in `sapphire_pose_formats`, and what plays them on a body is in `sapphire_body_pose`.
 
 ### Versions
 
@@ -107,7 +107,7 @@ The repository holds 52 replays and 742 golden scenes.
 
 - Three playable kinds (the heroine, Aster and Wren), found by ID as documents, and enemies the same way.
 - Graphs run twice: for the picture, and for the few bodies the fixed step binds. The cook compiles every graph for the fixed step (spec §5.13).
-- Collision and character movement run on `parry3d` through `sapphire_physics`, and ragdolls and cloth on our own solvers. M7 puts Jolt in place of `parry3d` and the ragdolls' solver ([How M7 starts](#how-m7-starts)).
+- At v0.3.0 collision and character movement ran on `parry3d` through `sapphire_physics`, and ragdolls and cloth on our own solvers. Collision and ragdolls run on Jolt since ([ADR 0005](adr/0005-jolt-physics-core.md)).
 
 ### Tools and CI
 
@@ -186,17 +186,17 @@ Each was made to close M6, and each can be turned back.
 
    A rehearsal on 2026-12-28, before the tag, showed Mesh 19, Material 20, Zone 33, Foliage 8, WaterMesh 5, TerrainLayers 5 and live link 10, as the plan expects, with no reserved version taken. Live link's step from 9 to 10 is the only value that moved since line 77. Read the rows of A1, A8, A13, A15 and W12b in M6's plan again: they were edited since.
 3. **Clear the inherited gates.**
-   - *The frozen graphs' test (A5c)* passes in dev and in release since 4e9b7f709. It was run again in both profiles for this page: `cargo test -p sapphire_body_pose --locked`, then with `--release`; the test is `every_frozen_graph_plays_what_version_1_played`. Run both again on the tag.
-   - *W10* needs its Desktop-High timing (above). *W11's* mirror on Mobile-High is looked at on its own.
-   - *N8b and N9* stand in for N14, which was killed unbuilt, and need qualifying on matching workloads.
+   - *The frozen graphs' test (A5c)* passes in dev and in release since 4e9b7f709. It was run again in both profiles for this page: `cargo test -p sapphire_body_pose --locked`, then with `--release`; the test is `every_frozen_graph_plays_what_version_1_played`. Both passed on the tag on 2026-12-28, and so did the probe of [version 8's archives](m7/designs/tools/graph_v2/README.md#at-the-tag).
+   - *W10* needs its Desktop-High timing (above). It is deferred, and nothing retires or replaces W10 before it. *W11's* mirror on Mobile-High is looked at on its own.
+   - *N8b and N9* stand in for N14, which was killed unbuilt, and need qualifying on matching workloads. That is deferred to VX0's comparison.
    - *Exit tests 6, 11 and 15* are accepted as M6's debt, and the plan names who owns each.
-4. **Time the tag. This is M7's first measuring job,** since no benchmark timing was read on the code 0.3.0 ships. Run the exit tests' timed units on the Mac Studio by [m6-exit-run.md](m6-exit-run.md)'s procedure, exit tests 2, 3, 11 and 15 before the rest. Take W10's probes in the same sittings. Until then, don't compare a branch of M7 with a figure on this page.
-5. **Write down the kill lines nobody judged.** 36 M6 packages have a kill line in milliseconds with no written verdict. The final run's raw report should hold their figures: read it before you time them again. The carryover names them ([C101](m7/designs/m7-m6-carryover.md#c101)).
-6. **Build the verifier.** The M7 lead builds `m6_0_3_0_contract.lock` and `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`. **Neither exists yet, and no M6 package builds them.** Nothing of M7-A merges before it passes.
+4. **Time the tag. This is M7's first measuring job, and it is deferred:** on 2026-12-28 the maintainer put long timing work off until they are back at the timing machine. It stops no code from merging. It's owed because no benchmark timing was read on the code 0.3.0 ships. Run the exit tests' timed units on the Mac Studio by [m6-exit-run.md](m6-exit-run.md)'s procedure, exit tests 2, 3, 11 and 15 before the rest. Take W10's probes in the same sittings. Until then, don't compare a branch of M7 with a figure on this page.
+5. **Write down the kill lines nobody judged.** 36 M6 packages have a kill line in milliseconds with no written verdict. The final run's raw report should hold their figures: read it before you time them again. It is on the timing machine, so this is deferred too. The carryover names them ([C101](m7/designs/m7-m6-carryover.md#c101)).
+6. **Run the verifier.** `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0` holds the tag and your checkout to [`xtask/m6_0_3_0_contract.lock`](../xtask/m6_0_3_0_contract.lock): the versions above, a decision on each of the 46 inputs, and the gates of this list with what each deferred one stops. CI runs it on every pull request. Nothing of M7-A merges while it fails.
 7. **Answer every row of the carryover:** accept its owner in M7, name another, or write "not in M7".
 8. **Then D0,** [the physics decision and contracts](m7/designs/m7-plan.md#pkg-d0), and the packages after it.
 
-**What's already decided:** Jolt becomes the core physics backend in M7, the maintainer's decision of 2026-12-27. It is package [D3](m7/designs/m7-plan.md#pkg-d3), designed in [D7](m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md). Early work exists on branches that aren't merged. Moving to it allows one controlled re-recording of the replays, after the old and new traces are kept.
+**What's already decided:** Jolt becomes the core physics backend in M7, the maintainer's decision of 2026-12-27. It is package [D3](m7/designs/m7-plan.md#pkg-d3), designed in [D7](m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md). The first of it, collision and ragdolls on Jolt, came right after the tag ([what the branches found](m7/designs/m7-optimization.md#jolt-branches)), and D1 to D4 stay open. The replays are recorded again twice: with the collision, which is done, and once more with the rest of D3, after the old and new traces are kept ([replay compatibility](m7/designs/m7-plan.md#replay-compatibility)).
 
 ## Checks only a device, a store or a person can make
 

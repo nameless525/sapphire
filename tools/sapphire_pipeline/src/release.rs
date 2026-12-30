@@ -31,7 +31,8 @@
 //! reads as the earlier release has it, the first one that isn't named (m4-plan §3 "What a patch may carry").
 //! A protected record covers the stock arena's packed body inputs, independent of compression and pack
 //! layout. Changing those inputs requires an app release. A move set or an enemy's mind that isn't the earlier
-//! release's is refused too: the app plays its compiled-in one, so the patch would do nothing. A patch also
+//! release's is refused too: the app plays its compiled-in one, so the patch would do nothing. So is a dialogue
+//! with conditions the earlier release has none of, since a shipping app holds no script compiler. A patch also
 //! counts what it moves, by kind, and is warned of when that's more than an edit moves or when the two releases
 //! were cooked on different architectures ([`PatchSize`], M4 S7).
 //!
@@ -150,6 +151,18 @@ pub enum ReleaseError {
          that changes it does nothing, so ship it as an app build"
     )]
     CompiledIn { kind: &'static str, id: sapphire_assets::AssetId, pack: String, from: u64 },
+    #[error(
+        "the dialogue {id} in {pack} has conditions no dialogue of release {from}'s packs on the host has, and the \
+         app holds no compiler to make them: the conversation would never open, so ship it as an app build. In a \
+         patch its lines, graph and voices may change as long as its conditions stay the same, in the same order"
+    )]
+    Conditions { id: sapphire_assets::AssetId, pack: String, from: u64 },
+    #[error(
+        "--min-build {build} is below release {from}'s, {needs}: apps {build} to {} would take the patch without \
+         what release {from} needed a newer app for, so give --min-build {needs} or more",
+        needs - 1
+    )]
+    PatchForOlderApps { from: u64, build: u32, needs: u32 },
     #[error("release {version} isn't newer than release {from}, which it patches")]
     PatchNotNewer { from: u64, version: u64 },
     #[error("this is the {cook} cook, and release {from}, which it patches, is the {patched} cook")]
@@ -415,7 +428,8 @@ pub fn publish(
 
 /// Refuses `release` as a patch of `from` unless an install of `from` would take it, signed by `signers`, and
 /// it leaves what the simulation reads as `from` has it ([`Manifest::unpatchable_change`]), naming the first
-/// file it doesn't.
+/// file it doesn't. Nor may an app too old for `from` take it: what `from` needed a newer app for, a dialogue's
+/// conditions say ([`compiled::check`]), is in the patch too.
 fn check_patch(from: &Manifest, release: &Manifest, signers: &[PublicKey]) -> Result<(), ReleaseError> {
     if release.cook != from.cook {
         return Err(ReleaseError::PatchOtherCook {
@@ -426,6 +440,13 @@ fn check_patch(from: &Manifest, release: &Manifest, signers: &[PublicKey]) -> Re
     }
     if release.version <= from.version {
         return Err(ReleaseError::PatchNotNewer { from: from.version, version: release.version });
+    }
+    if release.min_app_build < from.min_app_build {
+        return Err(ReleaseError::PatchForOlderApps {
+            from: from.version,
+            build: release.min_app_build,
+            needs: from.min_app_build,
+        });
     }
     if !signers.iter().any(|key| from.successor_keys.contains(key)) {
         return Err(ReleaseError::PatchNotTrusted { from: from.version });

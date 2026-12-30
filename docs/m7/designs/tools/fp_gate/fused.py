@@ -15,9 +15,10 @@ X86_TARGET = "x86_64-unknown-linux-gnu"
 
 ARM64 = re.compile(
     r"^(?:fn?m(?:add|sub)|fn?m(?:ad|sb)|fnml[as]|fml[as]\w*|fmmla|fcmla"
-    r"|b?f\w*mop[as]|bfml\w*|bfmmla|b?fvdot\w*|b?fdot|ftmad)\b", re.I)
+    r"|b?f\w*mop4?[as]|bfml\w*|bfmmla|b?fvdot\w*|b?fdot|ftmad)\b", re.I)
 X86 = re.compile(
-    r"^(?:vfn?m(?:add|sub)\w*|vfmaddsub\w*|vfmsubadd\w*|vfc?maddc?(?:ph|sh)|vdpbf16ps|vdpphps)\b", re.I)
+    r"^(?:vfn?m(?:add|sub)\w*|vfmaddsub\w*|vfmsubadd\w*|v4fn?madd\w*"
+    r"|vfc?m(?:add|ul)c(?:ph|sh)|vdpbf16ps|vdpphps)\b", re.I)
 # Calls, tail jumps, GOT loads and import thunks all name the helper.
 LIBM = re.compile(r"(?<![\w.$])(?:__imp_)?_*fma(?:f16|f128|f|l)?(?![\w.$])")
 # Any fused opcode of either table, anywhere in an assembly listing or a disassembly.
@@ -30,13 +31,14 @@ BANNED_LIBM = re.compile(
     r"fmaf?|fmodf?|remainderf?|floorf?|ceilf?|truncf?|roundf?|roundevenf?|rintf?|nearbyintf?|sqrtf?)\b")
 # Known results. Every checker that loads the table can prove its own scan against these.
 FUSED_ARM64 = """fmadd fmsub fnmadd fnmsub fmad fmsb fnmad fnmsb fmla fmls fnmla fnmls fmlal fmlal2
-fmlalb fmlalt fmlsl fmlsl2 fmlslb fmlslt fmlall fmlallbb fmlalltt fmmla fcmla fmopa fmops bfmopa bfmops
+fmlalb fmlalt fmlsl fmlsl2 fmlslb fmlslt fmlall fmlallbb fmlalltt fmmla fcmla fmopa fmops fmop4a fmop4s bfmopa bfmops
 ftmopa bftmopa bfmla bfmls bfmlal bfmlalb bfmlalt bfmlslb bfmlslt bfmmla fvdot fvdotb bfvdot fdot bfdot
 ftmad""".split()
 FUSED_X86 = """vfmadd213ss vfmsub231pd vfnmadd132ps vfnmsub231sd vfmaddsub213ps vfmsubadd213ps vfmaddss
-vfmaddcph vfcmaddcph vfmaddcsh vfcmaddcsh vfmadd132bf16 vdpbf16ps vdpphps""".split()
+vfmaddcph vfcmaddcph vfmaddcsh vfcmaddcsh vfmulcph vfcmulcph vfmulcsh
+vfcmulcsh v4fmaddps v4fnmaddss vfmadd132bf16 vdpbf16ps vdpphps""".split()
 SEPARATE_ARM64 = "fmul fadd fsub fnmul fcadd fmax fmaxnm fminnm fmov fsqrt fdiv fcvt fcmp bfcvt sdot smmla".split()
-SEPARATE_X86 = "mulss addsd vmulps vaddps vsubpd vfmulcph vfpclassps vfixupimmps vmovaps vcvtps2ph vpdpbusd".split()
+SEPARATE_X86 = "mulss addsd vmulps vaddps vsubpd vmulph vfpclassps vfixupimmps vmovaps vcvtps2ph vpdpbusd".split()
 HELPERS = """bl _fma|b fmaf|bl 0x1234 <_fmaf>|adrp x0, :got:fma|ldr x0, [x0, :got_lo12:fmaf]|adrp x8, _fma@GOTPAGE
 callq fmaf|jmp fma|callq fmal@PLT|callq *fma@GOTPCREL(%rip)|rex64 jmpq *fmaf@GOTPCREL(%rip)|callq *__imp_fmaf(%rip)
 jmp __imp_fma|movq fma@GOTPCREL(%rip), %rax|bl fmaf16""".replace("\n", "|").split("|")

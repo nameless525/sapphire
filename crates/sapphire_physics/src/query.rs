@@ -1,19 +1,17 @@
 //! Ray, shape and overlap queries over the whole world.
 
-use std::cell::Cell;
-
 use glam::Vec3;
-use parry3d::bounding_volume::{Aabb, BoundingVolume};
-use parry3d::math::Pose as ParryPose;
-use parry3d::partitioning::{BvhLeafCost, BvhNode};
-use parry3d::query::{self, Ray, RayCast, RayIntersection, sat};
-use parry3d::shape::{Cuboid, FeatureId, Shape as ParryShape, TriMesh, Triangle};
 use sapphire_colliders::{CollisionGroups, Group, GroupMask};
+use sapphire_jolt_sys as sys;
+use sapphire_math::det;
 
-use crate::narrow::{self, Contact, Core, Sweep, SweepMode};
-use crate::shape::{Convex, Pose, Shape};
+use crate::bounds::Aabb;
+use crate::narrow::{Hit, Place, SweepMode, stops};
+use crate::native::{self, Cast};
+use crate::ray::{Met, Ray};
+use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
-use crate::world::{BodyEntry, BodyId, ColliderId, HitTarget, PhysicsWorld, StaticEntry, StaticGeometry};
+use crate::world::{BodyEntry, BodyId, ColliderId, HitTarget, PhysicsWorld, StaticEntry};
 
 /// What a query may hit: colliders and bodies in `groups`, except `exclude_body`, the run of IDs in
 /// `exclude_bodies`, bodies in any of `exclude_groups` and colliders in any of `exclude_colliders`.
@@ -89,10 +87,11 @@ pub struct ShapeHit {
     pub distance: f32,
     /// [`Self::distance`] as a share of the cast's length.
     pub fraction: f32,
-    /// On the target's surface.
+    /// On the target's surface, to a millimetre. Where the two touch along a line or over a face, the middle of it: of one
+    /// triangle, on a mesh or a height field.
     pub point: Vec3,
-    /// Away from the target. For a box that starts overlapping, back along the cast: with no core
-    /// to measure from, a real normal would take EPA.
+    /// Away from the target. For a box that starts overlapping, back along the cast: it has no thin core
+    /// to measure a way out from.
     pub normal: Vec3,
     pub started_overlapping: bool,
 }
@@ -124,7 +123,7 @@ pub struct Penetration {
     pub normal: Vec3,
     /// Metres, always positive.
     pub depth: f32,
-    /// On the target's surface, or as near as an overlap has one.
+    /// On the target's surface, or as near as an overlap has one: the middle, as for [`ShapeHit::point`].
     pub point: Vec3,
 }
 
@@ -136,13 +135,11 @@ pub(crate) enum Selector {
 }
 
 impl Selector {
-    fn takes_static(self, entry: &StaticEntry) -> bool {
+    /// The groups it takes a static collider in any of, and those it leaves one in any of out for.
+    fn static_groups(self) -> (GroupMask, GroupMask) {
         match self {
-            Self::Query(filter) => {
-                filter.groups.intersects(entry.memberships)
-                    && !filter.exclude_colliders.intersects(entry.memberships)
-            }
-            Self::Mover { groups, .. } => groups.filter.intersects(entry.memberships),
+            Self::Query(filter) => (filter.groups, filter.exclude_colliders),
+            Self::Mover { groups, .. } => (groups.filter, GroupMask::NONE),
         }
     }
 
@@ -156,31 +153,10 @@ impl Selector {
     }
 }
 
-/// A sweep's hit in a tree's leaf, so `parry3d`'s best-first walk can rank it.
-struct LeafSweep(Sweep);
-
-impl BvhLeafCost for LeafSweep {
-    fn cost(&self) -> f32 {
-        self.0.distance
-    }
-}
-
-/// The same for a ray: what the walk ranks it by, how far along the ray it lies, the normal against it, and whether
-/// it met what it hit from behind ([`facing_away`]). The rank is the distance, but for ground's ray
-/// ([`Exits::Ground`]) a hit at the start met on its front ranks a hair past it, so ground met at the start wins the
-/// tie whatever order the tree holds them in (M6 W2b: a deck flush with a water's surface on a piling whose top is
-/// at it).
-struct LeafRay {
-    rank: f32,
-    distance: f32,
-    normal: Vec3,
-    away: bool,
-}
-
 /// What a ray does with a box it starts on the face of, within [`flush`] ([`PhysicsWorld::first_static_on`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exits {
-    /// Meets it as parry does, at its start, never asking whether the start is on a face: a plain cast's.
+    /// Meets it at its start, never asking whether the start is on a face: a plain cast's.
     Plain,
     /// Meets it, and tells the face the ray enters it through, which faces the start, from the one it leaves
     /// through: ground's ray up ([`PhysicsWorld::ground_over`], M6 W2b).
@@ -190,23 +166,16 @@ enum Exits {
     Pass,
 }
 
-impl BvhLeafCost for LeafRay {
-    fn cost(&self) -> f32 {
-        self.rank
-    }
-}
-
 /// How near a box's face a ray's start may lie and count as on it near the origin (M6 W2b): 0.1 mm, far under
 /// anything authored and far over the error of an authored height less a box's centre in f32 (a dock centred at
 /// 0.7 with a half-height of 0.2 has its underside a hair inside 0.5 there). Farther out, past about 200 m, [`flush`]
-/// scales it with the start. The flush rule is a box's alone: a ball's or a capsule's underside is a point, and
-/// parry tells a start inside them apart in ways of its own.
+/// scales it with the start. The flush rule is a box's alone: a ball's or a capsule's underside is a point.
 const FLUSH: f32 = 1e-4;
 
 /// How near a box's face a ray's start at `origin` may lie and count as on it (M6 W2b): [`FLUSH`], or four ulps of
 /// the start's largest coordinate where that is more, since an authored height and a box's centre each round by
-/// half an ulp there and the box's frame by about as much again (at 2048 m an ulp is 0.24 mm; at 16 km, a zone's
-/// farthest, the tolerance is 7.8 mm). Plain arithmetic on the start, so every platform agrees.
+/// half an ulp there (at 2048 m an ulp is 0.24 mm; at 16 km, a zone's farthest, the tolerance is 7.8 mm). Plain
+/// arithmetic on the start, so every platform agrees.
 fn flush(origin: Vec3) -> f32 {
     FLUSH.max(origin.abs().max_element() * 4.0 * f32::EPSILON)
 }
@@ -221,102 +190,51 @@ enum Flush {
     Leaves,
 }
 
-/// Whether a ray meeting `convex` at once (`hit`, a solid cast) starts on one of its faces, within [`flush`]: for
-/// a box only, else none. Parry gives a start exactly on the face it enters through that face's normal, and any
-/// other start inside no normal; the hollow casts each way from there then say how far the faces lie.
-fn flush_on(convex: &Convex, pose: &ParryPose, ray: &Ray, hit: &RayIntersection) -> Option<Flush> {
-    if !matches!(convex, Convex::Box(_)) || hit.time_of_impact != 0.0 {
+/// Whether a ray meeting a solid at once starts on one of its faces, within [`flush`]: for a box only, else none.
+fn flush_on(shape: &Shape, origin: Vec3, met: &Met) -> Option<Flush> {
+    if !matches!(shape, Shape::Box { .. }) || met.distance != 0.0 {
         return None;
     }
-    if hit.normal != Vec3::ZERO {
+    let Some((behind, ahead)) = met.inside else {
         return Some(Flush::Enters);
-    }
-    let flush = flush(ray.origin);
-    let exit = |ray: &Ray| convex.shape().cast_ray(pose, ray, f32::MAX, false).filter(|&toi| toi <= flush);
+    };
+    let flush = f64::from(flush(origin));
     // Both faces of a thin box can be within tolerance. The nearer one wins from
     // either direction. Halfway between them, the point is inside the solid.
-    match (exit(ray), exit(&Ray::new(ray.origin, -ray.dir))) {
-        (Some(leaves), Some(enters)) if enters < leaves => Some(Flush::Enters),
-        (Some(leaves), Some(enters)) if enters == leaves => None,
-        (Some(_), _) => Some(Flush::Leaves),
-        (None, Some(_)) => Some(Flush::Enters),
-        (None, None) => None,
+    match (ahead <= flush, behind <= flush) {
+        (true, true) if behind < ahead => Some(Flush::Enters),
+        (true, true) if behind == ahead => None,
+        (true, _) => Some(Flush::Leaves),
+        (false, true) => Some(Flush::Enters),
+        (false, false) => None,
     }
 }
 
-/// Whether a ray met `geometry` from behind (M6 W2b): a triangle of a mesh or a height field facing the way the ray
-/// runs, so its front faces away from where the ray started (parry's [`FeatureId::Face`] 1 for a triangle; a
-/// field's and a mesh's triangles face up, counter-clockwise seen from above), or a solid it started in. A solid
-/// met from outside is met on its front, and so is a box whose face the ray starts on (within [`flush`]) and enters
-/// it through: met at once, but through a face that faces the start (a dock's underside flush with a water's
-/// surface, `flush` [`Flush::Enters`]).
-fn facing_away(geometry: &StaticGeometry, hit: &RayIntersection, flush: Option<Flush>) -> bool {
-    match geometry {
-        StaticGeometry::Convex(_) => hit.time_of_impact == 0.0 && flush != Some(Flush::Enters),
-        StaticGeometry::Mesh(_) | StaticGeometry::Field(_) => hit.feature == FeatureId::Face(1),
-    }
+/// A ray's best hit yet among the statics.
+#[derive(Clone, Copy)]
+struct RayFound {
+    /// What it's chosen by, least first: its distance, but for ground's ray ([`Exits::Ground`]) a hit at the start
+    /// met on its front ranks a hair past it, so ground met at the start wins the tie (M6 W2b: a deck flush with a
+    /// water's surface on a piling whose top is at it). Then its place among the colliders, then its triangle.
+    rank: (f32, usize, u32),
+    distance: f32,
+    /// `None` where the ray starts inside what it hit.
+    normal: Option<Vec3>,
+    /// Whether it was met from behind (M6 W2b): a triangle of a mesh or a height field facing the way the ray runs,
+    /// so its front faces away from where the ray started (a field's and a mesh's triangles face up,
+    /// counter-clockwise seen from above), or a solid it started in. A solid met from outside is met on its front,
+    /// and so is a box whose face the ray starts on (within [`flush`]) and enters it through: met at once, but
+    /// through a face that faces the start (a dock's underside flush with a water's surface, [`Flush::Enters`]).
+    away: bool,
 }
 
 fn valid_range(range: f32) -> bool {
     range.is_finite() && range >= 0.0
 }
 
-fn query_shape(shape: &Shape, pose: Pose) -> Option<(Convex, ParryPose)> {
-    (shape.is_valid() && pose.is_valid()).then(|| (shape.to_convex(), pose.to_parry()))
-}
-
-/// What to start a best-first walk's bound at for a query's range to include its end. A walk keeps only
-/// what's strictly nearer than its bound, which is right for what it has already found, so a tie stays
-/// with whatever it reached first, and a float past the end is the one bound that also takes in the end.
-pub(crate) fn past(range: f32) -> f32 {
-    range.next_up()
-}
-
-/// The time a ray from the origin along `direction` takes to reach `node` grown by a shape's box
-/// (its Minkowski sum), or `f32::MAX`: a shape reaching the node can't happen sooner.
-fn sweep_cost(node: &BvhNode, shape_box: &Aabb, direction: &Ray, best: f32) -> f32 {
-    let shift = -shape_box.center();
-    let margin = shape_box.half_extents();
-    let sum = Aabb { mins: node.mins() + shift - margin, maxs: node.maxs() + shift + margin };
-    sum.cast_local_ray(direction, best, true).unwrap_or(f32::MAX)
-}
-
-/// A ray as the walks down a tree read it against each node's box, its direction inverted once for all of them.
-struct RayWalk {
-    origin: Vec3,
-    /// One over the direction. Along an axis the ray doesn't move on it's positive infinity, so a box beside the
-    /// ray there is never reached, and one the ray runs in the face of gives `NaN`, which bounds nothing.
-    inverse: Vec3,
-}
-
-impl RayWalk {
-    /// How much later a ray may seem to enter a box than leave it and still meet it. Each time along the ray
-    /// takes three roundings, so two that are equal can come out seven half steps of a float apart.
-    const ROUNDING: f32 = 1.0 + 4.0 * f32::EPSILON;
-
-    fn new(ray: &Ray) -> Self {
-        let over = |d: f32| if d == 0.0 { f32::INFINITY } else { d.recip() };
-        Self { origin: ray.origin, inverse: Vec3::new(over(ray.dir.x), over(ray.dir.y), over(ray.dir.z)) }
-    }
-
-    /// How far along the ray it reaches `node`, or `f32::MAX` if not by `best`. A ray through an edge or corner
-    /// of a box rounds to either side of it, and past the box beside it the other way, so it gets the benefit of
-    /// the doubt: a ray through a shared edge must reach one of its triangles.
-    fn cost(&self, node: &BvhNode, best: f32) -> f32 {
-        let (mins, maxs) = (node.mins(), node.maxs());
-        let (mut enter, mut leave) = (0.0_f32, best);
-        for axis in 0..3 {
-            let (from, over) = (self.origin[axis], self.inverse[axis]);
-            let (near, far) = if over < 0.0 { (maxs[axis], mins[axis]) } else { (mins[axis], maxs[axis]) };
-            enter = enter.max((near - from) * over);
-            leave = leave.min((far - from) * over);
-        }
-        if enter > leave * Self::ROUNDING {
-            return f32::MAX;
-        }
-        // A walk takes only what's under `best`, which one at the very end of the ray can round past.
-        enter.min(best * (1.0 - f32::EPSILON))
-    }
+/// A query's shape where it starts, and its bounds there, if they're all of use.
+fn query_shape(shape: &Shape, pose: &Pose) -> Option<Aabb> {
+    if shape.is_valid() && pose.is_valid() { shape.bounds(pose) } else { None }
 }
 
 /// What ray casts made through [`PhysicsWorld::cast_ray_tallied`] have done, counted by whoever holds
@@ -370,39 +288,39 @@ impl PhysicsWorld {
             return None;
         }
         let direction = direction.try_normalize()?;
-        let ray = Ray::new(origin, direction);
         let selector = Selector::Query(*filter);
-        let tests = Cell::new(0u32);
-        let limit = past(max_distance);
 
+        let ray = Ray::new(origin, direction);
         let mut best = self
-            .first_static_on(&ray, limit, selector, Exits::Plain, &tests)
-            .map(|(leaf, hit)| (HitTarget::Static(self.statics[leaf as usize].id), hit.distance, hit.normal));
+            .first_static_on(&ray, max_distance, selector, Exits::Plain, &mut tally.narrow_tests)
+            .map(|(entry, found)| (HitTarget::Static(entry.id), found.distance, found.normal));
 
-        let mut reach = best.map_or(limit, |hit| hit.1);
-        for body in self.body_candidates(selector) {
+        let start = Pose::at(origin);
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) {
                 continue;
             }
-            tests.set(tests.get() + 1);
-            if let Some(hit) = body.shape.to_convex().shape().cast_ray_and_get_normal(
-                &body.pose().to_parry(),
-                &ray,
-                reach,
-                true,
-            ) && hit.time_of_impact < reach
+            tally.narrow_tests += 1;
+            let reach = best.map_or(max_distance, |(_, distance, _)| distance);
+            let hit = if let Shape::Box { .. } = body.shape {
+                let hit = point(&start, direction, reach, selector).meet(&body.shape, &body.pose());
+                hit.map(|hit| (hit.distance, Some(hit.normal.into())))
+            } else {
+                ray.meet(&body.shape, &Place::from(&body.pose())).map(|met| (met.distance, met.normal))
+            };
+            if let Some((met, normal)) = hit
+                && met <= max_distance
+                && best.is_none_or(|(_, distance, _)| met < distance)
             {
-                reach = hit.time_of_impact;
-                best = Some((HitTarget::Body(body.id), hit.time_of_impact, hit.normal));
+                best = Some((HitTarget::Body(body.id), met, normal));
             }
         }
-        tally.narrow_tests += tests.get();
 
         best.map(|(target, distance, normal)| RayHit {
             target,
             distance,
             point: origin + direction * distance,
-            normal: normal.try_normalize().unwrap_or(-direction),
+            normal: normal.unwrap_or(-direction),
         })
     }
 
@@ -428,11 +346,11 @@ impl PhysicsWorld {
                 .excluding_groups(GroupMask::ALL)
                 .excluding_colliders(Group::Ice.mask()),
         );
-        let tests = Cell::new(0u32);
+        let mut tests = 0;
         let ray = Ray::new(origin, Vec3::NEG_Y);
-        let floor = self.first_static_on(&ray, past(reach), scenery, Exits::Pass, &tests);
-        Counters::add(&self.counters.narrow_tests, tests.get());
-        floor.map(|(_, hit)| origin.y - hit.distance)
+        let floor = self.first_static_on(&ray, reach, scenery, Exits::Pass, &mut tests);
+        Counters::add(&self.counters.narrow_tests, tests);
+        floor.map(|(_, found)| origin.y - found.distance)
     }
 
     /// Whether `origin` lies under ground (M6 W2b): whether the first scenery straight up from it within `reach`
@@ -456,69 +374,66 @@ impl PhysicsWorld {
         }
         let scenery =
             Selector::Query(QueryFilter::new(Group::World.mask()).excluding_colliders(Group::Ice.mask()));
-        let tests = Cell::new(0u32);
-        let over =
-            self.first_static_on(&Ray::new(origin, Vec3::Y), past(reach), scenery, Exits::Ground, &tests);
-        Counters::add(&self.counters.narrow_tests, tests.get());
-        over.is_some_and(|(_, hit)| hit.away)
+        let mut tests = 0;
+        let ray = Ray::new(origin, Vec3::Y);
+        let over = self.first_static_on(&ray, reach, scenery, Exits::Ground, &mut tests);
+        Counters::add(&self.counters.narrow_tests, tests);
+        over.is_some_and(|(_, found)| found.away)
     }
 
-    /// A ray's first hit among the statics `selector` takes, strictly nearer than `limit`, by its leaf: the walk
-    /// every ray here shares, each shape it tests past the broadphase counted in `tests`; `exits` says what the ray
-    /// does with a box it starts on the face of ([`Exits`]).
+    /// A ray's first hit among the statics `selector` takes, up to `reach` and at it, and the collider it's on: what
+    /// every ray here shares, each collider it tests past the broadphase counted in `tests`; `exits` says what the
+    /// ray does with a box it starts on the face of ([`Exits`]).
     fn first_static_on(
         &self,
         ray: &Ray,
-        limit: f32,
+        reach: f32,
         selector: Selector,
         exits: Exits,
-        tests: &Cell<u32>,
-    ) -> Option<(u32, LeafRay)> {
-        let walk = RayWalk::new(ray);
-        self.tree.find_best(
-            limit,
-            |node: &BvhNode, best| walk.cost(node, best),
-            |leaf, best| {
-                let entry = &self.statics[leaf as usize];
-                if !selector.takes_static(entry) {
-                    return None;
+        tests: &mut u32,
+    ) -> Option<(&StaticEntry, RayFound)> {
+        let start = Pose::at(ray.origin);
+        let cast = point(&start, ray.direction, reach, selector);
+        let mut best: Option<RayFound> = None;
+        // The last collider with triangles, and the ray in its space.
+        let mut last: Option<(usize, Ray)> = None;
+        *tests += self.statics.set.cast(&cast, |slot, triangle| {
+            let entry = &self.statics.entries[slot];
+            let found = if let Some(index) = triangle {
+                let local = match last {
+                    Some((held, local)) if held == slot => local,
+                    _ => ray.seen_from(&entry.pose),
+                };
+                last = Some((slot, local));
+                local.meet_triangle(entry.triangle(index)).map(|(distance, normal, back)| {
+                    (distance, Some(det::quat_rotate(entry.pose.rotation, normal)), back)
+                })
+            } else if exits == Exits::Plain && matches!(entry.convex(), Shape::Box { .. }) {
+                cast.meet(entry.convex(), &entry.pose)
+                    .map(|hit| (hit.distance, Some(hit.normal.into()), false))
+            } else {
+                let shape = entry.convex();
+                ray.meet(shape, &entry.place).and_then(|met| {
+                    let flush = flush_on(shape, ray.origin, &met);
+                    // A box the ray starts on the face of and leaves through at once.
+                    let passed = exits == Exits::Pass && flush == Some(Flush::Leaves);
+                    let away = met.distance == 0.0 && flush != Some(Flush::Enters);
+                    (!passed).then_some((met.distance, met.normal, away))
+                })
+            };
+            if let Some((distance, normal, away)) = found
+                && distance <= reach
+            {
+                let front = exits == Exits::Ground && distance == 0.0 && !away;
+                let rank =
+                    (if front { f32::MIN_POSITIVE } else { distance }, slot, triangle.unwrap_or_default());
+                if best.is_none_or(|known| rank < known.rank) {
+                    best = Some(RayFound { rank, distance, normal, away });
                 }
-                tests.set(tests.get() + 1);
-                let (hit, flush) = match &entry.geometry {
-                    StaticGeometry::Convex(convex) => {
-                        let hit = convex.shape().cast_ray_and_get_normal(&entry.pose, ray, best, true)?;
-                        let flush = match exits {
-                            Exits::Plain => None,
-                            Exits::Ground | Exits::Pass => flush_on(convex, &entry.pose, ray, &hit),
-                        };
-                        // A box the ray starts on the face of and leaves through at once.
-                        if exits == Exits::Pass && flush == Some(Flush::Leaves) {
-                            return None;
-                        }
-                        (hit, flush)
-                    }
-                    StaticGeometry::Mesh(mesh) => {
-                        let local = ray.inverse_transform_by(&entry.pose);
-                        let walk = RayWalk::new(&local);
-                        let (_, hit) = mesh.bvh().find_best(
-                            best,
-                            |node: &BvhNode, bound| walk.cost(node, bound),
-                            |index, bound| ray_triangle(&local, &mesh.triangle(index), bound),
-                        )?;
-                        (hit.transform_by(&entry.pose), None)
-                    }
-                    StaticGeometry::Field(field) => (field.cast_ray(&entry.pose, ray, best)?, None),
-                };
-                let distance = hit.time_of_impact;
-                let away = facing_away(&entry.geometry, &hit, flush);
-                let rank = if exits == Exits::Ground && distance == 0.0 && !away {
-                    f32::MIN_POSITIVE
-                } else {
-                    distance
-                };
-                Some(LeafRay { rank, distance, normal: hit.normal, away })
-            },
-        )
+            }
+            best.map_or(reach, |known| known.distance)
+        });
+        best.map(|found| (&self.statics.entries[found.rank.1], found))
     }
 
     /// The first thing `shape` hits, swept from `pose` along `direction` for `max_distance`. A
@@ -535,17 +450,10 @@ impl PhysicsWorld {
         profiling::scope!("PhysicsWorld::cast_shape");
         Counters::add(&self.counters.shape_casts, 1);
         let direction = direction.try_normalize()?;
-        let (convex, start) = query_shape(shape, pose)?;
-        let bounds = convex.checked_bounds(&start)?;
-        self.first_sweep(
-            &convex,
-            (&start, &bounds),
-            direction,
-            max_distance,
-            Selector::Query(*filter),
-            SweepMode::Query,
-        )
-        .map(|(target, sweep)| shape_hit(target, sweep, max_distance))
+        let bounds = query_shape(shape, &pose)?;
+        let selector = Selector::Query(*filter);
+        self.first_sweep(shape, (&pose, &bounds), direction, max_distance, selector, SweepMode::Query)
+            .map(|(target, hit)| self.shape_hit(shape, &pose, target, &hit, max_distance))
     }
 
     /// Everything `shape` hits along a sweep, nearest first (ties by [`HitTarget`]), into `out`:
@@ -563,62 +471,72 @@ impl PhysicsWorld {
     ) -> Overlaps {
         profiling::scope!("PhysicsWorld::cast_shape_all");
         Counters::add(&self.counters.shape_casts, 1);
-        // A sweep asks whether cores overlap before it looks at its range.
         if !valid_range(max_distance) {
             return Overlaps::default();
         }
         let Some(direction) = direction.try_normalize() else {
             return Overlaps::default();
         };
-        let Some((convex, start)) = query_shape(shape, pose) else {
+        let Some(bounds) = query_shape(shape, &pose) else {
             return Overlaps::default();
         };
-        let Some(bounds) = convex.checked_bounds(&start) else {
-            return Overlaps::default();
-        };
-        let swept = swept_box(&convex, &start, &bounds, direction, max_distance);
         let selector = Selector::Query(*filter);
         let mut tests = 0;
         let mut results = Overlaps::default();
-        let mut keep = |hit: ShapeHit| {
+        let mut keep = |target: HitTarget, hit: &sys::Hit| {
             results.found += 1;
+            let hit = Hit::new(hit, shape, SweepMode::Query);
+            let hit = self.shape_hit(shape, &pose, target, &hit, max_distance);
             insert_sorted(out, &mut results.written, hit, |a, b| {
                 a.distance.total_cmp(&b.distance).then(a.target.cmp(&b.target))
             });
         };
 
+        let (take, leave) = selector.static_groups();
+        let cast = Cast {
+            shape: Some(shape),
+            pose: &pose,
+            direction,
+            reach: max_distance,
+            take,
+            leave,
+            all: true,
+            depth: false,
+        };
         // Most combat sweeps ask for hurtboxes alone, with no scenery in that group.
-        if filter.groups.intersects(self.static_groups) {
-            for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(&swept)) {
-                let entry = &self.statics[leaf as usize];
-                if !selector.takes_static(entry) {
-                    continue;
-                }
-                tests += 1;
-                let target = HitTarget::Static(entry.id);
-                if let Some(sweep) =
-                    entry.sweep(&convex, &start, direction, max_distance, SweepMode::Query, &mut tests)
+        if take.intersects(self.statics.groups) {
+            // The collider the hits are in and its nearest triangle, kept once they go on to the next.
+            let mut nearest: Option<sys::Hit> = None;
+            let id = |hit: &sys::Hit| HitTarget::Static(self.statics.entries[hit.entry as usize].id);
+            tests += self.statics.set.meet(&cast, |hit| {
+                if let Some(known) = nearest
+                    && known.entry != hit.entry
                 {
-                    keep(shape_hit(target, sweep, max_distance));
+                    keep(id(&known), &known);
+                    nearest = None;
                 }
+                if hit.distance <= max_distance
+                    && nearest
+                        .is_none_or(|known| (hit.distance, hit.triangle) < (known.distance, known.triangle))
+                {
+                    nearest = Some(*hit);
+                }
+                nearest.map_or(max_distance, |known| known.distance)
+            });
+            if let Some(hit) = nearest {
+                keep(id(&hit), &hit);
             }
         }
-        for body in self.body_candidates(selector) {
+        let swept = swept_box(shape, &pose, &bounds, direction, max_distance);
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&swept) {
                 continue;
             }
             tests += 1;
-            let target = body.shape.to_convex().core();
-            if let Some(sweep) = narrow::sweep(
-                &target,
-                &body.pose().to_parry(),
-                &convex.core(),
-                &start,
-                direction,
-                max_distance,
-                SweepMode::Query,
-            ) {
-                keep(shape_hit(HitTarget::Body(body.id), sweep, max_distance));
+            if let Some(hit) = cast.meet(&body.shape, &body.pose())
+                && hit.distance <= max_distance
+            {
+                keep(HitTarget::Body(body.id), &hit);
             }
         }
 
@@ -637,41 +555,32 @@ impl PhysicsWorld {
     ) -> Overlaps {
         profiling::scope!("PhysicsWorld::overlap");
         Counters::add(&self.counters.overlap_queries, 1);
-        let Some((convex, at)) = query_shape(shape, pose) else {
-            return Overlaps::default();
-        };
-        let Some(area) = convex.checked_bounds(&at) else {
+        let Some(area) = query_shape(shape, &pose) else {
             return Overlaps::default();
         };
         let selector = Selector::Query(*filter);
-        let mut tests = 0;
         let mut results = Overlaps::default();
         let mut keep = |target: HitTarget| {
             results.found += 1;
             insert_sorted(out, &mut results.written, target, |a, b| a.cmp(b));
         };
 
-        for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(&area)) {
-            let entry = &self.statics[leaf as usize];
-            if !selector.takes_static(entry) {
-                continue;
+        let cast = in_place(shape, &pose, selector, false);
+        let mut last = None;
+        let mut tests = self.statics.set.meet(&cast, |hit| {
+            if last != Some(hit.entry) {
+                last = Some(hit.entry);
+                keep(HitTarget::Static(self.statics.entries[hit.entry as usize].id));
             }
-            tests += 1;
-            let meets = match &entry.geometry {
-                StaticGeometry::Convex(target) => overlaps(&at, convex.shape(), &entry.pose, target.shape()),
-                StaticGeometry::Mesh(mesh) => overlaps(&at, convex.shape(), &entry.pose, mesh.as_ref()),
-                StaticGeometry::Field(field) => field.intersects(&entry.pose, &at, convex.shape()),
-            };
-            if meets {
-                keep(HitTarget::Static(entry.id));
-            }
-        }
-        for body in self.body_candidates(selector) {
+            // Its other triangles say no more.
+            -1.0
+        });
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&area) {
                 continue;
             }
             tests += 1;
-            if overlaps(&at, convex.shape(), &body.pose().to_parry(), body.shape.to_convex().shape()) {
+            if cast.meet(&body.shape, &body.pose()).is_some() {
                 keep(HitTarget::Body(body.id));
             }
         }
@@ -682,299 +591,165 @@ impl PhysicsWorld {
     }
 
     /// The deepest thing a sphere or capsule at `pose` overlaps, and the way out of it. `None` if
-    /// it overlaps nothing, or for a box, whose depth would take EPA.
+    /// it overlaps nothing, or for a box, which has no thin core to measure from.
     pub fn penetration(&self, shape: &Shape, pose: Pose, filter: &QueryFilter) -> Option<Penetration> {
         profiling::scope!("PhysicsWorld::penetration");
         Counters::add(&self.counters.penetration_queries, 1);
-        let (convex, at) = query_shape(shape, pose)?;
-        let area = convex.checked_bounds(&at)?;
-        self.deepest_overlap(&convex, &at, &area, Selector::Query(*filter))
+        let area = query_shape(shape, &pose)?;
+        self.deepest_overlap(shape, &pose, &area, Selector::Query(*filter)).map(|(target, hit)| Penetration {
+            target,
+            normal: hit.normal.into(),
+            depth: hit.depth,
+            point: self.point_of(shape, &pose, target, &hit),
+        })
+    }
+
+    /// Where `mover`, cast from `start`, touches what it met. Asked only of the hits that are answered: a sweep over a mesh
+    /// meets more triangles than it stops at.
+    pub(crate) fn point_of(&self, mover: &Shape, start: &Pose, target: HitTarget, hit: &sys::Hit) -> Vec3 {
+        match target {
+            HitTarget::Static(_) => self.statics.set.point(mover, start, hit),
+            HitTarget::Body(id) => {
+                let body = self.body(id).expect("a body it met");
+                native::point_on(&body.shape, &body.pose(), mover, start, hit)
+            }
+        }
+    }
+
+    pub(crate) fn shape_hit(
+        &self,
+        mover: &Shape,
+        start: &Pose,
+        target: HitTarget,
+        hit: &Hit,
+        max_distance: f32,
+    ) -> ShapeHit {
+        ShapeHit {
+            target,
+            distance: hit.distance,
+            fraction: if max_distance > 0.0 { hit.distance / max_distance } else { 0.0 },
+            point: self.point_of(mover, start, target, &hit.met),
+            normal: hit.normal,
+            started_overlapping: hit.overlapping,
+        }
     }
 
     /// The nearest hit of a sweep over statics and bodies. The caller has checked the starting bounds.
     pub(crate) fn first_sweep(
         &self,
-        mover: &Convex,
-        (start, box_at_start): (&ParryPose, &Aabb),
+        mover: &Shape,
+        (start, box_at_start): (&Pose, &Aabb),
         direction: Vec3,
         max_distance: f32,
         selector: Selector,
         mode: SweepMode,
-    ) -> Option<(HitTarget, Sweep)> {
-        let tests = Cell::new(0u32);
+    ) -> Option<(HitTarget, Hit)> {
         if !valid_range(max_distance) {
             return None;
         }
-        let limit = past(max_distance);
-        // The tree's boxes are in world space: a ray from the origin measures how far `mover`
-        // travels before its box reaches theirs, as `parry3d`'s own composite cast does.
-        let ray = Ray::new(Vec3::ZERO, direction);
-        let mut best = self
-            .tree
-            .find_best(
-                limit,
-                |node: &BvhNode, best| sweep_cost(node, box_at_start, &ray, best),
-                |leaf, best| {
-                    let entry = &self.statics[leaf as usize];
-                    if !selector.takes_static(entry) {
-                        return None;
-                    }
-                    let mut count = tests.get() + 1;
-                    let sweep = entry.sweep(mover, start, direction, best, mode, &mut count);
-                    tests.set(count);
-                    sweep.map(LeafSweep)
-                },
-            )
-            .map(|(leaf, hit)| (HitTarget::Static(self.statics[leaf as usize].id), hit.0));
+        let (take, leave) = selector.static_groups();
+        let cast = Cast {
+            shape: Some(mover),
+            pose: start,
+            direction,
+            reach: max_distance,
+            take,
+            leave,
+            all: false,
+            depth: false,
+        };
+        // The nearest, then the lowest collider, then the lowest triangle.
+        let mut best: Option<sys::Hit> = None;
+        let mut tests = self.statics.set.meet(&cast, |hit| {
+            let order = |hit: &sys::Hit| (hit.distance, hit.entry, hit.triangle);
+            if stops(hit, direction, max_distance, mode)
+                && best.is_none_or(|known| order(hit) < order(&known))
+            {
+                best = Some(*hit);
+            }
+            best.map_or(max_distance, |known| known.distance)
+        });
+        let mut best = best.map(|hit| (HitTarget::Static(self.statics.entries[hit.entry as usize].id), hit));
 
-        let mut reach = best.map_or(limit, |hit| hit.1.distance);
-        // The strict comparison bound can be infinity at f32::MAX. Only the finite path
-        // belongs in the swept box, where a stationary axis would multiply infinity by zero.
-        let swept = swept_box(mover, start, box_at_start, direction, reach.min(f32::MAX));
-        for body in self.body_candidates(selector) {
+        let reach = |best: &Option<(HitTarget, sys::Hit)>| best.map_or(max_distance, |(_, hit)| hit.distance);
+        let swept = swept_box(mover, start, box_at_start, direction, reach(&best));
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&swept) {
                 continue;
             }
-            tests.set(tests.get() + 1);
-            let target = body.shape.to_convex().core();
-            let core = mover.core();
-            if let Some(sweep) =
-                narrow::sweep(&target, &body.pose().to_parry(), &core, start, direction, reach, mode)
-                && sweep.distance < reach
+            tests += 1;
+            let cast = Cast { reach: reach(&best), ..cast };
+            if let Some(hit) = cast.meet(&body.shape, &body.pose())
+                && stops(&hit, direction, max_distance, mode)
+                && best.is_none_or(|(_, known)| hit.distance < known.distance)
             {
-                reach = sweep.distance;
-                best = Some((HitTarget::Body(body.id), sweep));
+                best = Some((HitTarget::Body(body.id), hit));
             }
         }
-        Counters::add(&self.counters.narrow_tests, tests.get());
-        best
+        Counters::add(&self.counters.narrow_tests, tests);
+        best.map(|(target, hit)| (target, Hit::new(&hit, mover, mode)))
     }
 
-    /// The deepest overlap of a sphere or capsule over statics and bodies. Ties go to whichever
-    /// the walk reaches first, which a world's contents alone decide.
+    /// The deepest overlap of a sphere or capsule over statics and bodies. A tie goes to the lower
+    /// [`HitTarget`], then the lower triangle.
     pub(crate) fn deepest_overlap(
         &self,
-        mover: &Convex,
-        at: &ParryPose,
+        mover: &Shape,
+        at: &Pose,
         area: &Aabb,
         selector: Selector,
-    ) -> Option<Penetration> {
-        if !mover.is_round() {
+    ) -> Option<(HitTarget, sys::Hit)> {
+        if matches!(mover, Shape::Box { .. }) {
             return None;
         }
-        let core = mover.core();
-        let mut tests = 0;
-        let mut deepest: Option<Penetration> = None;
-        let mut consider = |target: HitTarget, contact: Option<Contact>| {
-            if let Some(contact) = contact
-                && contact.separation < 0.0
-                && deepest.is_none_or(|known| -contact.separation > known.depth)
+        let cast = in_place(mover, at, selector, true);
+        let mut deepest: Option<(HitTarget, sys::Hit)> = None;
+        let mut tests = self.statics.set.meet(&cast, |hit| {
+            let target = HitTarget::Static(self.statics.entries[hit.entry as usize].id);
+            if hit.depth > 0.0
+                && deepest.is_none_or(|(_, known)| {
+                    hit.depth > known.depth
+                        || (hit.depth == known.depth
+                            && (hit.entry, hit.triangle) < (known.entry, known.triangle))
+                })
             {
-                deepest = Some(Penetration {
-                    target,
-                    normal: contact.normal,
-                    depth: -contact.separation,
-                    point: contact.point,
-                });
+                deepest = Some((target, *hit));
             }
-        };
-
-        for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(area)) {
-            let entry = &self.statics[leaf as usize];
-            if !selector.takes_static(entry) {
-                continue;
-            }
-            let target = HitTarget::Static(entry.id);
-            match &entry.geometry {
-                StaticGeometry::Convex(convex) => {
-                    tests += 1;
-                    consider(target, narrow::contact(&convex.core(), &entry.pose, &core, at, 0.0));
-                }
-                StaticGeometry::Mesh(mesh) => {
-                    let contact = deepest_in_mesh(mesh, &entry.pose, mover, &core, at, &mut tests);
-                    consider(target, contact);
-                }
-                StaticGeometry::Field(field) => {
-                    consider(target, field.deepest(&entry.pose, mover, &core, at, &mut tests));
-                }
-            }
-        }
-        for body in self.body_candidates(selector) {
+            0.0
+        });
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(area) {
                 continue;
             }
             tests += 1;
-            let contact =
-                narrow::contact(&body.shape.to_convex().core(), &body.pose().to_parry(), &core, at, 0.0);
-            consider(HitTarget::Body(body.id), contact);
+            if let Some(hit) = cast.meet(&body.shape, &body.pose())
+                && hit.depth > 0.0
+                && deepest.is_none_or(|(_, known)| hit.depth > known.depth)
+            {
+                deepest = Some((HitTarget::Body(body.id), hit));
+            }
         }
         Counters::add(&self.counters.narrow_tests, tests);
         deepest
     }
 }
 
-impl StaticEntry {
-    /// Sweeps `mover` against this collider, up to `reach`.
-    fn sweep(
-        &self,
-        mover: &Convex,
-        start: &ParryPose,
-        direction: Vec3,
-        reach: f32,
-        mode: SweepMode,
-        tests: &mut u32,
-    ) -> Option<Sweep> {
-        match &self.geometry {
-            StaticGeometry::Convex(convex) => {
-                narrow::sweep(&convex.core(), &self.pose, &mover.core(), start, direction, reach, mode)
-            }
-            StaticGeometry::Mesh(mesh) => {
-                sweep_mesh(mesh, &self.pose, mover, start, direction, reach, mode, tests)
-            }
-            StaticGeometry::Field(field) => {
-                field.sweep(&self.pose, mover, start, direction, reach, mode, tests)
-            }
-        }
-    }
+/// A point moving in a straight line: a ray.
+fn point(start: &Pose, direction: Vec3, reach: f32, selector: Selector) -> Cast<'_> {
+    let (take, leave) = selector.static_groups();
+    Cast { shape: None, pose: start, direction, reach, take, leave, all: false, depth: false }
 }
 
-/// A ray this near a triangle's own plane, by the sine of the angle between them, runs in it but for rounding.
-const EDGE_ON: f32 = 1e-6;
-
-/// A local ray against one triangle. Project along the ray onto the plane perpendicular to
-/// its largest component. A shared edge uses the same two products in either triangle,
-/// subtracted in reverse order. Independent barycentric sums can round both sides out.
-/// Keep the usual single-precision plane distance and facing for the replay and ground tests.
-pub(crate) fn ray_triangle(ray: &Ray, triangle: &Triangle, bound: f32) -> Option<RayIntersection> {
-    let Triangle { a, b, c } = *triangle;
-    let normal = (b - a).cross(c - a);
-    let facing = normal.dot(ray.dir);
-    // Edge on, what's left of the facing is rounding, and dividing by it would put a hit anywhere along the ray.
-    if facing * facing <= EDGE_ON * EDGE_ON * normal.length_squared() {
-        return None;
-    }
-    let offset = (a - ray.origin).dot(normal);
-    let distance = offset * facing.recip();
-    if !(distance >= 0.0 && distance < bound) {
-        return None;
-    }
-
-    // The common scale dir[k] avoids division. Widen before the translation so a
-    // grazing ray can still distinguish either side without expanding the perimeter.
-    let k = ray.dir.abs().max_position();
-    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-    let dir = ray.dir.as_dvec3();
-    let project = |vertex: Vec3| {
-        let v = vertex.as_dvec3() - ray.origin.as_dvec3();
-        [v[i] * dir[k] - v[k] * dir[i], v[j] * dir[k] - v[k] * dir[j]]
-    };
-    let [a, b, c] = [a, b, c].map(project);
-    let edge = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - q[0] * p[1];
-    let sides = [edge(a, b), edge(b, c), edge(c, a)];
-    if sides.iter().any(|&s| s < 0.0) && sides.iter().any(|&s| s > 0.0) {
-        return None;
-    }
-    let back = facing > 0.0;
-    let normal = if back { -normal } else { normal }.normalize();
-    Some(RayIntersection::new(distance, normal, FeatureId::Face(u32::from(back))))
+/// What a shape where it is reaches, every part of it.
+fn in_place<'a>(shape: &'a Shape, pose: &'a Pose, selector: Selector, depth: bool) -> Cast<'a> {
+    let (take, leave) = selector.static_groups();
+    Cast { shape: Some(shape), pose, direction: Vec3::ZERO, reach: 0.0, take, leave, all: true, depth }
 }
 
-/// A sweep over a mesh's triangles, best first. Everything's in the mesh's space until the end.
-#[expect(clippy::too_many_arguments, reason = "the one sweep with a mesh's tree to walk")]
-fn sweep_mesh(
-    mesh: &TriMesh,
-    mesh_pose: &ParryPose,
-    mover: &Convex,
-    start: &ParryPose,
-    direction: Vec3,
-    reach: f32,
-    mode: SweepMode,
-    tests: &mut u32,
-) -> Option<Sweep> {
-    let local_start = mesh_pose.inv_mul(start);
-    let local_direction = mesh_pose.rotation.inverse() * direction;
-    let box_at_start = mover.aabb(&local_start);
-    let ray = Ray::new(Vec3::ZERO, local_direction);
-    let core = mover.core();
-    let count = Cell::new(*tests);
-    let hit = mesh.bvh().find_best(
-        past(reach),
-        |node: &BvhNode, best| sweep_cost(node, &box_at_start, &ray, best),
-        |triangle, best| {
-            count.set(count.get() + 1);
-            let triangle = Core::triangle(mesh.triangle(triangle));
-            narrow::sweep(&triangle, &ParryPose::IDENTITY, &core, &local_start, local_direction, best, mode)
-                .map(LeafSweep)
-        },
-    );
-    *tests = count.get();
-    let (_, LeafSweep(sweep)) = hit?;
-    Some(Sweep {
-        normal: mesh_pose.rotation * sweep.normal,
-        point: mesh_pose.transform_point(sweep.point),
-        ..sweep
-    })
-}
-
-/// The deepest overlap among the triangles a sphere or capsule's box reaches.
-fn deepest_in_mesh(
-    mesh: &TriMesh,
-    mesh_pose: &ParryPose,
-    mover: &Convex,
-    core: &Core,
-    at: &ParryPose,
-    tests: &mut u32,
-) -> Option<Contact> {
-    let local = mesh_pose.inv_mul(at);
-    let area = mover.aabb(&local);
-    let mut deepest: Option<Contact> = None;
-    for triangle in mesh.bvh().leaves(|node: &BvhNode| node.aabb().intersects(&area)) {
-        *tests += 1;
-        let triangle = Core::triangle(mesh.triangle(triangle));
-        if let Some(contact) = narrow::contact(&triangle, &ParryPose::IDENTITY, core, &local, 0.0)
-            && deepest.is_none_or(|known| contact.separation < known.separation)
-        {
-            deepest = Some(contact);
-        }
-    }
-    let deepest = deepest?;
-    Some(Contact {
-        normal: mesh_pose.rotation * deepest.normal,
-        point: mesh_pose.transform_point(deepest.point),
-        separation: deepest.separation,
-    })
-}
-
-fn overlaps(pose1: &ParryPose, shape1: &dyn ParryShape, pose2: &ParryPose, shape2: &dyn ParryShape) -> bool {
-    if let (Some(box1), Some(box2)) = (shape1.as_cuboid(), shape2.as_cuboid()) {
-        return boxes_overlap(box1, box2, &pose1.inv_mul(pose2));
-    }
-    query::intersection_test(pose1, shape1, pose2, shape2).is_ok_and(|result| result.intersecting)
-}
-
-/// Whether two boxes meet, the second at `pose12` in the first's space, by the axes parry's own test takes. That
-/// one asserts that a box past two of the other's faces is past the edge between them, which rounding breaks when
-/// the two stand edge to edge.
-fn boxes_overlap(box1: &Cuboid, box2: &Cuboid, pose12: &ParryPose) -> bool {
-    sat::cuboid_support_map_find_local_separating_normal_oneway(box1, box2, pose12).0 <= 0.0
-        && sat::cuboid_support_map_find_local_separating_normal_oneway(box2, box1, &pose12.inverse()).0 <= 0.0
-        && sat::cuboid_cuboid_find_local_separating_edge_twoway(box1, box2, pose12).0 <= 0.0
-}
-
-fn swept_box(shape: &Convex, start: &ParryPose, bounds: &Aabb, direction: Vec3, distance: f32) -> Aabb {
-    let end = ParryPose::from_parts(start.translation + direction * distance, start.rotation);
+/// `direction` times `distance` can round past what a float holds, which leaves the box without an end that way.
+fn swept_box(shape: &Shape, start: &Pose, bounds: &Aabb, direction: Vec3, distance: f32) -> Aabb {
+    let end = Pose::new(start.position + direction * distance, start.rotation);
     bounds.merged(&shape.aabb(&end))
-}
-
-pub(crate) fn shape_hit(target: HitTarget, sweep: Sweep, max_distance: f32) -> ShapeHit {
-    ShapeHit {
-        target,
-        distance: sweep.distance,
-        fraction: if max_distance > 0.0 { sweep.distance / max_distance } else { 0.0 },
-        point: sweep.point,
-        normal: sweep.normal,
-        started_overlapping: sweep.overlapping,
-    }
 }
 
 /// Keeps `out` sorted while it fills, dropping whichever sorts last once it's full.
@@ -1059,6 +834,83 @@ mod tests {
         world.set_body(changed).unwrap();
         let pose = world.body_pose(BodyId(6)).unwrap();
         assert!(pose.position.x.is_sign_negative() && pose.rotation.y.is_sign_negative());
+    }
+
+    /// Jolt's search for the triangles a ray may meet leaves none out: every ray hits what a test of all of them hits.
+    /// Half of the rays are aimed at an edge or a corner, where what a triangle is told by is all rounding.
+    #[test]
+    fn a_ray_is_told_of_every_triangle_it_meets() {
+        /// At each grid.
+        const RAYS: u32 = 300;
+
+        let mut state = 0x9e37_79b9_u32;
+        let mut unit = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for (square, rough, at) in [
+            (0.05_f32, 0.02_f32, Vec3::ZERO),
+            (0.5, 0.0, Vec3::ZERO),
+            (1.0, 0.4, Vec3::new(8000.0, 100.0, -6000.0)),
+            (20.0, 6.0, Vec3::ZERO),
+            (200.0, 30.0, Vec3::new(3.0, 1.0, 2.0)),
+            (700.0, 90.0, Vec3::ZERO),
+        ] {
+            let side = 24_u32;
+            let vertices: Vec<Vec3> = (0..side * side)
+                .map(|k| {
+                    Vec3::new((k % side) as f32, 0.0, (k / side) as f32) * square + Vec3::Y * rough * unit()
+                })
+                .collect();
+            let indices = (0..(side - 1) * (side - 1))
+                .flat_map(|k| {
+                    let a = k / (side - 1) * side + k % (side - 1);
+                    [[a, a + side, a + side + 1], [a, a + side + 1, a + 1]]
+                })
+                .collect();
+            let rotation = glam::Quat::from_xyzw(unit(), unit(), unit(), unit());
+            let rotation = det::quat_normalize(rotation);
+            let pose = Pose::new(at, rotation);
+            let (id, memberships) = (ColliderId(1), Group::World.mask());
+            let shape = crate::StaticShape::Mesh { vertices, indices };
+            let collider = crate::StaticCollider { id, shape, pose, memberships };
+            let world = PhysicsWorld::new(vec![collider], 0).unwrap();
+            let entry = &world.statics.entries[0];
+            let crate::world::StaticGeometry::Mesh(mesh) = &entry.geometry else { panic!("a mesh") };
+            for k in 0..RAYS {
+                let [a, b, c] = mesh.triangle(
+                    ((unit() * mesh.triangles.len() as f32) as u32).min(mesh.triangles.len() as u32 - 1),
+                );
+                let aim = match k % 4 {
+                    0 => a,
+                    1 => a.lerp(b, unit()),
+                    _ => a + (b - a) * unit() * 0.5 + (c - a) * unit() * 0.5,
+                };
+                let far = square * 30.0 * unit() * unit();
+                let away = Vec3::new(
+                    unit() - 0.5,
+                    (unit() - 0.5) * if k % 3 == 0 { 0.02 } else { 1.0 },
+                    unit() - 0.5,
+                );
+                let origin = pose.position + pose.rotation * (aim + away * far);
+                let toward = pose.position + pose.rotation * aim - origin;
+                let Some(direction) = toward.try_normalize() else { continue };
+                let reach = toward.length() * 1.5 + 1.0;
+                let local = Ray::new(origin, direction.normalize()).seen_from(&pose);
+                let scan = (0..mesh.triangles.len() as u32)
+                    .filter_map(|index| Some((local.meet_triangle(mesh.triangle(index))?.0, index)))
+                    .filter(|&(distance, _)| distance <= reach)
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                let hit = world.cast_ray(origin, direction, reach, &QueryFilter::new(GroupMask::ALL));
+                assert_eq!(
+                    hit.map(|hit| hit.distance),
+                    scan.map(|(distance, _)| distance),
+                    "{square} m squares, ray {k} from {origin} along {direction}: triangle {scan:?}"
+                );
+            }
+        }
     }
 
     #[test]

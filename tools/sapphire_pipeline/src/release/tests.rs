@@ -365,6 +365,15 @@ fn a_patch_carries_only_what_a_patch_may_and_names_what_it_may_not() {
         publish(&cooked.packs(), &out, &patch(1), &[key(7)]),
         Err(ReleaseError::PatchNotNewer { from: 1, version: 1 })
     ));
+    // Nor one an app too old for release 1 would take, which may lack what release 1 needed.
+    let older = ReleaseOptions { min_app_build: 1199, ..patch(2) };
+    let refused = publish(&cooked.packs(), &out, &older, &[key(7)]).unwrap_err();
+    assert!(
+        matches!(refused, ReleaseError::PatchForOlderApps { from: 1, build: 1199, needs: 1200 }),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("so give --min-build 1200 or more"), "{refused}");
+    assert!(!out.join("manifests/2.smanifest").exists(), "a refused patch publishes nothing");
     write_manifest(&cooked.packs(), Cook::Mobile).unwrap();
     assert!(matches!(
         publish(&cooked.packs(), &cooked.dir.path().join("mobile"), &patch(2), &[key(7)]),
@@ -679,4 +688,64 @@ fn a_patch_of_moves_or_an_enemys_mind_is_refused_and_its_look_ships() {
     }
     cook(&set, &edited("framed_radius: 0.45", "framed_radius: 0.5"));
     publish(&cooked.packs(), &out, &patch(2), &[key(7)]).unwrap();
+}
+
+/// A shipping app holds the conditions it was made with and no compiler, so a patch with any other is refused,
+/// changed or new, while a dialogue's lines ship.
+#[test]
+fn a_patch_of_a_dialogues_conditions_is_refused_and_its_lines_ship() {
+    use sapphire_dialogue::{DialogueDocument, FlagRegistry};
+
+    let cooked = Cooked::new("release_conditions");
+    let out = cooked.out();
+    let registry = FlagRegistry::from_ron(include_str!("../../../../content/flags.ron")).unwrap();
+    let document = include_str!("../../../../content/dialogue/ward_guide.dialogue.ron");
+    let edited = |from: &str, to: &str| {
+        assert_eq!(document.matches(from).count(), 1, "{from}");
+        document.replace(from, to)
+    };
+    let id = |seed| AssetId::from_bytes([seed; 16]);
+    let cook = |dialogues: &[(AssetId, &str)]| {
+        let assets = dialogues.iter().map(|&(id, text)| {
+            let dialogue = DialogueDocument::from_ron(text).unwrap().cook(&registry, |_| Ok(())).unwrap();
+            let bytes = dialogue.to_cooked().unwrap();
+            PackAsset::encode(id, AssetKind::Dialogue, Codec::Zstd, &bytes, vec![], 3).unwrap()
+        });
+        fs::write(cooked.packs().join("shared.spack"), write_pack(assets.collect()).unwrap()).unwrap();
+        write_manifest(&cooked.packs(), Cook::Desktop).unwrap();
+    };
+    let patch = |version, from: &str| ReleaseOptions {
+        patch_from: Some(out.join(format!("manifests/{from}.smanifest"))),
+        ..options(version)
+    };
+    cook(&[(id(5), document)]);
+    publish(&cooked.packs(), &out, &options(1), &[key(7)]).unwrap();
+
+    let changed = edited("flag.ward_lit == 0", "flag.ward_lit < 1");
+    for (dialogues, named) in
+        [(vec![(id(5), &changed[..])], id(5)), (vec![(id(5), document), (id(6), &changed)], id(6))]
+    {
+        cook(&dialogues);
+        let refused = publish(&cooked.packs(), &out, &patch(2, "1"), &[key(7)]).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!("the dialogue {named} in shared has conditions"))
+                && refused.contains("ship it as an app build"),
+            "{refused}"
+        );
+        assert!(!out.join("manifests/2.smanifest").exists(), "a refused patch publishes nothing");
+    }
+
+    // Another line, a dialogue that asks nothing, and one that asks what the first does.
+    let reworded = edited("dialogue-guide-farewell", "dialogue-guide-thanks");
+    let plain = r#"(type: "sapphire::dialogue::DialogueDocument", version: 2, data: (start: "a", nodes: [
+        (name: "a", say: (speaker: "dialogue-guide-name", line: "dialogue-guide-greet"))]))"#;
+    cook(&[(id(5), &reworded), (id(6), plain), (id(7), document)]);
+    publish(&cooked.packs(), &out, &patch(2, "1"), &[key(7)]).unwrap();
+
+    // With the earlier release's pack gone, nothing says the app has these.
+    let shared = Manifest::read(&fs::read(out.join("manifests/2.smanifest")).unwrap()).unwrap();
+    let shared = shared.packs.iter().find(|pack| pack.name == "shared").unwrap().header_hash;
+    fs::remove_file(patch_size::hosted_pack(&out, &shared)).unwrap();
+    let refused = publish(&cooked.packs(), &out, &patch(3, "2"), &[key(7)]).unwrap_err();
+    assert!(matches!(refused, ReleaseError::Conditions { .. }), "{refused}");
 }

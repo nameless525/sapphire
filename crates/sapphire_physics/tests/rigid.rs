@@ -1,0 +1,845 @@
+//! Rigid bodies in a world: they come to rest, sleep and wake, meet what their groups say, never pass the ground, and
+//! give the same bytes whatever the world did before.
+
+mod common;
+
+use common::Rng;
+use glam::{Quat, Vec3, Vec4};
+use sapphire_physics::{
+    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
+    PhysicsWorld, Pose, QueryFilter, RigidBody, RigidDesc, RigidId, RigidLimits, Shape, StaticCollider,
+    StaticShape, WorldError,
+};
+use xxhash_rust::xxh3::Xxh3;
+
+const DT: f32 = 1.0 / 60.0;
+const LIMITS: RigidLimits = RigidLimits { bodies: 64, pairs: 2048, contacts: 1024, characters: 4 };
+const PLAYER: BodyId = BodyId(1);
+const HALF: Shape = Shape::Box { half_extents: Vec3::splat(0.5) };
+const PROPS: QueryFilter = QueryFilter::new(Group::Prop.mask());
+
+/// Characters are stopped by a heavy one, and not by a light one.
+fn heavy() -> CollisionGroups {
+    CollisionGroups::new(Group::Prop.mask(), Group::World | Group::Prop | Group::Character)
+}
+
+fn light() -> CollisionGroups {
+    CollisionGroups::new(Group::Prop.mask(), Group::World | Group::Prop)
+}
+
+fn prop(shape: Shape, position: Vec3, groups: CollisionGroups, mass: f32) -> RigidDesc {
+    RigidDesc {
+        shape,
+        pose: Pose::at(position),
+        groups,
+        mass,
+        friction: 0.5,
+        restitution: 0.0,
+        damping: 0.05,
+        spin_damping: 0.05,
+    }
+}
+
+fn a_crate(position: Vec3) -> RigidDesc {
+    prop(HALF, position, heavy(), 200.0)
+}
+
+fn fixed(id: u32, shape: StaticShape, position: Vec3, memberships: GroupMask) -> StaticCollider {
+    StaticCollider { id: ColliderId(id), shape, pose: Pose::at(position), memberships }
+}
+
+/// A slab whose top is at 0.
+fn slab() -> StaticCollider {
+    let shape = Shape::Box { half_extents: Vec3::new(40.0, 0.5, 40.0) };
+    fixed(0, StaticShape::Convex(shape), Vec3::new(0.0, -0.5, 0.0), Group::World.mask())
+}
+
+/// A sheet a triangle thick at 0, 200 m across in squares 10 m wide.
+fn sheet() -> StaticCollider {
+    let vertices = (0..21 * 21).map(|v| Vec3::new((v % 21) as f32, 0.0, (v / 21) as f32) * 10.0 - 100.0);
+    let vertices = vertices.map(|v| Vec3::new(v.x, 0.0, v.z)).collect();
+    let indices = (0..20 * 20_u32)
+        .flat_map(|square| {
+            let a = square / 20 * 21 + square % 20;
+            [[a, a + 21, a + 22], [a, a + 22, a + 1]]
+        })
+        .collect();
+    fixed(0, StaticShape::Mesh { vertices, indices }, Vec3::ZERO, Group::World.mask())
+}
+
+/// Ridges 2 m apart along the X axis, a triangle thick, whose sides go up by `rise` a metre.
+fn ridges(rise: f32) -> StaticCollider {
+    let height = |column: u32| if column.is_multiple_of(2) { 0.0 } else { rise };
+    let vertices = (0..41 * 41)
+        .map(|v| Vec3::new((v % 41) as f32 - 20.0, height(v % 41), (v / 41) as f32 - 20.0))
+        .collect();
+    let indices = (0..40 * 40_u32)
+        .flat_map(|square| {
+            let a = square / 40 * 41 + square % 40;
+            [[a, a + 41, a + 42], [a, a + 42, a + 1]]
+        })
+        .collect();
+    fixed(0, StaticShape::Mesh { vertices, indices }, Vec3::ZERO, Group::World.mask())
+}
+
+/// Flat, at `height`, about the origin.
+fn plain(height: f32) -> HeightField {
+    HeightField {
+        spacing: 5.0,
+        columns: 41,
+        rows: 41,
+        height_min: height,
+        height_max: height + 1.0,
+        heights: vec![0; 41 * 41].into(),
+        holes: vec![0; HeightField::hole_words(41, 41)].into(),
+    }
+}
+
+fn field(height: f32) -> StaticCollider {
+    fixed(0, StaticShape::HeightField(plain(height)), Vec3::new(-100.0, 0.0, -100.0), Group::World.mask())
+}
+
+fn world(statics: Vec<StaticCollider>) -> PhysicsWorld {
+    PhysicsWorld::new(statics, 8).unwrap().with_rigid_bodies(&LIMITS).unwrap()
+}
+
+fn on_the_slab() -> PhysicsWorld {
+    world(vec![slab()])
+}
+
+fn bytes(world: &PhysicsWorld) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    world.write_canonical(&mut |chunk| bytes.extend_from_slice(chunk));
+    bytes
+}
+
+fn at(world: &PhysicsWorld, id: u32) -> Vec3 {
+    world.rigid_body(RigidId(id)).unwrap().state.position.as_vec3()
+}
+
+fn awake(world: &PhysicsWorld) -> u32 {
+    world.rigid_bodies().iter().filter(|body| body.state.awake).count() as u32
+}
+
+fn run(world: &mut PhysicsWorld, steps: u32) {
+    for _ in 0..steps {
+        world.step(DT).unwrap();
+    }
+}
+
+fn settle(world: &mut PhysicsWorld) {
+    for _ in 0..1200 {
+        world.step(DT).unwrap();
+        if awake(world) == 0 {
+            return;
+        }
+    }
+    panic!("still awake after twenty seconds: {:?}", world.rigid_bodies());
+}
+
+fn assert_near(value: f32, wanted: f32, by: f32) {
+    assert!((value - wanted).abs() <= by, "{value} isn't within {by} of {wanted}");
+}
+
+/// A capsule 1.8 m tall that stands with its feet at `feet`.
+fn walker(feet: Vec3) -> BodyDesc {
+    let filter = Group::World | Group::Character | Group::Prop;
+    let shape = Shape::Capsule { half_height: 0.55, radius: 0.35 };
+    let groups = CollisionGroups::new(Group::Character.mask(), filter);
+    BodyDesc { id: PLAYER, shape, pose: Pose::at(feet + Vec3::Y * 0.91), groups }
+}
+
+fn add_player(world: &mut PhysicsWorld, feet: Vec3) {
+    world.add_body(walker(feet)).unwrap();
+}
+
+/// A tick as the simulation has it: the bodies, then the character by its mover, then what's left of its velocity.
+/// Returns whether something stopped it.
+fn walk(world: &mut PhysicsWorld, velocity: Vec3) -> bool {
+    world.step(DT).unwrap();
+    let outcome = world.move_and_collide(PLAYER, velocity * DT, &MoveOptions::default()).unwrap();
+    let left =
+        outcome.hits().iter().fold(velocity, |left, hit| left - hit.normal * left.dot(hit.normal).min(0.0));
+    world.set_character(PLAYER, left).unwrap();
+    !outcome.hits().is_empty()
+}
+
+/// Ten crates in a tower, a wall of twelve bricks and some balls and barrels thrown at them.
+fn stack(world: &mut PhysicsWorld) {
+    let mut number = 0..;
+    let mut add = |desc: RigidDesc| world.add_rigid(RigidId(number.next().unwrap()), &desc).unwrap();
+    for level in 0..10_u8 {
+        add(a_crate(Vec3::new(0.0, 0.52 + 1.01 * f32::from(level), 0.0)));
+    }
+    let brick = Shape::Box { half_extents: Vec3::new(0.5, 0.25, 0.25) };
+    for brick_at in 0..12_u8 {
+        let (row, column) = (f32::from(brick_at / 3), f32::from(brick_at % 3));
+        add(prop(
+            brick,
+            Vec3::new(4.0 + column * 1.02 + row % 2.0 * 0.5, 0.26 + row * 0.51, 0.0),
+            light(),
+            20.0,
+        ));
+    }
+    let mut rng = Rng(7);
+    for round in 0..12_u8 {
+        let shape = if round % 2 == 0 {
+            Shape::Sphere { radius: 0.3 }
+        } else {
+            Shape::Capsule { half_height: 0.3, radius: 0.25 }
+        };
+        let place = Vec3::new(rng.range(3.0, 7.0), rng.range(3.0, 6.0), rng.range(-1.0, 1.0));
+        // They'd roll for a minute with only the air to stop them.
+        add(RigidDesc { damping: 0.5, spin_damping: 2.0, ..prop(shape, place, light(), 30.0) });
+    }
+}
+
+/// As the solver leaves them on arm64, and what x86-64 is held to too: Jolt promises one value for every system.
+const STACK: u64 = 0x8058_2c8c_2086_602d;
+
+#[test]
+fn a_stack_settles_sleeps_and_gives_the_same_bytes() {
+    let mut world = on_the_slab();
+    stack(&mut world);
+    settle(&mut world);
+    for level in 0..10_u8 {
+        let place = at(&world, u32::from(level));
+        assert_near(place.y, 0.5 + f32::from(level), 0.03 * f32::from(level + 1));
+        assert!(Vec3::new(place.x, 0.0, place.z).length() < 0.05, "{level} is at {place}");
+    }
+    let asleep = bytes(&world);
+    run(&mut world, 100);
+    assert_eq!(bytes(&world), asleep, "nothing that sleeps moves");
+    let mut hash = Xxh3::new();
+    hash.update(&asleep);
+    assert_eq!(hash.digest(), STACK, "{:#018x}", hash.digest());
+}
+
+/// Whatever becomes of a character or a prop far off, a stack that's settling stands as it would have.
+#[test]
+fn a_stack_stands_the_same_whatever_happens_far_away() {
+    let far = Vec3::new(30.0, 0.0, 0.0);
+    let run_it = |happens: &dyn Fn(&mut PhysicsWorld, u32)| {
+        let mut world = on_the_slab();
+        stack(&mut world);
+        world.add_rigid(RigidId(60), &a_crate(far + Vec3::new(5.0, 0.6, 0.0))).unwrap();
+        world.add_body(BodyDesc { id: BodyId(5), ..walker(far) }).unwrap();
+        world.set_character(BodyId(5), Vec3::ZERO).unwrap();
+        for tick in 0..240 {
+            if tick % 30 == 10 {
+                happens(&mut world, tick);
+            }
+            world.step(DT).unwrap();
+        }
+        world.rigid_bodies().iter().filter(|body| body.id != RigidId(60)).copied().collect::<Vec<_>>()
+    };
+    let alone = run_it(&|_, _| {});
+    let groups = |tick: u32| if tick % 60 == 10 { Group::World.mask() } else { Group::World | Group::Prop };
+    for (what, happens) in [
+        (
+            "a character's groups change",
+            &(|world: &mut PhysicsWorld, tick| {
+                let groups = CollisionGroups::new(Group::Character.mask(), groups(tick));
+                world.set_body_groups(BodyId(5), groups).unwrap();
+            }) as &dyn Fn(&mut PhysicsWorld, u32),
+        ),
+        ("characters come and go before it", &|world, _| {
+            if !world.remove_body(BodyId(3)) {
+                let place = far + Vec3::new(0.0, 0.0, 5.0);
+                world.add_body(BodyDesc { id: BodyId(3), ..walker(place) }).unwrap();
+                world.set_character(BodyId(3), Vec3::ZERO).unwrap();
+            }
+        }),
+        ("a prop goes and comes", &|world, _| {
+            assert!(world.remove_rigid(RigidId(60)));
+            world.add_rigid(RigidId(60), &a_crate(far + Vec3::new(5.0, 0.6, 0.0))).unwrap();
+        }),
+    ] {
+        assert!(run_it(happens) == alone, "{what}");
+    }
+}
+
+#[test]
+fn what_the_world_did_before_changes_nothing() {
+    let run_it = |world: &mut PhysicsWorld| {
+        stack(world);
+        add_player(world, Vec3::new(-3.0, 0.0, 0.1));
+        let mut states = Vec::new();
+        for tick in 0..400_u32 {
+            walk(world, Vec3::new(3.0, 0.0, 0.0));
+            if tick % 40 == 0 {
+                states.push(bytes(world));
+            }
+        }
+        states
+    };
+    let expected = run_it(&mut on_the_slab());
+
+    let mut used = on_the_slab();
+    let mut rng = Rng(3);
+    // Other characters, that came in another order, and other bodies.
+    let groups = CollisionGroups::new(Group::Character.mask(), GroupMask::ALL);
+    for id in [9, 5, 7] {
+        let pose = Pose::at(Vec3::new(id as f32 - 6.0, 0.95, 0.0));
+        used.add_body(BodyDesc { id: BodyId(id), shape: HALF, pose, groups }).unwrap();
+        used.set_character(BodyId(id), Vec3::X).unwrap();
+        for _ in 0..30 {
+            let id = RigidId(rng.next() % 60);
+            let place = Vec3::new(rng.range(-3.0, 3.0), rng.range(0.6, 4.0), rng.range(-2.0, 2.0));
+            if !used.remove_rigid(id) {
+                used.add_rigid(id, &prop(HALF, place, light(), 5.0)).unwrap();
+            }
+            run(&mut used, 3);
+        }
+    }
+    for id in 0..60 {
+        used.remove_rigid(RigidId(id));
+    }
+    for id in [5, 7, 9] {
+        assert!(used.remove_body(BodyId(id)));
+    }
+    assert!(run_it(&mut used) == expected);
+}
+
+/// Turned by any four numbers that aren't all 0.
+fn turned(by: Vec4) -> Quat {
+    let [x, y, z, w] = by.to_array();
+    Quat::from_vec4(by / (x * x + y * y + z * z + w * w).sqrt())
+}
+
+/// How low a body reaches.
+fn lowest(shape: &Shape, pose: Pose) -> f32 {
+    let down = pose.rotation.inverse() * Vec3::NEG_Y;
+    pose.position.y
+        - match *shape {
+            Shape::Sphere { radius } => radius,
+            Shape::Capsule { half_height, radius } => down.y.abs() * half_height + radius,
+            Shape::Box { half_extents } => down.abs().dot(half_extents),
+        }
+}
+
+/// Balls, barrels, plates and crates, from 5 cm to 3 m to a side and turned every way, thrown at the ground at 60 m/s from
+/// a height that puts it anywhere in a step. A barrel or a plate that lands on one end turns the other through a sheet
+/// in one step, which a sweep doesn't see.
+#[test]
+fn nothing_falls_through_the_ground_at_60_metres_a_second() {
+    for (name, ground) in [("a mesh", sheet as fn() -> StaticCollider), ("a field", || field(0.0))] {
+        let mut world = world(vec![ground()]);
+        let mut rng = Rng(5);
+        for size in [0.05, 0.2, 0.5, 1.0, 3.0] {
+            for turn in 0..240_u8 {
+                let (shape, reach) = match turn % 4 {
+                    0 => (Shape::Sphere { radius: size }, size),
+                    1 => (Shape::Capsule { half_height: size, radius: size * 0.5 }, size * 1.5),
+                    2 => (Shape::Box { half_extents: Vec3::new(size, size * 0.1, size) }, size * 1.5),
+                    _ => (Shape::Box { half_extents: Vec3::splat(size) }, size * 1.8),
+                };
+                let place =
+                    Vec3::new(rng.range(-6.0, 6.0), reach + rng.range(0.0, 3.0), rng.range(-6.0, 6.0));
+                let by = [(); 4].map(|()| rng.range(-1.0, 1.0));
+                let mut desc = prop(shape, place, heavy(), 50.0);
+                desc.pose.rotation = turned(by.into());
+                world.add_rigid(RigidId(0), &desc).unwrap();
+                world.push_rigid(RigidId(0), Vec3::NEG_Y * 60.0 * 50.0, place).unwrap();
+                for step in 0..240 {
+                    world.step(DT).unwrap();
+                    let height = at(&world, 0).y;
+                    assert!(
+                        height > 0.0,
+                        "{shape:?} from {place} is at {height} on {name} after {step} steps"
+                    );
+                }
+                let under = lowest(&shape, world.body_pose(RigidId(0).body()).unwrap());
+                // The solver lets things sink 2 cm into each other, and the widest plates a little more at one end.
+                assert!(under > -0.06, "{shape:?} from {place} is stuck in {name}, {under} m deep");
+                assert!(world.remove_rigid(RigidId(0)));
+            }
+        }
+    }
+}
+
+/// What's put in half through the ground, its middle over it, comes out: it isn't held between two triangles.
+#[test]
+fn what_is_put_into_the_ground_comes_out() {
+    for ground in [sheet(), field(0.0)] {
+        let mut world = world(vec![ground]);
+        let mut rng = Rng(31);
+        for turn in 0..300_u16 {
+            let size = [0.2, 0.5, 1.0, 3.0][usize::from(turn % 4)];
+            let shape = match turn % 3 {
+                0 => Shape::Capsule { half_height: size, radius: size * 0.3 },
+                1 => Shape::Box { half_extents: Vec3::new(size, size * 0.1, size) },
+                _ => Shape::Box { half_extents: Vec3::splat(size) },
+            };
+            let place = Vec3::new(rng.range(-6.0, 6.0), rng.range(0.02, 0.5) * size, rng.range(-6.0, 6.0));
+            let mut desc = prop(shape, place, heavy(), 50.0);
+            desc.pose.rotation = turned([(); 4].map(|()| rng.range(-1.0, 1.0)).into());
+            world.add_rigid(RigidId(0), &desc).unwrap();
+            run(&mut world, 300);
+            let under = lowest(&shape, world.body_pose(RigidId(0).body()).unwrap());
+            assert!(under > -0.06, "{shape:?} from {place} is still {under} m deep");
+            assert!(world.remove_rigid(RigidId(0)));
+        }
+    }
+}
+
+/// Nor through steep ground: small plates and barrels at up to 60 m/s into the wedge between two ridges, at 45 and at 70
+/// degrees, where what's straight off one side is through the other.
+#[test]
+fn nothing_falls_through_steep_ridges() {
+    for rise in [1.0, 2.75] {
+        let mut world = world(vec![ridges(rise)]);
+        let mut rng = Rng(99);
+        for turn in 0..1500_u16 {
+            let size = [0.05, 0.2, 0.5][usize::from(turn % 3)];
+            let shape = if turn % 4 == 3 {
+                Shape::Capsule { half_height: size, radius: size * 0.2 }
+            } else {
+                Shape::Box { half_extents: Vec3::new(size, size * 0.1, size) }
+            };
+            let height = rise + 1.5 * size + rng.range(0.0, 3.0);
+            let place = Vec3::new(rng.range(-6.0, 6.0), height, rng.range(-6.0, 6.0));
+            let mut desc = prop(shape, place, heavy(), 50.0);
+            desc.pose.rotation = turned([(); 4].map(|()| rng.range(-1.0, 1.0)).into());
+            let speed = rng.range(0.0, 60.0);
+            world.add_rigid(RigidId(0), &desc).unwrap();
+            world.push_rigid(RigidId(0), Vec3::NEG_Y * speed * 50.0, place).unwrap();
+            for step in 0..90 {
+                world.step(DT).unwrap();
+                let now = at(&world, 0);
+                let from_valley = now.x - 2.0 * (now.x / 2.0).round();
+                let over = now.y - rise * from_valley.abs();
+                assert!(over > 0.0, "{shape:?} at {speed} m/s from {place} is {over} over at step {step}");
+            }
+            assert!(world.remove_rigid(RigidId(0)));
+        }
+    }
+}
+
+#[test]
+fn a_character_stands_on_a_heavy_crate_and_is_stopped_by_it() {
+    let mut world = on_the_slab();
+    world.add_rigid(RigidId(3), &a_crate(Vec3::new(2.0, 0.5, 0.0))).unwrap();
+    settle(&mut world);
+    let crate_at = at(&world, 3);
+
+    // From above, onto its top, for three seconds.
+    add_player(&mut world, Vec3::new(2.0, 1.4, 0.0));
+    let mut fall = 0.0;
+    for _ in 0..180 {
+        fall = if walk(&mut world, Vec3::NEG_Y * fall) { 0.5 } else { fall + 9.81 * DT };
+    }
+    let feet = world.body_pose(PLAYER).unwrap().position.y - 0.9;
+    assert_near(feet, 1.0, 0.03);
+    assert!(at(&world, 3).distance(crate_at) < 0.02, "it bears the character: {}", at(&world, 3));
+
+    // And from the side, at a run.
+    world.set_body_pose(PLAYER, Pose::at(Vec3::new(0.0, 0.91, 0.0))).unwrap();
+    for _ in 0..60 {
+        walk(&mut world, Vec3::new(5.0, 0.0, 0.0));
+    }
+    let player = world.body_pose(PLAYER).unwrap().position;
+    assert_near(player.x + 0.35, at(&world, 3).x - 0.5, 0.03);
+    assert!(at(&world, 3).distance(crate_at) < 0.05, "a run alone doesn't throw it: {}", at(&world, 3));
+    let hit = world.cast_ray(player, Vec3::X, 5.0, &PROPS).unwrap();
+    assert_eq!(hit.target, HitTarget::Body(RigidId(3).body()));
+    assert_eq!(RigidId::from_body(RigidId(3).body()), Some(RigidId(3)));
+}
+
+#[test]
+fn a_character_kicks_a_light_one_aside_and_is_never_moved_by_it() {
+    let mut world = on_the_slab();
+    let bucket = prop(Shape::Box { half_extents: Vec3::splat(0.2) }, Vec3::new(2.0, 0.2, 0.05), light(), 3.0);
+    world.add_rigid(RigidId(0), &bucket).unwrap();
+    settle(&mut world);
+    add_player(&mut world, Vec3::ZERO);
+    for tick in 1..=120_u8 {
+        assert!(!walk(&mut world, Vec3::new(3.0, 0.0, 0.0)), "nothing stops it");
+        let player = world.body_pose(PLAYER).unwrap().position;
+        assert_near(player.x, 3.0 * DT * f32::from(tick), 1.0e-3);
+        assert_eq!((player.y, player.z), (0.91, 0.0));
+    }
+    let bucket = at(&world, 0);
+    assert!(bucket.x > 2.5, "it's kicked: {bucket}");
+
+    // Thrown at one that stands, it bounces off and moves nobody.
+    let player = world.body_pose(PLAYER).unwrap();
+    world.remove_rigid(RigidId(0));
+    let ball = prop(Shape::Sphere { radius: 0.2 }, player.position + Vec3::new(3.0, 0.0, 0.0), light(), 10.0);
+    world.add_rigid(RigidId(0), &ball).unwrap();
+    world.push_rigid(RigidId(0), Vec3::new(-150.0, 0.0, 0.0), ball.pose.position).unwrap();
+    for _ in 0..60 {
+        walk(&mut world, Vec3::ZERO);
+        assert!(at(&world, 0).x > player.position.x + 0.5, "it doesn't pass: {}", at(&world, 0));
+    }
+    assert_eq!(world.body_pose(PLAYER), Some(player));
+}
+
+#[test]
+fn a_crate_dropped_on_a_character_slides_off_or_rests() {
+    for (shift, lean) in [(0.0, 0.0), (0.2, 0.0), (0.05, 0.3), (0.4, 0.7)] {
+        let mut world = on_the_slab();
+        add_player(&mut world, Vec3::ZERO);
+        let mut desc = a_crate(Vec3::new(shift, 4.0, 0.03));
+        desc.pose.rotation = turned(Vec4::new(lean, 0.0, 0.0, 1.0));
+        world.add_rigid(RigidId(0), &desc).unwrap();
+        for _ in 0..1200 {
+            walk(&mut world, Vec3::ZERO);
+            let speed = world.rigid_body(RigidId(0)).unwrap().state.velocity.length();
+            assert!(speed < 12.0, "it's thrown off at {speed} m/s");
+        }
+        let body = world.rigid_body(RigidId(0)).unwrap();
+        assert!(!body.state.awake, "{:?}", body.state);
+        assert!(body.state.position.y > 0.4 && body.state.position.length() < 4.0, "{:?}", body.state);
+    }
+}
+
+#[test]
+fn props_stand_on_what_the_groups_let_them() {
+    let shelf =
+        |id, x, memberships| fixed(id, StaticShape::Convex(HALF), Vec3::new(x, -0.5, 0.0), memberships);
+    let mut world = world(vec![
+        shelf(0, 0.0, Group::World | Group::Ice),
+        shelf(1, 5.0, Group::World | Group::Climbable),
+        shelf(2, 10.0, Group::CharacterBlocker.mask()),
+        shelf(3, 15.0, Group::CameraBlocker.mask()),
+    ]);
+    for (id, x) in (0..).zip([0.0, 5.0, 10.0, 15.0]) {
+        world.add_rigid(RigidId(id), &a_crate(Vec3::new(x, 0.6, 0.0))).unwrap();
+    }
+    run(&mut world, 120);
+    assert_near(at(&world, 0).y, 0.5, 0.03);
+    assert_near(at(&world, 1).y, 0.5, 0.03);
+    assert!(at(&world, 2).y < -5.0 && at(&world, 3).y < -5.0, "it isn't stopped by what only others meet");
+}
+
+/// A query meets a prop where it is by now, if it asks for props, and in the order of the IDs.
+#[test]
+fn a_query_opts_in() {
+    let mut world = on_the_slab();
+    world.add_rigid(RigidId(1), &a_crate(Vec3::new(0.0, 3.0, 0.0))).unwrap();
+    world.add_rigid(RigidId(0), &a_crate(Vec3::new(0.0, 5.0, 0.0))).unwrap();
+    add_player(&mut world, Vec3::new(0.0, 6.0, 0.0));
+    let hurtbox = BodyDesc {
+        id: BodyId(1 << 31),
+        shape: HALF,
+        pose: Pose::at(Vec3::new(0.0, 9.0, 0.0)),
+        groups: CollisionGroups::new(Group::Hurtbox.mask(), GroupMask::NONE),
+    };
+    world.add_body(hurtbox).unwrap();
+    settle(&mut world);
+    let from = Vec3::new(0.0, 1.9, -5.0);
+    let through = |filter| world.cast_ray(from, Vec3::Z, 10.0, &filter).map(|hit| hit.target);
+    assert_eq!(through(PROPS), Some(HitTarget::Body(RigidId(0).body())));
+    assert_eq!(through(PROPS.excluding(RigidId(0).body())), None);
+    assert_eq!(through(QueryFilter::new(Group::World | Group::Character | Group::Hurtbox)), None);
+
+    let mut found = [HitTarget::Static(ColliderId(9)); 8];
+    let all = Shape::Box { half_extents: Vec3::splat(12.0) };
+    let everything = QueryFilter::new(GroupMask::ALL);
+    let overlaps = world.overlap(&all, Pose::IDENTITY, &everything, &mut found);
+    let bodies = [PLAYER, RigidId(0).body(), RigidId(1).body(), hurtbox.id].map(HitTarget::Body);
+    assert_eq!((overlaps.found, found[0]), (5, HitTarget::Static(ColliderId(0))));
+    assert_eq!(found[1..5], bodies);
+    assert_eq!(world.body_shape(RigidId(0).body()), Some(HALF));
+    assert_eq!(world.body_groups(RigidId(0).body()), Some(heavy()));
+    assert_eq!(world.body_pose(RigidId(0).body()).unwrap().position, at(&world, 0));
+    assert_eq!(world.bodies().len(), 2, "rigid ones are apart");
+
+    // The mover and the setters are for the kinematic ones.
+    let id = RigidId(0).body();
+    let refused = world.move_and_collide(id, Vec3::X, &MoveOptions::default());
+    assert!(matches!(refused, Err(WorldError::UnknownBody(_))));
+    assert!(matches!(world.set_body_pose(id, Pose::IDENTITY), Err(WorldError::UnknownBody(_))));
+    assert!(!world.remove_body(id));
+    let taken = world.add_body(BodyDesc { id, ..hurtbox });
+    assert!(matches!(taken, Err(WorldError::ReservedBody(_))));
+}
+
+/// Two zones, each with its own bodies, change places and change back.
+#[test]
+fn rigid_bodies_go_with_the_statics_they_lie_on() {
+    let mut here = on_the_slab();
+    let mut there = world(vec![field(-3.0)]);
+    let plain_zone = PhysicsWorld::new(vec![slab()], 0).unwrap();
+    here.add_rigid(RigidId(0), &a_crate(Vec3::new(0.0, 0.6, 0.0))).unwrap();
+    there.add_rigid(RigidId(5), &a_crate(Vec3::new(0.0, -2.4, 0.0))).unwrap();
+    add_player(&mut here, Vec3::new(3.0, 0.0, 0.0));
+    here.set_character(PLAYER, Vec3::ZERO).unwrap();
+    settle(&mut here);
+    settle(&mut there);
+    let first = here.rigid_bodies().to_vec();
+    let second = there.rigid_bodies().to_vec();
+
+    here.swap_statics(&mut there);
+    assert_eq!(here.rigid_bodies(), second);
+    assert_eq!(there.rigid_bodies(), first);
+    run(&mut here, 100);
+    assert_eq!(here.rigid_bodies(), second, "it still sleeps on its own ground");
+    assert_near(at(&here, 5).y, -2.5, 0.03);
+    // The character left the other world's solver with the change: a crate put in where it stood falls to the ground.
+    there.add_rigid(RigidId(1), &a_crate(Vec3::new(3.0, 1.0, 0.0))).unwrap();
+    settle(&mut there);
+    assert_near(at(&there, 1).y, 0.5, 0.03);
+    assert!(there.remove_rigid(RigidId(1)));
+
+    here.swap_statics(&mut there);
+    assert_eq!(here.rigid_bodies(), first);
+    here.push_rigid(RigidId(0), Vec3::new(400.0, 0.0, 0.0), at(&here, 0)).unwrap();
+    settle(&mut here);
+    assert!(at(&here, 0).x > 0.1);
+    assert_near(at(&here, 0).y, 0.5, 0.03);
+
+    // A zone without room for any.
+    let mut plain_zone = plain_zone;
+    here.swap_statics(&mut plain_zone);
+    assert!(here.rigid_bodies().is_empty());
+    assert!(matches!(here.set_character(PLAYER, Vec3::ZERO), Err(WorldError::NoRigidBodies)));
+    here.step(DT).unwrap();
+}
+
+#[test]
+fn a_field_edited_under_a_sleeping_stack_wakes_it() {
+    let mut world = world(vec![field(0.0)]);
+    for level in 0..3_u8 {
+        let place = Vec3::new(0.3, 0.51 + 1.01 * f32::from(level), 0.4);
+        world.add_rigid(RigidId(level.into()), &a_crate(place)).unwrap();
+    }
+    settle(&mut world);
+    world.replace_height_field(ColliderId(0), plain(-0.5)).unwrap();
+    assert!(world.rigid_body(RigidId(0)).unwrap().state.awake);
+    settle(&mut world);
+    for level in 0..3_u8 {
+        assert_near(at(&world, level.into()).y, f32::from(level), 0.05);
+    }
+    // Raised, it pushes them up, and one refused leaves them asleep.
+    let mut bad = plain(0.0);
+    bad.spacing = f32::NAN;
+    assert!(world.replace_height_field(ColliderId(0), bad).is_err());
+    assert_eq!(awake(&world), 0);
+    world.replace_height_field(ColliderId(0), plain(-0.3)).unwrap();
+    settle(&mut world);
+    assert_near(at(&world, 0).y, 0.2, 0.05);
+    // Another holder of the statics still has the ones it had.
+    let copy = world.statics_copy();
+    world.replace_height_field(ColliderId(0), plain(-0.4)).unwrap();
+    assert_ne!(copy.statics_digest(), world.statics_digest());
+}
+
+#[test]
+fn one_too_many_is_refused_and_changes_nothing() {
+    let limits = RigidLimits { bodies: 2, characters: 1, ..LIMITS };
+    let mut world = PhysicsWorld::new(vec![slab()], 8).unwrap().with_rigid_bodies(&limits).unwrap();
+    let good = a_crate(Vec3::new(0.0, 0.5, 0.0));
+    world.add_rigid(RigidId(1), &good).unwrap();
+    add_player(&mut world, Vec3::new(5.0, 0.0, 0.0));
+    let another = BodyDesc { id: BodyId(2), ..world.bodies().next().unwrap() };
+    world.add_body(BodyDesc { pose: Pose::at(Vec3::new(9.0, 1.0, 0.0)), ..another }).unwrap();
+    world.set_character(PLAYER, Vec3::ZERO).unwrap();
+    let before = bytes(&world);
+
+    assert!(matches!(
+        world.add_rigid(RigidId(2), &good),
+        Err(WorldError::TooManyRigidBodies { capacity: 2 })
+    ));
+    assert!(matches!(world.add_rigid(RigidId(1), &good), Err(WorldError::DuplicateBody(_))));
+    for bad in [
+        RigidDesc { mass: 0.0, ..good },
+        RigidDesc { mass: f32::NAN, ..good },
+        RigidDesc { mass: 0.09, ..good },
+        RigidDesc { friction: -1.0, ..good },
+        RigidDesc { restitution: 1.5, ..good },
+        RigidDesc { damping: f32::INFINITY, ..good },
+        RigidDesc { spin_damping: -0.1, ..good },
+        RigidDesc { shape: Shape::Sphere { radius: 0.0 }, ..good },
+        RigidDesc { shape: Shape::Sphere { radius: 100.1 }, ..good },
+        RigidDesc { shape: Shape::Box { half_extents: Vec3::splat(0.001) }, mass: 0.1, ..good },
+        RigidDesc { pose: Pose::at(Vec3::splat(f32::NAN)), ..good },
+        RigidDesc { pose: Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)), ..good },
+    ] {
+        let refused = world.add_rigid(RigidId(0), &bad);
+        assert!(matches!(refused, Err(WorldError::InvalidRigidBody(RigidId(0)))), "{bad:?}: {refused:?}");
+    }
+    let push = world.push_rigid(RigidId(1), Vec3::splat(f32::NAN), Vec3::ZERO);
+    assert!(matches!(push, Err(WorldError::InvalidPush(_))));
+    let push = world.push_rigid(RigidId(0), Vec3::X, Vec3::ZERO);
+    assert!(matches!(push, Err(WorldError::UnknownBody(_))));
+    assert!(!world.remove_rigid(RigidId(0)));
+    let second = world.set_character(BodyId(2), Vec3::ZERO);
+    assert!(matches!(second, Err(WorldError::TooManyCharacters { capacity: 1 })));
+    assert!(matches!(world.set_character(BodyId(7), Vec3::ZERO), Err(WorldError::UnknownBody(_))));
+    assert!(matches!(world.set_character(PLAYER, Vec3::X * 501.0), Err(WorldError::InvalidBody(_))));
+    for seconds in [-DT, 1.0e-6, 0.2, f32::NAN, f32::INFINITY] {
+        assert!(matches!(world.step(seconds), Err(WorldError::InvalidStep(_))), "{seconds}");
+    }
+    world.step(0.0).unwrap();
+    assert_eq!(bytes(&world), before);
+    world.step(DT).unwrap();
+    assert_ne!(bytes(&world), before);
+
+    for bad in [
+        RigidLimits { bodies: 0, ..LIMITS },
+        RigidLimits { bodies: 65_536, ..LIMITS },
+        RigidLimits { bodies: u32::MAX, characters: u32::MAX, ..LIMITS },
+        RigidLimits { pairs: 3, ..LIMITS },
+        RigidLimits { contacts: 200_000, ..LIMITS },
+    ] {
+        let refused = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&bad);
+        assert!(matches!(refused, Err(WorldError::InvalidRigidLimits(_))), "{bad:?}");
+    }
+    let mut none = PhysicsWorld::new(vec![slab()], 0).unwrap();
+    assert!(matches!(none.add_rigid(RigidId(0), &good), Err(WorldError::NoRigidBodies)));
+}
+
+#[test]
+fn a_world_has_one_room_for_rigid_bodies() {
+    let mut world = on_the_slab();
+    world.add_rigid(RigidId(0), &a_crate(Vec3::Y)).unwrap();
+    assert!(matches!(world.with_rigid_bodies(&LIMITS), Err(WorldError::HasRigidBodies)));
+}
+
+/// The ends of every range, all in one heap: each is taken or refused, and what's taken stays a number.
+#[test]
+fn what_is_taken_can_be_solved() {
+    let mut rng = Rng(77);
+    // As often near one power of ten as near the next, and at both ends.
+    let mut between = |low: f32, high: f32| {
+        let mut value = low;
+        while value < high && rng.range(0.0, 1.0) > 0.15 {
+            value *= rng.range(1.0, 10.0);
+        }
+        value.min(high)
+    };
+    let mut world = world(vec![slab(), fixed(1, sheet().shape, Vec3::Y, Group::World.mask())]);
+    let mut taken = 0;
+    for round in 0..6000_u32 {
+        let id = RigidId(round * 7 % 16);
+        if !world.remove_rigid(id) || round % 3 != 0 {
+            let [x, y, z] = [(); 3].map(|()| between(0.001, 100.0));
+            let shape = match round % 4 {
+                0 => Shape::Sphere { radius: x },
+                1 => Shape::Capsule { half_height: x, radius: y },
+                _ => Shape::Box { half_extents: Vec3::new(x, y, z) },
+            };
+            let place = Vec3::new(between(0.01, 1.0e3) - 5.0, between(0.01, 20.0), between(0.01, 10.0));
+            let mut desc = prop(shape, place, heavy(), between(0.1, 1.0e6));
+            desc.pose.rotation = turned(Vec4::new(x, -y, z, 1.0));
+            desc.restitution = 1.0 / between(1.0, 100.0);
+            desc.friction = between(0.01, 100.0);
+            match world.add_rigid(id, &desc) {
+                Ok(()) => {
+                    taken += 1;
+                    let blow = Vec3::new(between(0.01, 1.0e9), -between(0.01, 1.0e9), between(0.01, 1.0e9));
+                    world.push_rigid(id, blow, place + Vec3::X * between(0.01, 1.0e3)).unwrap();
+                }
+                refused => assert!(matches!(refused, Err(WorldError::InvalidRigidBody(_)))),
+            }
+        }
+        world.step(between(1.0e-4, 0.1)).unwrap();
+        for RigidBody { desc, state, .. } in world.rigid_bodies() {
+            let numbers = state.position.is_finite() && state.velocity.is_finite() && state.spin.is_finite();
+            assert!(numbers && state.rotation.is_normalized(), "round {round}: {desc:?} is at {state:?}");
+        }
+    }
+    assert!(taken > 2000, "{taken}");
+}
+
+/// A character is one as long as its body is there, whether the world has a prop then or not.
+#[test]
+fn a_character_goes_with_its_body() {
+    let limits = RigidLimits { characters: 1, ..LIMITS };
+    for props in [false, true] {
+        let mut world = PhysicsWorld::new(vec![slab()], 8).unwrap().with_rigid_bodies(&limits).unwrap();
+        if props {
+            world.add_rigid(RigidId(1), &a_crate(Vec3::new(20.0, 0.5, 0.0))).unwrap();
+        }
+        // One goes and another comes, within a tick and a tick apart.
+        for id in 2..6 {
+            let body = BodyDesc { id: BodyId(id), ..walker(Vec3::ZERO) };
+            world.add_body(body).unwrap();
+            world.set_character(body.id, Vec3::ZERO).unwrap();
+            if id % 2 == 0 {
+                world.step(DT).unwrap();
+            }
+            assert!(world.remove_body(body.id));
+        }
+        // The same body again isn't one until it's said to be: what lands on it falls through.
+        add_player(&mut world, Vec3::ZERO);
+        world.set_character(PLAYER, Vec3::ZERO).unwrap();
+        world.step(DT).unwrap();
+        assert!(world.remove_body(PLAYER));
+        add_player(&mut world, Vec3::ZERO);
+        world.add_rigid(RigidId(0), &prop(HALF, Vec3::new(0.0, 0.5, 0.0), light(), 20.0)).unwrap();
+        run(&mut world, 30);
+        let place = at(&world, 0);
+        assert!(place.distance(Vec3::new(0.0, 0.5, 0.0)) < 0.01, "{place}");
+    }
+}
+
+/// How fast a character went is of that step alone, and not of the step after some prop comes.
+#[test]
+fn a_velocity_said_before_there_was_a_prop_is_gone() {
+    let kicked = |said: Vec3| {
+        let mut world = on_the_slab();
+        add_player(&mut world, Vec3::ZERO);
+        world.set_character(PLAYER, said).unwrap();
+        world.step(DT).unwrap();
+        world.add_rigid(RigidId(0), &prop(HALF, Vec3::new(0.8, 0.5, 0.0), light(), 20.0)).unwrap();
+        run(&mut world, 30);
+        bytes(&world)
+    };
+    assert!(kicked(Vec3::X * 6.0) == kicked(Vec3::ZERO));
+}
+
+#[test]
+fn a_step_that_drops_contacts_says_so() {
+    let limits = RigidLimits { bodies: 64, pairs: 64, contacts: 8, characters: 0 };
+    let mut world = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&limits).unwrap();
+    for id in 0..64_u8 {
+        let place = Vec3::new(f32::from(id % 8) * 1.5, 0.49, f32::from(id / 8) * 1.5);
+        world.add_rigid(RigidId(id.into()), &a_crate(place)).unwrap();
+    }
+    run(&mut world, 5);
+    let stats = world.take_stats();
+    assert_eq!((stats.rigid_bodies, stats.rigid_awake, stats.rigid_steps_overflowed), (64, 64, 5));
+    assert_eq!(world.take_stats().rigid_steps_overflowed, 0);
+
+    let mut roomy = on_the_slab();
+    roomy.add_rigid(RigidId(0), &a_crate(Vec3::Y)).unwrap();
+    settle(&mut roomy);
+    let stats = roomy.take_stats();
+    assert_eq!((stats.rigid_bodies, stats.rigid_awake, stats.rigid_steps_overflowed), (1, 0, 0));
+}
+
+/// Room for rigid bodies alone changes no byte, and each thing one is made of does.
+#[test]
+fn the_bytes_have_every_rigid_body_and_nothing_without_one() {
+    let mut plain = PhysicsWorld::new(vec![slab()], 8).unwrap();
+    let mut roomy = on_the_slab();
+    for world in [&mut plain, &mut roomy] {
+        add_player(world, Vec3::ZERO);
+        world.step(DT).unwrap();
+    }
+    assert_eq!(bytes(&plain), bytes(&roomy));
+
+    let good = a_crate(Vec3::new(3.0, 0.5, 0.0));
+    let of = |id: u32, desc: RigidDesc| {
+        let mut world = on_the_slab();
+        world.add_rigid(RigidId(id), &desc).unwrap();
+        bytes(&world)
+    };
+    assert_eq!(of(0, good), of(0, good));
+    for (id, other) in [
+        (1, good),
+        (0, RigidDesc { mass: 201.0, ..good }),
+        (0, RigidDesc { friction: 0.4, ..good }),
+        (0, RigidDesc { restitution: 0.1, ..good }),
+        (0, RigidDesc { damping: 0.1, ..good }),
+        (0, RigidDesc { spin_damping: 0.1, ..good }),
+        (0, RigidDesc { groups: light(), ..good }),
+        (0, RigidDesc { shape: Shape::Sphere { radius: 0.5 }, ..good }),
+        (0, a_crate(Vec3::new(3.0, 0.5, 0.1))),
+    ] {
+        assert_ne!(of(0, good), of(id, other), "{other:?}");
+    }
+}

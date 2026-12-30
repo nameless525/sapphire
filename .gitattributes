@@ -32,6 +32,7 @@
 *.[fF][oO][lL][iI][aA][gG][eE][tT][iI][lL][eE] binary
 # Cooked or GPU-ready formats.
 *.ktx2 binary
+*.luauc binary
 *.smoves binary
 *.snav binary
 *.szone binary
@@ -93,3 +94,9 @@ docs/m7/** -text
 
 # Cooked string tables committed as test fixtures, which a test holds to their sources.
 *.sloc binary
+
+# Jolt's source and the patches on it stay byte for byte as pinned (third_party/jolt/README.md), or their
+# checksums fail on a checkout that converted a line ending.
+third_party/jolt/Jolt/** -text
+third_party/jolt/LICENSE -text
+third_party/jolt/patches/** -text

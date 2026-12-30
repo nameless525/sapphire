@@ -7,13 +7,12 @@
 //! as ground, what a step is, when to stop sliding) is M2 G1's, built from these and the queries.
 
 use glam::{Quat, Vec3};
-use parry3d::bounding_volume::Aabb;
-use parry3d::math::Pose as ParryPose;
 use sapphire_colliders::GroupMask;
 
+use crate::bounds::Aabb;
 use crate::narrow::{GRAZE, SweepMode};
-use crate::query::{Penetration, QueryFilter, Selector, ShapeHit, shape_hit};
-use crate::shape::{Convex, Pose, Shape};
+use crate::query::{QueryFilter, Selector, ShapeHit};
+use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
 use crate::world::{BodyId, HitTarget, PhysicsWorld, WorldError};
 
@@ -170,7 +169,6 @@ impl PhysicsWorld {
         {
             return Err(WorldError::InvalidBody(id));
         }
-        let clearance = clearance.to_convex();
         let mode = if legacy { SweepMode::Blocking } else { SweepMode::Clearance { body_radius } };
         Counters::add(&self.counters.moves, 1);
 
@@ -188,11 +186,11 @@ impl PhysicsWorld {
             hit_count: 0,
         };
 
-        let convex = body.shape.to_convex();
+        let shape = body.shape;
         let walls = Selector::Query(QueryFilter::new(body.groups.filter).excluding_groups(GroupMask::ALL));
         let overlap_at = |position, area: &Aabb, with| {
-            let at = ParryPose::from_parts(position, body.rotation);
-            self.deepest_overlap(&convex, &at, area, with).filter(|overlap| overlap.depth >= MIN_OVERLAP)
+            let at = Pose::new(position, body.rotation);
+            self.deepest_overlap(&shape, &at, area, with).filter(|(_, overlap)| overlap.depth >= MIN_OVERLAP)
         };
         let mut area = body.aabb;
         let mut pushes = 0;
@@ -200,14 +198,14 @@ impl PhysicsWorld {
         // just press it against the wall again.
         let mut stopped = false;
         while pushes < MAX_OVERLAP_PUSHES
-            && let Some(Penetration { target, normal, depth, .. }) =
+            && let Some((target, overlap)) =
                 overlap_at(position, &area, if stopped { walls } else { selector })
         {
-            let push = normal * (depth + skin);
+            let push = Vec3::from(overlap.normal) * (overlap.depth + skin);
             let clear = position + push;
             position = match target {
                 HitTarget::Body(_) if !legacy => {
-                    self.pushed_to(position, push, body.rotation, (&convex, &clearance), mode, walls)
+                    self.pushed_to(position, push, body.rotation, (&shape, &clearance), mode, walls)
                 }
                 _ => clear,
             };
@@ -215,9 +213,7 @@ impl PhysicsWorld {
             if !position.is_finite() {
                 return Err(WorldError::InvalidBody(id));
             }
-            area = convex
-                .checked_bounds(&ParryPose::from_parts(position, body.rotation))
-                .ok_or(WorldError::InvalidBody(id))?;
+            area = shape.bounds(&Pose::new(position, body.rotation)).ok_or(WorldError::InvalidBody(id))?;
             pushes += 1;
         }
         outcome.overlap_push = position - start;
@@ -238,11 +234,11 @@ impl PhysicsWorld {
         let mut sweeps_made = 0;
         for sweep_index in 0..sweeps {
             let length = remaining.length();
-            let at = ParryPose::from_parts(position, body.rotation);
+            let at = Pose::new(position, body.rotation);
             // The world's stored bounds or the last overlap push already checked the first position.
             if !length.is_finite()
                 || !position.is_finite()
-                || (sweep_index > 0 && convex.checked_bounds(&at).is_none())
+                || (sweep_index > 0 && shape.bounds(&at).is_none())
             {
                 return Err(WorldError::InvalidBody(id));
             }
@@ -252,7 +248,7 @@ impl PhysicsWorld {
             }
             sweeps_made += 1;
             let direction = remaining / length;
-            let bounds = clearance.checked_bounds(&at).ok_or(WorldError::InvalidBody(id))?;
+            let bounds = clearance.bounds(&at).ok_or(WorldError::InvalidBody(id))?;
             let contact =
                 self.first_sweep(&clearance, (&at, &bounds), direction, length + extension, selector, mode);
             let Some((target, hit, advance)) = contact.and_then(|(target, hit)| {
@@ -276,7 +272,7 @@ impl PhysicsWorld {
             outcome.hits[count] = MoveHit {
                 target,
                 normal: hit.normal,
-                point: hit.point,
+                point: self.point_of(&clearance, &at, target, &hit.met),
                 fraction: if total > 0.0 { (travelled / total).min(1.0) } else { 0.0 },
                 // Starting within the skin alone is never a physical overlap.
                 started_overlapping: hit.overlapping,
@@ -285,7 +281,7 @@ impl PhysicsWorld {
 
             if sweep_index + 1 < sweeps {
                 // An axis of unit magnitude leaves no other component in a unit
-                // normal. On a head-on impact GJK's residual bits can introduce
+                // normal. On a head-on impact a normal's residual bits can introduce
                 // metres of sideways movement at high speed. Project onto the
                 // resolved axis, keeping any actual tangent in the motion.
                 let normal = if !legacy
@@ -317,7 +313,7 @@ impl PhysicsWorld {
         Ok(outcome)
     }
 
-    /// Where a push out of another body leaves a mover of the shape `convex`: at its end, or short of the
+    /// Where a push out of another body leaves a mover of the shape `shape`: at its end, or short of the
     /// `walls` in its way by the skin in `clearance`, slid along them. A push can be longer than a wall is
     /// thick, so its end alone doesn't say whether it went through one.
     fn pushed_to(
@@ -325,20 +321,20 @@ impl PhysicsWorld {
         from: Vec3,
         push: Vec3,
         rotation: Quat,
-        (convex, clearance): (&Convex, &Convex),
+        (shape, clearance): (&Shape, &Shape),
         mode: SweepMode,
         walls: Selector,
     ) -> Vec3 {
-        let sweep = |shape: &Convex, position, motion: Vec3, mode| {
+        let sweep = |shape: &Shape, position, motion: Vec3, mode| {
             let length = motion.length();
-            let at = ParryPose::from_parts(position, rotation);
-            let bounds = shape.checked_bounds(&at)?;
+            let at = Pose::new(position, rotation);
+            let bounds = shape.bounds(&at)?;
             let direction = motion / length;
             let (_, hit) = self.first_sweep(shape, (&at, &bounds), direction, length, walls, mode)?;
             Some((direction * hit.distance.min(length), hit.normal))
         };
         // Nearly every push is clear of walls, and then it's taken whole.
-        if sweep(convex, from, push, SweepMode::Blocking).is_none() {
+        if sweep(shape, from, push, SweepMode::Blocking).is_none() {
             return from + push;
         }
         let mut position = from;
@@ -375,23 +371,23 @@ impl PhysicsWorld {
         if !position.is_finite() {
             return Err(WorldError::InvalidBody(id));
         }
-        let start = ParryPose::from_parts(position, body.rotation);
-        let convex = body.shape.to_convex();
-        let bounds = convex.checked_bounds(&start).ok_or(WorldError::InvalidBody(id))?;
+        let start = Pose::new(position, body.rotation);
+        let shape = body.shape;
+        let bounds = shape.bounds(&start).ok_or(WorldError::InvalidBody(id))?;
         let Some(direction) = direction.try_normalize() else {
             return Ok(None);
         };
         let selector = Selector::Mover { id, groups: body.groups };
         Counters::add(&self.counters.shape_casts, 1);
         let hit = self.first_sweep(
-            &convex,
+            &shape,
             (&start, &bounds),
             direction,
             max_distance,
             selector,
             SweepMode::Blocking,
         );
-        Ok(hit.map(|(target, sweep)| shape_hit(target, sweep, max_distance)))
+        Ok(hit.map(|(target, hit)| self.shape_hit(&shape, &start, target, &hit, max_distance)))
     }
 }
 

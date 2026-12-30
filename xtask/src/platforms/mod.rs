@@ -23,6 +23,7 @@ mod android;
 mod apple;
 mod desktop;
 mod elf;
+pub mod fused;
 mod host;
 mod ios;
 mod ios_sim;
@@ -35,6 +36,7 @@ mod packages_workflow;
 mod pe;
 mod privacy;
 mod privacy_manifest;
+pub mod shipped;
 mod steam;
 mod steampipe;
 mod symbols;
@@ -52,7 +54,7 @@ use serde::Deserialize;
 use crate::content;
 use crate::workspace::{self, BuildProfile, CargoBuild};
 
-pub use android::{adb, take_upload_passwords};
+pub use android::{adb, installed as installed_on_android, take_upload_passwords};
 pub use host::HostExecutable;
 pub use ios_store::executable_uuids;
 pub use package::{Target as PackageTarget, default_out as default_package_dir, package};
@@ -261,6 +263,19 @@ impl App {
             "version `{version}` must be MAJOR.MINOR.PATCH numbers for Apple's CFBundleShortVersionString"
         );
         Ok(Self { package: package.to_owned(), version, bundle_id, bundle_name, display_name, placeholder })
+    }
+
+    /// This app as a named QA build of it, which a device keeps beside the player's own.
+    fn qa(&self) -> Self {
+        Self {
+            bundle_id: format!("{}.qa", self.bundle_id),
+            bundle_name: format!("{}QA", self.bundle_name),
+            display_name: DisplayName {
+                en: format!("{} QA", self.display_name.en),
+                ja: format!("{} QA", self.display_name.ja),
+            },
+            ..self.clone()
+        }
     }
 }
 
@@ -512,6 +527,12 @@ impl Prebuilt {
     }
 }
 
+/// Fails if an app built with `features` would run scripts that have changed since they were baked: without `dev`
+/// it has no compiler ([`crate::baked`]).
+fn check_scripts(features: &[String]) -> anyhow::Result<()> {
+    if features.iter().any(|feature| feature == "dev") { Ok(()) } else { crate::baked::check() }
+}
+
 /// The app's executable: `--exe` if given, else a fresh cargo build for `target` with the
 /// extra environment `env`.
 fn executable(
@@ -526,20 +547,23 @@ fn executable(
             check_prebuilt(exe, app, target, &options.features)?;
             Ok(exe.clone())
         }
-        None => workspace::build_binary(
-            &CargoBuild {
-                package: &app.package,
-                target,
-                profile: if options.incremental {
-                    BuildProfile::Tools
-                } else {
-                    BuildProfile::app(options.release)
+        None => {
+            check_scripts(&options.features)?;
+            workspace::build_binary(
+                &CargoBuild {
+                    package: &app.package,
+                    target,
+                    profile: if options.incremental {
+                        BuildProfile::Tools
+                    } else {
+                        BuildProfile::app(options.release)
+                    },
+                    features: &options.features,
+                    env,
                 },
-                features: &options.features,
-                env,
-            },
-            &app.package,
-        ),
+                &app.package,
+            )
+        }
     }
 }
 

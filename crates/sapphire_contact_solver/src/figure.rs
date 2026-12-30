@@ -3,6 +3,7 @@
 use sapphire_body::{Frame, JointLimit, SegmentId};
 use sapphire_math::{Quat, Vec3};
 
+use crate::capsule::{CAPSULES, Capsule};
 use crate::maths::{Axes, Rotation, Vector};
 use crate::problem::Member;
 use crate::real::Real;
@@ -124,6 +125,8 @@ pub(crate) struct Figure<R> {
     pub turning: u32,
     /// How easily each joint turns and the root moves, by the body's pose weights: zero for what is held.
     pub eases: Eases<R>,
+    /// Its capsules, each in its own segment's space.
+    pub capsules: [Capsule<R>; CAPSULES],
     target: [Rotation<R>; SEGMENTS],
     /// Each segment's joint in its parent's space. The pelvis's is where the target has the root.
     from_parent: [Vector<R>; SEGMENTS],
@@ -170,6 +173,7 @@ impl<R: Real> Figure<R> {
             joints,
             turning,
             eases: Eases { root, turns },
+            capsules: Capsule::all(member.body),
             target,
             from_parent,
             root: from_parent[0],

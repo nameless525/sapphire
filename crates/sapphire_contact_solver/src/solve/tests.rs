@@ -8,11 +8,11 @@ use sapphire_math::det::quat_from_axis_angle;
 
 use super::*;
 use crate::common::{
-    Dice, Scene, apart, cases, fingers, foot_under_way, hand_on_a_shin, hand_turned, handshake, mirrored,
-    palm_turned,
+    Dice, Scene, apart, cases, fingers, foot_under_way, hand_on_a_shin, hand_slides, hand_turned, handshake,
+    mirrored, palm_turned,
 };
 use crate::figure::Joint;
-use crate::rows::{On, Push, Row, Unit};
+use crate::rows::{On, Push, Row, Unit, Why};
 use crate::tuning::FACING_ARM;
 
 impl Real for f64 {
@@ -72,7 +72,8 @@ fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
 }
 
 /// Every case, and what none of them has: two whole frames that meet, a palm turned so far that the hand's twist is at
-/// its bound, a leg that a hand holds while its foot stands, and a facing and a foot on their way.
+/// its bound, a leg that a hand holds while its foot stands, a hand that slides to the edge of its room or round a
+/// leg, and a facing and a foot on their way.
 fn cases_and_more() -> Vec<(&'static str, Scene)> {
     let askew = quat_from_axis_angle(Vec3::new(1.0, 1.0, 1.0).normalize(), 0.4);
     let round = quat_from_axis_angle(fingers(), 3.0);
@@ -83,6 +84,8 @@ fn cases_and_more() -> Vec<(&'static str, Scene)> {
         ("a palm turned round", palm_turned(round, ContactFlags::ALIGN_NORMAL)),
         ("a hand turned round", palm_turned(round, ContactFlags::ALIGN_FRAME)),
         ("a hand on a shin", hand_on_a_shin()),
+        ("a hand at the edge of its room", hand_slides("breastbone", 0.02, ContactFlags::ALIGN_FRAME)),
+        ("a hand round a shin", hand_slides("shin", 0.06, ContactFlags::ALIGN_NORMAL)),
         ("half a turned palm", half_a_palm),
         ("a foot half way", foot_under_way(1, 0.5, Vec3::new(0.0, 0.05, 0.1))),
     ];
@@ -128,7 +131,8 @@ fn a_row_says_how_its_number_changes() {
                 work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
                 work.rows.list
             });
-            for (at, row) in work.rows.list.iter().enumerate() {
+            let own_number = |(_, row): &(usize, &Row<f64>)| row.why != Why::Round;
+            for (at, row) in work.rows.list.iter().enumerate().filter(own_number) {
                 let same = |list: &[Row<f64>]| {
                     let mut all = list.iter().enumerate();
                     let own = name(row, at, goals);

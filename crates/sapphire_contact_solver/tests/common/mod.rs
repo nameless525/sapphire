@@ -16,7 +16,7 @@ use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_mul, quat_no
 use sapphire_math::{Quat, Transform, Vec3};
 use sapphire_serialize::AssetId;
 
-use super::{Free, Goal, Member, Place, Problem, Site};
+use super::{Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve};
 
 pub const SEGMENTS: usize = SegmentId::COUNT;
 pub type Pose = [Frame; SEGMENTS];
@@ -97,6 +97,27 @@ fn limit(id: SegmentId) -> JointLimit {
 const POSE_WEIGHTS: [f32; SEGMENTS] =
     [4.0, 2.5, 2.5, 1.0, 1.0, 1.5, 1.5, 1.0, 1.0, 0.7, 0.7, 0.4, 0.4, 1.5, 1.5, 1.0, 1.0, 0.6, 0.6];
 
+/// The ends of a capsule in its segment, and its radius at each, for a person of 1.7 m. The [`spot`]s lie on them.
+fn capsule(id: ProxyId) -> ([[f32; 3]; 2], [f32; 2]) {
+    use ProxyId as P;
+    let across = |half: f32, y: f32| [[-half, y, 0.0], [half, y, 0.0]];
+    let down = |from: f32, to: f32| [[0.0, -from, 0.0], [0.0, -to, 0.0]];
+    match id {
+        P::Pelvis => (across(0.06, 0.0), [0.1; 2]),
+        P::Abdomen => (across(0.04, 0.05), [0.1; 2]),
+        P::LowerChest => (across(0.05, 0.03), [0.1; 2]),
+        P::UpperChest => (across(0.07, 0.13), [0.1; 2]),
+        P::Neck => (down(0.0, -0.08), [0.055; 2]),
+        P::Head => ([[0.0, 0.06, 0.01], [0.0, 0.13, 0.01]], [0.08, 0.09]),
+        P::LeftUpperArm | P::RightUpperArm => (down(0.0, 0.28), [0.045, 0.035]),
+        P::LeftForearm | P::RightForearm => (down(0.0, 0.25), [0.04, 0.028]),
+        P::LeftHand | P::RightHand => (down(0.03, 0.15), [0.02; 2]),
+        P::LeftThigh | P::RightThigh => (down(0.0, 0.42), [0.075, 0.055]),
+        P::LeftShin | P::RightShin => (down(0.0, 0.4), [0.052, 0.04]),
+        P::LeftFoot | P::RightFoot => ([[0.0, -0.02, -0.03], [0.0, -0.025, 0.13]], [0.03, 0.025]),
+    }
+}
+
 /// A person `scale` × 1.7 m tall.
 pub fn person(scale: f32) -> Body {
     let rig = AssetId::from_bytes([7; 16]);
@@ -113,13 +134,10 @@ pub fn person(scale: f32) -> Body {
         limit: limit(id),
         pose_weight: POSE_WEIGHTS[id.index()],
     });
-    let proxies = ProxyId::ALL.iter().map(|&id| BodyProxy {
-        id,
-        segment: id.segment(),
-        a: [0.0; 3],
-        b: [0.0, -0.1, 0.0],
-        radius_a: 0.05,
-        radius_b: 0.04,
+    let proxies = ProxyId::ALL.iter().map(|&id| {
+        let ([a, b], [radius_a, radius_b]) = capsule(id);
+        let [a, b] = [a, b].map(|end| end.map(|x| x * scale));
+        BodyProxy { id, segment: id.segment(), a, b, radius_a: radius_a * scale, radius_b: radius_b * scale }
     });
     // The tests have places of their own.
     let anchors = AnchorId::standard().map(|id| BodyAnchor {
@@ -264,7 +282,8 @@ pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
 }
 
 pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
-    Goal { ends, kind, flags: ContactFlags::NONE, gap: 0.0, weight: ContactLoad::FULL, key: 0 }
+    let (flags, weight) = (ContactFlags::NONE, ContactLoad::FULL);
+    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key: 0 }
 }
 
 /// A problem that owns what it's made of.
@@ -358,6 +377,15 @@ pub fn hand_on_a_shin() -> Scene {
     scene
 }
 
+/// Two who stand face to face, the first with a palm on that place of the other's, where it may slide so far.
+pub fn hand_slides(place: &str, slide: f32, flags: ContactFlags) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.55, PI)]);
+    let ends = [on(0, 1.0, "palm", Right), on(1, 1.0, place, Left)];
+    let hand = scene.add(goal(ContactKind::Touch, ends));
+    (scene.goals[hand].flags, scene.goals[hand].slide) = (flags, slide);
+    scene
+}
+
 /// Two who lean back to back.
 pub fn leaning() -> Scene {
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, -0.35, PI)]);
@@ -374,12 +402,12 @@ pub fn low_ground() -> Scene {
     scene
 }
 
-/// One alone with their right palm on their own breastbone.
+/// One alone with their right palm on their own breastbone, where it may slide.
 pub fn hand_on_heart() -> Scene {
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
     let ends = [on(0, 1.0, "palm", Right), on(0, 1.0, "breastbone", Left)];
     let hand = scene.add(goal(ContactKind::Touch, ends));
-    scene.goals[hand].flags = ContactFlags::ALIGN_NORMAL;
+    (scene.goals[hand].flags, scene.goals[hand].slide) = (ContactFlags::ALIGN_NORMAL, 0.05);
     scene
 }
 
@@ -518,6 +546,11 @@ pub fn angle(rotation: Quat) -> f32 {
     2.0 * sapphire_math::det::atan2(sine, q.w.abs())
 }
 
+/// The angle between two unit vectors, in radians.
+pub fn angle_between(a: Vec3, b: Vec3) -> f32 {
+    sapphire_math::det::atan2(a.cross(b).length(), a.dot(b))
+}
+
 /// The turn from `a` to `b`.
 pub fn between(a: Quat, b: Quat) -> f32 {
     angle(quat_mul(b, quat_conjugate(a)))
@@ -535,4 +568,76 @@ impl Dice {
     pub fn vector(&mut self) -> Vec3 {
         Vec3::new(self.next(), self.next(), self.next())
     }
+}
+
+/// Room for a solve, and its answer.
+pub struct Bench {
+    pub scratch: Scratch,
+    pub out: Solution,
+}
+
+impl Bench {
+    pub fn new() -> Self {
+        Self::with(Room::EIGHT)
+    }
+
+    pub fn with(room: Room) -> Self {
+        Self { scratch: Scratch::new(room), out: Solution::new(room) }
+    }
+
+    pub fn solve(&mut self, scene: &Scene, iterations: u8) -> Report {
+        scene.problem(iterations, |problem| solve(problem, &mut self.scratch, &mut self.out)).expect("solved")
+    }
+
+    pub fn pose(&self, member: usize) -> Pose {
+        self.out.pose(member).try_into().expect("a frame a segment")
+    }
+
+    pub fn poses(&self, scene: &Scene) -> Vec<Pose> {
+        (0..scene.targets.len()).map(|member| self.pose(member)).collect()
+    }
+
+    /// How far a goal is from being met in the poses it gave, in metres, by the frames and the capsules alone.
+    pub fn gap(&self, scene: &Scene, goal: usize) -> f32 {
+        let poses = self.poses(scene);
+        let Goal { ends, gap, slide, flags, .. } = scene.goals[goal];
+        let [a, b] = ends.map(|site| whereabouts(&poses, &site));
+        let apart = a.point.distance(b.point + b.normal * gap);
+        if slide < 1e-3 || flags.contains(ContactFlags::PIN_TANGENT) {
+            return apart;
+        }
+        let off = match &ends[1] {
+            Site::At(_) => (a.point - b.point).dot(b.normal),
+            // As deep in the capsule that the place is on as the place is.
+            Site::On { member, segment, place } => {
+                let frame = Body::in_model(&poses[usize::from(*member)])[segment.index()];
+                let there = frame.inverse().point(a.point);
+                let capsules = ProxyId::ALL.iter().map(|&id| scene.body.proxy(id));
+                let on = capsules.filter(|capsule| capsule.segment == *segment);
+                let off = |capsule: &&BodyProxy| capsule.distance(place.point).abs();
+                let touched = on.min_by(|a, b| off(a).total_cmp(&off(b))).expect("a capsule");
+                touched.distance(there) - touched.distance(place.point)
+            }
+        };
+        (off - gap).abs().max(apart - slide)
+    }
+
+    /// The widest gap of the goals `scene` has.
+    pub fn widest(&self, scene: &Scene) -> f32 {
+        (0..scene.goals.len()).map(|goal| self.gap(scene, goal)).fold(0.0, f32::max)
+    }
+}
+
+/// Every bit of an answer.
+pub fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
+    let mut bits = vec![report.cost.to_bits(), u32::from(report.iterations), report.past_limit.to_bits()];
+    for frame in (0..scene.targets.len()).flat_map(|m| [bench.out.pose(m), bench.out.offsets(m)].concat()) {
+        bits.extend(frame.translation.to_array().map(f32::to_bits));
+        bits.extend(frame.rotation.to_array().map(f32::to_bits));
+    }
+    for goal in 0..scene.goals.len() {
+        let met = bench.out.goal(goal);
+        bits.extend([met.gap, met.slid, met.turn_left, met.pull].map(f32::to_bits));
+    }
+    bits
 }

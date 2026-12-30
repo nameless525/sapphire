@@ -106,7 +106,7 @@ const CEILINGS: [(&str, u64); 9] = [
     ("a handshake", 117),
     ("a handshake at half weight", 98),
     ("a handshake out of reach", 178),
-    ("a palm on their own chest", 215),
+    ("a palm on their own chest", 208),
     ("one alone on low ground", 147),
     ("two back to back", 54),
     ("a ring of six", 131),

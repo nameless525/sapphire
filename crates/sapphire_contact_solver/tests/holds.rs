@@ -17,60 +17,6 @@ use sapphire_math::{Quat, Vec3};
 mod common;
 use common::*;
 
-/// Room for a solve, and its answer.
-struct Bench {
-    scratch: Scratch,
-    out: Solution,
-}
-
-impl Bench {
-    fn new() -> Self {
-        Self::with(Room::EIGHT)
-    }
-
-    fn with(room: Room) -> Self {
-        Self { scratch: Scratch::new(room), out: Solution::new(room) }
-    }
-
-    fn solve(&mut self, scene: &Scene, iterations: u8) -> Report {
-        scene.problem(iterations, |problem| solve(problem, &mut self.scratch, &mut self.out)).expect("solved")
-    }
-
-    fn pose(&self, member: usize) -> Pose {
-        self.out.pose(member).try_into().expect("a frame a segment")
-    }
-
-    fn poses(&self, scene: &Scene) -> Vec<Pose> {
-        (0..scene.targets.len()).map(|member| self.pose(member)).collect()
-    }
-
-    /// How far a goal's ends are apart in the poses it gave, in metres, by the frames alone.
-    fn gap(&self, scene: &Scene, goal: usize) -> f32 {
-        let poses = self.poses(scene);
-        let [a, b] = scene.goals[goal].ends.map(|site| whereabouts(&poses, &site));
-        a.point.distance(b.point + b.normal * scene.goals[goal].gap)
-    }
-
-    /// The widest gap of the goals `scene` has.
-    fn widest(&self, scene: &Scene) -> f32 {
-        (0..scene.goals.len()).map(|goal| self.gap(scene, goal)).fold(0.0, f32::max)
-    }
-}
-
-/// Every bit of an answer.
-fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
-    let mut bits = vec![report.cost.to_bits(), u32::from(report.iterations), report.past_limit.to_bits()];
-    for frame in (0..scene.targets.len()).flat_map(|m| [bench.out.pose(m), bench.out.offsets(m)].concat()) {
-        bits.extend(frame.translation.to_array().map(f32::to_bits));
-        bits.extend(frame.rotation.to_array().map(f32::to_bits));
-    }
-    for goal in 0..scene.goals.len() {
-        let met = bench.out.goal(goal);
-        bits.extend([met.gap, met.turn_left, met.pull].map(f32::to_bits));
-    }
-    bits
-}
-
 #[test]
 fn two_shake_hands() {
     let scene = handshake(0.75, 1.0);

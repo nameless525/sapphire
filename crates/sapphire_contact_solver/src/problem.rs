@@ -25,7 +25,8 @@ pub enum Site {
 
 /// What's asked of two ends.
 ///
-/// A goal **pins** its first end to its second, [`Self::gap`] away along the second's normal. With
+/// A goal **pins** its first end to its second, [`Self::gap`] away along the second's normal, or lets it
+/// [slide](Self::slide) about there. With
 /// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
 /// two tangents run alongside besides, however far round that is: from a half turn off, the first end goes about its own
 /// tangent. The place comes first. A facing pulls with a third of a grip at most, so one that the joints can't give, or
@@ -42,6 +43,11 @@ pub struct Goal {
     pub flags: ContactFlags,
     /// How far apart the ends should be along the surface's normal, in metres. Negative presses together.
     pub gap: f32,
+    /// How far the first end may slide from there over the second's surface, in metres. It's a room, not a wish: the end
+    /// stays where in it the clip has it, and stops at the edge. Whoever wants it at the place pins it, as less than a
+    /// millimetre and [`ContactFlags::PIN_TANGENT`] do. A place on a member lies on the segment's nearest capsule, as
+    /// deep in it as it is, so that a hand which slides round a back stays on it. Any other surface is flat.
+    pub slide: f32,
     /// How much it counts, as a hold ramps in and out: at half, about half the way is closed, and half the turn. Two
     /// goals that carry one foot help each other and close more, and a body that others hold back closes less. At
     /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.

@@ -43,6 +43,7 @@
 //!         kind: ContactKind::Touch,
 //!         flags: ContactFlags::ALIGN_NORMAL,
 //!         gap: 0.0,
+//!         slide: 0.05,
 //!         weight: ContactLoad::FULL,
 //!         key: 1,
 //!     };
@@ -67,9 +68,9 @@
 //! The pose sought is the one that costs least: the square of each joint's turn from its clip, by the joint's weight,
 //! and of what each contact leaves open, by its softness. Each iteration works on the last one's pose:
 //!
-//! 1. **Rows** (`rows`, `limits`). Each contact is three numbers that should be zero, two or three more if it asks for a
-//!    facing, and each joint near its limit is one that shouldn't be below zero. A row is kept as the push that changes it:
-//!    one force and torque on a segment.
+//! 1. **Rows** (`rows`, `limits`, `slide`). Each contact is three numbers that should be zero, or two where it may
+//!    slide. A facing is two or three more, and each joint near its limit is one that shouldn't be below zero. A row is
+//!    kept as the push that changes it: one force and torque on a segment.
 //! 2. **Stiffness** (`curvature`). A pulled arm swings on an arc, so its joints are stiffened a little, by how hard the
 //!    last step pulled.
 //! 3. **The matrix** (`spread`, `matrix`, `factor`). How far a pull along one row moves another's number comes from one
@@ -89,7 +90,6 @@
 //!
 //! - **Nothing keeps bodies apart.** A hug's arms go through its backs. A goal of kind
 //!   [`KeepOut`](sapphire_contact::ContactKind::KeepOut) is refused.
-//! - **Every goal is a pin.** A contact's room to slide isn't in [`Goal`] yet.
 //! - **Every solve begins at the clips.** A group's tick will go on from the last one's pose, which takes fewer
 //!   iterations.
 //! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight
@@ -103,6 +103,7 @@
 
 #![forbid(unsafe_code)]
 
+mod capsule;
 mod curvature;
 mod factor;
 mod figure;
@@ -113,6 +114,7 @@ mod problem;
 mod real;
 mod report;
 mod rows;
+mod slide;
 mod solve;
 mod spread;
 mod straight;

@@ -17,10 +17,11 @@ use crate::maths::{Motion, Vector, Wrench};
 use crate::problem::{Goal, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
+use crate::slide::{Slides, Stand};
 use crate::spread::{Spread, spread};
 use crate::tuning::{
-    FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, LEAST_GIVE, LIMIT_SOFTNESS, ROOT_LEAN,
-    ROOT_NEAR, ROOT_REACH, SETTLED_GAP, SETTLED_TURN, hold,
+    FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, LEAST_GIVE, LEAST_STIFFNESS, LIMIT_SOFTNESS,
+    ROOT_LEAN, ROOT_NEAR, ROOT_REACH, SETTLED_GAP, SETTLED_TURN, hold,
 };
 
 /// The most members in a problem.
@@ -132,9 +133,20 @@ pub(crate) enum Block {
     Rest,
 }
 
+/// What a row is there for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    Goal,
+    /// It asks for nothing: it holds a step back along a round surface that a goal's end slides on, or along the edge of
+    /// its room.
+    Round,
+    Limit,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Row<R> {
     pub push: Push<R>,
+    pub why: Why,
     pub block: Block,
     pub unit: Unit,
     /// Whether it only pushes: its number may be above zero, and then it does nothing.
@@ -156,6 +168,7 @@ pub(crate) struct Row<R> {
 impl<R: Real> Row<R> {
     const EMPTY: Self = Self {
         push: Push::Ends([None; 2]),
+        why: Why::Goal,
         block: Block::Rest,
         unit: Unit::Metres,
         only_pushes: false,
@@ -169,7 +182,8 @@ impl<R: Real> Row<R> {
 
     /// What only pushes, once it has no `room` left.
     fn limit(push: Push<R>, unit: Unit, room: R, pull: R) -> Self {
-        Self { push, unit, only_pushes: true, error: room, pull, on: pull > R::ZERO, ..Self::EMPTY }
+        let on = pull > R::ZERO;
+        Self { push, why: Why::Limit, unit, only_pushes: true, error: room, pull, on, ..Self::EMPTY }
     }
 
     /// It, as soft as a limit is against what its push meets.
@@ -181,7 +195,7 @@ impl<R: Real> Row<R> {
     /// Whose root it holds, if it's the limit of a root's reach (in metres) or of its lean (in radians).
     pub fn root_limit(&self) -> Option<usize> {
         match self.push {
-            Push::Ends([Some(end), None]) if self.only_pushes => Some(end.on.member()),
+            Push::Ends([Some(end), None]) if self.why == Why::Limit => Some(end.on.member()),
             _ => None,
         }
     }
@@ -189,7 +203,7 @@ impl<R: Real> Row<R> {
     /// Takes in where the step would `bring` its number. What its own pull doesn't account for is its goal's weight.
     pub fn loosen(&mut self, bring: impl Fn(&Self) -> R) {
         if self.under_way.is_some() {
-            self.loose = -(bring(self) + self.softness * self.pull);
+            self.loose = if self.on { -(bring(self) + self.softness * self.pull) } else { R::ZERO };
         }
     }
 
@@ -251,8 +265,12 @@ impl<R: Real> Spot<R> {
         Some(End { on, wrench: Wrench { force, torque: from.cross(force) }, from: Some(from) })
     }
 
-    fn twisted(&self, torque: Vector<R>) -> Option<End<R>> {
-        Some(End { on: self.mover?, wrench: Wrench { force: Vector::default(), torque }, from: None })
+    /// What `torque` does to it, on top of a push.
+    fn twisted(&self, torque: Vector<R>, pushed: Option<End<R>>) -> Option<End<R>> {
+        let none = End { on: self.mover?, wrench: Wrench::default(), from: None };
+        let mut end = pushed.unwrap_or(none);
+        end.wrench.torque = end.wrench.torque + torque;
+        Some(end)
     }
 }
 
@@ -314,8 +332,12 @@ impl<R: Real> Turn<R> {
     }
 }
 
-/// A goal's rows for its place, one along each of the group's axes. Those for its facing come after.
-const PLACE_ROWS: usize = 3;
+/// A pinned goal's rows for its place: one along each of the group's axes.
+const PINNED_ROWS: usize = 3;
+/// Those of one that may slide: out of the surface, and back from the edge of its room.
+const SLIDING_ROWS: usize = 2;
+/// Those that hold it back where these two are round. They come after all the rest of the goal's.
+const ROUND_ROWS: usize = 2;
 
 /// A goal, ready to use.
 #[derive(Clone, Debug)]
@@ -324,10 +346,11 @@ pub(crate) struct Aim<R> {
     pub goal: usize,
     ends: [Spot<R>; 2],
     gap: R,
+    slides: Option<Slides<R>>,
     facing: Facing,
     hold: Hold,
     weight: R,
-    /// Its place in the list of rows: empty where nothing can change it, or it asks nothing.
+    /// Its rows' places in the list, those for its place before those for its facing: empty where nothing can change it, or it asks nothing.
     rows: Range<usize>,
     /// How soft its place and its facing are before a pull reaches its end.
     softness: [R; 2],
@@ -336,8 +359,10 @@ pub(crate) struct Aim<R> {
 /// How far a goal is from being met.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Miss<R> {
-    /// From where its first end should be to where it is.
+    /// From where its first end should be to where it is: for one that may slide, from the nearest place that would do.
     pub way: Vector<R>,
+    /// How far it has slid.
+    pub slid: R,
     /// The angle its facing is off by, in radians.
     pub turn: R,
 }
@@ -355,6 +380,7 @@ impl<R: Real> Aim<R> {
             goal: at,
             ends: [Spot::new(&goal.ends[0], figures), Spot::new(&goal.ends[1], figures)],
             gap: R::of(goal.gap),
+            slides: Slides::new(goal, figures),
             facing,
             hold: hold(goal.kind),
             weight: R::of(goal.weight.share()),
@@ -390,13 +416,31 @@ impl<R: Real> Aim<R> {
         self.weight
     }
 
+    /// How many rows its place takes.
+    fn place_rows(&self) -> usize {
+        if self.slides.is_some() { SLIDING_ROWS } else { PINNED_ROWS }
+    }
+
+    /// Where its first end stands on the surface that it may slide on.
+    fn stand(&self, figures: &[Figure<R>]) -> Option<Stand<R>> {
+        let [a, b] = &self.ends;
+        let [normal, tangent] = [b.normal, b.tangent].map(|v| b.direction(figures, v));
+        let on = b.on.map(|on| &figures[on.member()]);
+        Some(self.slides?.stand(a.point(figures), [b.point(figures), normal, tangent], self.gap, on))
+    }
+
     pub fn miss(&self, figures: &[Figure<R>]) -> Miss<R> {
         let [at, wanted] = self.places(figures);
+        let stand = self.stand(figures);
         let turn = match self.facing {
             Facing::Any => R::ZERO,
-            _ => self.turn(self.first_frame(figures), figures).angle(),
+            _ => self.turn(self.first_frame(figures), stand.as_ref(), figures).angle(),
         };
-        Miss { way: at - wanted, turn }
+        let (way, slid) = match stand {
+            Some(stand) => (stand.way(), stand.slid),
+            None => (at - wanted, R::ZERO),
+        };
+        Miss { way, slid, turn }
     }
 
     /// The first end's normal, its tangent and what's square to both.
@@ -406,12 +450,15 @@ impl<R: Real> Aim<R> {
         [normal, along, normal.cross(along)]
     }
 
-    /// The turn that's left to make, with the first end's frame as `from`.
-    fn turn(&self, from: [Vector<R>; 3], figures: &[Figure<R>]) -> Turn<R> {
+    /// The turn that's left to make, with the first end's frame as `from`, and as `stand` where it may slide.
+    fn turn(&self, from: [Vector<R>; 3], stand: Option<&Stand<R>>, figures: &[Figure<R>]) -> Turn<R> {
         let end = &self.ends[1];
-        let into = -end.direction(figures, end.normal);
+        let [face, along] = match stand {
+            Some(stand) => [stand.face, stand.tangent],
+            None => [end.normal, end.tangent].map(|v| end.direction(figures, v)),
+        };
+        let into = -face;
         if self.facing == Facing::Frames {
-            let along = end.direction(figures, end.tangent);
             Turn::of_three(from, [into, along, into.cross(along)])
         } else {
             Turn::of_one(from[0], into, from[1])
@@ -422,26 +469,50 @@ impl<R: Real> Aim<R> {
     /// its end was set by how far the place was off before that step.
     pub fn pull(&self, rows: &[Row<R>]) -> R {
         let place = &rows[self.rows.clone()];
-        let squared = place.iter().take(PLACE_ROWS).fold(R::ZERO, |sum, row| sum + row.pull * row.pull);
+        let squared =
+            place.iter().take(self.place_rows()).fold(R::ZERO, |sum, row| sum + row.pull * row.pull);
         squared.sqrt().min(self.most_pulls()[0])
+    }
+
+    /// All its rows' places, with those that only hold it back.
+    fn all_rows(&self) -> Range<usize> {
+        let round = if self.slides.is_some() && !self.rows.is_empty() { ROUND_ROWS } else { 0 };
+        self.rows.start..self.rows.end + round
     }
 
     /// Writes its rows as `figures` stand. Their pulls stay.
     fn write(&self, figures: &[Figure<R>], rows: &mut [Row<R>]) {
         let [at, wanted] = self.places(figures);
         let [a, b] = &self.ends;
-        let (place, facing) = rows[self.rows.clone()].split_at_mut(PLACE_ROWS);
-        let way = at - wanted;
-        for (k, row) in place.iter_mut().enumerate() {
-            let force = Vector::unit(k);
-            row.push = Push::Ends([a.pushed(figures, at, force), b.pushed(figures, wanted, -force)]);
-            row.error = way.0[k];
+        let pulls = [0, 1].map(|row| rows[self.rows.start + row].pull);
+        let (rows, round) = rows[self.all_rows()].split_at_mut(self.rows.len());
+        let (place, facing) = rows.split_at_mut(self.place_rows());
+        let stand = self.stand(figures);
+        if let Some(stand) = &stand {
+            for (row, (way, stiffness)) in round.iter_mut().zip(stand.stiffness(pulls[0], pulls[1])) {
+                row.push = Push::Ends([a.pushed(figures, at, way), b.pushed(figures, at, -way)]);
+                row.on = stiffness > R::of(LEAST_STIFFNESS);
+                row.softness = if row.on { R::ONE / stiffness } else { R::ZERO };
+            }
+            for (row, (force, error)) in
+                place.iter_mut().zip([(stand.out, stand.off), (stand.back, stand.left)])
+            {
+                row.push = Push::Ends([a.pushed(figures, at, force), b.pushed(figures, at, -force)]);
+                row.error = error;
+            }
+        } else {
+            let way = at - wanted;
+            for (k, row) in place.iter_mut().enumerate() {
+                let force = Vector::unit(k);
+                row.push = Push::Ends([a.pushed(figures, at, force), b.pushed(figures, wanted, -force)]);
+                row.error = way.0[k];
+            }
         }
         if self.facing == Facing::Any {
             return;
         }
         let from = self.first_frame(figures);
-        let off = self.turn(from, figures).whole();
+        let off = self.turn(from, stand.as_ref(), figures).whole();
         let axes = if self.facing == Facing::Frames {
             std::array::from_fn(Vector::unit)
         } else {
@@ -450,7 +521,12 @@ impl<R: Real> Aim<R> {
         };
         for (row, axis) in facing.iter_mut().zip(axes) {
             let arm = axis.times(R::of(FACING_ARM));
-            row.push = Push::Ends([a.twisted(-arm), b.twisted(arm)]);
+            // Where the surface is round, sliding on turns what's faced as well.
+            let ends = match stand.as_ref().and_then(|stand| stand.turning(arm)) {
+                Some(force) => [a.pushed(figures, at, force), b.pushed(figures, at, -force)],
+                None => [None; 2],
+            };
+            row.push = Push::Ends([a.twisted(-arm, ends[0]), b.twisted(arm, ends[1])]);
             row.error = arm.dot(off);
         }
     }
@@ -458,7 +534,7 @@ impl<R: Real> Aim<R> {
     /// Sets how soft its rows are, by what a pull along them meets. What its weight adds is in the matrix
     /// ([`Rows::under_way`]).
     fn soften(&mut self, free: &[[Spread<R>; SEGMENTS]], rows: &mut [Row<R>]) {
-        let (place, facing) = rows[self.rows.clone()].split_at_mut(PLACE_ROWS);
+        let (place, facing) = rows[self.rows.clone()].split_at_mut(self.place_rows());
         let ramp = (R::ONE - self.weight) / self.weight;
         let softness =
             [(&*place, self.hold.softness), (&*facing, FACING_SOFTNESS)].map(|(rows, softness)| {
@@ -475,7 +551,7 @@ impl<R: Real> Aim<R> {
             // As soft as leaves the whole gap open at the most it pulls.
             let held = if softness > R::ZERO { softness.max(open(rows) / most) } else { softness };
             for row in rows {
-                (row.softness, row.on) = (held, held > R::ZERO);
+                (row.softness, row.on) = (held, held > R::ZERO && (!row.only_pushes || row.pull > R::ZERO));
             }
         }
     }
@@ -487,7 +563,7 @@ impl<R: Real> Aim<R> {
 
     /// What leaving it as it is costs: as a spring does, up to the most it pulls, and by the metre from there.
     pub fn cost(&self, rows: &[Row<R>]) -> R {
-        let (place, facing) = rows[self.rows.clone()].split_at(PLACE_ROWS.min(self.rows.len()));
+        let (place, facing) = rows[self.rows.clone()].split_at(self.place_rows().min(self.rows.len()));
         let half = R::of(0.5);
         let mut cost = R::ZERO;
         for ((rows, softness), most) in [place, facing].into_iter().zip(self.softness).zip(self.most_pulls())
@@ -519,7 +595,8 @@ fn farthest<R: Real>(limits: &[Row<R>]) -> Option<(usize, R)> {
 
 /// How far `rows` are off, all together.
 fn open<R: Real>(rows: &[Row<R>]) -> R {
-    rows.iter().fold(R::ZERO, |sum, row| sum + row.error * row.error).sqrt()
+    let off = rows.iter().filter(|row| !row.only_pushes || row.error < R::ZERO);
+    off.fold(R::ZERO, |sum, row| sum + row.error * row.error).sqrt()
 }
 
 /// Which leg a segment is of: 0 the left, 1 the right.
@@ -582,16 +659,17 @@ impl<R: Real> Rows<R> {
             if !aim.can_change() || aim.weight <= R::ZERO {
                 continue;
             }
-            let count = match aim.facing {
-                Facing::Any => PLACE_ROWS,
-                Facing::Normals => PLACE_ROWS + 2,
-                Facing::Frames => PLACE_ROWS + 3,
+            let facing = match aim.facing {
+                Facing::Any => 0,
+                Facing::Normals => 2,
+                Facing::Frames => 3,
             };
+            let count = aim.place_rows() + facing;
             aim.rows = next..next + count;
-            next += count;
+            next = aim.all_rows().end;
             let member = member_of(aim);
             let range = own.get_mut(member).unwrap_or(shared);
-            *range = if range.start == range.end { aim.rows.clone() } else { range.start..next };
+            *range = if range.start == range.end { aim.all_rows() } else { range.start..next };
             let movers = aim.movers();
             let alone = movers.iter().flatten().count() == 1;
             for on in movers.into_iter().flatten() {
@@ -620,8 +698,15 @@ impl<R: Real> Rows<R> {
             // Whose they are is enough to count by. What they push comes with the pose.
             let push =
                 Push::Ends(movers.map(|on| Some(End { on: on?, wrench: Wrench::default(), from: None })));
-            for row in &mut self.list[aim.rows.clone()] {
+            let (rows, round) = self.list[aim.all_rows()].split_at_mut(aim.rows.len());
+            for row in &mut *rows {
                 (row.push, row.block, row.under_way) = (push, block, under_way);
+            }
+            if aim.slides.is_some() {
+                rows[1].only_pushes = true;
+            }
+            for row in round {
+                (row.push, row.block, row.why) = (push, block, Why::Round);
             }
         }
         if self.numbers() > self.most[1] { Err(Unsolved::NoRoom) } else { Ok(()) }
@@ -652,14 +737,14 @@ impl<R: Real> Rows<R> {
 
     /// How many rows the goals make.
     pub fn of_goals(&self) -> usize {
-        self.aims.iter().map(|aim| aim.rows.len()).sum()
+        self.aims.iter().map(|aim| aim.all_rows().len()).sum()
     }
 
     /// The rows of the facing that `row` is one of, and whose joints its two ends hang from.
     #[cfg(test)]
     pub fn facing_of(&self, row: usize) -> Option<(Range<usize>, [Option<On>; 2])> {
         let aim = self.aims.iter().find(|aim| aim.rows.contains(&row))?;
-        let facing = aim.rows.start + PLACE_ROWS..aim.rows.end;
+        let facing = aim.rows.start + aim.place_rows()..aim.rows.end;
         facing.contains(&row).then(|| (facing, aim.movers()))
     }
 
@@ -750,7 +835,7 @@ impl<R: Real> Rows<R> {
 
     /// Whether every row is met.
     pub fn met(&self) -> bool {
-        self.list.iter().filter(|row| row.can_change()).all(|row| {
+        self.list.iter().filter(|row| row.can_change() && row.why != Why::Round).all(|row| {
             let most = match row.unit {
                 Unit::Metres => SETTLED_GAP,
                 Unit::Radians => SETTLED_TURN,

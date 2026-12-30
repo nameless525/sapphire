@@ -34,6 +34,14 @@ pub(crate) const FACING_SOFTNESS: f32 = 1e-3;
 /// [`Hold::pull`] of a contact's facing, a third of a grip's. With no end to it, a facing that no wrist can give drags
 /// the hand off its place.
 pub(crate) const FACING_PULL: f32 = 1.0;
+/// A contact that may slide less than this is pinned, in metres.
+pub(crate) const LEAST_SLIDE: f32 = 1e-3;
+/// How near a place's normal is to its capsule's way out, as the cosine, for the capsule to be its surface: 45°. The
+/// skin of a back or a palm is flatter than its capsule, by up to that.
+pub(crate) const ROUND_ENOUGH: f32 = 0.707;
+/// Along a round surface that is less stiff than this, a step needs no holding back: the force over the way, in the unit
+/// in which a pelvis of pose weight 1 has 1.
+pub(crate) const LEAST_STIFFNESS: f32 = 1e-3;
 /// Within how much of -1 the cosine of a turn makes it a half turn, about an axis that's given: 0.08°. Nearer than
 /// that, `f32` can't say from the sine how long the turn is.
 pub(crate) const HALF_TURN: f32 = 1e-6;

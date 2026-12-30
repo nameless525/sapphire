@@ -21,7 +21,7 @@ pub struct Room {
     /// Eight at most.
     pub members: usize,
     pub goals: usize,
-    /// Three a goal, two more for facing or three for a whole frame, and one for each limit that a joint is near.
+    /// Three a goal, or four where it may slide, two more for facing or three for a whole frame, and one for each limit that a joint is near.
     pub rows: usize,
     /// The numbers in the matrix.
     pub numbers: usize,
@@ -52,8 +52,11 @@ impl Scratch {
 /// How a goal came out.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Met {
-    /// How far its first end is from where it should be, in metres.
+    /// How far its first end is from where it should be, in metres: from its place, or for one that may slide from the
+    /// surface or from the edge of its room, whichever is more.
     pub gap: f32,
+    /// How far it has slid from the place it was asked at, in metres. Nothing for one that's pinned.
+    pub slid: f32,
     /// How far its facing is off, in radians: 0 where it asks for none, and for a whole frame the one turn that would
     /// bring both directions round.
     pub turn_left: f32,
@@ -119,8 +122,12 @@ impl Solution {
         self.goals.resize(work.rows.aims.len(), Met::default());
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);
-            self.goals[aim.goal] =
-                Met { gap: miss.way.length().get(), turn_left: miss.turn.get(), pull: aim.pull(list).get() };
+            self.goals[aim.goal] = Met {
+                gap: miss.way.length().get(),
+                slid: miss.slid.get(),
+                turn_left: miss.turn.get(),
+                pull: aim.pull(list).get(),
+            };
         }
         for (m, figure) in figures.iter().enumerate() {
             self.poses.push(figure.frames());

@@ -151,8 +151,8 @@ impl<'a> Case<'a> {
     }
 
     fn add(&mut self, ends: [Site; 2], kind: ContactKind) {
-        let (flags, gap, weight, key) = (ContactFlags::NONE, 0.0, ContactLoad::FULL, self.goals.len() as u64);
-        self.goals.push(Goal { ends, kind, flags, gap, weight, key });
+        let (flags, weight, key) = (ContactFlags::NONE, ContactLoad::FULL, self.goals.len() as u64);
+        self.goals.push(Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key });
     }
 
     fn grip(&mut self, a: (usize, &str), b: (usize, &str)) {

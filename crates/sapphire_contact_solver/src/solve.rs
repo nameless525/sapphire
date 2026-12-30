@@ -139,7 +139,7 @@ impl<R: Real> Work<R> {
     /// Before anything has pulled, the limits that are touched are in force.
     fn press_touched(&mut self) {
         for row in self.rows.list.iter_mut().filter(|row| row.only_pushes) {
-            row.on = row.error < R::of(TOUCHING);
+            row.on = row.can_change() && row.error < R::of(TOUCHING);
         }
     }
 
@@ -306,6 +306,7 @@ fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
             }
         }
         check_point(Vec3::splat(goal.gap))?;
+        check_point(Vec3::splat(goal.slide))?;
     }
     Ok(())
 }

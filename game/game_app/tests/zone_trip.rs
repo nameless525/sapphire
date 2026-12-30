@@ -152,7 +152,8 @@ impl Covered {
 
     /// The pixels that differ from `other`'s, across and down.
     fn differing<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (u32, u32)> + 'a {
-        let pairs = self.pixels.chunks_exact(4).zip(other.pixels.chunks_exact(4));
+        let pixels = |frame: &'a Self| frame.pixels.as_chunks::<4>().0;
+        let pairs = pixels(self).iter().zip(pixels(other));
         let differ = pairs.enumerate().filter(|(_, (a, b))| a != b);
         differ.map(|(at, _)| (at as u32 % WIDTH, at as u32 / WIDTH))
     }

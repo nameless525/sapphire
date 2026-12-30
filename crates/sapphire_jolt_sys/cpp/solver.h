@@ -5,11 +5,14 @@
 
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <Jolt/Physics/Collision/ManifoldBetweenTwoFaces.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/StateRecorder.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <tuple>
 
 // A fixed number of things that never move.
 template <class T>
@@ -69,6 +72,35 @@ private:
     static constexpr float cFar = 1.0f;
     static constexpr float cMissed = 1.0e-3f;
     JPH::CollideShapeCollector &mTo;
+};
+
+// The first thing that a shape meets on its way and doesn't already leave. With `against`, a cosine, only what's too steep
+// to go up and that much against the way.
+class First final : public JPH::CastShapeCollector
+{
+public:
+    explicit First(JPH::Vec3Arg way, float against = 0.0f) : mWay(way), mAgainst(against) { }
+
+    void AddHit(const JPH::ShapeCastResult &hit) override
+    {
+        JPH::Vec3 into = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+        if (into.Dot(mWay) <= mAgainst || (mAgainst > 0.0f && std::abs(into.GetY()) > cSteep))
+            return;
+        // In an order of its own, since the trees' isn't the same every time.
+        auto order = [](const JPH::ShapeCastResult &of) { return std::make_tuple(of.GetEarlyOutFraction(), of.mBodyID2, of.mSubShapeID2.GetValue()); };
+        if (!mFound || order(hit) < order(mHit))
+            mHit = hit;
+        mFound = true;
+    }
+
+    const JPH::ShapeCastResult *Get() const { return mFound ? &mHit : nullptr; }
+
+private:
+    static constexpr float cSteep = 0.7f; // about 45 degrees. No steeper, since a crate leans on the kerb it tips over
+    JPH::Vec3 mWay;
+    float mAgainst;
+    JPH::ShapeCastResult mHit;
+    bool mFound = false;
 };
 
 // A saved state with no contacts and, with `Global`, no step before it, which is how a world begins.

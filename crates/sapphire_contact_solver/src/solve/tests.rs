@@ -78,7 +78,7 @@ fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
         work.go(0, &mut ended, &mut went).expect("a step");
-        assert!(!ended.gave_up, "{ended:?}");
+        assert!(ended.gave_up == 0, "{ended:?}");
     }
     longest(work, SETTLED_ARM)
 }
@@ -255,7 +255,7 @@ fn the_matrix_solves_its_rows() {
                 }
             }
             // And the rows are told what their goal's weight leaves open.
-            assert!(work.press());
+            assert_eq!(work.press(), 0);
             let goals = work.rows.of_goals();
             for (at, row) in work.rows.list[..goals].iter().enumerate().filter(|(_, row)| row.on) {
                 let wanted = loose(&work, at);
@@ -359,7 +359,7 @@ fn a_limit_only_pushes() {
 fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     let mut work = after(&handshake(0.75, 1.0), 0);
     work.set_out();
-    assert!(work.press());
+    assert_eq!(work.press(), 0);
     let first = work.step.clone();
     let scaled = |by: f64| {
         let mut moves = first.clone();
@@ -545,7 +545,7 @@ fn the_rows_that_push_are_found() {
             scene.problem(iterations, |problem| single.take(problem)).expect("it's taken in");
             single.spare = 2000;
             let ended = single.run(iterations);
-            assert!(!ended.gave_up, "{k}");
+            assert!(ended.gave_up == 0, "{k}");
             assert!(ended.settled || ended.iterations == iterations, "{k}: {ended:?}");
             let mut double = Work::<f64>::new(Room::EIGHT);
             scene.problem(iterations, |problem| double.take(problem)).expect("it's taken in");

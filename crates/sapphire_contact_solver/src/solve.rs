@@ -31,9 +31,10 @@ use crate::tuning::{
 pub(crate) struct Ended {
     pub iterations: u8,
     pub settled: bool,
-    pub gave_up: bool,
-    /// Whether a step was taken that still took something through something else.
-    pub crossing: bool,
+    /// Who is of a part that gave up, a bit each.
+    pub gave_up: u8,
+    /// Who is of a part that took a step which still took something through something else.
+    pub crossing: u8,
     pub left_out: usize,
 }
 
@@ -203,7 +204,7 @@ impl<R: Real> Work<R> {
             } else {
                 ended.settled = stands && self.rows.met();
             }
-            if ended.settled || ended.gave_up || ended.iterations == iterations || self.has_spent_all() {
+            if ended.settled || ended.gave_up != 0 || ended.iterations == iterations || self.has_spent_all() {
                 return ended;
             }
             self.deepest = self.pairs.deepest;
@@ -236,7 +237,7 @@ impl<R: Real> Work<R> {
         self.set_out();
         let mut tries = MOST_CROSSINGS;
         let (parts, taken, own) = loop {
-            ended.gave_up = !self.press();
+            ended.gave_up = self.press();
             ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
             let own = self.lengths(R::of(SETTLED_ARM));
             let parts = Parts::of(&self.rows.list);
@@ -248,20 +249,21 @@ impl<R: Real> Work<R> {
             {
                 self.go_back();
                 self.rows.list.iter_mut().for_each(|row| row.pull = R::ZERO);
-                ended.gave_up = true;
+                ended.gave_up = !0 >> (MEMBERS - self.figures.len());
                 return None;
             }
             self.pairs.follow(&self.figures);
             // Where all of them have their rows already, they go round each other.
-            if ended.gave_up
-                || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))
-            {
+            if !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place)) {
                 break (parts, taken, own);
             }
-            if tries == 0 || self.has_spent_all() {
-                // Of a step that was cut short the less deep pose is given, as after any that ends a solve.
-                ended.gave_up = tries > 0;
-                ended.crossing = true;
+            if ended.gave_up != 0 || tries == 0 || self.has_spent_all() {
+                let crossed = parts.with(self.pairs.who_crossed());
+                ended.crossing |= crossed;
+                if tries > 0 {
+                    // Of a step that was cut short the less deep pose is given, as after any that ends a solve.
+                    ended.gave_up |= crossed;
+                }
                 break (parts, taken, own);
             }
             tries -= 1;
@@ -311,12 +313,14 @@ impl<R: Real> Work<R> {
 
     /// Whether the solve that `ended` gave up in a step which leaves somebody deeper in somebody than they were.
     pub fn ended_deeper(&self, ended: &Ended) -> bool {
-        ended.gave_up && self.pairs.deepest > self.deepest
+        ended.gave_up != 0 && self.pairs.deepest > self.deepest
     }
 
-    /// Everybody back to where the last step began, with the rows as they are there. A second time takes the step again.
-    pub fn swap_back(&mut self) {
-        for (figure, before) in self.figures.iter_mut().zip(&mut self.before) {
+    /// Those of `members`, a bit each, back to where the last step began, with the rows as they are there. A second time takes
+    /// the step again.
+    pub fn swap_back(&mut self, members: u8) {
+        let both = self.figures.iter_mut().zip(&mut self.before).enumerate();
+        for (_, (figure, before)) in both.filter(|(m, _)| members >> m & 1 != 0) {
             let now = figure.pose();
             figure.go_back(before);
             *before = now;
@@ -367,7 +371,8 @@ impl<R: Real> Work<R> {
     }
 
     /// Finds which rows that only push are in force, with every goal in force: solves, lets go of those that would pull,
-    /// takes up those that the step would break, and solves again. False where it gave up, with the last solution standing.
+    /// takes up those that the step would break, and solves again. Gives who is of a part in which some are still wrong, a bit
+    /// each, where it gave up with the last solution standing. In the other parts that one is right.
     ///
     /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time (block pivoting: Júdice
     /// and Pires 1994). The one that's most wrong gets there in the fewest rounds. Only a fixed order is sure to end, so
@@ -375,7 +380,7 @@ impl<R: Real> Work<R> {
     ///
     /// People who stand in one place can take thousands of rounds. So the whole solve has a stock of them
     /// ([`SPARE_ROUNDS`]), and so much work that they may take ([`Room::work`]). Where either is used up it ends.
-    fn press(&mut self) -> bool {
+    fn press(&mut self) -> u8 {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
         let mut round = 0;
         loop {
@@ -391,9 +396,11 @@ impl<R: Real> Work<R> {
                     && !row.waits
                     && if row.on { row.pull < least } else { brings(row) < R::of(-TAKE_UP) }
             }));
-            let Some(last) = self.wrong.len().checked_sub(1) else { return true };
+            let Some(last) = self.wrong.len().checked_sub(1) else { return 0 };
             if self.spare == 0 || self.has_spent_all() {
-                return false;
+                let list = &self.rows.list;
+                let wrong = self.wrong.iter().fold(0, |who, &at| who | list[usize::from(at)].members());
+                return Parts::of(list).with(wrong);
             }
             self.spare -= 1;
             let change = if self.wrong.len() < fewest {

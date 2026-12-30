@@ -464,7 +464,12 @@ impl Group {
         let answer = report.as_ref().map_or(Answer::Good, Answer::of);
         let is_settled = matches!(report, None | Some(Ok(Report { settled: true, .. })));
         if let Some(Ok(report)) = report {
-            self.keep_starts(scratch, &lanes, report.crossing, tried != 0 && answer != Answer::Good);
+            self.keep_starts(
+                scratch,
+                &lanes,
+                report.crossing & !report.gave_up != 0,
+                tried != 0 && answer != Answer::Good,
+            );
         }
         Solved { answer, is_settled, tried, lanes }
     }

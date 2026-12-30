@@ -11,6 +11,7 @@ use crate::maths::Vector;
 use crate::matrix::TOUCH;
 use crate::real::Real;
 use crate::rows::Aim;
+use crate::rows::MEMBERS;
 use crate::solve::{Ended, Work};
 use crate::start::Start;
 
@@ -147,9 +148,8 @@ impl Scratch {
     /// Where member `member` of the last solve goes on from in the next: see [`Member::start`](crate::Member::start).
     ///
     /// One from a solve that gave up is fit for it too: people who stand in each other come apart far more often from there
-    /// than from their clips. But nobody looked whether its last step took a limb through another. In 3 to 8 of 100 such
-    /// heaps one stays on the wrong side, and no later solve says so. After [`Report::crossing`] it's known that one did,
-    /// and only a solve without starts can bring it back.
+    /// than from their clips. But after [`Report::crossing`], which 3 to 8 of 100 such heaps come to, a limb is on the wrong
+    /// side of another. No later solve says so, and only one without starts can bring it back.
     ///
     /// # Panics
     ///
@@ -294,16 +294,18 @@ pub struct Report {
     /// a contact joins counts as far as it doesn't: not at all at full weight. Nor do two that nothing in the problem can
     /// move, as both are wholly held or one is an obstacle.
     pub deepest: f32,
+    /// The same for each member, in anybody or anything.
+    pub depths: [f32; MEMBERS],
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
     pub past_limit: f32,
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
     /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
-    /// Whether a step still took two into or through each other after it had been worked out again as often as it may
-    /// be, or as the solve's work allowed. A limb can then be on the wrong side of another, and going on from there
-    /// doesn't bring it back.
-    pub crossing: bool,
+    /// Who is of a part in which a step still took two into or through each other, a bit a member, after it had been worked
+    /// out again as often as it may be, or as the solve's work allowed. A limb can then be on the wrong side of another,
+    /// and going on from there doesn't bring it back. A part is all whom contacts and near bodies join.
+    pub crossing: u8,
     /// The most limits and pairs that a step left out for want of room: those with the most room left before they
     /// press. What a step would then have taken through each other gets the place of another, so want of room puts a limb
     /// on the wrong side of one only with [`Self::crossing`] or [`Self::gave_up`], but for a room with too few
@@ -313,13 +315,15 @@ pub struct Report {
     /// **Known limit:** where two have their row already, a step can go past it without a word. That took a limb through
     /// another in 1 to 3 of 100 heaps of made-up people, and never between shipped bodies.
     pub left_out: u16,
-    /// Whether it ended because it couldn't find which limits and pairs press within its rounds and its work, or had a
-    /// step that was none. People who stand deep in each other or on one spot come to that, and now and then a crowd
-    /// that has more rows than room. What it hands out is as finite as any other pose and not one to show: of the last
+    /// Who is of a part for which it couldn't find which limits and pairs press within its rounds and its work, or whose
+    /// step was none, a bit a member. People who stand deep in each other or on one spot come to that, and now and then a
+    /// crowd that has more rows than room. What they get is as finite as any other pose and not one to show: of the last
     /// two the one where nobody is as deep in anybody. The same solve again would end there too, and one that goes on
-    /// from its [`Start`]s often gets further. It's the whole group's: whoever has nothing to do with those people is
-    /// handed out as far as they had come, which can be a single step.
-    pub gave_up: bool,
+    /// from its [`Start`]s often gets further.
+    ///
+    /// It ends the solve for all. Whoever isn't named here has nothing to do with those people, and is handed out as far as
+    /// they had come, which can be a single step: a good one, and with their starts the next solve takes the next.
+    pub gave_up: u8,
 }
 
 impl Report {
@@ -340,6 +344,7 @@ impl Report {
             settled: ended.settled,
             cost: cost.get(),
             deepest: work.pairs.deepest.get(),
+            depths: work.pairs.depths.map(R::get),
             past_limit: past_limit.get(),
             root_stopped,
             crossing: ended.crossing,

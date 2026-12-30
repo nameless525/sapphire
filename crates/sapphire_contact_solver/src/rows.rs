@@ -250,6 +250,14 @@ impl<R: Real> Row<R> {
         }
     }
 
+    /// Whom it's on, a bit each.
+    pub fn members(&self) -> u8 {
+        match &self.push {
+            Push::Ends(ends) => ends.iter().flatten().fold(0, |who, end| who | 1 << end.on.member()),
+            Push::Joints { on, .. } => 1 << on.member(),
+        }
+    }
+
     /// Whether it keeps those two off each other: at an end that goes past the other, or anywhere.
     fn is_of(&self, two: [Name; 2], at: u8) -> bool {
         matches!(self.why, Why::Pair { pair, place } if pair == two && (at != PAST || place == PAST))
@@ -977,12 +985,9 @@ impl<R: Real> Rows<R> {
         pairs: &Pairs<R>,
         spreads: &mut [[Spread<R>; SEGMENTS]],
     ) -> Crossed {
-        let mut crossed = Crossed { left_out: 0, moved_up: false, members: 0 };
+        let mut crossed = Crossed { left_out: 0, moved_up: false, members: pairs.who_crossed() };
         let mut added = 0;
         for near in pairs.crossed(figures) {
-            for name in near.pair.into_iter().filter(|&name| pairs::obstacle(name).is_none()) {
-                crossed.members |= 1 << pairs::whose(name).0;
-            }
             // One that waited has waited long enough.
             if let Some(row) = self.list.iter_mut().find(|row| row.waits && row.is_of(near.pair, near.place))
             {

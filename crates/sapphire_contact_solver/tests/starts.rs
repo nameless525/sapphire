@@ -149,7 +149,7 @@ fn whoever_is_moved_far_comes_to_the_only_answer() {
             }
             for tick in 0..ticks {
                 let report = bench.tick(&mut now, iterations);
-                assert!(!report.gave_up, "{name}, tick {tick}: {report:?}");
+                assert!(report.gave_up == 0, "{name}, tick {tick}: {report:?}");
                 // The way back begins with arms stretched out through what's near by now, and takes three ticks to
                 // get them out: 43 mm deep at most.
                 assert!(report.deepest < 1e-3 || by == -away && tick < 3, "{name}, tick {tick}: {report:?}");
@@ -252,11 +252,11 @@ fn giving_up_leaves_nobody_deeper() {
     for _ in 0..600 {
         let scene = heap(&mut dice, 2, 0.2, 0.3);
         let last = bench.solve(&scene, 8);
-        if last.gave_up {
+        if last.gave_up != 0 {
             let poses = bench.poses(&scene);
             let before = bench.solve(&scene, last.iterations - 1);
             // With fewer steps it may take fewer rounds, and can give up before.
-            if before.gave_up {
+            if before.gave_up != 0 {
                 continue;
             }
             gave_up += 1;
@@ -276,13 +276,13 @@ fn a_solve_goes_on_after_one_that_gave_up() {
     let mut bench = Bench::new();
     for _ in 0..120 {
         let mut scene = heap(&mut dice, 2, 0.2, 0.3);
-        if !bench.tick(&mut scene, 8).gave_up {
+        if bench.tick(&mut scene, 8).gave_up == 0 {
             continue;
         }
         gave_up += 1;
         for _ in 0..10 {
             let report = bench.tick(&mut scene, 8);
-            if !report.gave_up && report.deepest < 0.01 {
+            if report.gave_up == 0 && report.deepest < 0.01 {
                 apart += 1;
                 break;
             }

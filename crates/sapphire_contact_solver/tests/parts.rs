@@ -101,6 +101,32 @@ fn who_only_stands_there_keeps_no_solve_going() {
     }
 }
 
+/// Two on one spot, whom no solve finds an answer for from their clips, a way off from two who shake hands.
+#[test]
+fn a_heap_that_gives_up_lets_go_of_nobody_elses_hands() {
+    let mut bench = Bench::new();
+    let mut scene = handshake(0.75, 1.0);
+    let hands = scene.goals.len() - 1;
+    for seat in [2, 3] {
+        scene.targets.push(moved(&standing(1.0), 6.0 + 0.002 * seat as f32, 0.0, 0.0));
+        scene.free.push(Free::ALL);
+        scene.plant(seat, [0.0; 2]);
+    }
+    let mut now = scene.clone();
+    let mut gave_up = 0;
+    for tick in 0..60 {
+        now = Scene { starts: now.starts, ..playing(&scene, tick) };
+        let report = bench.tick(&mut now, 8);
+        now.starts.truncate(2);
+        assert!(matches!(report.gave_up, 0 | 0b1100), "tick {tick}: {report:?}");
+        gave_up += u32::from(report.gave_up != 0);
+        // Most solves are one step long, and the clips move on by up to 16 mm meanwhile.
+        let gap = bench.gap(&now, hands);
+        assert!(tick < 1 || gap < 0.02, "{gap} m at tick {tick}: {report:?}");
+    }
+    assert!(gave_up > 30, "{gave_up} gave up, so little is shown");
+}
+
 /// For parts, that is. Within one it can: see "Determinism" on the crate's page.
 #[test]
 fn who_sits_where_makes_no_difference() {

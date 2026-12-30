@@ -55,7 +55,7 @@ impl Answer {
     pub(crate) fn of(solved: &Result<Report, Unsolved>) -> Self {
         match solved {
             Err(_) => Self::NoPose,
-            Ok(report) if report.gave_up || report.crossing => Self::NoPose,
+            Ok(report) if report.gave_up | report.crossing != 0 => Self::NoPose,
             Ok(report) if report.past_limit > FAR_PAST => Self::Poor,
             Ok(report) if report.left_out > 0 && report.deepest > DEEP => Self::Poor,
             Ok(_) => Self::Good,
@@ -385,11 +385,12 @@ mod tests {
         settled: false,
         cost: 1.0,
         deepest: 0.0,
+        depths: [0.0; 8],
         past_limit: 0.17,
         root_stopped: 1,
-        crossing: false,
+        crossing: 0,
         left_out: 3,
-        gave_up: false,
+        gave_up: 0,
     };
 
     #[test]
@@ -398,8 +399,8 @@ mod tests {
         assert_eq!(Answer::of(&Ok(Report { past_limit: 0.18, ..REPORT })), Answer::Poor);
         let drawn = [Answer::Good, Answer::Poor, Answer::NoPose].map(Answer::has_a_pose);
         assert_eq!(drawn, [true, true, false], "a bad pose is drawn, for want of a better");
-        assert_eq!(Answer::of(&Ok(Report { gave_up: true, past_limit: 0.18, ..REPORT })), Answer::NoPose);
-        assert_eq!(Answer::of(&Ok(Report { crossing: true, ..REPORT })), Answer::NoPose);
+        assert_eq!(Answer::of(&Ok(Report { gave_up: 1, past_limit: 0.18, ..REPORT })), Answer::NoPose);
+        assert_eq!(Answer::of(&Ok(Report { crossing: 1, ..REPORT })), Answer::NoPose);
         assert_eq!(Answer::of(&Err(Unsolved::NoRoom)), Answer::NoPose);
         for unread in [Unsolved::NotFinite, Unsolved::Malformed, Unsolved::Mismatched] {
             assert_eq!(Answer::of(&Err(unread)), Answer::NoPose);

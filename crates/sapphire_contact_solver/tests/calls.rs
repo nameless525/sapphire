@@ -82,7 +82,7 @@ fn one_alone_holds_a_ledge_that_moves() {
             }
             now.obstacles[0].at.translation += up;
             let report = bench.tick(&mut now, 8);
-            assert!(!report.gave_up && !report.crossing, "tick {tick}: {report:?}");
+            assert!(report.gave_up | report.crossing == 0, "tick {tick}: {report:?}");
             let open = bench.widest(&now);
             assert!(open < 2e-3, "a ledge at {top} m: {open} m open at tick {tick}");
             let off = wrists(&bench, &now);
@@ -139,7 +139,7 @@ fn what_a_blow_tore_open_closes_again() {
             let report = bench.solve(&repair, 12);
             let left = bench.widest(&repair);
             assert!(open > 5e-3, "{name}, blow {blow}: only {open} m were open");
-            assert!(!report.gave_up && !report.crossing, "{name}, blow {blow}: {report:?}");
+            assert!(report.gave_up | report.crossing == 0, "{name}, blow {blow}: {report:?}");
             closed += usize::from(left < 1e-3);
             widest = widest.max(left);
             for (member, struck) in repair.targets.iter().enumerate() {

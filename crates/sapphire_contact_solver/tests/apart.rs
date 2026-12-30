@@ -162,8 +162,9 @@ fn go_through(bench: &mut Bench, scene: &Scene) -> (bool, usize, Option<String>)
     for iterations in 1..=4 {
         let report = bench.solve(scene, iterations);
         left_out += usize::from(report.left_out > 0);
-        if report.gave_up || report.crossing {
-            return (report.crossing, left_out, None);
+        if report.gave_up | report.crossing != 0 {
+            // Of those who gave up it only says more.
+            return (report.crossing & !report.gave_up != 0, left_out, None);
         }
         let after: Vec<_> = bench.poses(scene).iter().map(|pose| capsules(scene, pose)).collect();
         for (n, m) in (0..clips.len()).flat_map(|n| (0..n).map(move |m| (n, m))) {
@@ -241,7 +242,7 @@ fn a_solve_that_has_spent_its_work_gives_up() {
             assert_eq!(two, None, "at {off}, {tick}");
             let report = bench.solve(&scene, 4);
             assert!(report.cost.is_finite(), "at {off}, {tick}: {report:?}");
-            gave_up += usize::from(report.gave_up && !whole.solve(&scene, 4).gave_up);
+            gave_up += usize::from(report.gave_up != 0 && whole.solve(&scene, 4).gave_up == 0);
         }
     }
     assert!(gave_up > 20, "only {gave_up} gave up");
@@ -256,7 +257,7 @@ fn a_solve_that_has_spent_its_work_takes_fewer_steps() {
         for work in [30, 100] {
             let mut bench = Bench::with(Room { work, ..Room::EIGHT });
             let report = bench.solve(&scene, 8);
-            if report.gave_up || report.settled {
+            if report.gave_up != 0 || report.settled {
                 continue;
             }
             assert!(report.iterations < 8, "{name} with {work}: {report:?}");
@@ -282,7 +283,7 @@ fn five_who_hold_each_other_keep_apart() {
         for tick in 0..40 {
             let mut now = Scene { starts, ..playing(&scene, tick) };
             let report = bench.tick(&mut now, 4);
-            assert!(!report.gave_up && report.deepest < 0.01, "{apart}, {tick}: {report:?}");
+            assert!(report.gave_up == 0 && report.deepest < 0.01, "{apart}, {tick}: {report:?}");
             starts = now.starts;
         }
     }
@@ -325,7 +326,7 @@ fn a_row_fits_its_room() {
         for tick in [17, 40] {
             for iterations in [4, 8] {
                 let report = bench.solve(&playing(&scene, tick), iterations);
-                let whole = report.left_out == 0 && !report.crossing && !report.gave_up;
+                let whole = report.left_out == 0 && report.crossing | report.gave_up == 0;
                 assert!(whole, "{count}, {tick}: {report:?}");
             }
         }
@@ -339,7 +340,7 @@ fn a_report_says_when_retakes_ran_out() {
     let mut bench = Bench::with(Room { rows: 130, ..Room::SIX });
     for tick in [0, 12, 24, 36, 48] {
         let report = bench.solve(&playing(&huddle(5, 0.4, 0.3), tick), 1);
-        assert!(report.crossing && !report.gave_up, "{tick}: {report:?}");
+        assert!(report.crossing != 0 && report.gave_up == 0, "{tick}: {report:?}");
     }
 }
 
@@ -674,7 +675,7 @@ fn two_deep_in_each_other_come_out() {
             let report = bench.solve(&scene, iterations);
             let poses = bench.poses(&scene);
             let deep = deepest(&scene, &poses);
-            assert!(deep < most && !report.gave_up, "{off} at {iterations}: {deep}, {report:?}");
+            assert!(deep < most && report.gave_up == 0, "{off} at {iterations}: {deep}, {report:?}");
             assert!(bench.widest(&scene) < 0.03, "{off} at {iterations}: {}", bench.widest(&scene));
             for (pose, target) in poses.iter().zip(&scene.targets) {
                 let moved = pose[0].translation.distance(target[0].translation);
@@ -701,7 +702,10 @@ fn on_one_spot_everybody_still_has_a_pose() {
                 scene.goals.clear();
             }
             let report = bench.solve(&scene, 8);
-            assert!(report.settled || report.iterations == 8 || report.gave_up, "{places:?}: {report:?}");
+            assert!(
+                report.settled || report.iterations == 8 || report.gave_up != 0,
+                "{places:?}: {report:?}"
+            );
             for (pose, target) in bench.poses(&scene).iter().zip(&scene.targets) {
                 assert!(pose.iter().all(|frame| frame.translation.is_finite() && frame.rotation.is_finite()));
                 let moved = pose[0].translation.distance(target[0].translation);

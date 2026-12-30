@@ -14,6 +14,7 @@
 crates/sapphire_anim/tests/cost.rs::* prints
 crates/sapphire_audio/tests/costs.rs::* prints
 crates/sapphire_audio/tests/music.rs::the_ward_stems_first_fill prints
+crates/sapphire_contact_solver/src/lanes.rs::lanes::what_it_takes_by_the_clock prints
 crates/sapphire_core/tests/debug_draw.rs::* prints
 crates/sapphire_loc/tests/costs.rs::costs prints
 crates/sapphire_platform/src/thermal.rs::thermal::tests::reads_this_os prints

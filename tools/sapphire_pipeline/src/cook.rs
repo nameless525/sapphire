@@ -4145,7 +4145,12 @@ fn physique_warning(
     if !profile.is_none() {
         return Ok(None);
     }
-    Ok(cook_physique(asset, assets)?.warning.map(|why| format!("cooks no body profile: {why}")))
+    Ok(cook_physique(asset, assets)?.warning.map(|why| {
+        format!(
+            "cooks no body profile, so its kinds never fall as ragdolls and play their authored defeats and \
+             reactions: {why}"
+        )
+    }))
 }
 
 /// Brings the report beside the body profile `planned` up to date: `made`, if the profile cooked here, else the one

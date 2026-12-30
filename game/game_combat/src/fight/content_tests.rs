@@ -856,7 +856,7 @@ fn a_new_profile_waits_with_its_kind_and_falls_once_it_fits() {
 
 /// A new profile for a kind standing (M6 A13): its falls are made again from it, and its fighter lying as
 /// it fell stands up to its graph's defeat end, still fallen. A kind whose skeleton has no profile has no
-/// falls, so its defeats play as authored.
+/// falls, so its defeats play as authored, and so has one whose mesh has no body. Both say why.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_new_profile_restocks_falls_and_none_plays_the_authored_defeat() {
@@ -878,18 +878,24 @@ fn a_new_profile_restocks_falls_and_none_plays_the_authored_defeat() {
     let arena = stage.show.arena.as_deref().expect("an arena");
     assert!(!arena.lies(1) && arena.has_fallen(1), "stood up from lying, still fallen");
 
-    // No profile: a kind loaded from a pack with none holds none and has no falls.
+    // No profile, or no body: a kind loaded from a pack without holds none and has no falls.
     drop(stage);
-    let mut bare = Stage::over_pack(
-        write_pack(with_ragdoll(pack_assets(0.0, 0, swing_graph(5), SWING, 0), None)).expect("a pack"),
-    );
-    bare.play_fighters();
-    let _fight = bare.start_fight();
-    bare.stock_enemy_falls();
-    assert!(bare.show.assets.kinds[0].ragdoll.is_none(), "its skeleton has no profile");
-    assert!(!bare.show.falls.has_kind(0), "no falls: its defeat plays as authored");
-    let Err(error) = bare.show.falls_mold(0, &bare.content) else { panic!("none to make") };
-    assert!(error.contains("cooked no ragdoll profile"), "{error}");
+    let assets = || pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+    let mut bodiless = assets();
+    bodiless.retain(|asset| asset.id != Physique::id(look().mesh));
+    for (assets, profiled, why) in [
+        (with_ragdoll(assets(), None), false, "its skeleton cooked no ragdoll profile"),
+        (bodiless, true, "its mesh cooked no body profile"),
+    ] {
+        let mut bare = Stage::over_pack(write_pack(assets).expect("a pack"));
+        bare.play_fighters();
+        let _fight = bare.start_fight();
+        bare.stock_enemy_falls();
+        assert_eq!(bare.show.assets.kinds[0].ragdoll.is_some(), profiled, "{why}");
+        assert!(!bare.show.falls.has_kind(0), "{why}: no falls, so its defeat plays as authored");
+        let Err(error) = bare.show.falls_mold(0, &bare.content) else { panic!("{why}: none to make") };
+        assert!(error.contains(why), "{error}");
+    }
 }
 
 /// A kind's falls are held to its mesh's body, and made again, once, when a cook changes that alone.

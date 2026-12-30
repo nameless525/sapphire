@@ -772,18 +772,18 @@ impl FightShow {
         let ground = ground.ok_or("its fighters don't play graphs")?;
         let kind = self.kind_assets(place).map_err(|error| error.to_string())?;
         let skin = content.mesh_copy(kind.look.mesh).and_then(|mesh| mesh.skin.as_ref());
-        let skeleton = kind.skeleton.as_ref().and_then(|skeleton| content.read(skeleton));
-        let (Some(skin), Some(skeleton)) = (skin, skeleton) else {
+        let skeleton = kind.skeleton.as_ref().and_then(|handle| Some((handle, content.read(handle)?)));
+        let (Some(skin), Some((handle, skeleton))) = (skin, skeleton) else {
             return Err("its skin or skeleton isn't loaded".to_owned());
         };
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
-        let limits = kind.skeleton.as_ref().map(|skeleton| kind.body.limits(skeleton, content));
-        limits
-            .transpose()
-            .and_then(|limits| Ok(enemy::falls(skin, skeleton, cooked)?.zip(limits.flatten())))
-            .map(|made| made.map(|((profile, pose), limits)| (falls::Mold { profile, limits, pose }, ground)))
-            .map_err(|error| format!("enemy {}: {error}", kind.id))
+        let failed = |error| format!("enemy {}: {error}", kind.id);
+        let Some((profile, pose)) = enemy::falls(skin, skeleton, cooked).map_err(failed)? else {
+            return Ok(None);
+        };
+        let limits = kind.body.limits(handle, content).map_err(failed)?;
+        Ok(limits.map(|limits| (falls::Mold { profile, limits, pose }, ground)))
     }
 
     /// Whether the ragdoll profile or the body of the kind at `place` has a new version since its falls were last

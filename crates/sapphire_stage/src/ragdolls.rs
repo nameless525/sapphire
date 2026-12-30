@@ -418,17 +418,17 @@ impl MeshBody {
         self.0.as_ref().map_or(0, |body| content.version_of(body))
     }
 
-    /// Its limits on the mesh's skeleton, or none if the cook made no body. A body made for another version of the
-    /// skeleton is an error. Allocates: a kind's ragdolls share one.
+    /// Its limits on the mesh's skeleton, or none if the cook made no body and said why. A body made for another version of
+    /// the skeleton is an error, and so is a mesh that no body was cooked for: ask only for a character with a ragdoll.
+    /// Allocates: a kind's ragdolls share one.
     pub fn limits(
         &self,
         skeleton: &Handle<Skeleton>,
         content: &Content,
     ) -> Result<Option<BodyLimits>, String> {
-        let (Some(body), Some(joints)) =
-            (self.0.as_ref().and_then(|body| content.read(body)), content.read(skeleton))
-        else {
-            return Ok(None);
+        let body = self.0.as_ref().ok_or("its mesh cooked no body profile")?;
+        let (Some(body), Some(joints)) = (content.read(body), content.read(skeleton)) else {
+            return Err("its body profile or its skeleton isn't loaded".to_owned());
         };
         body_on(body.to_native(), skeleton.id(), joints)
             .map(|body| body.map(BodyLimits::from))
@@ -1116,7 +1116,8 @@ mod tests {
     use super::*;
 
     /// The cook's none (no bodies) reads as no profile, so a kind with one plays its authored defeat and
-    /// nothing warns at run time; a profile that doesn't fit the pose's joints is still an error.
+    /// nothing warns at run time; a profile that doesn't fit the pose's joints is still an error. So does a good profile
+    /// whose mesh the cook made no body for.
     #[test]
     fn the_cooks_none_reads_as_no_profile_and_only_a_damaged_one_fails() {
         let joints = [Joint { name: "hips".to_owned(), parent: None, rest: JointTransform::IDENTITY }];
@@ -1132,18 +1133,22 @@ mod tests {
             let driver = RagdollDriver::cooked(none, limits, &pose, Arc::clone(&world));
             assert!(driver.expect("not an error").is_none());
         }
-        let past = CookedRagdoll {
+        let one_body = |joint| CookedRagdoll {
             bodies: vec![CookedBody {
-                joint: 5,
+                joint,
                 shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
                 mass: 1.0,
                 offset: [0.0; 3],
                 turn: [0.0, 0.0, 0.0, 1.0],
             }],
             joints: Vec::new(),
-        }
-        .to_cooked()
-        .expect("cooks");
+        };
+        let good = one_body(0).to_cooked().expect("cooks");
+        let good = CookedRagdoll::read(&good).expect("a profile of one body");
+        assert!(cooked_profile(good, &pose).expect("it fits").is_some());
+        let bodiless = RagdollDriver::cooked(good, None, &pose, world).expect("not an error");
+        assert!(bodiless.is_none(), "nothing says how far its joints go");
+        let past = one_body(5).to_cooked().expect("cooks");
         let past = CookedRagdoll::read(&past).expect("its bytes are sound by themselves");
         let error = cooked_profile(past, &pose).expect_err("a body on a joint the pose hasn't");
         assert!(error.starts_with("the character's ragdoll: "), "{error}");

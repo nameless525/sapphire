@@ -88,8 +88,8 @@ impl Groups {
             caps,
             groups: Vec::with_capacity(most),
             generations: vec![0; most],
-            kept: Vec::new(),
-            events: Vec::new(),
+            kept: Vec::with_capacity(caps.all_members.into()),
+            events: Vec::with_capacity(most * ContactSet::MAX_ROWS),
         }
     }
 

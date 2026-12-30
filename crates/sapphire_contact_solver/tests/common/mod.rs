@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 
 use sapphire_body::{
     AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, Joints, Physique,
-    ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, Span,
+    ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, SoftRegion, Span,
 };
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
@@ -122,6 +122,11 @@ fn capsule(id: ProxyId) -> ([[f32; 3]; 2], [f32; 2]) {
 
 /// A person `scale` × 1.7 m tall.
 pub fn person(scale: f32) -> Body {
+    person_with_flesh(scale, &[])
+}
+
+/// The same, and those of their capsules give so deep, in metres.
+pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
     let rig = AssetId::from_bytes([7; 16]);
     let segments = SegmentId::ALL.iter().map(|&id| Segment {
         id,
@@ -141,6 +146,16 @@ pub fn person(scale: f32) -> Body {
         let [a, b] = [a, b].map(|end| end.map(|x| x * scale));
         BodyProxy { id, segment: id.segment(), a, b, radius_a: radius_a * scale, radius_b: radius_b * scale }
     });
+    let soft = flesh.iter().map(|&(proxy, compression_m)| SoftRegion {
+        proxy,
+        center: [0.0; 3],
+        extent: [0.1; 3],
+        compression_m,
+        rest_depth_m: 0.0,
+        falloff_m: 0.02,
+        bulge: 0.0,
+        bulge_width_m: 0.02,
+    });
     // The tests have places of their own.
     let anchors = AnchorId::standard().map(|id| BodyAnchor {
         id: id.number(),
@@ -159,6 +174,7 @@ pub fn person(scale: f32) -> Body {
         segments: segments.collect(),
         proxies: proxies.collect(),
         anchors: anchors.collect(),
+        soft: soft.collect(),
         measures: BodyMeasures {
             stature: 1.7 * scale,
             hip_height: 0.87 * scale,
@@ -502,6 +518,40 @@ pub fn seven_hold_one() -> Scene {
     for (at, [right, left]) in held.into_iter().enumerate() {
         scene.grip((at + 1, "palm", Right), (0, right.0, right.1));
         scene.grip((at + 1, "palm", Left), (0, left.0, left.1));
+    }
+    scene
+}
+
+/// So many in a ring, that far from the next, each with an arm over both neighbours' shoulders. Their clips have the arms
+/// up from their sides by `up`.
+pub fn huddle(count: usize, apart: f32, up: f32) -> Scene {
+    let radius = apart * 0.5 / sapphire_math::det::sin(PI / count as f32);
+    let places: Vec<_> = circle(count, radius).collect();
+    let mut scene = Scene::standing(&places);
+    for target in &mut scene.targets {
+        turn(target, SegmentId::LeftUpperArm, Vec3::Z, up);
+        turn(target, SegmentId::RightUpperArm, Vec3::Z, -up);
+    }
+    for at in 0..count {
+        for (side, other) in [(Left, at + 1), (Right, at + count - 1)] {
+            let ends = [on(at, 1.0, "palm", side), on(other % count, 1.0, "shoulder", side)];
+            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
+        }
+    }
+    scene
+}
+
+/// So many shoulder to shoulder, each with an arm round both neighbours.
+pub fn row(count: usize) -> Scene {
+    let places: Vec<_> = (0..count).map(|at| (0.45 * at as f32, 0.0, 0.0)).collect();
+    let mut scene = Scene::standing(&places);
+    for right in 1..count {
+        for (at, side, other, place) in
+            [(right - 1, Left, right, "lower back"), (right, Right, right - 1, "shoulder blade")]
+        {
+            let ends = [on(at, 1.0, "palm", side), on(other, 1.0, place, Left)];
+            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
+        }
     }
     scene
 }

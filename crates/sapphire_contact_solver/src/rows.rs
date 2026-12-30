@@ -24,7 +24,7 @@ use crate::slide::{Slides, Stand};
 use crate::spread::{Spread, spread, spread_below};
 use crate::tuning::{
     FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, KEEP_SOFTNESS, LEAST_GIVE, LEAST_STIFFNESS,
-    LIMIT_SOFTNESS, ROOT_LEAN, ROOT_NEAR, ROOT_REACH, SETTLED_GAP, SETTLED_TURN, hold,
+    LIMIT_SOFTNESS, ROOT_LEAN, ROOT_NEAR, ROOT_REACH, SETTLED_ARM, SETTLED_GAP, SETTLED_TURN, hold,
 };
 
 /// The most members in a problem.
@@ -238,6 +238,21 @@ impl<R: Real> Row<R> {
         let softness = roll.curves / pull;
         let row = Self::limit(push, Unit::Metres, R::ZERO, R::ZERO);
         Self { why: Why::Roll, softness, only_pushes: false, on: true, ..row }
+    }
+
+    /// How much room a limit or a pair has left, in metres: what goes first where not all have a place. A roll holds nobody
+    /// off, so it goes before them all.
+    pub fn room(&self) -> R {
+        match (self.why, self.unit) {
+            (Why::Roll, _) => R::of(f32::MAX),
+            (_, Unit::Metres) => self.error,
+            (_, Unit::Radians) => self.error * R::of(SETTLED_ARM),
+        }
+    }
+
+    /// Whether it keeps those two off each other: at an end that goes past the other, or anywhere.
+    fn is_of(&self, two: [Name; 2], at: u8) -> bool {
+        matches!(self.why, Why::Pair { pair, place } if pair == two && (at != PAST || place == PAST))
     }
 
     /// The leg that it can be folded with.
@@ -661,6 +676,15 @@ fn order(pair: [Name; 2], place: u8) -> u32 {
 pub(crate) const LEGS: usize = 2;
 const FIRST_THIGH: usize = sapphire_body::SegmentId::LeftThigh.index();
 
+/// What became of the pairs that a step would have taken through each other.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Crossed {
+    /// How many limits and pairs went without a row for them, or how many of them did.
+    pub left_out: usize,
+    /// Whether one went that others stood behind on the list.
+    pub moved_up: bool,
+}
+
 /// Every row of a solve, in the order they are solved in: goals by member and then key, those between members last,
 /// and after them each member's limits and what keeps its own capsules apart, and what keeps two members apart.
 #[derive(Clone, Debug, Default)]
@@ -769,21 +793,21 @@ impl<R: Real> Rows<R> {
         if fits { Ok(()) } else { Err(Unsolved::NoRoom) }
     }
 
-    /// Makes ready for a matrix of the rows in force. Where there are more numbers than room, those that only push and
-    /// have the most room left wait.
+    /// Makes ready for a matrix of the rows in force. Where there are more numbers than room, those of limits and pairs that
+    /// have the most [room](Row::room) left wait.
     pub fn make_fit(&mut self) {
         while self.numbers() > self.most[1] {
             let rows = self.list.iter().enumerate();
             let may_wait = rows
                 .filter(|(_, row)| row.on && matches!(row.why, Why::Limit | Why::Pair { .. } | Why::Roll));
-            let Some((at, _)) = farthest(may_wait.map(|(at, row)| (at, row.error))) else { break };
+            let Some((at, _)) = farthest(may_wait.map(|(at, row)| (at, row.room()))) else { break };
             (self.list[at].on, self.list[at].waits) = (false, true);
         }
     }
 
-    /// How many rows wait for room in the matrix.
+    /// How many limits and pairs wait for room in the matrix.
     pub fn waiting(&self) -> usize {
-        self.list.iter().filter(|row| row.waits).count()
+        self.list.iter().filter(|row| row.waits && row.why != Why::Roll).count()
     }
 
     /// How many numbers the matrix holds with the rows in force.
@@ -855,7 +879,7 @@ impl<R: Real> Rows<R> {
         let mut left_out = 0;
         for (m, figure) in figures.iter().enumerate() {
             self.limits[m] = self.list.len()..self.list.len();
-            let mut add = |rows: &mut Self, row: Row<R>| left_out += usize::from(!rows.add(row, Some(m)));
+            let mut add = |rows: &mut Self, row: Row<R>| left_out += usize::from(rows.add(row, Some(m)));
             let held = self.held[m];
             let pelvis = |force, torque| {
                 let wrench = Wrench { force, torque };
@@ -893,9 +917,9 @@ impl<R: Real> Rows<R> {
         self.apart = self.list.len()..self.list.len();
         pairs.near(None, figures, |near| {
             let push = self.last_push(&near);
-            left_out += usize::from(!self.add(Row::pair(&near, figures, push), None));
+            left_out += usize::from(self.add(Row::pair(&near, figures, push), None));
             for roll in near.rolls.iter().flatten().filter(|_| push > R::ZERO) {
-                self.add(Row::roll(&near, roll, figures, push), None);
+                left_out += usize::from(self.add(Row::roll(&near, roll, figures, push), None));
             }
         });
         self.carry(of_goals);
@@ -909,62 +933,76 @@ impl<R: Real> Rows<R> {
         left_out
     }
 
-    /// Whether two have a row: that of an end which a step would take past the other, or any.
+    /// Whether two have a row that a step heeds: that of an end which the step would take past the other, or any.
     pub fn has(&self, two: [Name; 2], at: u8) -> bool {
-        let there = |place| at != PAST || place == PAST;
-        self.list
-            .iter()
-            .any(|row| matches!(row.why, Why::Pair { pair, place } if pair == two && there(place)))
+        self.list.iter().any(|row| !row.waits && row.is_of(two, at))
     }
 
     /// Adds the pairs that a step would take through each other, in force: `spreads` is what the pulls of that step meet,
-    /// by `eases`. Gives how many there was no room for.
+    /// by `eases`. With no room, limits and pairs that aren't in force make way, those with the most room first.
     pub fn add_crossed(
         &mut self,
         figures: &[Figure<R>],
         eases: &[Eases<R>],
         pairs: &Pairs<R>,
         spreads: &mut [[Spread<R>; SEGMENTS]],
-    ) -> usize {
-        let (listed, mut left_out) = (self.list.len(), 0);
+    ) -> Crossed {
+        let mut crossed = Crossed { left_out: 0, moved_up: false };
+        let mut added = 0;
         for near in pairs.crossed(figures) {
-            if self.list.len() == self.most[0] {
-                left_out += 1;
-            } else {
-                self.list.push(Row { on: true, ..Row::pair(&near, figures, R::ZERO) });
-                self.apart.end += 1;
+            // One that waited has waited long enough.
+            if let Some(row) = self.list.iter_mut().find(|row| row.waits && row.is_of(near.pair, near.place))
+            {
+                (row.on, row.waits) = (row.can_change(), false);
+                continue;
             }
+            if self.list.len() == self.most[0] {
+                let gone = self.push_out(|row| !row.on || row.why == Why::Roll);
+                crossed.moved_up |= gone.is_some();
+                crossed.left_out += usize::from(gone != Some(Why::Roll));
+                if gone.is_none() {
+                    continue;
+                }
+            }
+            self.list.push(Row { on: true, ..Row::pair(&near, figures, R::ZERO) });
+            self.apart.end += 1;
+            added += 1;
         }
+        let listed = self.list.len() - added;
         let carried = self.carrying;
         self.carry(listed);
         for (m, figure) in figures.iter().enumerate() {
             spread_below(figure, &eases[m], self.carrying[m] & !carried[m], &mut spreads[m]);
         }
         self.soften(listed, figures, spreads);
-        left_out
+        crossed
     }
 
-    /// Adds a row of `member`'s, or of two. With no room, the one with the most room left is left out: false.
+    /// Adds a row of `member`'s, or of two. With no room, the one with the most room left goes without. Gives whether that
+    /// was a limit or a pair.
     fn add(&mut self, row: Row<R>, member: Option<usize>) -> bool {
-        let fits = self.list.len() < self.most[0];
-        if !fits {
-            let of_goals = self.of_goals();
-            let others = self.list.iter().enumerate().skip(of_goals).map(|(at, row)| (at, row.error));
-            match farthest(others) {
-                Some((at, room)) if row.error < room => {
-                    self.list.remove(at);
-                    for range in self.limits.iter_mut().chain([&mut self.apart]) {
-                        range.start -= usize::from(range.start > at);
-                        range.end -= usize::from(range.end > at);
-                    }
-                }
-                _ => return false,
+        let mut left_out = None;
+        if self.list.len() == self.most[0] {
+            left_out = self.push_out(|other| other.room() > row.room());
+            if left_out.is_none() {
+                return row.why != Why::Roll;
             }
         }
         self.list.push(row);
         let range = member.map_or(&mut self.apart, |m| &mut self.limits[m]);
         range.end += 1;
-        fits
+        left_out.is_some_and(|why| why != Why::Roll)
+    }
+
+    /// Takes the limit or pair with the most room left off the list, of those that `may` go. Gives what it was, if there's one.
+    fn push_out(&mut self, may: impl Fn(&Row<R>) -> bool) -> Option<Why> {
+        let others = self.list.iter().enumerate().skip(self.of_goals()).filter(|(_, row)| may(row));
+        let (at, _) = farthest(others.map(|(at, row)| (at, row.room())))?;
+        for range in self.limits.iter_mut().chain([&mut self.apart]) {
+            range.start -= usize::from(range.start > at);
+            range.end -= usize::from(range.end > at);
+        }
+        Some(self.list.remove(at).why)
     }
 
     /// Notes which segments carry the rows from `first` on, besides those before them.

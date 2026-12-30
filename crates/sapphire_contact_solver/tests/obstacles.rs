@@ -150,43 +150,83 @@ fn passes(before: [Vec3; 2], after: [Vec3; 2], bar: &Obstacle) -> bool {
     })
 }
 
+/// Flesh gives way: a hip stands that much in a wall and no more.
+#[test]
+fn flesh_gives_against_an_obstacle() {
+    let mut bench = Bench::new();
+    for gives in [0.0, 0.012] {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+        scene.body = person_with_flesh(1.0, &[(ProxyId::Pelvis, gives)][..usize::from(gives > 0.0)]);
+        scene.obstacles.push(block(Vec3::new(0.0, 0.92, 0.27), Vec3::new(1.0, 0.03, 0.2)));
+        let hip = |pose: &Pose| deepest(&scene, pose, |id| id == ProxyId::Pelvis);
+        let before = hip(&scene.targets[0]);
+        let report = bench.solve(&scene, 200);
+        let after = hip(&bench.pose(0));
+        assert!(before > 0.025 && report.settled && report.deepest < 1e-4, "{before}: {report:?}");
+        assert!((after - gives).abs() < 1e-3, "{after} m deep, and it gives {gives}");
+    }
+}
+
+/// Somebody asked to put a palm there, past a level bar at that height, that far in front of them and tilted so much.
+fn past_a_bar([height, far, tilt]: [f32; 3], to: Vec3) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let there = Site::At(Place { point: to, normal: Vec3::NEG_Z, tangent: Vec3::Y });
+    scene.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Right), there]));
+    let rotation = quat_from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2 + tilt);
+    let at = Frame { translation: Vec3::new(0.0, height, far), rotation };
+    scene.obstacles.push(Obstacle { shape: Solid::Capsule { half: 1.0, radius: 0.008 }, at, key: 1 });
+    scene
+}
+
+/// How many capsules go through the first obstacle in any of the first 16 steps, and how many of those steps left
+/// something out.
+fn go_through(scene: &Scene, bench: &mut Bench) -> [usize; 2] {
+    let (mut before, mut through, mut left_out) = (scene.targets[0], 0, 0);
+    for iterations in 1..=16 {
+        left_out += usize::from(bench.solve(scene, iterations).left_out > 0);
+        let after = bench.pose(0);
+        let [from, to] = [&before, &after].map(|pose| lines(scene, pose));
+        through += from.iter().zip(&to).filter(|(a, b)| passes(a.1, b.1, &scene.obstacles[0])).count();
+        before = after;
+    }
+    [through, left_out]
+}
+
+const BARS: [[f32; 3]; 5] =
+    [[1.0, 0.25, 0.0], [1.1, 0.3, 0.0], [1.2, 0.3, 0.3], [1.25, 0.3, 0.2], [1.2, 0.25, 0.4]];
+const PAST_THEM: [Vec3; 3] =
+    [Vec3::new(-0.15, 1.25, 0.5), Vec3::new(-0.2, 1.05, 0.55), Vec3::new(0.05, 1.35, 0.45)];
+
 /// No step takes an arm through a bar as thin as a finger, though a cold start's go farther than from one side of it to
 /// the other. The arms are asked behind it, and end on the side that they came from.
 #[test]
 fn a_thin_bar_holds() {
     let mut bench = Bench::new();
     let mut in_the_way = 0;
-    for (height, far, tilt) in
-        [(1.0, 0.25, 0.0), (1.1, 0.3, 0.0), (1.2, 0.3, 0.3), (1.25, 0.3, 0.2), (1.2, 0.25, 0.4)]
-    {
-        for to in [Vec3::new(-0.15, 1.25, 0.5), Vec3::new(-0.2, 1.05, 0.55), Vec3::new(0.05, 1.35, 0.45)] {
-            let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
-            let there = Site::At(Place { point: to, normal: Vec3::NEG_Z, tangent: Vec3::Y });
-            scene.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Right), there]));
-            let rotation = quat_from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2 + tilt);
-            let at = Frame { translation: Vec3::new(0.0, height, far), rotation };
-            scene.obstacles.push(Obstacle { shape: Solid::Capsule { half: 1.0, radius: 0.008 }, at, key: 1 });
-            for keep_out in [true, false] {
-                scene.keep_out = keep_out;
-                let mut before = scene.targets[0];
-                let mut through = 0;
-                for iterations in 1..=16 {
-                    bench.solve(&scene, iterations);
-                    let after = bench.pose(0);
-                    let [from, to] = [&before, &after].map(|pose| lines(&scene, pose));
-                    through +=
-                        from.iter().zip(&to).filter(|(a, b)| passes(a.1, b.1, &scene.obstacles[0])).count();
-                    before = after;
-                }
-                if keep_out {
-                    assert_eq!(through, 0, "{height}, {far}, {tilt}, to {to}");
-                } else {
-                    in_the_way += usize::from(through > 0);
-                }
-            }
+    for bar in BARS {
+        for to in PAST_THEM {
+            let mut scene = past_a_bar(bar, to);
+            assert_eq!(go_through(&scene, &mut bench), [0, 0], "{bar:?}, to {to}");
+            scene.keep_out = false;
+            in_the_way += usize::from(go_through(&scene, &mut bench)[0] > 0);
         }
     }
     assert!(in_the_way >= 5, "only {in_the_way} go through where nothing holds them");
+}
+
+/// Where there's no room for every row, what a step would take past the bar gets its place from one with more room left.
+#[test]
+fn a_thin_bar_holds_in_a_full_room() {
+    let mut bench = Bench::with(Room { rows: 24, ..Room::EIGHT });
+    let mut left_out = 0;
+    for bar in BARS {
+        for to in PAST_THEM {
+            let [through, full] = go_through(&past_a_bar(bar, to), &mut bench);
+            assert_eq!(through, 0, "{bar:?}, to {to}");
+            left_out += full;
+        }
+    }
+    assert!(left_out > 100, "the room is full in only {left_out} steps");
 }
 
 /// A shoulder and an elbow that turn against each other leave the hand where it is and swing the elbow to the other side.
@@ -214,15 +254,7 @@ fn turns_that_cancel_carry_nothing_through() {
         scene.obstacles.push(Obstacle { shape: Solid::Capsule { half: 0.12, radius: 0.008 }, at, key: 1 });
         for keep_out in [true, false] {
             scene.keep_out = keep_out;
-            let (mut before, mut through) = (scene.targets[0], 0);
-            for iterations in 1..=16 {
-                bench.solve(&scene, iterations);
-                let after = bench.pose(0);
-                let [from, to] = [&before, &after].map(|pose| lines(&scene, pose));
-                through +=
-                    from.iter().zip(&to).filter(|(a, b)| passes(a.1, b.1, &scene.obstacles[0])).count();
-                before = after;
-            }
+            let [through, _] = go_through(&scene, &mut bench);
             assert_eq!(through > 0, !keep_out, "{point}: {through} go through");
         }
     }

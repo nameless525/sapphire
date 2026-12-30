@@ -908,7 +908,7 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertEqual(160 * page, 2_621_440)
 
         # 2. Selected M7 Pools (2,188p), Audio SPSC (768K = 48p), UX3a (512K = 32p), UX10 (160K = 10p), wasmi (0.500 MiB = 32p), NetRollbackRingV3 (96K = 6p).
-        sel_pages = 640 + 272 + 144 + 160 + 32 + 96 + 16 + 36 + 45 + 352 + 395
+        sel_pages = 640 + 272 + 144 + 160 + 32 + 96 + 22 + 36 + 45 + 352 + 389
         self.assertEqual(sel_pages, 2_188)
         sel_b = sel_pages * page
         self.assertEqual(sel_b, 35_848_192)

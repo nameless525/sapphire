@@ -47,6 +47,10 @@ fn gap(a: &Capsule, b: &Capsule) -> f32 {
     })
 }
 
+fn is_hand(id: ProxyId) -> bool {
+    matches!(id, ProxyId::LeftHand | ProxyId::RightHand)
+}
+
 /// How deep any two members are in each other, but for hands and for what a contact joins.
 fn deepest(scene: &Scene, poses: &[Pose]) -> f32 {
     let bodies: Vec<_> = poses.iter().map(|pose| capsules(scene, pose)).collect();
@@ -56,8 +60,7 @@ fn deepest(scene: &Scene, poses: &[Pose]) -> f32 {
     for (m, one) in bodies.iter().enumerate() {
         for (a, x) in one {
             for (b, y) in bodies[m + 1..].iter().flatten() {
-                let hand = [a, b].iter().any(|id| matches!(id, ProxyId::LeftHand | ProxyId::RightHand));
-                if !hand && !joined.contains(&[a.segment(), b.segment()]) {
+                if !is_hand(*a) && !is_hand(*b) && !joined.contains(&[a.segment(), b.segment()]) {
                     deepest = deepest.max(-gap(x, y));
                 }
             }
@@ -124,6 +127,177 @@ fn a_short_list_does_as_well() {
         let off = apart(a, b);
         assert!(off < 1e-3, "{off} m");
     }
+}
+
+/// Whether two lines pass through each other on their straight way from where they were, `[before, after]`, to where they
+/// are: whether one is on the other's other side after, and the two met between their ends.
+fn pass(a: [[Vec3; 2]; 2], b: [[Vec3; 2]; 2]) -> bool {
+    let at = |line: [[Vec3; 2]; 2], t: f32| [0, 1].map(|end| line[0][end].lerp(line[1][end], t));
+    let mut last: Option<(Vec3, f32)> = None;
+    for step in 0..=20 {
+        let ([a, a_end], [b, b_end]) = (at(a, step as f32 / 20.0), at(b, step as f32 / 20.0));
+        let (u, v, w) = (a_end - a, b_end - b, b - a);
+        let mut square = u.cross(v);
+        if last.is_some_and(|(before, _)| before.dot(square) < 0.0) {
+            square = -square;
+        }
+        let long = u.cross(v).dot(square).abs().max(1e-12);
+        let shares = [w.cross(v).dot(u.cross(v)) / long, w.cross(u).dot(u.cross(v)) / long];
+        let side = w.dot(square);
+        if last.is_some_and(|(_, before)| before * side < 0.0)
+            && shares.iter().all(|share| (0.0..=1.0).contains(share))
+        {
+            return true;
+        }
+        last = Some((square, side));
+    }
+    false
+}
+
+/// Four steps of `scene`: whether they say that one took something through, how many left something out, and the first
+/// two limbs, but for hands, that go through each other without a word.
+fn go_through(bench: &mut Bench, scene: &Scene) -> (bool, usize, Option<String>) {
+    let clips: Vec<_> = scene.targets.iter().map(|pose| capsules(scene, pose)).collect();
+    let (mut before, mut left_out) = (clips.clone(), 0);
+    for iterations in 1..=4 {
+        let report = bench.solve(scene, iterations);
+        left_out += usize::from(report.left_out > 0);
+        if report.gave_up || report.crossing {
+            return (report.crossing, left_out, None);
+        }
+        let after: Vec<_> = bench.poses(scene).iter().map(|pose| capsules(scene, pose)).collect();
+        for (n, m) in (0..clips.len()).flat_map(|n| (0..n).map(move |m| (n, m))) {
+            for (a, x) in clips[m].iter().enumerate().filter(|(_, x)| !is_hand(x.0)) {
+                for (b, y) in clips[n].iter().enumerate().filter(|(_, y)| !is_hand(y.0)) {
+                    let way = |of: usize, c: usize| [before[of][c].1.0, after[of][c].1.0];
+                    // Two that the clips have in each other may come out on either side.
+                    if pass(way(m, a), way(n, b)) && gap(&x.1, &y.1) >= 0.0 {
+                        let two = format!("{:?} of {m} and {:?} of {n} in step {iterations}", x.0, y.0);
+                        return (false, left_out, Some(two));
+                    }
+                }
+            }
+        }
+        before = after;
+    }
+    (false, left_out, None)
+}
+
+/// A huddle can ask for more rows than its room has, or for a larger matrix. Still no step takes a limb of one through
+/// another without a word: what it would take through gets its place from a row with more room left.
+#[test]
+fn a_huddle_that_overfills_its_room_stays_apart() {
+    let small = Room { numbers: 3_000, ..Room::SIX };
+    for (room, count, off, up) in [
+        (Room::SIX, 5, 0.6, 0.9),
+        (Room::SIX, 5, 0.7, 1.5),
+        (Room::SIX, 6, 0.7, 1.2),
+        (Room::SIX, 6, 0.7, 1.5),
+        (small, 6, 0.7, 0.9),
+        (small, 6, 0.7, 1.5),
+    ] {
+        let (mut bench, scene) = (Bench::with(room), huddle(count, off, up));
+        let mut left_out = 0;
+        for tick in (0..60).step_by(4) {
+            let (said, full, two) = go_through(&mut bench, &playing(&scene, tick));
+            assert_eq!(two, None, "{count} at {off}, {tick}");
+            assert!(!said || room == small, "{count} at {off}, {tick}");
+            left_out += full;
+        }
+        assert!(left_out > 10, "{count} at {off}: {left_out}");
+    }
+}
+
+/// A row as close as people stand fits the room of its size, and a report says so of each solve of it.
+#[test]
+fn a_row_fits_its_room() {
+    for (room, count) in [(Room::FOUR, 4), (Room::SIX, 6), (Room::EIGHT, 8)] {
+        let (mut bench, scene) = (Bench::with(room), row(count));
+        for tick in [17, 40] {
+            for iterations in [4, 8] {
+                let report = bench.solve(&playing(&scene, tick), iterations);
+                let whole = report.left_out == 0 && !report.crossing && !report.gave_up;
+                assert!(whole, "{count}, {tick}: {report:?}");
+            }
+        }
+    }
+}
+
+/// A step that takes something through after its last retake says so.
+#[test]
+fn a_report_says_when_retakes_ran_out() {
+    let mut bench = Bench::with(Room::SIX);
+    let scene = playing(&huddle(5, 0.5, 1.2), 43);
+    let report = bench.solve(&scene, 1);
+    assert!(report.crossing && report.left_out == 0 && !report.gave_up, "{report:?}");
+}
+
+/// Somebody with their right hand in the chest of one they face, where a touch at that weight has it.
+fn hand_in_a_chest(weight: f32) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.62, PI)]);
+    turn(&mut scene.targets[0], SegmentId::RightUpperArm, Vec3::NEG_X, 1.35);
+    turn(&mut scene.targets[0], SegmentId::RightUpperArm, Vec3::Y, 0.25);
+    let ends = [on(0, 1.0, "palm", Right), on(1, 1.0, "chest", Left)];
+    let weight = ContactLoad::from_share(weight).unwrap();
+    scene.add(Goal { weight, ..goal(ContactKind::Touch, ends) });
+    scene
+}
+
+/// How deep people stand in each other is told as far as no contact joins them, with no step where one begins.
+#[test]
+fn a_report_says_how_deep_anybody_is() {
+    let mut bench = Bench::new();
+    let mut two = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.1, PI)]);
+    two.goals.clear();
+    let [told, found] = [bench.solve(&two, 0).deepest, deepest(&two, &two.targets)];
+    assert!(found > 0.05 && (told - found).abs() < 1e-4, "{told}, and it's {found}");
+    // What nothing here can move isn't anybody's to mend.
+    two.free = vec![Free::NONE; 2];
+    assert_eq!(bench.solve(&two, 8).deepest, 0.0);
+
+    let [whole, faint, held] =
+        [0.0, 0.004, 1.0].map(|weight| bench.solve(&hand_in_a_chest(weight), 0).deepest);
+    assert!(whole > 0.03 && (whole - faint).abs() < 1e-3, "{faint}, and {whole} with no contact");
+    // What the touch isn't on still counts.
+    assert!(held < whole - 5e-3, "{held}, and {whole} with no contact");
+}
+
+/// A contact joins two as far as its weight goes: one that has hardly begun lets no hand into a chest.
+#[test]
+fn a_faint_contact_joins_nobody() {
+    let mut bench = Bench::new();
+    let mut deep = |weight: f32| {
+        let scene = hand_in_a_chest(weight);
+        bench.solve(&scene, 200);
+        let of = |member, id| {
+            let own = capsules(&scene, &bench.pose(member));
+            own.into_iter().find(|own| own.0 == id).expect("a capsule").1
+        };
+        let ([wrist, tips], [thick, thin]) = of(0, ProxyId::RightHand);
+        // As far as its palm.
+        let palm = ([wrist, wrist.lerp(tips, 0.4)], [thick, thick + (thin - thick) * 0.4]);
+        let chest = [ProxyId::LowerChest, ProxyId::UpperChest].map(|id| gap(&palm, &of(1, id)));
+        -chest[0].min(chest[1])
+    };
+    let [faint, whole] = [0.004, 1.0].map(&mut deep);
+    assert!(faint < 1e-3 && whole > 5e-3, "{faint} m deep, and {whole} at full weight");
+}
+
+/// What a keep-out tells is what the solve kept: a hand that holds something counts up to its palm.
+#[test]
+fn a_keep_out_measures_a_holding_hand_as_the_solve_does() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.62, PI)]);
+    let palm = on(0, 1.0, "palm", Right);
+    // Its fingers point at the other's chest.
+    let there = Place { point: Vec3::new(-0.05, 1.15, 0.36), normal: Vec3::X, tangent: Vec3::Z };
+    let hold = goal(ContactKind::Grip, [palm, Site::At(there)]);
+    scene.add(Goal { flags: ContactFlags::ALIGN_FRAME, ..hold });
+    let apart = goal(ContactKind::KeepOut, [palm, on(1, 1.0, "breastbone", Left)]);
+    let keep = scene.add(Goal { gap: 0.1, ..apart });
+    let report = bench.solve(&scene, 200);
+    let met = bench.out.goal(keep);
+    assert!(report.settled && met.gap < 1e-3, "{met:?}, {report:?}");
 }
 
 /// Two whose clips have them in each other are moved apart, though nobody asked for anything.

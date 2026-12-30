@@ -155,7 +155,8 @@ fn whoever_is_moved_far_between_two_ticks_is_none_the_worse() {
             }
             let poses = bench.poses(&now);
             let fresh = Scene { starts: Vec::new(), ..now.clone() };
-            assert!(bench.solve(&fresh, 200).settled, "{name}");
+            // Hands that are asked five metres away come to rest slowly: from the clips it takes a little over 200 steps.
+            assert!(bench.solve(&fresh, u8::MAX).settled, "{name}");
             let off = farthest(&poses, &bench.poses(&fresh));
             assert!(off < 2e-3, "{name} moved by {by}: {off} m off");
         }

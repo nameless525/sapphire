@@ -22,8 +22,8 @@ pub struct Room {
     /// Eight at most.
     pub members: usize,
     pub goals: usize,
-    /// Three a goal, or four where it may slide, two more for facing or three for a whole frame, and one for each limit
-    /// that a joint is near.
+    /// Three a goal, or four where it may slide, two more for facing or three for a whole frame, one for each limit that a
+    /// joint is near, and up to five for each two capsules, or one and an obstacle, that are near each other.
     pub rows: usize,
     /// The numbers in the matrix.
     pub numbers: usize,
@@ -36,20 +36,26 @@ pub struct Room {
 
 impl Room {
     /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: the
-    /// matrix is full first. With every heel and ball planted it holds some 21 more goals between two members whose
-    /// normals should meet, and the limits of joints and what keeps bodies apart share it: from the 19th on some limits are
+    /// matrix is full first. With every heel and ball planted it holds some 26 more goals between two members whose
+    /// normals should meet, and the limits of joints and what keeps bodies apart share it: from the 20th on some limits are
     /// left out (see [`Report::left_out`]).
+    ///
+    /// Each room has every row of the closest huddles and rows that six shipped bodies make of its size, an arm round both
+    /// neighbours. Broader people, or arms that hang where the next one stands, can ask for more.
     pub const EIGHT: Self = Self {
         members: 8,
         goals: ContactSet::MAX_ROWS,
-        rows: 280,
-        numbers: 6_000,
+        rows: 340,
+        numbers: 9_000,
         obstacles: 16,
         pairs: 1_150,
     };
-    /// For up to six: with every heel and ball planted, some 16 more goals of that kind, from the 14th on without all limits.
+    /// For up to six: with every heel and ball planted, some 20 more goals of that kind, from the 15th on without all limits.
     pub const SIX: Self =
-        Self { members: 6, goals: 72, rows: 180, numbers: 3_500, obstacles: 16, pairs: 1_000 };
+        Self { members: 6, goals: 72, rows: 260, numbers: 5_400, obstacles: 16, pairs: 800 };
+    /// For up to four, the most in a group on a phone, with as many goals of that kind as [`Self::SIX`].
+    pub const FOUR: Self =
+        Self { members: 4, goals: 40, rows: 200, numbers: 5_400, obstacles: 16, pairs: 600 };
 }
 
 /// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads: what that goes on from is
@@ -149,7 +155,7 @@ impl Solution {
         self.goals.clear();
         self.goals.resize(work.rows.aims.len() + work.pairs.kept.len(), Met::default());
         for kept in &work.pairs.kept {
-            self.goals[kept.goal].gap = kept.missed(figures).get();
+            self.goals[kept.goal].gap = work.pairs.missed(kept, figures).get();
         }
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);
@@ -200,7 +206,8 @@ pub struct Report {
     pub cost: f32,
     /// How deep one capsule is in another or in an obstacle at most, in metres, past what their flesh gives, what the
     /// clips have of one body and what a [`KeepOut`](sapphire_contact::ContactKind::KeepOut) asks. A pair that
-    /// a contact joins isn't in it.
+    /// a contact joins counts as far as it doesn't: not at all at full weight. Nor do two that nothing in the problem can
+    /// move, as both are wholly held or one is an obstacle.
     pub deepest: f32,
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
@@ -208,11 +215,18 @@ pub struct Report {
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
     /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
-    /// Limits and pairs left out for want of room, those with the most room between them first.
+    /// Whether a step still took two into or through each other after it had been worked out again as often as it may be. A
+    /// limb can then be on the wrong side of another, and going on from there doesn't bring it back.
+    pub crossing: bool,
+    /// The most limits and pairs that a step left out for want of room: those with the most room left before they press.
+    /// What a step would then have taken through each other gets the place of another, so a limb is on the wrong side of
+    /// one only with [`Self::crossing`] or [`Self::gave_up`]. It can still end past a limit or in somebody, which
+    /// [`Self::past_limit`] and [`Self::deepest`] tell.
     pub left_out: u16,
-    /// Whether it ended because it couldn't find which limits and pairs press, or had a step that was none. Only people who
-    /// stand deep in each other or on one spot come to that. What it hands out is as finite as any other pose and not one
-    /// to show. The same solve again would end there too, and one that goes on from its [`Start`]s often gets further.
+    /// Whether it ended because it couldn't find which limits and pairs press, or had a step that was none. People who
+    /// stand deep in each other or on one spot come to that, and now and then a crowd that has more rows than room. What
+    /// it hands out is as finite as any other pose and not one to show. The same solve again would end there too, and one
+    /// that goes on from its [`Start`]s often gets further.
     pub gave_up: bool,
 }
 
@@ -236,6 +250,7 @@ impl Report {
             deepest: work.pairs.deepest.get(),
             past_limit: past_limit.get(),
             root_stopped,
+            crossing: ended.crossing,
             left_out: u16::try_from(ended.left_out + work.pairs.left_out).unwrap_or(u16::MAX),
             gave_up: ended.gave_up,
         }
@@ -245,12 +260,13 @@ impl Report {
 /// Why nothing was solved. Nothing has moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsolved {
-    /// A target or a goal has a number that isn't one.
+    /// A target, a goal or an obstacle has a number that isn't one.
     NotFinite,
-    /// A target's rotation isn't a unit turn, or a goal's normal or tangent no unit vector, or the two aren't at right
-    /// angles where its facing goes by both, or something is more than 256 m from the group's origin along an axis.
+    /// A target's or an obstacle's rotation isn't a unit turn, or a goal's normal or tangent no unit vector, or the two
+    /// aren't at right angles where its facing goes by both, or something is more than 256 m from the group's origin along
+    /// an axis.
     Malformed,
-    /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
+    /// There are more members, goals or obstacles than room, or the goals' rows or their numbers in the matrix are.
     NoRoom,
     /// A target isn't a body's 19 segments, or a [`Start`] is another body's, or a goal is on a member that isn't there, or
     /// a keep-out isn't between two segments on members that have capsules and share no joint.
@@ -260,11 +276,12 @@ pub enum Unsolved {
 impl fmt::Display for Unsolved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NotFinite => "a target or a goal has a number that isn't one",
-            Self::Malformed => "a target or a goal has a turn, a direction or a place that can't be one",
-            Self::NoRoom => "there are more members or contacts than room",
+            Self::NotFinite => "a target, a goal or an obstacle has a number that isn't one",
+            Self::Malformed => "a target, a goal or an obstacle has a turn, a direction or a place that can't be one",
+            Self::NoRoom => "there are more members, contacts or obstacles than room",
             Self::Mismatched => {
-                "a target isn't a body's 19 segments, or a start is another body's, or a goal is on a member that isn't there"
+                "a target isn't a body's 19 segments, or a start is another body's, or a goal is on a member that isn't \
+                 there, or a keep-out is between two that can't keep apart"
             }
         })
     }

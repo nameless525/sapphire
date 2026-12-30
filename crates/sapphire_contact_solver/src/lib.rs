@@ -87,12 +87,14 @@
 //!    would pull are let go and those that break are taken up, until none is wrong (`solve`).
 //! 4. **The step** (`sweeps`, `figure`). The pulls go through each body once, from the tips in, and give every joint's
 //!    turn. How much of it is taken depends on how it agrees with the last. Where it would take two capsules through
-//!    each other, or one through an obstacle, they get a row and it's worked out again.
+//!    each other, or one through an obstacle, they get a row and it's worked out again, a few times over
+//!    ([`Report::crossing`]).
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
 //! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
-//! ([`Report::gave_up`]). Every number that was chosen is in `tuning`, with its unit and its reason. Everything is
-//! written over a number type (`real`), so that a test can count what a solve costs with the code that runs.
+//! ([`Report::gave_up`]). Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a
+//! length of nothing from being divided by stands beside the shapes that need it. Everything is written over a number
+//! type (`real`), so that a test can count what a solve costs with the code that runs.
 //!
 //! **To add a kind of row,** see the page of `rows`.
 //!

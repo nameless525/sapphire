@@ -281,50 +281,56 @@ fn a_frozen_clock_holds_a_powered_pose_to_the_bit() {
     assert_eq!(locals.iter().map(bits).collect::<Vec<_>>(), held, "hitstop moved the powered pose");
 }
 
-/// An arm that crosses its pose fast isn't back on it, however near it is as the frame ends and however still the others
-/// are: a tick later it's gone. One that crosses slowly is.
+/// An arm is back by how it moves against its pose, however near it is as the frame ends and however still the others are.
+/// One that crosses it fast is gone a tick later, and one whose pose runs away from it is left behind. One that crosses it
+/// slowly is back, and so is one that goes along with it, however fast.
 #[test]
-fn a_limb_that_crosses_its_pose_is_not_back() {
+fn a_limb_is_back_if_it_stays_by_its_pose() {
     let reactions = RagdollReactions::shipped();
     let (pose, mut ragdoll) = humanoid();
     let rest = pose.rest().to_vec();
     let (place, ground) = (Mat4::IDENTITY, no_ground());
-    // Degrees a tick, over near and under it.
-    for (rate, back) in [(12.0_f32, false), (2.0, true)] {
-        let mut before = rest.clone();
-        before[14].rotation = quat_mul(rest[14].rotation, quat_from_axis_angle(Vec3::Z, -rate.to_radians()));
-        ragdoll.start_powered((&rest, &before, 1.0 / 60.0), &place, &place, reactions.drives());
-        ragdoll.drive_toward(&rest, &place);
-        assert!(ragdoll.update(1e-3, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
+    let lifted = |degrees: f32| {
+        let mut locals = rest.clone();
+        locals[14].rotation =
+            quat_mul(rest[14].rotation, quat_from_axis_angle(Vec3::Z, degrees.to_radians()));
+        locals
+    };
+    // Degrees a tick, over near and under it, of the arm and of its pose, over a frame so short that neither gets far and
+    // the drives do little.
+    let seconds = 1e-3;
+    for ((arm, its_pose), back) in
+        [((12.0, 0.0), false), ((0.0, 12.0), false), ((2.0, 0.0), true), ((12.0, 12.0), true)]
+    {
+        ragdoll.start_powered((&rest, &lifted(-arm), 1.0 / 60.0), &place, &place, reactions.drives());
+        ragdoll.drive_toward(&lifted(its_pose * 60.0 * seconds), &place);
+        assert!(ragdoll.update(seconds, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
         let (off, turned) = ragdoll.off_target();
         assert!(
             off < 0.2 * reactions.near && turned.to_degrees() < 0.2 * reactions.near_degrees,
             "{off}, {turned}"
         );
-        assert_eq!(ragdoll.is_back(reactions), back, "{rate} degrees a tick");
+        assert_eq!(ragdoll.is_back(reactions), back, "the arm {arm} degrees a tick and its pose {its_pose}");
     }
 }
 
-/// Nothing is handed back on a frame that no time passes on, with a blow in it or without, nor on one that's cut short.
+/// A body at rest on its pose is back on it, after a long frame that's cut short too. One that has just been struck isn't,
+/// and one that's loose never is.
 #[test]
-fn a_pause_with_a_blow_in_it_hands_nothing_back() {
+fn a_body_at_rest_on_its_pose_is_back_until_it_is_struck() {
     let reactions = RagdollReactions::shipped();
     let (pose, mut ragdoll) = humanoid();
     let rest = pose.rest().to_vec();
     let (place, ground) = (Mat4::IDENTITY, no_ground());
     ragdoll.start_powered((&rest, &rest, 0.0), &place, &place, reactions.drives());
-    assert!(!ragdoll.is_back(reactions), "nothing has moved yet");
     let frame = |ragdoll: &mut Ragdoll, seconds: f32| {
         ragdoll.drive_toward(&rest, &place);
-        ragdoll.update(seconds, &ground, RagdollQuality::DESKTOP_HIGH);
+        assert!(ragdoll.update(seconds, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
         ragdoll.is_back(reactions)
     };
     assert!(frame(&mut ragdoll, 1.0 / 60.0));
-    assert!(!frame(&mut ragdoll, 0.0), "a pause");
-    assert!(!frame(&mut ragdoll, 2.0 * MAX_FRAME_SECONDS), "cut short");
-    assert!(frame(&mut ragdoll, MAX_FRAME_SECONDS));
+    assert!(frame(&mut ragdoll, 2.0 * MAX_FRAME_SECONDS));
     ragdoll.strike(Vec3::Z * -reactions.strike[2], Vec3::ZERO);
-    assert!(!frame(&mut ragdoll, 0.0), "a pause with a blow in it");
     assert!(!frame(&mut ragdoll, 1.0 / 60.0), "the blow");
     ragdoll.let_loose();
     assert!(!ragdoll.is_back(reactions), "loose");

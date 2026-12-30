@@ -194,8 +194,6 @@ pub struct Ragdoll {
     targets_from: Vec<(Vec3, Quat)>,
     /// How fast each body's target moves and turns, over the last frame that time passed on.
     targets_move: Vec<(Vec3, Vec3)>,
-    /// Whether time passed on the last update, and all of it was stepped.
-    whole: bool,
     /// What each joint's child turns about the joint's anchor: every body below it, kilogram square metres.
     carried: Vec<f32>,
     /// [`RagdollWork::joints_moved`], until the next update says it.
@@ -227,7 +225,6 @@ impl Ragdoll {
             targets_move: vec![(Vec3::ZERO, Vec3::ZERO); count],
             carried: vec![0.0; limbs.joints.len()],
             joints_moved: 0,
-            whole: false,
             limbs,
         })
     }
@@ -262,7 +259,6 @@ impl Ragdoll {
         self.ground_holds = false;
         self.touching = 0;
         self.powered = None;
-        self.whole = false;
         self.joints_moved = 0;
         self.rest.wake(self.limbs.places());
     }
@@ -382,14 +378,14 @@ impl Ragdoll {
     /// since the drives slow a body all the while: at 4 Hz one is carried on by what it covers in 0.9 of a tick, and at 6 Hz
     /// in 0.6.
     ///
-    /// The speeds are the solver's own at the last frame's end, whatever its length. So a frame that no time passes on
-    /// hands nothing back, though a blow or a new target may have come meanwhile. Nor does one longer than
-    /// [`MAX_FRAME_SECONDS`]: it's cut short, while its target went all the way. Allocates nothing.
+    /// The speeds are the solver's own at the last frame's end, whatever its length. So ask after a frame that
+    /// [stepped](RagdollWork::stepped), and not on one that no time passed on: a blow or a new target since then has moved
+    /// nothing yet. Allocates nothing.
     #[must_use]
     pub fn is_back(&self, reactions: &RagdollReactions) -> bool {
         let turned = reactions.near_degrees.to_radians();
         let near = |ahead| self.off_targets(ahead).all(|off| off.0 <= reactions.near && off.1 <= turned);
-        self.is_powered() && self.whole && near(0.0) && near(TICK)
+        self.is_powered() && near(0.0) && near(TICK)
     }
 
     /// Each body's drive group, in the profile's order.
@@ -429,12 +425,10 @@ impl Ragdoll {
     /// Nothing moves before a start, while it sleeps or when no time passes. Allocates nothing.
     pub fn update(&mut self, seconds: f32, ground: &RagdollGround, quality: RagdollQuality) -> RagdollWork {
         let mut work = RagdollWork { bodies: self.limbs.states.len() as u32, ..RagdollWork::default() };
-        self.whole = false;
         if !self.started || self.rest.is_asleep() || seconds.is_nan() || seconds < MIN_FRAME_SECONDS {
             return work;
         }
         work.stepped = true;
-        self.whole = seconds <= MAX_FRAME_SECONDS;
         work.joints_moved = std::mem::take(&mut self.joints_moved);
         work.shapes_dropped = ground.dropped();
         work.shapes_dropped += self.stand_on(ground);

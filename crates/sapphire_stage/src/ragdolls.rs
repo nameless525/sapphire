@@ -911,7 +911,8 @@ impl RagdollDriver {
         let since = position - reaction.lands.unwrap_or(0.0);
         let phase = match phase {
             Phase::Driving => {
-                if since >= f64::from(timing.least) && self.ragdoll.is_back(reactions) {
+                // Nothing has moved on a frame that no time passed on, whatever has struck it or its pose since.
+                if work.stepped && since >= f64::from(timing.least) && self.ragdoll.is_back(reactions) {
                     self.events.back = Some(since);
                     Phase::HandingBack(position)
                 } else if since >= f64::from(timing.count) {
@@ -1701,6 +1702,42 @@ mod tests {
             lands: None,
             strike: RagdollThrow { velocity: Vec3::new(0.0, 0.0, -5.0), spin: Vec3::ZERO },
             reactions: *RagdollReactions::shipped(),
+        }
+    }
+
+    /// A pause hands nothing back: a blow in it hasn't moved the body yet, however near its pose that was as the pause
+    /// began. The frame after it says how the body moves.
+    #[test]
+    fn a_pause_hands_no_reaction_back() {
+        use sapphire_core::Name;
+        let least = f64::from(RagdollReactions::shipped().timing(false).least);
+        for struck in [false, true] {
+            let (mut pose, mut driver) = two_bodies();
+            let ground = Ground::on(&RagdollBed::Floor.world());
+            let rest = pose.rest().to_vec();
+            driver.ask_powered(PoweredReaction {
+                strike: RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO },
+                ..heavy(1)
+            });
+            assert!(driver.take_slot(&mut RagdollSlots::new(1)));
+            let mut frame = |driver: &mut RagdollDriver, position: f64, ticks: f64| {
+                graph_pose(&mut pose, &rest, position);
+                let combat = CombatInput { name: Name::new("stagger_heavy"), serial: 1, position };
+                let quality = RagdollQuality::MOBILE_LOW;
+                let at = (&Mat4::IDENTITY, &ground);
+                let (_, work) = driver.frame_posed(&mut pose, (true, Some(combat)), ticks, at, quality);
+                (work.stepped, driver.take_powered().back.is_some())
+            };
+            assert_eq!(frame(&mut driver, 0.0, 0.0), (false, false));
+            for tick in 1..least as u32 {
+                assert_eq!(frame(&mut driver, f64::from(tick), f64::from(tick)), (true, false), "too soon");
+            }
+            assert!(driver.ragdoll.is_back(RagdollReactions::shipped()), "it never left its pose");
+            if struck {
+                driver.ragdoll.strike(Vec3::Z * 5.0, Vec3::ZERO);
+            }
+            assert_eq!(frame(&mut driver, least, least - 1.0), (false, false), "a pause");
+            assert_eq!(frame(&mut driver, least, least), (true, !struck), "struck: {struck}");
         }
     }
 

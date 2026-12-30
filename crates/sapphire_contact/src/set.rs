@@ -20,7 +20,8 @@
 //!   two ends by the same part, or grips something else with the same hand, or those before it fill a limit.
 //! - **A mandatory contact that isn't accepted refuses the batch**, and the group stays as it was. But mandatory
 //!   contacts of one kind that join the same ends by the same part are one: the first stands for them all and
-//!   holds with their flags together and the greatest of their weights. An optional contact is left out, and said to be.
+//!   holds with their flags together and the greatest of their weights. Of the [`Budget`] it keeps what the dearest of them
+//!   may come to alone. An optional contact is left out, and said to be.
 //!
 //! Then it's carried out:
 //!
@@ -330,7 +331,8 @@ const _: () = assert!(AnchorId::LIMIT <= u128::BITS as usize);
 pub struct Budget {
     pub most: usize,
     /// What one contact costs. While it's in force, only [`ContactFlags::ALIGN_NORMAL`],
-    /// [`ContactFlags::ALIGN_FRAME`] and [`ContactSpec::slide`] may change that.
+    /// [`ContactFlags::ALIGN_FRAME`] and [`ContactSpec::slide`] may change that, none of which may make it cost less, and
+    /// [`ContactFlags::PIN_TANGENT`], with which it costs what one without a slide does.
     pub cost: fn(&ContactSpec) -> usize,
 }
 
@@ -496,6 +498,8 @@ struct Wanted {
     weight: ContactLoad,
     /// Its own, and those of the same contacts.
     flags: ContactFlags,
+    /// The longest that any of them slides.
+    slide: f32,
 }
 
 impl Wanted {
@@ -517,6 +521,12 @@ impl Wanted {
     fn held(&self, batch: &Batch<'_>) -> Request {
         let request = *self.request(batch);
         Request { contact: request.contact.with(self.weight, self.flags), ..request }
+    }
+
+    /// The dearest that it may come to hold as. If one of those it stands for is over, the others go on without what that
+    /// one asked, and may be free to slide then.
+    fn dearest(&self, batch: &Batch<'_>) -> Contact {
+        self.held(batch).contact.free_to_slide(self.slide)
     }
 
     fn excludes(&self, other: &Self, batch: &Batch<'_>) -> bool {
@@ -769,6 +779,7 @@ impl ContactSet {
                 grasp: Grasp::default(),
                 weight: request.contact.spec().weight,
                 flags: request.contact.spec().flags,
+                slide: request.contact.slides(),
             }));
         }
         self.wanted.sort_unstable_by_key(|wanted| (wanted.key(batch), wanted.source));
@@ -895,10 +906,11 @@ impl ContactSet {
                         let Some(first) = first.filter(same) else {
                             return Err(BatchError::Mandatory { contact: self.key(&request.contact), why });
                         };
-                        let alone = first.held(batch).contact;
+                        let before = first.dearest(batch);
                         first.weight = first.weight.max(wanted.weight);
                         first.flags = first.flags | wanted.flags;
-                        if !room.change(&alone, &first.held(batch).contact) {
+                        first.slide = first.slide.max(wanted.slide);
+                        if !room.change(&before, &first.dearest(batch)) {
                             let (contact, why) = (self.key(&request.contact), LeftOut::NoRoom(Cap::Budget));
                             return Err(BatchError::Mandatory { contact, why });
                         }

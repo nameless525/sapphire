@@ -1014,9 +1014,10 @@ jobs:
     runs-on: ubuntu-24.04
     # The build took 17.8 minutes with no cache restored on a runner 1.3 to 1.5 times slower than main's
     # (the stack's run, 2026-11-16), 14.9 on main's, 6.9 with the cache warm. Setting up takes under 1 and
-    # packing and uploading about 2, as on WARP: a cold build on a slow runner ends at about 21, under two
-    # thirds of 35.
-    timeout-minutes: 35
+    # packing and uploading about 2, as on WARP: a cold build on a slow runner ended at about 21. M7's branches
+    # build most of it again, as main's cache matches them only in part: on 2026-12-30 one had built for 28.3 minutes
+    # and passed every test when 35 ended it in the last step, which builds the watcher without its backend.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs

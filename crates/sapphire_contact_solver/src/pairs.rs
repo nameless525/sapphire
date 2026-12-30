@@ -355,8 +355,9 @@ impl<R: Real> Pairs<R> {
     /// as much as the two go. Those that somebody `knows` at that place don't count. False if there's none.
     ///
     /// Where they are nearest doesn't tell all: an arm that turns takes its hand over a bar that lay at its elbow. So its
-    /// ends count too, against the plane between the two, but only if it's on the bar's other side afterwards. Between two
-    /// limbs that didn't come up once in 1,200 groups, thick as they are, so it isn't asked of them.
+    /// ends count too, against the plane between the two, but only if it's on the bar's other side afterwards. It isn't
+    /// asked of two limbs, thick as they are: nothing went through that way in 1,200 groups, but see
+    /// [`Report::left_out`](crate::Report::left_out) for heaps.
     pub fn find_crossed(&mut self, figures: &[Figure<R>], knows: impl Fn([Name; 2], u8) -> bool) -> bool {
         self.found.clear();
         let farthest = self.farthest(|m, c| self.step[m][c]);

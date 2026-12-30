@@ -267,9 +267,13 @@ pub struct Report {
     /// doesn't bring it back.
     pub crossing: bool,
     /// The most limits and pairs that a step left out for want of room: those with the most room left before they
-    /// press. What a step would then have taken through each other gets the place of another, so a limb is on the wrong
-    /// side of one only with [`Self::crossing`] or [`Self::gave_up`], but for a room with too few [`Room::pairs`]. It
-    /// can still end past a limit or in somebody, which [`Self::past_limit`] and [`Self::deepest`] tell.
+    /// press. What a step would then have taken through each other gets the place of another, so want of room puts a limb
+    /// on the wrong side of one only with [`Self::crossing`] or [`Self::gave_up`], but for a room with too few
+    /// [`Room::pairs`]. It can still end past a limit or in somebody, which [`Self::past_limit`] and [`Self::deepest`]
+    /// tell.
+    ///
+    /// **Known limit:** where two have their row already, a step can go past it without a word. That took a limb through
+    /// another in 1 to 3 of 100 heaps of made-up people, and never between shipped bodies.
     pub left_out: u16,
     /// Whether it ended because it couldn't find which limits and pairs press within its rounds and its work, or had a
     /// step that was none. People who stand deep in each other or on one spot come to that, and now and then a crowd

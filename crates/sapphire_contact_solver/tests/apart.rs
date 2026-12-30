@@ -208,6 +208,35 @@ fn a_huddle_that_overfills_its_room_stays_apart() {
     }
 }
 
+/// With no room for every pair the list goes less far than a cold start's step. What goes farther than it is looked at all
+/// the same, so nobody goes through another for being left off it.
+#[test]
+fn a_short_list_hides_nothing() {
+    let mut bench = Bench::with(Room { pairs: 200, ..Room::SIX });
+    for (count, off) in [(3, 0.7), (5, 0.45)] {
+        for tick in (0..60).step_by(6) {
+            let (_, _, two) = go_through(&mut bench, &playing(&huddle(count, off, 0.3), tick));
+            assert_eq!(two, None, "{count} at {off}, {tick}");
+        }
+    }
+}
+
+/// Two that are near already and whose row found no room are looked at like any others: a step that would take them
+/// through each other gets them one.
+#[test]
+fn a_near_pair_without_a_row_is_found() {
+    let mut bench = Bench::with(Room { rows: 180, ..Room::SIX });
+    let mut full = 0;
+    for off in [0.4, 0.45] {
+        for tick in (0..60).step_by(3) {
+            let (_, left_out, two) = go_through(&mut bench, &playing(&huddle(6, off, 0.3), tick));
+            assert_eq!(two, None, "at {off}, {tick}");
+            full += left_out;
+        }
+    }
+    assert!(full > 100, "the room is full in only {full} steps");
+}
+
 /// A row as close as people stand fits the room of its size, and a report says so of each solve of it.
 #[test]
 fn a_row_fits_its_room() {
@@ -262,6 +291,9 @@ fn a_report_says_how_deep_anybody_is() {
     assert!(whole > 0.03 && (whole - faint).abs() < 1e-3, "{faint}, and {whole} with no contact");
     // What the touch isn't on still counts.
     assert!(held < whole - 5e-3, "{held}, and {whole} with no contact");
+    // Half a contact leaves something between the two.
+    let half = bench.solve(&hand_in_a_chest(0.5), 0).deepest;
+    assert!(half > held + 1e-3 && half < whole - 1e-3, "{half}, between {held} and {whole}");
 }
 
 /// A contact joins two as far as its weight goes: one that has hardly begun lets no hand into a chest.

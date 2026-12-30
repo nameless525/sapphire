@@ -123,7 +123,8 @@ fn price(scene: &Scene, iterations: u8) -> ([u64; 2], Ended) {
 ///
 /// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross. The crowds went
 /// up by about a fifth when a step could be taken back more than three times, which is what kept limbs from going through,
-/// and when their rows all had room.
+/// and when their rows all had room. Looking at whatever goes farther than the list costs them up to 9 % more, and a
+/// third more comparisons.
 const CEILINGS: [(&str, [u64; 2]); 10] = [
     ("a handshake", [224, 24]),
     ("a handshake at half weight", [164, 13]),
@@ -132,9 +133,9 @@ const CEILINGS: [(&str, [u64; 2]); 10] = [
     ("one alone on low ground", [182, 24]),
     ("palms on a table", [247, 26]),
     ("two back to back", [95, 12]),
-    ("a ring of six", [622, 72]),
-    ("five hold one", [319, 71]),
-    ("seven hold one", [602, 98]),
+    ("a ring of six", [640, 86]),
+    ("five hold one", [346, 89]),
+    ("seven hold one", [646, 131]),
 ];
 
 #[test]
@@ -153,14 +154,15 @@ fn no_case_costs_more_than_it_did() {
     }
 }
 
-/// The dearest solve that a caller can ask for is one that a frame lives through: people who stand in one place, all eight
-/// iterations. Of 13,000 such heaps the dearest took 71 million operations, one of two people 10, and most of them go into
-/// matrices as large as the room has. For six in a room of their own it was 38 million and for four 22. Without a stock of
-/// rounds for the whole solve one took 248 million, in a room two thirds as large.
+/// The dearest solve that a caller can ask for has an end: people who stand in one place, all eight iterations. What it can't
+/// go past is a number of rounds, not of operations: eight people share 192, and each try of a step is one solve of its rows
+/// more, so 264 at most. Of 13,000 such heaps the dearest took 101 million operations, one of two people 10, and most of them
+/// go into matrices as large as the room has. For six in a room of their own it was 81 million and for four 28. Without a
+/// stock of rounds for the whole solve one took 248 million, in a room two thirds as large.
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;
-    for (people, heaps, most) in [(2, 30, [10, 1]), (3, 20, [22, 1]), (5, 4, [45, 4]), (8, 3, [68, 9])] {
+    for (people, heaps, most) in [(2, 30, [10, 1]), (3, 20, [22, 1]), (5, 4, [50, 4]), (8, 3, [75, 11])] {
         let mut dearest = [0; 2];
         for (wide, bent) in [(0.02, 0.0), (0.2, 0.3)] {
             let mut dice = Dice(5);

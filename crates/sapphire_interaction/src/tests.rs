@@ -409,6 +409,21 @@ fn a_full_group_that_stands_fits_its_work() {
         let soles = 4 * usize::from(members);
         assert_eq!(work.goals.len(), all.len() + soles, "{members} members");
         assert_eq!(work.goals.capacity(), work.goals.len(), "and there's room for no more");
+
+        // Two are torn out, and others have their places at once. Their contacts are still there and their feet aren't.
+        for (gone, comes) in [(0, members), (1, members + 1)] {
+            stage.groups.tear(who(gone), Torn::Gone);
+            let beside = root(f32::from(comes), 0.0, 0.0);
+            stage.actors.push(Actor { who: who(comes.into()), root: beside, ..stage.actors[0].clone() });
+            stage.join(group, comes.into());
+        }
+        stage.frame(TICK);
+        let seats = &stage.groups.groups()[0].seats;
+        let ghosts = seats.iter().flatten().filter(|seat| seat.is_ghost()).count();
+        assert_eq!((ghosts, seats.iter().flatten().count()), (2, usize::from(members) + 2));
+        let work = &stage.work;
+        assert_eq!(work.goals.len(), all.len() + soles, "{members} members and two ghosts");
+        assert_eq!(work.goals.capacity(), work.goals.len());
     }
 }
 

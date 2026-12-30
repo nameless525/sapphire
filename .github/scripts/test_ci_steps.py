@@ -301,16 +301,20 @@ class CiStepsTests(unittest.TestCase):
     def test_what_a_later_job_downloads_is_kept_a_week(self):
         kept = {}
         for path in WORKFLOW.parent.glob("*.yml"):
-            steps = re.split(r"^      - ", path.read_text(), flags=re.M)
+            text = path.read_text()
+            steps = re.split(r"^      - ", text, flags=re.M)
             # By name or by pattern, or through the `golden-capture` action's `artifact`.
             reads = [name for step in steps if "download-artifact@" in step or "golden-capture" in step
                      for name in re.findall(r"^          (?:name|pattern|artifact): (.+)$", step, re.M)]
             for step in steps:
-                if "upload-artifact@" in step and (days := re.search(r"retention-days: (\d+)$", step, re.M)):
+                if "upload-artifact@" in step and (days := re.search(r"retention-days: (.+)$", step, re.M)):
                     name = re.search(r"^          name: (.+)$", step, re.M)[1]
                     if any(name in read or fnmatchcase(name, read) for read in reads):
-                        kept[name] = int(days[1])
-        self.assertIn("cooked-mobile-metal", kept)
+                        # The workflow's own variable, which may choose between numbers: the least of them.
+                        named = re.fullmatch(r"\$\{\{ env\.(\w+) \}\}", days[1])
+                        value = re.search(rf"^  {named[1]}: (.+)$", text, re.M)[1] if named else days[1]
+                        kept[name] = min(map(int, re.findall(r"\b\d+\b", value)))
+        self.assertLessEqual({"cooked-mobile-metal", "package-linux"}, set(kept))
         self.assertEqual({name: days for name, days in kept.items() if days < 7}, {})
 
     def test_a_failure_after_an_upload_leaves_the_jobs_that_read_it_running(self):

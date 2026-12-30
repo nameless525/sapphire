@@ -559,6 +559,17 @@ pub enum Part {
     Turn,
 }
 
+/// Where `angle` goes past the nearer of its two bounds, and that bound: none within them. The way back can be on round
+/// through a half turn, as a reader's room counts it, and the angle is then past a half turn.
+fn beyond(angle: f64, [least, most]: [f64; 2]) -> Option<(f64, f64)> {
+    let past = [least - angle, angle - most];
+    if past[0].max(past[1]) <= 0.0 {
+        return None;
+    }
+    let [below, above] = past.map(|past| if past < 0.0 { past + 2.0 * PI } else { past });
+    Some(if below < above { (least - below, least) } else { (most + above, most) })
+}
+
 /// Where a clip takes a joint further than any limit follows it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Past {
@@ -658,7 +669,9 @@ impl Widening {
             match (bound.limit, bound.most) {
                 (Limit::Swing { swing, wrist, .. }, Limit::Swing { swing: most, twist: rolls, .. }) => {
                     let part = if wrist { Part::WholeTurn } else { Part::Twist };
-                    past(part, twist, rolls[usize::from(twist > 0.0)]);
+                    if let Some((angle, most)) = beyond(twist, rolls) {
+                        past(part, angle, most);
+                    }
                     let over = swing_excess(turn.swing, most).max(1.0);
                     let angle = turn.swung();
                     past(Part::Swing, angle, angle / over);
@@ -667,9 +680,12 @@ impl Widening {
                     }
                 }
                 (_, Limit::Hinge { range, slack, turn: rolls, .. }) => {
-                    past(Part::Bend, one, range[usize::from(one > 0.0)]);
+                    for (part, angle, bounds) in [(Part::Bend, one, range), (Part::Turn, twist, rolls)] {
+                        if let Some((angle, most)) = beyond(angle, bounds) {
+                            past(part, angle, most);
+                        }
+                    }
                     past(Part::Sideways, other, slack);
-                    past(Part::Turn, twist, rolls[usize::from(twist > 0.0)]);
                 }
                 _ => {}
             }
@@ -1024,6 +1040,31 @@ mod tests {
             if let Limit::Swing { swing, twist, .. } = limit.bound.limit {
                 assert!(swing.iter().all(|bound| bound.abs() <= FARTHEST + 1e-9), "{swing:?}");
                 assert!(twist.iter().all(|bound| bound.abs() <= degrees(115.0) + 1e-9), "{twist:?}");
+            }
+        }
+    }
+
+    /// A turn past a half turn is past the bound that is nearer on round, and one within its bounds is past none.
+    #[test]
+    fn a_turn_is_past_the_nearer_of_its_bounds() {
+        let bounds = [-115.0, 95.0].map(degrees);
+        for (angle, past) in [
+            (0.0, None),
+            (-115.0, None),
+            (95.0, None),
+            (100.0, Some((100.0, 95.0))),
+            (-120.0, Some((-120.0, -115.0))),
+            (165.0, Some((165.0, 95.0))),
+            (175.0, Some((-185.0, -115.0))),
+            (-175.0, Some((-175.0, -115.0))),
+        ] {
+            let found = beyond(degrees(angle), bounds);
+            assert_eq!(found.is_some(), past.is_some(), "{angle}");
+            if let Some(((found, bound), (wanted, most))) = found.zip(past) {
+                assert!(
+                    (found - degrees(wanted)).abs() < 1e-12 && bound == degrees(most),
+                    "{angle}: {found}"
+                );
             }
         }
     }

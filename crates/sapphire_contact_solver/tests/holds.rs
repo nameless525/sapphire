@@ -656,7 +656,6 @@ fn more_goals_than_the_matrix_holds_are_refused() {
     }
 }
 
-/// A problem that can't be read is refused, and the last answer stays.
 #[test]
 fn goals_with_as_many_rows_as_a_room_says_are_never_refused() {
     for (room, rows) in [(Room::FOUR, 73), (Room::SIX, 83), (Room::EIGHT, 89)] {
@@ -715,6 +714,7 @@ fn a_goal_has_as_many_rows_as_it_says() {
     assert_eq!(Goal::rows(ContactKind::KeepOut, frame, 0.05), 0);
 }
 
+/// A problem that can't be read is refused, and the last answer stays.
 #[test]
 fn a_bad_problem_moves_nothing() {
     let scene = handshake(0.75, 1.0);

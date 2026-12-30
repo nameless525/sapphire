@@ -171,6 +171,8 @@ impl Group {
         let seat = self.seat_mut(member)?;
         let (who, kept) = (seat.who, seat.added.clone());
         seat.standing = Standing::Ghost { since: now };
+        // What they gave for this frame isn't what was solved.
+        seat.given_clip = seat.target;
         seat.rest();
         // What holds a ghost lets go with the next tick.
         if !holds_somebody || !why.leaves_a_ghost() {

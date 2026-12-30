@@ -35,7 +35,7 @@ fn nothing_allocates_after_the_first_frame() {
         for group in groups.groups() {
             for (member, actor) in members.iter().zip(&actors) {
                 let clip = if actor.who.number == 2 && !is_read { &unread } else { &actor.clip };
-                group.pose(*member, actor.root, clip, actor.stands, TICK);
+                group.pose(*member, actor.root, Some((clip, actor.stands)), TICK);
             }
             group.solve(work);
             assert!(group.drawn(members[0]).is_some());

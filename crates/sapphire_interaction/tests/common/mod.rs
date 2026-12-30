@@ -29,7 +29,7 @@ pub struct Actor {
     pub root: Frame,
     pub clip: Pose,
     pub stands: [f32; 4],
-    /// Whether their clip gives a new pose this frame.
+    /// Whether their clip gives a new pose this frame, and their clock goes on.
     pub plays: bool,
     /// What's drawn of them, against their root.
     pub drawn: Pose,
@@ -172,9 +172,8 @@ pub fn pose(group: &mut Group, actors: &[Actor], span: u64) {
     let members: Vec<_> = group.members().collect();
     for (member, who) in members {
         let actor = &actors[who.number as usize];
-        if actor.plays {
-            group.pose(member, actor.root, &actor.clip, actor.stands, span);
-        }
+        let clip = actor.plays.then_some((&actor.clip, actor.stands));
+        group.pose(member, actor.root, clip, if actor.plays { span } else { 0 });
     }
 }
 

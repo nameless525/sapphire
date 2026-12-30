@@ -204,6 +204,50 @@ fn no_hand_jumps_when_a_partner_has_no_pose_for_a_frame() {
 }
 
 #[test]
+fn whoever_walks_without_a_new_pose_is_where_they_walk() {
+    // A slow walk and a run, in metres a second.
+    for speed in [1.5, 5.0] {
+        let walk = |stage: &mut Stage| {
+            stage.actors.iter_mut().for_each(|actor| actor.root.translation.x += speed / 60.0);
+        };
+        let calm = palms(50, |stage, _| walk(stage));
+        for at in [6, 12, 40] {
+            let missed = palms(50, |stage, tick| {
+                walk(stage);
+                stage.actors[1].plays = tick != at;
+            });
+            assert!(calm == missed, "none at {at}, at {speed} m/s");
+            let cant_be_read = palms(50, |stage, tick| {
+                walk(stage);
+                stage.actors[1].clip = if tick == at { unreadable() } else { standing(1.0) };
+            });
+            assert!(calm == cant_be_read, "unreadable at {at}, at {speed} m/s");
+        }
+        // One of them only moves, and nobody has a new pose.
+        let (mut stage, _, _, _) = holding(0.75);
+        stage.actors.iter_mut().for_each(|actor| actor.plays = false);
+        for step in 0..5 {
+            stage.actors[1].root.translation.x += 0.01;
+            stage.frame(TICK);
+            assert!(stage.hands() < HELD, "step {step}: {} m", stage.hands());
+        }
+    }
+}
+
+#[test]
+fn a_place_that_is_none_counts_without_a_new_pose_too() {
+    let nowhere = Frame { translation: sapphire_math::Vec3::NAN, ..Frame::IDENTITY };
+    for (place, why) in [(nowhere, Torn::Unread), (root(300.0, 0.0, 0.0), Torn::TooFar)] {
+        let (mut stage, _, members, _) = three();
+        let first = stage.frames_so_far();
+        stage.actors[1].plays = false;
+        stage.actors[1].root = place;
+        stage.frames(20);
+        assert_eq!(stage.when(What::Left(members[1], who(1), Some(why))), [first + 16]);
+    }
+}
+
+#[test]
 fn no_hand_jumps_when_a_partner_is_torn_out() {
     let most = |palms: &[[f32; 2]]| palms.iter().map(|both| both[0]).fold(0.0, f32::max);
     let calm = most(&palms(60, |_, _| ()));

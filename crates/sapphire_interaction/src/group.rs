@@ -103,7 +103,7 @@ pub(crate) enum Standing {
 /// Whom the group itself is to tear out, by their place, and what for.
 type Lost = [Option<Torn>; MemberKey::SLOTS];
 
-/// Whether somebody has ever had a pose, and whether it's this frame's.
+/// Whether somebody has ever given a clip's pose, and whether it's this frame's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Given {
     Never,
@@ -121,6 +121,15 @@ pub(crate) struct Clip {
     pub(crate) stands: [f32; 4],
 }
 
+impl Clip {
+    /// Whether a solve could read it if it were near.
+    fn is_readable(&self) -> bool {
+        let Self { root, mut pose, .. } = *self;
+        pose[0] = Frame { translation: Vec3::ZERO, ..root }.then(pose[0]);
+        root.translation.is_finite() && check_target(&pose).is_ok()
+    }
+}
+
 /// Somebody in the group. All poses are against the member's own root.
 #[derive(Clone, Debug)]
 pub(crate) struct Seat {
@@ -128,7 +137,7 @@ pub(crate) struct Seat {
     pub(crate) who: Who,
     pub(crate) body: Arc<Body>,
     pub(crate) standing: Standing,
-    /// The last that was handed over, readable or not.
+    /// Where they said last that they stand, with the last pose they gave, readable or not.
     pub(crate) given_clip: Clip,
     /// What the solve has as their target: the last of those that could be read, once they're in.
     pub(crate) target: Clip,
@@ -141,6 +150,8 @@ pub(crate) struct Seat {
     pub(crate) given: Given,
     /// Whether the target can be in a solve, as [`Group::place`] last had it.
     pub(crate) has_place: bool,
+    /// Whether this frame counts for `astray`: without a new pose nobody can tell whether the last one would do.
+    pub(crate) is_judged: bool,
     /// Whether `drawn` is this frame's.
     pub(crate) is_shown: bool,
 }
@@ -152,13 +163,6 @@ impl Seat {
 
     fn is_new(&self) -> bool {
         matches!(self.standing, Standing::New { .. })
-    }
-
-    /// Whether a solve could read the pose they gave last if they were near.
-    fn is_readable(&self) -> bool {
-        let Clip { root, mut pose, .. } = self.given_clip;
-        pose[0] = Frame { translation: Vec3::ZERO, ..root }.then(pose[0]);
-        root.translation.is_finite() && check_target(&pose).is_ok()
     }
 
     /// They have no new pose any more, or not yet.
@@ -200,6 +204,8 @@ pub struct Group {
     pub(crate) origin: Option<Vec3>,
     /// How far the group's clock is to move this frame, in subticks.
     pub(crate) span: u64,
+    /// Whether anybody gave a pose this frame, moved, or had time go by.
+    pub(crate) has_news: bool,
     pub(crate) holds: Holds,
     /// How long the solves of those who are in have been bad.
     pub(crate) trouble: Patience,
@@ -220,10 +226,11 @@ struct Solved {
 }
 
 impl Group {
-    /// This frame, once every member who has a new pose has given it ([`Self::pose`]). Without one nothing runs, and what's
-    /// drawn stays to the bit.
+    /// This frame, once every member has said where it stands ([`Self::pose`]). If none has a new pose or has moved, and no
+    /// time has gone by, nothing runs, and what's drawn stays to the bit.
     pub fn solve(&mut self, work: &mut Work) {
-        if !self.living().any(|seat| seat.given == Given::Now) {
+        let has_news = std::mem::take(&mut self.has_news);
+        if !has_news || !self.living().any(|seat| seat.given != Given::Never) {
             return;
         }
         let lost = self.place(work);
@@ -250,22 +257,20 @@ impl Group {
                 check_target(&pose).is_ok()
             };
             let is_new = seat.is_new();
-            // The last target is where they are now, if that can be read.
+            // Where they stand now, with the last pose that could be read there.
             let moved = Clip { root: seat.given_clip.root, ..seat.target };
-            let is_led = is_posed && put(&seat.given_clip);
-            seat.has_place = if is_led || is_posed && is_new {
+            let is_led = put(&seat.given_clip);
+            let is_there = is_led || is_new || put(&moved);
+            if is_led || is_new {
                 seat.target = seat.given_clip;
-                is_led
-            } else if is_posed && put(&moved) {
+            } else if is_there {
                 seat.target = moved;
-                true
-            } else {
-                put(&seat.target)
-            };
+            }
+            seat.has_place = if is_new { is_led } else { is_there || put(&seat.target) };
             // Without a new pose all there is to tell is whether they're within reach.
-            let is_judged = !is_new && (is_posed || !seat.has_place);
-            if is_judged && seat.astray.is_over(now, !is_led) {
-                let is_unread = is_posed && !seat.is_readable();
+            seat.is_judged = !is_new && (is_posed || !is_there);
+            if seat.is_judged && seat.astray.is_over(now, !is_led) {
+                let is_unread = !if is_posed { &seat.given_clip } else { &moved }.is_readable();
                 lost[seat.key.slot()] = Some(if is_unread { Torn::Unread } else { Torn::TooFar });
             }
         }
@@ -287,8 +292,7 @@ impl Group {
         let roots = |of_new: bool| {
             let has_place = move |seat: &&Seat| seat.given != Given::Never && seat.is_new() == of_new;
             let placed = self.seats.iter().flatten().filter(has_place);
-            let clip = |seat: &Seat| if seat.given == Given::Now { seat.given_clip } else { seat.target };
-            placed.map(move |seat| clip(seat).root.translation).filter(|root| root.is_finite())
+            placed.map(|seat| seat.given_clip.root.translation).filter(|root| root.is_finite())
         };
         let of_new = roots(false).next().is_none();
         let is_near = |one: Vec3, other: Vec3| one.distance(other) <= FAR;
@@ -332,7 +336,7 @@ impl Group {
         let Ok(interval) = self.clock.advance(&[span.min(most)]) else { return };
         let ticks = interval.ticks().len() as u64;
         for seat in self.seats.iter_mut().flatten() {
-            if seat.given == Given::Before && seat.has_place {
+            if !seat.is_judged {
                 seat.astray.pause(ticks);
             }
         }
@@ -566,30 +570,35 @@ impl Group {
         self.key
     }
 
-    /// Hands over a member's new pose: where its root is in the world, its segments against that as
-    /// [`Body::segments_from_joints`] gives them, how much each sole stands from 0 to 1 (the left heel and ball, then the
-    /// right), and how many subticks its own clock moved ([`GroupClock::SUBTICKS`] a tick).
+    /// Says how a member is this frame, and is called for each of them every frame: where its root is in the world, what its
+    /// clip gives if that's new, and how many subticks its own clock moved ([`GroupClock::SUBTICKS`] a tick).
     ///
-    /// The pose is the clip's own, with the feet on the ground and **never with what the group added last**. For who has no new
-    /// one this isn't called: their clip stands still, and they still go along with who holds them, so [`Self::drawn`] has
-    /// joints for them too, and they're to be written. What a [`Kept`] from an earlier group adds is part of the clip, so it's laid on before this. A
-    /// stale key does nothing.
+    /// The clip's part is the segments against the root, as [`Body::segments_from_joints`] gives them, and how much each sole
+    /// stands from 0 to 1 (the left heel and ball, then the right). It's the clip's own, with the feet on the ground and
+    /// **never with what the group added last**. Whoever's clip has nothing new gives none: it stands still, and they still go
+    /// where their root goes and along with who holds them. So [`Self::drawn`] has joints for them too, and those are to be
+    /// written. What a [`Kept`] from an earlier group adds is part of the clip, so it's laid on before this. A stale key does
+    /// nothing.
     pub fn pose(
         &mut self,
         member: MemberKey,
         root: Frame,
-        segments: &[Frame; SegmentId::COUNT],
-        stands: [f32; 4],
+        clip: Option<(&[Frame; SegmentId::COUNT], [f32; 4])>,
         span: u64,
     ) {
         let Some(seat) = self.seat_mut(member).filter(|seat| !seat.is_ghost()) else { return };
-        seat.given_clip = Clip { root, pose: *segments, stands };
-        seat.given = Given::Now;
+        let is_news = clip.is_some() || span > 0 || root != seat.given_clip.root;
+        seat.given_clip.root = root;
+        if let Some((&pose, stands)) = clip {
+            (seat.given_clip.pose, seat.given_clip.stands) = (pose, stands);
+            seat.given = Given::Now;
+        }
+        self.has_news |= is_news;
         self.span = self.span.max(span);
     }
 
-    /// A member's segments as they're to be drawn, against the root it gave last. **They're there for every member once the
-    /// group was solved, also for one that gave no pose this frame.** None if nobody gave one, as last frame's still hold,
+    /// A member's segments as they're to be drawn, against the root it gave. **They're there for every member once the
+    /// group was solved, also for one whose clip had nothing new.** None if nothing was solved, as last frame's still hold,
     /// and for whoever has never given one.
     #[must_use]
     pub fn drawn(&self, member: MemberKey) -> Option<&[Frame; SegmentId::COUNT]> {
@@ -612,6 +621,7 @@ impl Group {
             generations: [0; MemberKey::SLOTS],
             origin: None,
             span: 0,
+            has_news: false,
             holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
             trouble: Patience::default(),
             tries: Tries::default(),
@@ -622,6 +632,7 @@ impl Group {
 
     /// A frame begins: nobody has a pose for it yet.
     pub(crate) fn begin(&mut self) {
+        self.has_news = false;
         for seat in self.seats.iter_mut().flatten() {
             seat.rest();
             seat.is_shown = false;
@@ -672,6 +683,7 @@ impl Group {
             astray: Patience::default(),
             given: Given::Never,
             has_place: false,
+            is_judged: false,
             is_shown: false,
         });
         self.tries.begin_afresh();

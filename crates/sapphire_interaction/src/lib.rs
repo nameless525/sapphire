@@ -40,8 +40,9 @@
 //! something hangs on the pose: a hold that stays open, a bad solve, somebody who waits to come in. Those are judged once a
 //! frame and counted in ticks. The simulation reads none of it ([`GroupEvent`] says what that means for a writer).
 //!
-//! **Without a new pose nothing runs:** a paused game's group stays as it is, to the bit. A member without one, whose own
-//! clock stands still, goes on with the last: what holds them still moves their arms, so they're to be drawn as well.
+//! **If nobody has a new pose, moves or has time go by, nothing runs:** a paused game's group stays as it is, to the bit.
+//! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
+//! them still moves their arms, so they're to be drawn as well.
 //!
 //! # Coming and going
 //!
@@ -72,7 +73,7 @@
 //!         for &(member, who) in &members {
 //!             let (root, segments) = clip(who.number);
 //!             // They stand on both feet, and a tick has gone by.
-//!             group.pose(member, root, &segments, [1.0; 4], 16_384_000);
+//!             group.pose(member, root, Some((&segments, [1.0; 4])), 16_384_000);
 //!         }
 //!         group.solve(work);
 //!         for (member, who) in members {

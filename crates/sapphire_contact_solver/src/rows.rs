@@ -172,6 +172,14 @@ impl<R: Real> Row<R> {
         self
     }
 
+    /// Whose root it holds, if it's the limit of a root's reach (in metres) or of its lean (in radians).
+    pub fn root_limit(&self) -> Option<usize> {
+        match self.push {
+            Push::Ends([Some(end), None]) if self.only_pushes => Some(end.on.member()),
+            _ => None,
+        }
+    }
+
     /// Whether anything moves it. A contact that a held body has with itself is as met as it gets.
     pub fn can_change(&self) -> bool {
         self.softness > R::ZERO

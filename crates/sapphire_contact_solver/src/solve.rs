@@ -145,10 +145,12 @@ impl<R: Real> Work<R> {
             let eases = stiffened(figure, m, &self.rows.list);
             let offset = figure.offset();
             let back = &mut self.back[m];
-            back.root = -offset.root;
+            // What's stiffened goes the smaller part of its way back.
+            if figure.root_moves() {
+                back.root = offset.root.times(-(eases.root / figure.eases.root));
+            }
             for s in 0..SEGMENTS {
                 if figure.turning >> s & 1 != 0 {
-                    // A joint that's stiffened goes the smaller part of its way back.
                     back.turns[s] = offset.turns[s].times(-(eases.turns[s] / figure.eases.turns[s]));
                 }
             }

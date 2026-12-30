@@ -154,6 +154,25 @@ fn a_root_stops_at_its_limit() {
     assert!(wants.x > 1.0, "and would go on: {wants}");
 }
 
+/// Somebody who may only move and lean as a whole, asked far past both limits, goes round along them to where they are
+/// nearest.
+#[test]
+fn a_root_goes_round_its_limits() {
+    let mut bench = Bench::new();
+    let still = SegmentId::ALL[1..].iter().fold(Free::ALL, |free, &id| free.holding(id));
+    for way in [Vec3::new(0.6, 0.0, 0.3), Vec3::new(-0.4, 0.5, 0.0), Vec3::new(0.0, -0.7, -0.5)] {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+        scene.goals.clear();
+        scene.free[0] = still;
+        let palm = on(0, 1.0, "palm", Right);
+        let mut there = whereabouts(&scene.targets, &palm);
+        there.point += way;
+        scene.add(goal(ContactKind::Support, [palm, Site::At(there)]));
+        let report = bench.solve(&scene, 200);
+        assert!(report.settled && report.iterations < 20 && report.root_stopped == 1, "{way}: {report:?}");
+    }
+}
+
 /// Every case settles from the clips alone, with its contacts met and its joints inside their limits.
 #[test]
 fn every_case_finds_its_balance() {

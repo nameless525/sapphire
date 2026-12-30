@@ -7,13 +7,16 @@
 //! from the pelvis to it, and once each `K` below it. A diagonal of that size makes the step's matrix positive
 //! (Gershgorin). [`CURVATURE`] of it is added here.
 //!
+//! **The root's own two limits are round as well:** its reach is a ball and its lean a cone. Pressed against one, it goes
+//! along it, and a straight step along a round wall leads off it by the push over the radius. All of that is added.
+//!
 //! It only shortens a step. Where the solve ends doesn't depend on it.
 
 use crate::figure::{Eases, Figure, PARENT, PATH, SEGMENTS};
 use crate::maths::Vector;
 use crate::real::Real;
-use crate::rows::{Push, Row};
-use crate::tuning::CURVATURE;
+use crate::rows::{Push, Row, Unit};
+use crate::tuning::{CURVATURE, ROOT_LEAN, ROOT_REACH};
 
 /// The pulls at a segment and below it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -53,6 +56,13 @@ pub(crate) fn stiffened<R: Real>(figure: &Figure<R>, member: usize, rows: &[Row<
         }
     }
     let mut eases = figure.eases;
+    for row in rows.iter().filter(|row| row.pull > R::ZERO && row.root_limit() == Some(member)) {
+        let (ease, radius) = match row.unit {
+            Unit::Metres => (&mut eases.root, ROOT_REACH),
+            Unit::Radians => (&mut eases.turns[0], ROOT_LEAN),
+        };
+        *ease = *ease / (R::ONE + *ease * row.pull * R::of(1.0 / radius));
+    }
     let mut below = [R::ZERO; SEGMENTS];
     for s in (0..SEGMENTS).rev().filter(|s| pulled >> s & 1 != 0) {
         let mut own = R::ZERO;

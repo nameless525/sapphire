@@ -10732,11 +10732,11 @@ props-desktop-high-noon | character prepass triangles | p50 36038 p95 42429 wors
 props-desktop-high-noon | characters animated | p50 1 p95 1 worst 1 total 155
 props-desktop-high-noon | characters breathing | not exercised
 props-desktop-high-noon | characters thinned | not exercised
-props-desktop-high-noon | clearance arm tests | p50 2415 p95 5289 worst 7404 total 385616
-props-desktop-high-noon | clearance depth reads | p50 24 p95 49 worst 74 total 4000
+props-desktop-high-noon | clearance arm tests | p50 2418 p95 5141 worst 7479 total 387253
+props-desktop-high-noon | clearance depth reads | p50 24 p95 53 worst 77 total 4099
 props-desktop-high-noon | clearance parts solved | p50 11 p95 12 worst 12 total 1782
 props-desktop-high-noon | clearance probe builds | p50 7 p95 7 worst 12 total 938
-props-desktop-high-noon | clearance probe reads | p50 1723 p95 3696 worst 5559 total 294897
+props-desktop-high-noon | clearance probe reads | p50 1745 p95 4034 worst 6126 total 300361
 props-desktop-high-noon | clearance search misses | not exercised
 props-desktop-high-noon | clearance solves | p50 1 p95 1 worst 1 total 155
 props-desktop-high-noon | clearance stale reads | not exercised
@@ -10898,7 +10898,7 @@ props-desktop-high-noon | mesh draws considered | p50 264 p95 264 worst 264 tota
 props-desktop-high-noon | mesh pool capacity | p50 4997136 p95 4997136 worst 4997136 total 774556080
 props-desktop-high-noon | mesh pool floor | p50 4997136 p95 4997136 worst 4997136 total 774556080
 props-desktop-high-noon | moon shafts | not exercised
-props-desktop-high-noon | moving shadow casters | p50 2 p95 4 worst 9 total 295
+props-desktop-high-noon | moving shadow casters | p50 2 p95 4 worst 4 total 290
 props-desktop-high-noon | outline draws | p50 14 p95 18 worst 18 total 2234
 props-desktop-high-noon | pipelines set | p50 31 p95 39 worst 41 total 4943
 props-desktop-high-noon | planar characters | not exercised
@@ -11169,11 +11169,11 @@ props-mobile-low-noon | character prepass triangles | p50 21784 p95 26271 worst 
 props-mobile-low-noon | characters animated | p50 1 p95 1 worst 1 total 116
 props-mobile-low-noon | characters breathing | not exercised
 props-mobile-low-noon | characters thinned | not exercised
-props-mobile-low-noon | clearance arm tests | p50 0 p95 3140 worst 5537 total 84181
-props-mobile-low-noon | clearance depth reads | p50 0 p95 34 worst 61 total 974
+props-mobile-low-noon | clearance arm tests | p50 0 p95 3363 worst 5578 total 86121
+props-mobile-low-noon | clearance depth reads | p50 0 p95 33 worst 61 total 937
 props-mobile-low-noon | clearance parts solved | p50 3 p95 15 worst 15 total 674
 props-mobile-low-noon | clearance probe builds | p50 0 p95 11 worst 12 total 356
-props-mobile-low-noon | clearance probe reads | p50 0 p95 2086 worst 4642 total 60010
+props-mobile-low-noon | clearance probe reads | p50 0 p95 1976 worst 4642 total 58937
 props-mobile-low-noon | clearance search misses | not exercised
 props-mobile-low-noon | clearance solves | p50 1 p95 1 worst 1 total 116
 props-mobile-low-noon | clearance stale reads | not exercised
@@ -11335,7 +11335,7 @@ props-mobile-low-noon | mesh draws considered | p50 119 p95 119 worst 119 total 
 props-mobile-low-noon | mesh pool capacity | p50 3948560 p95 3948560 worst 3948560 total 458032960
 props-mobile-low-noon | mesh pool floor | p50 3948560 p95 3948560 worst 3948560 total 458032960
 props-mobile-low-noon | moon shafts | not exercised
-props-mobile-low-noon | moving shadow casters | p50 2 p95 4 worst 9 total 240
+props-mobile-low-noon | moving shadow casters | p50 2 p95 4 worst 4 total 228
 props-mobile-low-noon | outline draws | p50 7 p95 9 worst 9 total 836
 props-mobile-low-noon | pipelines set | p50 21 p95 27 worst 27 total 2508
 props-mobile-low-noon | planar characters | not exercised

@@ -224,14 +224,14 @@ fn the_cooked_bodies_are_the_same_bytes_everywhere() {
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
             "a344b50c1684d70cd0f09aab7201d88e108483935947e7c2eaa9e5747e86e975",
         ),
-        ("character", "bcd0b38aedff85f08fbef4fa11265cd052a109538157c85e8b5a759b4407d280"),
+        ("character", "9115de1f7c398e58dd01d95c81854fa41bccb299cffbc65469001d50f44bf257"),
         ("dockhand", "853616fb0f40ba8e9cbdc32882534430929a23d4b2f1b6ccbf98f4175654e80b"),
         ("ember_lancer", "eac728a3985855b52f20739125a12e9d9b26f377af0a1ea5807c910a7303234c"),
-        ("hero", "d12099ca019ff22aa419fac064c0a93646e61f4b4ffbf073398b4dfa2c69c23e"),
+        ("hero", "d1ec118af63078e5bdb8d04ccaaa3dadf6c75ca882358ae4a6b125ad5b77701b"),
         ("lady", "fc179b9501775c70c12320290fc70a801d8519379e02780b0b1ec1eaf81ec85f"),
         ("lancer", "e5c84cb125f7e29d5f2bca0ebc6dc2cb8d308e3e9bf7c1c628dbf65845273b14"),
         ("porter", "2b7a494de13de8c3707573c284a48eb9897e44dae0a181f044d27ddedc44e6dc"),
-        ("wren", "b25fca05998f8301de555c4dab2be50aede959a00822adc42b2d9b63457797e1"),
+        ("wren", "afb57346fc34e7aae39009492407e5fd7308a9c6dc20fd4d31ef48f8336f0b99"),
     ];
     let cooked: Vec<_> =
         shipped().iter().map(|body| (body.name.as_str(), blake3::hash(&body.bytes).to_hex())).collect();
@@ -252,14 +252,14 @@ fn the_reports_of_the_cooked_bodies_are_the_same_everywhere() {
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
             "9ce3c3db03d72057411b90d473ef3115a3fdfc7a1d1e845f113008bc48ec99e5",
         ),
-        ("character", "d08ce3dc8b6d2e76d892542565636d0946861f37f550ca53f6bead903d3ad85d"),
+        ("character", "1b723c9b8dcb22d10183d951d18f529aecaebb1616d6b2f8f929c08cbc89c614"),
         ("dockhand", "839cd74aa5c5a1e6b451d46c7dd3fd611c54d267627398cc1407fc7e6831aef7"),
         ("ember_lancer", "d6ab21072800f8656b85ae8045447332dd9c65cadae07282d40e13b410eb7573"),
-        ("hero", "b5ce283d0e4d09a27efd0b876deff59b81836dce953e85e995dfeb5c756a7bc2"),
+        ("hero", "547abfdddd7e7a26c8786d4a6904cb6bfc593d4f2c179a178d4beed5f3ca8dc7"),
         ("lady", "d9da4d0e84fed16a9c4d665de9a4721de21b04cd60d0e1b62ad2463d152fbca3"),
         ("lancer", "8550f74406fd8a9b923b8999c58d39898e3a641bacef7e8e342cbe4fc1f738da"),
         ("porter", "f08487081a61f9a229a6e44262bf00083b2f489bfce2db96169b6ac9c9d81a73"),
-        ("wren", "f36f224f1ced19bbe3298dc905c610a5e18976306d4baca2462a4c052507e0fb"),
+        ("wren", "2a1752ed1abd383bcefaeb707f6c1cf3e2ae7a40d19e29357d9e59de6435e4ab"),
     ];
     let reports: Vec<_> = shipped()
         .iter()

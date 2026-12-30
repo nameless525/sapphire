@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::common::{Dice, Scene, cases, heap};
+use crate::common::{Dice, Scene, cases, heap, playing};
 use crate::real::Real;
 use crate::report::Room;
 use crate::solve::{Ended, Work};
@@ -148,6 +148,49 @@ fn no_case_costs_more_than_it_did() {
         );
         assert!(operations <= most[0], "{name}: {operations} thousand operations a member, over {}", most[0]);
         assert!(compared <= most[1], "{name}: {compared} thousand comparisons a member, over {}", most[1]);
+    }
+}
+
+/// The most that each may cost with its clips playing, once it goes on from tick to tick: in the middle one of 60 ticks and
+/// in the dearest, in thousands of operations a member, and what's kept for the next tick with it.
+const PLAYING: [(&str, [u64; 2]); 10] = [
+    ("a handshake", [104, 124]),
+    ("a handshake at half weight", [116, 119]),
+    ("a handshake out of reach", [183, 185]),
+    ("a palm on their own chest", [202, 233]),
+    ("one alone on low ground", [139, 142]),
+    ("palms on a table", [143, 168]),
+    ("two back to back", [117, 135]),
+    ("a ring of six", [186, 201]),
+    ("five hold one", [118, 128]),
+    ("seven hold one", [210, 230]),
+];
+
+#[test]
+fn no_tick_costs_more_than_it_did() {
+    for ((name, iterations, scene), (named, most)) in cases().iter().zip(PLAYING) {
+        assert_eq!(*name, named);
+        let mut work = Work::<Counted>::new(Room::EIGHT);
+        let people = scene.targets.len();
+        let mut starts = Vec::new();
+        let (mut costs, mut took) = (Vec::new(), 0);
+        for tick in 0..70 {
+            let now = Scene { starts, ..playing(scene, tick) };
+            DONE.set(0);
+            let ended = now.problem(*iterations, |problem| work.solve(problem)).expect("it's solved");
+            starts = (0..people).map(|member| Some(work.start(member))).collect();
+            // The first few come from the clips.
+            if tick >= 10 {
+                costs.push(DONE.get().div_ceil(people as u64).div_ceil(1000));
+                took += u32::from(ended.iterations);
+            }
+        }
+        costs.sort_unstable();
+        let [middle, dearest] = [costs[costs.len() / 2], costs[costs.len() - 1]];
+        let mean = f64::from(took) / costs.len() as f64;
+        eprintln!("{name}: {middle} thousand a member and tick, {dearest} at most, {mean:.1} iterations");
+        assert!(middle <= most[0], "{name}: {middle} thousand operations a member, over {}", most[0]);
+        assert!(dearest <= most[1], "{name}: {dearest} thousand operations a member, over {}", most[1]);
     }
 }
 

@@ -1,17 +1,17 @@
 //! A body that can be used: a profile on the skeleton it was cooked on, and the way between that skeleton's joints
 //! and the body's segments.
 
-use sapphire_math::{Quat, Transform};
+use sapphire_math::{Mat4, Quat, Transform};
 use sapphire_serialize::AssetId;
 
 use crate::anchor::{ANCHORS, AnchorId};
 use crate::effector::EffectorMap;
-use crate::frame::Frame;
+use crate::frame::{Frame, is_same_size};
 use crate::id::{ProxyId, SegmentId};
 use crate::limit::{JointLimit, LimitReading, Turn};
 use crate::profile::{
-    BodyAnchor, BodyMeasures, BodyProxy, FitSource, Physique, PhysiqueError, Segment, SegmentBinding,
-    SelfPair, SoftRegion,
+    BodyAnchor, BodyMeasures, BodyProxy, FitSource, MOST_LENGTH, Physique, PhysiqueError, Segment,
+    SegmentBinding, SelfPair, SoftRegion,
 };
 
 /// A skeleton, as its joints' parents and how each joint rests under its own. A parent comes before its children.
@@ -41,7 +41,15 @@ pub struct Ride {
 /// A segment's pose is its [`Frame`] in its parent segment's, and the pelvis's in the model's space. A skeleton can
 /// have joints between two segments (a twist helper, a lower chest under the upper one) and can lack one a segment
 /// needs, which then rides its parent. [`Self::segments_from_joints`] and [`Self::joints_from_segments`] are the one
-/// way there and back. Helpers keep the locals the pose gives them, and no scale is read or written: a body is rigid.
+/// way there and back. Helpers keep the locals the pose gives them, and no joint's scale is read or written: a body is
+/// rigid.
+///
+/// # Its size
+///
+/// Some characters are drawn larger or smaller than their mesh was made, by a scale in their root. Their joints know
+/// nothing of it. A body does: [`Self::at_size`] makes the one for such a root, and all of it is in the world's metres,
+/// its parts, its segments and [where it stands](Self::placed). The two that go between joints and segments take the
+/// size in and out, and nobody else has to think of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
     /// Checked, and never the "none": every segment, proxy and standard anchor is at its number.
@@ -53,6 +61,7 @@ pub struct Body {
     /// By joint.
     owners: Vec<SegmentId>,
     rest: [Frame; SegmentId::COUNT],
+    size: f32,
 }
 
 impl Body {
@@ -119,9 +128,40 @@ impl Body {
             rides,
             above,
             rest: [Frame::IDENTITY; SegmentId::COUNT],
+            size: 1.0,
         };
         body.rest = Self::in_model(&body.segments_from_joints(rest));
         Ok(Some(body))
+    }
+
+    /// The same body for a character that's drawn `size` times as large as its mesh was made, whatever size this one
+    /// is. It weighs what it did. None for no size at all, and for one that has it over [`MOST_LENGTH`] tall. Allocates.
+    #[must_use]
+    pub fn at_size(&self, size: f32) -> Option<Self> {
+        let by = size / self.size;
+        let is_one = size > 0.0 && by.is_finite() && self.profile.measures.stature * by <= MOST_LENGTH;
+        is_one.then(|| Self {
+            profile: self.profile.at_size(by),
+            effectors: self.effectors.clone(),
+            rides: self.rides.map(|ride| Ride { offset: ride.offset.at_size(by), ..ride }),
+            above: self.above.map(|above| above.map(|frame| frame.at_size(by))),
+            owners: self.owners.clone(),
+            rest: self.rest.map(|frame| frame.at_size(by)),
+            size,
+        })
+    }
+
+    /// How many times as large as its mesh was made it is.
+    #[must_use]
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
+    /// Where a character's `root` has it stand, in metres and with no scale: what goes before [`Self::in_model`]'s
+    /// frames for the world's. None if the root draws the character at another size than this body's, or at none.
+    #[must_use]
+    pub fn placed(&self, root: &Mat4) -> Option<Frame> {
+        Frame::and_size(root).filter(|&(_, size)| is_same_size(size, self.size)).map(|(at, _)| at)
     }
 
     /// The skeleton it is on.
@@ -217,7 +257,7 @@ impl Body {
         for (to, segment) in segments.iter_mut().zip(&self.profile.segments) {
             *to = match segment.binding {
                 SegmentBinding::Joint { joint, .. } => {
-                    let local = Frame::of(&joints[usize::from(joint)]);
+                    let local = self.of(&joints[usize::from(joint)]);
                     self.over_joint(segment, joints).map_or(local, |over| over.then(local))
                 }
                 SegmentBinding::FixedParent { translation, rotation } => {
@@ -241,13 +281,18 @@ impl Body {
             let SegmentBinding::Joint { joint, .. } = segment.binding else { continue };
             let over = self.over_joint(segment, joints);
             let joint = &mut joints[usize::from(joint)];
-            let local = Frame::of(joint);
+            let local = self.of(joint);
             if over.map_or(local, |over| over.then(local)) == wanted {
                 continue;
             }
             let local = over.map_or(wanted, |over| over.inverse().then(wanted));
-            (joint.translation, joint.rotation) = (local.translation, local.rotation);
+            (joint.translation, joint.rotation) = (local.translation / self.size, local.rotation);
         }
+    }
+
+    /// A joint's place under its parent, at this body's size.
+    fn of(&self, joint: &Transform) -> Frame {
+        Frame::of(joint).at_size(self.size)
     }
 
     /// Where a segment's joint hangs from, in its parent segment's frame. None where that is the parent's own joint.
@@ -255,7 +300,7 @@ impl Body {
         let SegmentBinding::Joint { helpers, .. } = segment.binding else { return None };
         let path = &self.profile.joint_paths[usize::from(helpers.first)..][..usize::from(helpers.count)];
         path.iter().fold(self.above[segment.id.index()], |over, &helper| {
-            let local = Frame::of(&joints[usize::from(helper)]);
+            let local = self.of(&joints[usize::from(helper)]);
             Some(over.map_or(local, |over| over.then(local)))
         })
     }
@@ -499,6 +544,100 @@ mod tests {
                 assert!(found < 1e-5, "joint {joint} is {found} m off");
             }
         }
+    }
+
+    /// A character drawn at 0.8 is where its scaled root puts its joints, whichever way it stands.
+    #[test]
+    fn a_body_at_a_size_is_where_a_root_of_that_size_draws_it() {
+        let (body, parents) = worn();
+        let small = body.at_size(0.8).expect("a size");
+        let turn = quat_from_axis_angle(Vec3::Y, 40_f32.to_radians());
+        let at = Vec3::new(3.0, 0.5, -2.0);
+        let root = Mat4::from_scale_rotation_translation(Vec3::splat(0.8), turn, at);
+        let place = small.placed(&root).expect("a root of its size");
+        assert!(apart(place, Frame { translation: at, rotation: turn }) < 1e-6, "{place:?}");
+
+        for seed in 1..20 {
+            let joints = pose(parents.len(), seed);
+            let segments = small.segments_from_joints(&joints);
+            let (found, joint_at) = (Body::in_model(&segments), model(&parents, &joints));
+            for &id in SegmentId::ALL {
+                let (ride, whole) = (body.ride(id), body.ride(id).offset);
+                let drawn = joint_at[usize::from(ride.joint)].then(whole);
+                let (found, drawn) =
+                    (place.then(found[id.index()]), root.transform_point3(drawn.translation));
+                assert!((found.translation - drawn).length() < 1e-5, "{id:?}");
+                assert_eq!(small.ride(id).offset, whole.at_size(0.8));
+            }
+            // And back onto the joints, which stay as large as they were.
+            let mut back = joints.clone();
+            small.joints_from_segments(&segments, &mut back);
+            assert_eq!(back, joints);
+            let mut other = segments;
+            other[SegmentId::Pelvis.index()].translation += Vec3::X * 0.08;
+            small.joints_from_segments(&other, &mut back);
+            let pelvis = usize::from(small.ride(SegmentId::Pelvis).joint);
+            let moved = model(&parents, &back)[pelvis].translation - joint_at[pelvis].translation;
+            assert!((moved - Vec3::X * 0.1).length() < 1e-5, "{moved}");
+        }
+        let rest = pose(parents.len(), 0);
+        for (small, large) in Body::in_model(&small.segments_from_joints(&rest)).iter().zip(small.rest()) {
+            assert!(apart(*small, *large) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_body_at_a_size_has_every_length_at_it_and_its_own_weight() {
+        let (body, _) = worn();
+        let small = body.at_size(0.5).expect("a size");
+        assert_eq!((small.size(), body.size()), (0.5, 1.0));
+        assert_eq!(small.at_size(1.0).expect("a size"), body, "a half is no rounding");
+        assert_eq!(small.measures().stature, body.measures().stature * 0.5);
+        assert_eq!(small.measures().mass, body.measures().mass);
+        for &id in ProxyId::ALL {
+            let point = Vec3::new(0.3, -0.2, 0.1);
+            let (near, far) = (small.proxy(id).distance(point * 0.5), body.proxy(id).distance(point));
+            assert!((near - far * 0.5).abs() < 1e-6, "{id:?}");
+        }
+        for id in AnchorId::standard() {
+            let (near, far) = (small.anchor(id).expect("there"), body.anchor(id).expect("there"));
+            assert_eq!(near.point, far.point.map(|along| along * 0.5));
+            assert_eq!(
+                (near.normal, near.radius, near.offset),
+                (far.normal, far.radius * 0.5, far.offset * 0.5)
+            );
+        }
+        for &id in SegmentId::ALL {
+            let (near, far) = (small.segment(id), body.segment(id));
+            assert_eq!((near.mass, near.limit), (far.mass, far.limit));
+            assert_eq!(near.inertia, far.inertia.map(|about| about * 0.25));
+            assert_eq!(near.strength.max_torque, far.strength.max_torque * 0.5);
+        }
+        let (near, far) = (small.soft()[0], body.soft()[0]);
+        assert_eq!((near.compression_m, near.bulge), (far.compression_m * 0.5, far.bulge));
+        for size in [0.0, -1.0, f32::NAN, f32::INFINITY, 1000.0] {
+            assert!(body.at_size(size).is_none(), "{size}");
+        }
+    }
+
+    #[test]
+    fn a_root_that_draws_no_one_size_places_nobody() {
+        let (body, _) = worn();
+        let turned = Mat4::from_quat(quat_from_axis_angle(Vec3::Y, 0.7));
+        assert!(body.placed(&turned).is_some());
+        let leaned = Mat4::from_quat(quat_from_axis_angle(Vec3::Z, 0.6));
+        let sheared = leaned * Mat4::from_scale(Vec3::new(1.0, 2.0, 1.0)) * turned;
+        for root in [
+            Mat4::from_scale(Vec3::splat(0.8)),
+            Mat4::from_scale(Vec3::new(1.0, 0.9, 1.0)),
+            Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)),
+            Mat4::from_translation(Vec3::splat(f32::NAN)),
+            Mat4::ZERO,
+            sheared,
+        ] {
+            assert_eq!(body.placed(&(turned * root)), None, "{root}");
+        }
+        assert!(Frame::and_size(&Mat4::from_scale(Vec3::splat(0.8))).is_some());
     }
 
     #[test]

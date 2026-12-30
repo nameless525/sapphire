@@ -9722,8 +9722,9 @@ pub(crate) mod tests {
         stage.scene.pose_character_by_graph(driver);
         let Stage { scene, content, renderer, gpu, .. } = &mut stage;
         scene.replace_graph_program(swing_graph(4), content, renderer, gpu).expect("a fighter plays a graph");
-        assert!(scene.graph_player().expect("playing").has_replacement());
         assert_eq!(decay_of(content.character_graph().expect("a graph")), 4);
+        stage.frame();
+        assert!(stage.scene.graph_player().expect("playing").has_replacement());
     }
 
     /// A new version of the character under a graph: the graph plays on, on the new joints, posed on the

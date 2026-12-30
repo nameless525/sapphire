@@ -516,7 +516,7 @@ fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
 /// Whoever is let go still in the air, from anywhere in any clip on their skeleton, isn't turned by their own joints: each
 /// socket is where the clip has it, past a neck, a clavicle or a helper in the spine, and each limit open as far. One foot
 /// is, by 4°, in a defeat's clip that swings it some 160° by 47°: the solver's ellipse is a little inside the body's there.
-/// Limbs that begin in each other part, so those poses are left out.
+/// Limbs that begin in each other part, so those poses are left out: at most half of a character's.
 #[test]
 fn nobody_let_go_from_their_own_clips_is_thrown_by_their_joints() {
     let (mut ground, quality) = (RagdollGround::new(), RagdollQuality::DESKTOP_HIGH);
@@ -560,6 +560,12 @@ fn nobody_let_go_from_their_own_clips_is_thrown_by_their_joints() {
             turns.len(),
             worst.0,
             worst.1
+        );
+        assert!(
+            turns.len() >= touched && turns.is_empty() == character.clips.is_empty(),
+            "{}: {touched} left out of {}",
+            character.name,
+            touched + turns.len()
         );
         assert!(often < 0.1 && worst.0 < 5.0, "{}: {often}, and {worst:?}", character.name);
     }

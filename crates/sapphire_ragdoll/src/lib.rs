@@ -617,7 +617,8 @@ struct HeldJoint {
     /// The segments between the two, the uppermost first: a clavicle, a neck. No ragdoll has a body for one.
     between: Vec<SegmentId>,
     /// Whether a pose can move the child's socket in the parent: a joint lies between the two bodies' own, a segment's or
-    /// a helper.
+    /// a helper. A clip that slides the child's own joint, for squash or stretch, with nothing between isn't seen: no
+    /// shipped clip does.
     moves: bool,
     /// Where what's between puts the child's segment in the parent's, unturned itself, as the pose last given has it.
     seat: Frame,

@@ -16,7 +16,7 @@ use std::ops::Range;
 use sapphire_body::ProxyId;
 use sapphire_contact::{ContactKind, ContactLoad};
 
-use crate::capsule::{Balls, Between, CAPSULES, Capsule, Line, RIDDEN, touched};
+use crate::capsule::{Balls, Between, CAPSULES, Capsule, Line, RIDDEN, Roll, touched};
 use crate::figure::{Figure, PARENT};
 use crate::maths::Vector;
 use crate::problem::{Goal, Problem, Site};
@@ -115,6 +115,8 @@ pub(crate) struct Near<R> {
     pub room: R,
     /// How far a contact joins them, from 0 to 1.
     pub joined: R,
+    /// How that place runs along the two, where they are nearest.
+    pub rolls: [Option<Roll<R>>; 2],
 }
 
 /// How many pairs a body's own capsules make.
@@ -448,15 +450,16 @@ impl<R: Real> Pairs<R> {
                 continue;
             }
             let ends = between.stretch().map(|end| (end, between.along(end.shares[0], nearest.shares[0])));
+            let rolls = between.rolls(&nearest);
             let joined = if listed.asked() { self.joined(pair) } else { R::ZERO };
             if joined == R::ZERO {
                 self.deepest = self.deepest.max(-room);
             }
-            each(Near { pair, place: 0, balls: nearest, room, joined });
+            each(Near { pair, place: 0, balls: nearest, room, joined, rolls });
             for (place, (balls, apart)) in (1..).zip(ends) {
                 let room = balls.gap - wanted;
                 if apart > R::of(ENDS_APART) && room < self.close {
-                    each(Near { pair, place, balls, room, joined });
+                    each(Near { pair, place, balls, room, joined, rolls: [None; 2] });
                 }
             }
             self.list[at] = Listed::new(pair, room, gone, listed.asked());
@@ -508,7 +511,7 @@ impl<R: Real> Pairs<R> {
             let left = room + balls.apart.dot((x - y) - (balls.at[0] - balls.at[1]));
             if left < R::ZERO {
                 let joined = if listed.asked() { self.joined(pair) } else { R::ZERO };
-                each(Near { pair, place: 0, balls, room, joined });
+                each(Near { pair, place: 0, balls, room, joined, rolls: [None; 2] });
             }
         }
     }

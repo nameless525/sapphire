@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use sapphire_contact::{ContactFlags, ContactKind};
 
-use crate::capsule::RIDDEN;
+use crate::capsule::{RIDDEN, Roll};
 use crate::figure::{Figure, PATH, SEGMENTS};
 use crate::limits::{LimitRow, Limits, SIDES};
 use crate::maths::{Motion, Vector, Wrench};
@@ -140,6 +140,8 @@ pub(crate) enum Why {
         pair: [Name; 2],
         place: u8,
     },
+    /// It asks for nothing: it holds a step back in which two that push each other roll.
+    Roll,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -202,7 +204,7 @@ impl<R: Real> Row<R> {
 
     /// What keeps two capsules off each other at one place.
     fn pair(near: &Near<R>, figures: &[Figure<R>], pull: R) -> Self {
-        let Near { pair, place, balls, room, joined } = near;
+        let Near { pair, place, balls, room, joined, .. } = near;
         let end = |k: usize, force: Vector<R>| {
             let (member, c) = pairs::whose(pair[k]);
             let by = figures[member].moved_by(RIDDEN[c])?;
@@ -213,6 +215,22 @@ impl<R: Real> Row<R> {
         let share = R::of(KEEP_SOFTNESS) + *joined / (R::ONE - *joined);
         let why = Why::Pair { pair: *pair, place: *place };
         Self { why, softness: share, ..Self::limit(push, Unit::Metres, *room, pull) }
+    }
+
+    /// What holds two back that push each other with `pull` where they are nearest, for one of the ways in which they roll:
+    /// as far as that place runs along them, their push finds another lever.
+    fn roll(near: &Near<R>, roll: &Roll<R>, figures: &[Figure<R>], pull: R) -> Self {
+        let end = |k: usize, force: Vector<R>| {
+            let (member, c) = pairs::whose(near.pair[k]);
+            let by = figures[member].moved_by(RIDDEN[c])?;
+            let mut end = End::pushed(On::new(member, by), &figures[member], near.balls.at[k], force);
+            end.wrench.torque = end.wrench.torque + roll.torques[k];
+            Some(end)
+        };
+        let push = Push::Ends([end(0, roll.force), end(1, -roll.force)]);
+        let softness = roll.curves / pull;
+        let row = Self::limit(push, Unit::Metres, R::ZERO, R::ZERO);
+        Self { why: Why::Roll, softness, only_pushes: false, on: true, ..row }
     }
 
     /// The one member whose it is.
@@ -770,7 +788,8 @@ impl<R: Real> Rows<R> {
         self.find_joined_legs();
         while self.numbers() > self.most[1] {
             let rows = self.list.iter().enumerate();
-            let may_wait = rows.filter(|(_, row)| row.on && matches!(row.why, Why::Limit | Why::Pair { .. }));
+            let may_wait = rows
+                .filter(|(_, row)| row.on && matches!(row.why, Why::Limit | Why::Pair { .. } | Why::Roll));
             let Some((at, _)) = farthest(may_wait.map(|(at, row)| (at, row.error))) else { break };
             (self.list[at].on, self.list[at].waits) = (false, true);
             self.find_joined_legs();
@@ -868,14 +887,20 @@ impl<R: Real> Rows<R> {
                 add(self, row);
             });
             pairs.near(Some(m), figures, |near| {
-                let row = Row::pair(&near, figures, self.last_push(&near));
-                add(self, row);
+                let push = self.last_push(&near);
+                add(self, Row::pair(&near, figures, push));
+                for roll in near.rolls.iter().flatten().filter(|_| push > R::ZERO) {
+                    add(self, Row::roll(&near, roll, figures, push));
+                }
             });
         }
         self.apart = self.list.len()..self.list.len();
         pairs.near(None, figures, |near| {
-            let row = Row::pair(&near, figures, self.last_push(&near));
-            left_out += usize::from(!self.add(row, None));
+            let push = self.last_push(&near);
+            left_out += usize::from(!self.add(Row::pair(&near, figures, push), None));
+            for roll in near.rolls.iter().flatten().filter(|_| push > R::ZERO) {
+                self.add(Row::roll(&near, roll, figures, push), None);
+            }
         });
         self.carry(of_goals);
         for (m, figure) in figures.iter().enumerate() {
@@ -958,6 +983,10 @@ impl<R: Real> Rows<R> {
     /// Sets how soft the rows from `first` on are, by what their pushes meet: limits and pairs.
     fn soften(&mut self, first: usize, figures: &[Figure<R>], free: &[[Spread<R>; SEGMENTS]]) {
         for row in &mut self.list[first..] {
+            if row.why == Why::Roll {
+                row.on &= row.can_change();
+                continue;
+            }
             row.softness = match &row.push {
                 Push::Joints { on, parts, .. } => {
                     let eases = &figures[on.member()].eases;
@@ -977,13 +1006,15 @@ impl<R: Real> Rows<R> {
 
     /// Whether every row is met.
     pub fn met(&self) -> bool {
-        self.list.iter().filter(|row| row.can_change() && row.why != Why::Round).all(|row| {
-            let most = match row.unit {
-                Unit::Metres => SETTLED_GAP,
-                Unit::Radians => SETTLED_TURN,
-            };
-            row.left() < R::of(most)
-        })
+        self.list.iter().filter(|row| row.can_change() && !matches!(row.why, Why::Round | Why::Roll)).all(
+            |row| {
+                let most = match row.unit {
+                    Unit::Metres => SETTLED_GAP,
+                    Unit::Radians => SETTLED_TURN,
+                };
+                row.left() < R::of(most)
+            },
+        )
     }
 
     /// Keeps what each limit pulled with, by its joint: the next list has others.

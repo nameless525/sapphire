@@ -191,6 +191,17 @@ pub(crate) struct Balls<R> {
     pub gap: R,
 }
 
+/// One way in which two capsules roll on each other.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Roll<R> {
+    /// The slope's change with a move of the first's nearest place against the second's.
+    pub force: Vector<R>,
+    /// And with a turn of each.
+    pub torques: [Vector<R>; 2],
+    /// How the gap curves that way.
+    pub curves: R,
+}
+
 impl<'a, R: Real> Between<'a, R> {
     pub fn new(capsules: [&'a Capsule<R>; 2], lines: [&'a Line<R>; 2]) -> Self {
         let [a, b] = [lines[0].along, lines[1].along];
@@ -255,6 +266,47 @@ impl<'a, R: Real> Between<'a, R> {
         let square = rr + share * (two * along + share * own.squared) - foot * foot * other.squared;
         let found = other.ball(foot, square.max(R::ZERO).sqrt());
         if one == 0 { [share, found] } else { [found, share] }
+    }
+
+    /// How the place where the two are nearest runs along them as they turn, by `balls`, which are the nearest.
+    ///
+    /// Their gap is the least over both shares, and that lets it shrink faster than a small move says: by half of
+    /// gᵀ H⁻¹ g, with H how the gap curves over the shares and g how a move changes its slope along them. Each way that H
+    /// curves in is a [`Roll`]. A share at its end stays there, and doesn't count.
+    pub fn rolls(&self, balls: &Balls<R>) -> [Option<Roll<R>>; 2] {
+        let n = balls.apart;
+        let by = R::ONE / (balls.at[0] - balls.at[1]).length().max(R::of(NOWHERE));
+        let mut across =
+            [self.lines[0].along, self.lines[1].along].map(|along| along - n.times(n.dot(along)));
+        for (across, share) in across.iter_mut().zip(balls.shares) {
+            if share <= R::ZERO || share >= R::ONE {
+                *across = Vector::default();
+            }
+        }
+        // The gap's slope along the first share grows by a⊥·move / r + a × n · turn, and along the second by the same of b
+        // the other way.
+        let [a, b] = across;
+        let (aa, bb, ab) = (a.squared() * by, b.squared() * by, -(a.dot(b) * by));
+        let (half, off) = (R::of(0.5), (aa - bb) * R::of(0.5));
+        let size = (off * off + ab * ab).sqrt();
+        let steep = (aa + bb) * half + size;
+        if steep <= R::of(NOWHERE) {
+            return [None; 2];
+        }
+        let normal = a.cross(b).dot(n) * by;
+        let flat = normal * normal / steep;
+        // The way it's steep in, from whichever of the two forms loses nothing.
+        let (x, y) = if off >= R::ZERO { (off + size, ab) } else { (ab, size - off) };
+        let long = (x * x + y * y).sqrt();
+        let (x, y) = if long > R::ZERO { (x / long, y / long) } else { (R::ONE, R::ZERO) };
+        let turns = across.map(|across| across.cross(n));
+        let roll = |x: R, y: R, curves: R| Roll {
+            force: (a.times(x) - b.times(y)).times(by),
+            torques: [turns[0].times(x), turns[1].times(-y)],
+            curves,
+        };
+        let both = a.squared() > R::ZERO && b.squared() > R::ZERO;
+        [Some(roll(x, y, steep)), both.then(|| roll(-y, x, flat))]
     }
 
     /// The balls at both ends of the stretch that the two lie side by side for.
@@ -374,5 +426,64 @@ mod tests {
             assert!((f64::from(near) - wanted).abs() < 5e-5, "{k}: {near}, not {wanted}, in single numbers");
         }
         assert!(between > 50, "{between} between their ends");
+    }
+
+    /// How much faster than its own two balls come nearer a pair does, to the second order of a move.
+    #[test]
+    fn a_pair_rolls_as_its_rolls_say() {
+        let mut dice = Dice(9);
+        let mut seen = [0; 3];
+        for k in 0..12000 {
+            let (x, y) = (any(&mut dice), any(&mut dice));
+            let own = Line::own(&x);
+            let start = Line { from: x.from + Vector::of(dice.vector() * 0.3), along: y.along };
+            let (shift, turn) = (Vector::of(dice.vector()), Vector::of(dice.vector()).times(3.0));
+            let middle = start.at(0.5);
+            // The second, `t` of the way through a turn about its middle and a shift.
+            let moved = |t: f64| {
+                let axis = turn.times(1.0 / turn.length());
+                let (sin, cos) = Real::sin_cos(turn.length() * t);
+                let turned = |v: Vector<f64>| {
+                    v.times(cos) + axis.cross(v).times(sin) + axis.times(axis.dot(v) * (1.0 - cos))
+                };
+                Line {
+                    from: middle + turned(start.from - middle) + shift.times(t),
+                    along: turned(start.along),
+                }
+            };
+            let between = Between::new([&x, &y], [&own, &start]);
+            let nearest = between.nearest();
+            let rolls = between.rolls(&nearest);
+            // Clear of two that lie side by side, and of lines that nearly meet.
+            let crossed = (nearest.at[0] - nearest.at[1]).length() < 0.05;
+            if crossed || rolls.iter().flatten().any(|roll| roll.curves < 0.02) {
+                continue;
+            }
+            let small = 1e-4;
+            // And of where a share comes to its end.
+            let ends = |balls: &Balls<f64>| balls.shares.map(|share| share <= 0.0 || share >= 1.0);
+            let mut same = true;
+            let [before, now, after] = [-small, 0.0, small].map(|t| {
+                let line = moved(t);
+                let between = Between::new([&x, &y], [&own, &line]);
+                let there = between.nearest();
+                same &= ends(&there) == ends(&nearest);
+                between.balls(nearest.shares).gap - there.gap
+            });
+            if !same {
+                continue;
+            }
+            let found = (before - 2.0 * now + after) / (small * small);
+            let told: f64 = (rolls.iter().flatten())
+                .map(|roll| {
+                    let at = shift + turn.cross(nearest.at[1] - middle);
+                    let slope = roll.torques[1].dot(turn) - roll.force.dot(at);
+                    slope * slope / roll.curves
+                })
+                .sum();
+            assert!((told - found).abs() < 1e-2 * (1.0 + told), "{k}: {told}, not {found}: {nearest:?}");
+            seen[rolls.iter().flatten().count()] += 1;
+        }
+        assert!(seen[1] > 100 && seen[2] > 100, "{seen:?}");
     }
 }

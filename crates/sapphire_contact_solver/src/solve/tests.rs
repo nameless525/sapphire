@@ -137,8 +137,9 @@ fn a_row_says_how_its_number_changes() {
                 work.rows.list
             });
             // The ends of a pair's stretch are places of the capsules, and which ones they are changes with the pose.
-            let own_number =
-                |(_, row): &(usize, &Row<f64>)| !matches!(row.why, Why::Round | Why::Pair { place: 1.., .. });
+            let own_number = |(_, row): &(usize, &Row<f64>)| {
+                !matches!(row.why, Why::Round | Why::Roll | Why::Pair { place: 1.., .. })
+            };
             for (at, row) in work.rows.list.iter().enumerate().filter(own_number) {
                 let same = |list: &[Row<f64>]| {
                     let mut all = list.iter().enumerate();

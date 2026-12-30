@@ -433,13 +433,26 @@ impl<R: Real> Pairs<R> {
         if !pair.into_iter().all(solid) || !can_meet(pair, movers, kept) {
             return;
         }
-        if self.list.iter().any(|listed| listed.pair == pair) {
+        if self.is_listed(pair) {
             return;
         }
         let joined = self.joins.joined(pair);
         if joined <= R::of(JOINED) {
             self.look(Listed::new(pair, R::ZERO, R::ZERO, kept || joined > R::ZERO), figures, ways, knows);
         }
+    }
+
+    /// Whether `pair` is on the list. That's in the order in which [`Self::list`] looks at them, so it's found by halves:
+    /// a solve can ask this of a hundred thousand far pairs, and the list has hundreds.
+    fn is_listed(&self, pair: [Name; 2]) -> bool {
+        // Each one's own come first, with the obstacles that they're near, and then by which two they're of.
+        let order = |[a, b]: [Name; 2]| {
+            let m = whose(a).0;
+            (m, if obstacle(b).is_some() { m } else { whose(b).0 }, a, b)
+        };
+        let (m, n, ..) = order(pair);
+        let among = if m == n { &self.own[m] } else { &self.shared };
+        self.list[among.clone()].binary_search_by_key(&order(pair), |listed| order(listed.pair)).is_ok()
     }
 
     /// Whether the step takes `listed` through each other, or into each other, where nobody `knows` of it. Then it's found.
@@ -600,4 +613,41 @@ fn far<R: Real>(pair: [Name; 2], each: &Each<R>) -> R {
         .filter(|&name| obstacle(name).is_none())
         .map(whose)
         .fold(R::ZERO, |sum, (m, c)| sum + each[m][c])
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_math::Vec3;
+
+    use super::*;
+    use crate::common::{block, seven_hold_one};
+
+    /// A pair is found on the list if it's there, and no other is: with room for all that's near, and with less.
+    #[test]
+    fn a_listed_pair_is_found_by_halves() {
+        let mut scene = seven_hold_one();
+        scene.obstacles.push(block(Vec3::new(0.0, 0.5, 0.0), Vec3::splat(0.2)));
+        scene.obstacles.push(block(Vec3::new(0.6, 1.0, 0.2), Vec3::splat(0.3)));
+        for room in [6000, 300] {
+            let mut pairs = Pairs::<f32>::with_room(Room { pairs: room, ..Room::EIGHT });
+            scene.problem(0, |problem| {
+                let figures: Vec<_> = (problem.members.iter())
+                    .map(|member| Figure::new(member, member.target.try_into().expect("a frame a segment")))
+                    .collect();
+                pairs.take(problem, &figures);
+                pairs.set_out(&figures);
+            });
+            let capsules = || (0..8).flat_map(|m| (0..CAPSULES).map(move |c| name(m, c)));
+            let obstacles = [OBSTACLES as Name, (OBSTACLES + 1) as Name];
+            let mut found = 0;
+            for a in capsules() {
+                for b in capsules().filter(|&b| b > a).chain(obstacles) {
+                    let there = pairs.list.iter().any(|listed| listed.pair == [a, b]);
+                    assert_eq!(pairs.is_listed([a, b]), there, "{a} and {b}, with room for {room}");
+                    found += usize::from(there);
+                }
+            }
+            assert!(found == pairs.list.len() && found > 200, "{found} of {}", pairs.list.len());
+        }
+    }
 }

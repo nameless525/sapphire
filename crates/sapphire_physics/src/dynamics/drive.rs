@@ -51,7 +51,12 @@ pub fn damp_joint(parts: [&Part; 2], states: [&mut PartState; 2], share: f32) {
 /// read: joints put a part where it belongs, and a caller with a softer hold in mind sets a velocity itself.
 ///
 /// The turn is a spring's, solved where the step ends, so it never overshoots however stiff it is.
+///
+/// Two things make people who lie on each other tremble, and are the caller's to keep. No part's least moment of inertia is
+/// under half its greatest, or a touch spins a thin limb about its length. And no target is at a limit of the part's joint:
+/// open the limit to it before the step.
 pub fn pull(part: &Part, state: &mut PartState, target: &PartState, drive: &Pull, step: f32) {
+    debug_assert!(part.inertia.min_element() >= 0.5 * part.inertia.max_element(), "{:?}", part.inertia);
     let velocity = state.velocity - (state.velocity - target.velocity) * drive.share;
     let mut turning = state.spin - (state.spin - target.spin) * drive.share;
     // The spin that has it on its target at the end of the step, as far as the drive's stiffness allows.
@@ -81,7 +86,7 @@ mod tests {
     use crate::Shape;
 
     const PART: Part =
-        Part { shape: Shape::Sphere { radius: 0.1 }, mass: 2.0, inertia: Vec3::new(0.01, 0.02, 0.04) };
+        Part { shape: Shape::Sphere { radius: 0.1 }, mass: 2.0, inertia: Vec3::new(0.02, 0.03, 0.04) };
 
     fn turned(angle: f32) -> PartState {
         PartState { rotation: quat_from_axis_angle(Vec3::Y, angle), ..PartState::default() }

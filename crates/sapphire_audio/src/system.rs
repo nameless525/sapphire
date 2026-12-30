@@ -213,7 +213,8 @@ impl CueRequest {
     }
 
     /// The same, asked for each frame for as long as something lasts. A loop of this cue that already plays on its emitter
-    /// is the one that's meant, and goes on. One the mixer had no room for starts once it has.
+    /// is the one that's meant, and goes on. One the mixer had no room for starts once it has. That may be in the middle
+    /// of what it's the sound of, so such a loop always fades in, over [`VIRTUAL_FADE`].
     #[must_use]
     pub const fn going(self) -> Self {
         Self { going: true, ..self }
@@ -610,6 +611,8 @@ struct Voice {
     group: Option<u16>,
     /// Plays round and round until its emitter goes.
     looped: bool,
+    /// Fades in as it starts: asked for as one to keep [going](CueRequest::going).
+    fades_in: bool,
     /// Its sound's length in seconds.
     length: f64,
     /// The conversation's line: ranked first, never virtual, and outside every limit.
@@ -2258,6 +2261,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             priority: cue.priority,
             group: group.map(|group| group as u16),
             looped: cue.looped,
+            fades_in: request.going,
             length: self.lengths.get(&first.sound).copied().unwrap_or_default(),
             protected: speech.is_some(),
             params: VoiceParams::NEUTRAL,
@@ -2605,7 +2609,9 @@ impl<B: AudioBackend> AudioSystem<B> {
         let revived = voice.mode == Mode::Virtual;
         // A stinger short of its line waits for it on the music's clock (M6 U9), even coming back.
         let on_beat = voice.beat;
-        let once = VoiceStart { looped: voice.looped, on_beat, ..VoiceStart::once(voice.params, frozen) };
+        let fade_in = if voice.fades_in { VIRTUAL_FADE } else { Duration::ZERO };
+        let once =
+            VoiceStart { looped: voice.looped, fade_in, on_beat, ..VoiceStart::once(voice.params, frozen) };
         let start = if revived && on_beat.is_none() {
             let from_seconds =
                 if voice.looped && voice.length > 0.0 { voice.seconds % voice.length } else { voice.seconds };
@@ -4825,6 +4831,9 @@ mod tests {
         emitters.remove(0);
         system.update(&frame(&emitters, &wanted), &mut rng);
         assert!(system.has_voice(EmitterId(1000)));
+        let calls = system.backend_mut().take_calls();
+        let [MockCall::StartVoice { fade_in, looped: true, .. }] = calls[..] else { panic!("{calls:?}") };
+        assert_eq!(fade_in, VIRTUAL_FADE, "what it's the sound of is under way");
     }
 
     /// Where the world stands still a loop waits, whatever its cue does in a hitstop, and goes on from there. What plays

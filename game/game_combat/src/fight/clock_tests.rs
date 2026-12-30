@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use sapphire_cues::CueTable;
-use sapphire_gameplay::{ActorId, CueEvent, DialogueId, HitCue};
+use sapphire_gameplay::{ActorId, CueEvent, CueFrom, DialogueId, HitCue};
 use sapphire_math::Vec2;
 use sapphire_render::VfxFrame;
 use sapphire_time::SimDuration;
@@ -119,7 +119,8 @@ impl Fight {
     /// The first of this step's cues named `cue`, with its hit.
     fn hit_cue(&self, cue: &str) -> Option<(CueEvent, HitCue)> {
         let name = sapphire_core::Name::new(cue);
-        self.simulation().cues().find(|event| event.cue == name).and_then(|event| Some((event, event.hit?)))
+        let event = self.simulation().cues().find(|event| event.cue == name)?;
+        Some((event, event.about.hit_behind()?))
     }
 
     /// Steps up to the first hit of `cue`, with a frame on each step, as a fight has, so nothing a frame
@@ -207,7 +208,7 @@ struct Watched {
 fn watch(replay: &str, cue: &str, steps: u32) -> Watched {
     let mut fight = Fight::new(replay, cue);
     let (event, hit) = fight.run_to_first_hit(cue);
-    let attacker = event.actor;
+    let CueFrom::Actor(attacker) = event.from;
     // Where the probes start: at the feet of whoever it lands on, since a blow on a character's face draws off it.
     let started = fight.simulation().actor(hit.target).expect("in the fight").position;
     let tick = fight.simulation().tick();
@@ -297,7 +298,8 @@ fn a_fight_held_by_a_conversation_draws_on_its_latest_step() {
     let option = CombatOption::Fight { script: Some("fight-back".to_owned()), party: false };
     let mut fight = Fight::of(&option, "hit_landed");
     let (event, hit) = fight.run_to_first_hit("hit_landed");
-    let (attacker, started) = (event.actor, fight.simulation().actor(hit.target).expect("hit").position);
+    let CueFrom::Actor(attacker) = event.from;
+    let started = fight.simulation().actor(hit.target).expect("hit").position;
     // On past the hitstop, to a step that moved them.
     for _ in 0..60 {
         fight.step();
@@ -457,7 +459,7 @@ fn a_hits_shake_starts_when_the_pose_gets_there() {
             scene.follow_simulation(combat.simulation(), combat.cast());
             scene.show_cues(combat.simulation());
             scene.end_cue_frame(TICK, TICK, 0.5, &mut ());
-            let hit = combat.simulation().cues().any(|cue| cue.hit.is_some());
+            let hit = combat.simulation().cues().any(|cue| cue.about.landed().is_some());
             if hit && landed.is_none() {
                 landed = Some(frame);
             }

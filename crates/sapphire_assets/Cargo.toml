@@ -23,6 +23,8 @@ lz4_flex.workspace = true
 profiling.workspace = true
 rend.workspace = true
 rkyv.workspace = true
+# Body profiles, which the contact and ragdoll solvers read without this crate (M7).
+sapphire_body.workspace = true
 # Cooked collider sets, a kind of asset that CPU code reads (M2 D3).
 sapphire_colliders.workspace = true
 sapphire_bytecode.workspace = true

@@ -42,7 +42,13 @@ impl SceneShow for Counting {
         self.ends += 1;
     }
 
-    fn animate(&mut self, _: &mut Scene, _: &sapphire_stage::Content, _: f32) {
+    fn pose(
+        &mut self,
+        _: &mut Scene,
+        _: &mut sapphire_stage::bodies::Posing,
+        _: &sapphire_stage::Content,
+        _: f32,
+    ) {
         self.animations += 1;
     }
 

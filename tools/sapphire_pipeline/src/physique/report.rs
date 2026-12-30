@@ -5,13 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use sapphire_assets::physique::{ANCHORS, FitSource, SegmentId};
+use sapphire_body::{ANCHORS, FitSource, SegmentId};
 use serde::Serialize;
 
 use super::Made;
 use super::anchors::{Found, touches};
-use super::fit::{Coverage, Fitted, is_hand};
-use super::limits::{Limit, Part, Widened};
+use super::fit::{Coverage, Fitted};
+use super::limits::{ACROBAT, Limit, Part, Widened};
 
 /// The share of the skin's vertices a body's capsules are to hold, but for its hands: one round capsule can't be
 /// both as wide and as thin as a palm.
@@ -23,6 +23,10 @@ pub const MOST_MEDIAN: f64 = 0.005;
 const FAR: [f64; 2] = [0.01, 0.014];
 /// How far apart a left and a right anchor lay before the report names them.
 const APART: f64 = 0.01;
+/// How far off its forearm's line a hand may rest before the report names it. A wrist's limits start where it rests,
+/// and widen to `ACROBAT` past what a healthy one does from straight. Where it rests further off than that, a healthy
+/// wrist can go past the widest its limit gets. The arm's roll is right all the same: it's about the forearm's length.
+const BENT: f64 = ACROBAT;
 /// The segments that have a palm's side.
 const ARMS: [SegmentId; 6] = [
     SegmentId::LeftUpperArm,
@@ -54,6 +58,8 @@ pub struct Report {
     /// The parts of an arm that rest pointing ahead or back, so that their palm was taken to be underneath: a hand's
     /// capsule and anchors and its wrist's limits go by it.
     palms_guessed: Vec<SegmentId>,
+    /// Hands that rest further off their forearm's line than [`BENT`], in degrees.
+    hands_bent: BTreeMap<String, f64>,
     clips: usize,
     /// Limits that a clip goes past, by segment.
     limits: BTreeMap<String, Passed>,
@@ -72,10 +78,12 @@ struct Held {
     area_median_mm: f64,
 }
 
-/// A limit that clips go past, in degrees.
+/// A limit that clips go past, in degrees: a swing's four bounds and a twist's two, which of a hand are the whole
+/// turn's, or a hinge's bend, how far it strays sideways, and its turn.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Passed {
-    /// The document or the ragdoll's set it, so it stays.
+    /// The document or the ragdoll's set it, so it stays. The ragdoll's sets a hinge's bend alone, and its turn may
+    /// still widen.
     locked: bool,
     from: Vec<f64>,
     reached: Vec<f64>,
@@ -118,7 +126,7 @@ impl Report {
     /// Of `made`, whose limits the clips named `clips` widened.
     pub fn of(made: &Made, clips: &[&str]) -> Self {
         let whole = Fitted::of(&made.skin, SegmentId::ALL, &made.capsules);
-        let handless: Vec<SegmentId> = SegmentId::ALL.iter().copied().filter(|&id| !is_hand(id)).collect();
+        let handless: Vec<SegmentId> = SegmentId::ALL.iter().copied().filter(|&id| !id.is_hand()).collect();
         let handless = Fitted::of(&made.skin, &handless, &made.capsules);
         let anchors = || ANCHORS.into_iter().zip(&made.places);
         let far = |anchor: usize, value: f64| {
@@ -150,6 +158,12 @@ impl Report {
                 .map(|(name, place)| (name, round(place.apart * 1e3)))
                 .collect(),
             palms_guessed: ARMS.into_iter().filter(|&id| made.body.palm_is_guessed(id)).collect(),
+            hands_bent: [SegmentId::LeftHand, SegmentId::RightHand]
+                .into_iter()
+                .filter_map(|id| Some((id, made.skin.hand_bends(&made.body, id)?)))
+                .filter(|&(_, bends)| bends > BENT)
+                .map(|(id, bends)| (format!("{id:?}"), round(bends.to_degrees())))
+                .collect(),
             clips: clips.len(),
             limits: SegmentId::ALL
                 .iter()
@@ -168,8 +182,10 @@ impl Report {
                     part: match past.part {
                         Part::Swing => "swing",
                         Part::Twist => "twist",
+                        Part::WholeTurn => "whole turn",
                         Part::Bend => "bend",
-                        Part::Slack => "off its axis",
+                        Part::Sideways => "sideways",
+                        Part::Turn => "turn",
                     },
                     angle: round(past.angle.to_degrees()),
                     limit: round(past.most.to_degrees()),
@@ -185,20 +201,28 @@ impl Report {
         text
     }
 
-    /// What the cook says of a body whose capsules hold too little of its skin, if they do. How near they lie to it
-    /// is the report's alone: on a mesh of clothes and armour a round capsule seldom gets that near.
+    /// What the cook says of a body whose capsules hold too little of its skin, or whose hands rest bent, if it is
+    /// one. How near its capsules lie to its skin is the report's alone: on a mesh of clothes and armour a round
+    /// capsule seldom gets that near.
     pub fn note(&self) -> Option<String> {
         if self.fit == FitSource::RigOnly {
             return Some(
                 "its body profile has the skeleton's proportions alone: its mesh has too little skin".into(),
             );
         }
-        (!self.holds_skin).then(|| {
-            format!(
+        let mut notes = Vec::new();
+        if !self.holds_skin {
+            notes.push(format!(
                 "its body profile's capsules hold {} % of its skin's vertices but for the hands', where a body aims at 90 %",
                 self.skin_without_hands.inside_percent
-            )
-        })
+            ));
+        }
+        for (hand, bends) in &self.hands_bent {
+            notes.push(format!(
+                "its {hand} rests {bends}° off its forearm's line, where its wrist's limits start: they want one that rests straight"
+            ));
+        }
+        (!notes.is_empty()).then(|| notes.join("; "))
     }
 }
 
@@ -208,13 +232,18 @@ impl Passed {
             |values: &[f64]| values.iter().map(|value| round(value.to_degrees())).collect::<Vec<_>>();
         let numbers = |limit: &Limit| match limit {
             Limit::Swing { swing, twist, .. } => degrees(&[&swing[..], &twist[..]].concat()),
-            Limit::Hinge { range, slack, .. } => degrees(&[range[0], range[1], *slack]),
+            Limit::Hinge { range, slack, turn, .. } => {
+                degrees(&[range[0], range[1], *slack, turn[0], turn[1]])
+            }
             Limit::Free => Vec::new(),
         };
         let reach = &limit.reach;
         let reached = match limit.seed {
             Limit::Swing { .. } => degrees(&[&reach.swing[..], &reach.twist[..]].concat()),
-            Limit::Hinge { .. } => degrees(&[reach.swing[0], reach.swing[1], reach.swing[3]]),
+            Limit::Hinge { .. } => {
+                let [least, most, one, other] = reach.swing;
+                degrees(&[least, most, other.max(-one), reach.twist[0], reach.twist[1]])
+            }
             Limit::Free => Vec::new(),
         };
         Self {

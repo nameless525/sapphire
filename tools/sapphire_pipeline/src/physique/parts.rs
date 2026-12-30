@@ -2,13 +2,14 @@
 //! turn, how it holds a pose, where it gives, and which of its own parts can meet.
 
 use glam::{DMat3, DQuat, DVec3};
-use sapphire_assets::physique::{
-    BodyMeasures, LEAST_RADIUS, PhysiqueOverride, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion,
-    anchor_named, on_either_side,
+use sapphire_assets::physique::{PhysiqueOverride, on_either_side};
+use sapphire_body::{
+    AnchorId, BodyMeasures, Capsule, LEAST_RADIUS, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion,
+    across,
 };
 
-use super::anchors::{Place, across};
-use super::fit::{Capsule, PROXIES};
+use super::anchors::Place;
+use super::fit::PROXIES;
 use super::rig::Body;
 use super::skin::Skin;
 
@@ -21,7 +22,7 @@ const GRAVITY: f64 = 9.81;
 
 /// The body's sizes, from its joints, capsules and anchors.
 pub fn measures(body: &Body, skin: &Skin, capsules: &[Capsule; PROXIES], places: &[Place]) -> BodyMeasures {
-    let at = |name: &str| places[usize::from(anchor_named(name).expect("a standard anchor"))].point;
+    let at = |name: &str| places[AnchorId::named(name).expect("a standard anchor").index()].point;
     let apart = |a: SegmentId, b: SegmentId| (body.pivot(a) - body.pivot(b)).length();
     // Left and right averaged.
     let both = |left: SegmentId, of: &dyn Fn(SegmentId) -> f64| (of(left) + of(left.mirror())) * 0.5;
@@ -213,7 +214,7 @@ pub fn core(capsule: &Capsule) -> f32 {
 /// room for. Two that touch as the body rests aren't kept apart, or a solver would fight the rest pose; they still press
 /// each other in, if either gives.
 ///
-/// [`Physique::self_pairs`]: sapphire_assets::physique::Physique::self_pairs
+/// [`Physique::self_pairs`]: sapphire_body::Physique::self_pairs
 pub fn self_pairs(capsules: &[Capsule; PROXIES], soft: &[SoftRegion]) -> Vec<SelfPair> {
     use ProxyId as P;
     let mut pairs = vec![

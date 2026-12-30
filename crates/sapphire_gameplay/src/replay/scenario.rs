@@ -885,6 +885,20 @@ mod tests {
     }
 
     #[test]
+    fn resettable_setup_refuses_scripts() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let result = prepared.start_resettable_with_setup(
+            SimConfig::default(),
+            &super::super::LiveMoves::default(),
+            |sim, _| {
+                sim.enable_scripts();
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(ScenarioError::RuntimeProfiles(_))));
+    }
+
+    #[test]
     fn restart_restores_the_flags_present_at_the_end_of_setup() {
         let prepared = PreparedFight::new(false).unwrap();
         let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();

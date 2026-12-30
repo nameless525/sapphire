@@ -15,6 +15,7 @@ use sapphire_assets::texture::Swizzle;
 use sapphire_assets::{
     AssetBudgets, AssetChange, AssetKind, AssetServer, LoadError, LoadPriority, MemoryPackSource,
 };
+use sapphire_body::{JointLimit as BodyLimit, Physique, SegmentId};
 use sapphire_colliders::ColliderSet;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario, warrior_enemy, warrior_moves};
 use sapphire_gameplay::{ActorId, Simulation};
@@ -30,6 +31,9 @@ use sapphire_stage::anim_graph::{GraphScript, GraphShow};
 use sapphire_stage::content::SKY;
 use sapphire_stage::lookdev::{self, Plant, Shot, TownMeshes};
 use sapphire_stage::scene::{LookDev, Scene};
+
+#[path = "../../../../crates/sapphire_body/tests/plain/mod.rs"]
+mod plain;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIDE: u32 = 32;
@@ -116,17 +120,20 @@ const ENEMY_SKELETON: AssetId = AssetId::from_bytes([0x63; 16]);
 /// [`SWING`], for the enemy.
 const ENEMY_SWING: AssetId = AssetId::from_bytes([0x64; 16]);
 
+/// How far the test enemy's back bends forward, in radians.
+const BEND: f32 = 1.0;
+
 /// The enemy's skeleton's ragdoll profile, as a cook names it (M6 A13).
 fn enemy_ragdoll_id() -> AssetId {
     CookedRagdoll::id(ENEMY_SKELETON)
 }
 
-/// A ragdoll profile of the enemy's skeleton as a cook writes it: `bodies` boxes up its chain from the
-/// root, each joined to the one below, for any skeleton with as many joints.
+/// A ragdoll profile of the enemy's skeleton as a cook writes it: `bodies` boxes from its pelvis up, each joined to the
+/// one below, for any skeleton with as many joints.
 fn enemy_ragdoll(bodies: usize) -> Vec<u8> {
     use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
     let profile = sapphire_anim::RagdollProfile {
-        bodies: (0..bodies)
+        bodies: (1..=bodies)
             .map(|joint| RagdollBody {
                 joint: joint as u16,
                 shape: BodyShape::Box { half_extents: Vec3::new(0.1, 0.05, 0.1) },
@@ -159,6 +166,18 @@ fn with_ragdoll(mut assets: Vec<PackAsset>, bodies: Option<usize>) -> Vec<PackAs
         assets.push(packed(enemy_ragdoll_id(), AssetKind::Ragdoll, &enemy_ragdoll(bodies)));
     }
     assets
+}
+
+/// The enemy's mesh's body on its skeleton of `joints` joints, as a cook writes it, its back bending forward by `bend`
+/// at most (M7 I2).
+fn enemy_body(joints: usize, bend: f32) -> PackAsset {
+    let (mut body, _) = plain::body(ENEMY_SKELETON);
+    body.joint_count = joints as u16;
+    let BodyLimit::SwingTwist { swing, .. } = &mut body.segments[SegmentId::Abdomen.index()].limit else {
+        panic!("a back swings and twists")
+    };
+    swing[1] = bend;
+    packed(Physique::id(look().mesh), AssetKind::Physique, &body.to_cooked().expect("cooked"))
 }
 
 /// A pack with the look-dev character, its first vertex at `x`, its rig and its skeleton: every
@@ -219,15 +238,16 @@ fn pack_assets(x: f32, extra: usize, graph: GraphProgram, clip: AssetId, recover
         binds,
         influences: Influences::pack(&[held; 3], count),
     });
-    // The enemy's own: its rig's names in a chain, and `extra` joints more.
+    // The enemy's own: its rig's names on the joints of a plain body and then in a chain, and `extra` joints more.
     let look = look();
     let hand = look.held.as_ref().map(|held| held.joint.as_str());
     let names = enemy::joint_names(hand);
     let enemy_count = names.len() + extra;
+    let (_, parents) = plain::body(ENEMY_SKELETON);
     let enemy_joints: Vec<Joint> = (0..enemy_count)
         .map(|joint| Joint {
             name: names.get(joint).map_or_else(|| format!("joint {joint}"), |name| (*name).to_owned()),
-            parent: joint.checked_sub(1).map(|parent| parent as u16),
+            parent: parents.get(joint).copied().unwrap_or(Some(joint.saturating_sub(1) as u16)),
             rest: JointTransform { translation: [0.0, 0.1, 0.0], ..JointTransform::IDENTITY },
         })
         .collect();
@@ -301,6 +321,7 @@ fn pack_assets(x: f32, extra: usize, graph: GraphProgram, clip: AssetId, recover
         ),
         // Its skeleton's ragdoll profile (M6 A13): two boxes.
         packed(enemy_ragdoll_id(), AssetKind::Ragdoll, &enemy_ragdoll(2)),
+        enemy_body(enemy_count, BEND),
     ]
 }
 
@@ -619,6 +640,11 @@ impl Stage {
         self.show.falls.of_kind(0)
     }
 
+    /// How far forward the back of each of the enemy kind's falls bends, by the body that holds it, if one does.
+    fn enemy_bends(&self) -> Vec<Option<f32>> {
+        self.show.falls.bends_of_kind(0)
+    }
+
     /// The bodies of the enemy kind's ragdoll profile, as resident.
     fn resident_bodies(&self) -> Option<usize> {
         let held = self.show.assets.kinds[0].ragdoll.as_ref()?;
@@ -639,7 +665,7 @@ impl Stage {
 
     /// What plays the graph on `entity`.
     fn player_of(&self, entity: Entity) -> &sapphire_anim::GraphPlayer {
-        &self.scene.world().get::<GraphDriver>(entity).expect("playing").player
+        self.scene.graph_drawn(entity).expect("playing")
     }
 
     /// Stands the enemy in `pose`, whatever its graph last played.
@@ -739,7 +765,9 @@ fn a_recooked_grounds_layers_reach_the_arena() {
 fn a_skeleton_reloaded_before_warming_reaches_the_first_arrival() {
     let mut stage = Stage::new();
     stage.play_fighters();
-    let joints = stage.enemy_joints();
+    let stocked =
+        |stage: &Stage| stage.show.stocks[0].driver.as_ref().expect("driver").pose_to_fit().joint_count();
+    let joints = stocked(&stage);
     let walk = find_scenario(&SCENARIOS, "lantern-walk").expect("listed");
     let (sim, cast) = walk.start(walk.config).expect("starts");
     stage.show.follow_simulation(&mut stage.scene, &sim, &cast);
@@ -753,9 +781,7 @@ fn a_skeleton_reloaded_before_warming_reaches_the_first_arrival() {
     }
     stage.recook(0.0, 1);
     stage.frames_until(|stage| {
-        let stock = &stage.show.stocks[0];
-        stock.driver.as_ref().expect("driver").player.pose().joint_count() == joints + 1
-            && stock.held.pose.palette.len() == joints + 1
+        stocked(stage) == joints + 1 && stage.show.stocks[0].held.pose.palette().len() == joints + 1
     });
     stage.start_fight();
     assert_eq!(stage.enemy_joints(), joints + 1);
@@ -873,6 +899,27 @@ fn a_new_profile_restocks_falls_and_none_plays_the_authored_defeat() {
     assert!(error.contains("cooked no ragdoll profile"), "{error}");
 }
 
+/// A kind's falls are held to its mesh's body, and made again, once, when a cook changes that alone.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fights_falls_are_held_to_their_body_and_restocked_with_a_new_one() {
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    let _fight = stage.start_fight();
+    stage.stock_enemy_falls();
+    assert_eq!(stage.enemy_bends(), [Some(BEND); FALLS]);
+    let (stocked, joints) = (stage.show.falls.stocked(), stage.enemy_joints());
+
+    let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+    assets.retain(|asset| asset.id != Physique::id(look().mesh));
+    assets.push(enemy_body(joints, 0.5 * BEND));
+    stage.source.insert(PACK, write_pack(assets).expect("a pack"));
+    stage.content.remount(PACK).expect("the new pack");
+    stage.frames_until(|stage| stage.enemy_bends().first() != Some(&Some(BEND)));
+    assert_eq!(stage.enemy_bends(), [Some(0.5 * BEND); FALLS], "made again from the new body");
+    assert_eq!(stage.show.falls.stocked(), stocked + 1, "once");
+}
+
 /// A skeleton with a joint more, then a clip and a graph for it, with the mesh still to come, as a cook's
 /// pack lands in parts: the enemy keeps what it has, and neither their landing nor an edit hands its old
 /// pose a binding to the new joints. What names the skeleton lands after it here, since what lands
@@ -932,8 +979,7 @@ fn a_cut_waits_for_a_frame_the_fighter_plays() {
     stage.play_fighters();
     let _fight = stage.start_fight();
     let fits = stage.enemy_player().pose().palette_len();
-    let pose =
-        |joints: usize| RenderPose { palette: vec![Affine3A::IDENTITY; joints], morph_weights: Vec::new() };
+    let pose = |joints: usize| RenderPose::new(vec![Affine3A::IDENTITY; joints], Vec::new());
 
     stage.set_enemy_pose(pose(fits + 1));
     stage.show.arena.as_deref_mut().expect("an arena").cut_next(1);
@@ -961,7 +1007,7 @@ fn an_edited_enemy_graph_stays_until_a_pack_replaces_it() {
         .expect_err("another skeleton's clip");
     assert!(error.contains("swing"), "{error}");
     let player = |scene: &Scene, show: &FightShow| {
-        scene.world().get::<GraphDriver>(show.warriors[0].body).expect("playing").player.has_replacement()
+        scene.graph_drawn(show.warriors[0].body).expect("playing").has_replacement()
     };
     assert!(!player(scene, show));
 

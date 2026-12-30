@@ -22749,7 +22749,7 @@
         "ED14"
       ],
       "record": "m7-plan.md#pkg-d4",
-      "specification": "**The ragdoll from the body.** Falls (A11) and heavy-hit reactions (A12) already run on Jolt in `sapphire_ragdoll`: one world a ragdoll, on its owner's clock, driven body by body. Make each ragdoll at load from the `Physique` of the mesh drawn, by one table from 19 segments to its 13 or 14 bodies, and fold `.ragdoll.ron` into `.body.ron`. Move the ragdoll's profile, ground and rules out of `sapphire_anim`, so that it no longer reaches the springs. First fix a fault of today's: a fight's fall takes its joints' speed from the last drawn pose but the time since the step began, so `keep_before` is to note that frame's time and place too. Ragdolls fall on props and on each other through `Ground`, each on the others as they lay last frame. Give a ragdoll a start from each body's velocity, which `D8` needs. Keep authored recovery ticks. [Active 3.0 owner-days](m7-delivery.md#job-d4).",
+      "specification": "**The ragdoll from the body.** Falls (A11) and heavy-hit reactions (A12) already run on Jolt in `sapphire_ragdoll`: one world a ragdoll, on its owner's clock, driven body by body. Make each ragdoll at load from the `Physique` of the mesh drawn, by one table from 19 segments to its 13 or 14 bodies, and fold `.ragdoll.ron` into `.body.ron`. Move the ragdoll's profile, ground and rules out of `sapphire_anim`, so that it no longer reaches the springs. A drop already sets off as the character moved before the blow, at any frame rate (`RagdollDriver::keep_motion`); keep that. Ragdolls fall on props and on each other through `Ground`, each on the others as they lay last frame. Give a ragdoll a start from each body's velocity, which `D8` needs. Keep authored recovery ticks. [Active 3.0 owner-days](m7-delivery.md#job-d4).",
       "done_when": "`lookdev-ragdoll-fall` and `district-fight` hit Physical animation at today's caps (4/2/2/1) with identical sim digests. Higher caps, 16/8/4/2 (8/4/2/1 with groups), wait for a measurement.",
       "verification_and_fallback": "Check authored recovery, timing row, and sim digest. Falls look different, so judge their pictures by eye. Fallback: keep the cooked ragdoll profile until they pass.",
       "original_days": 3.0,
@@ -38773,7 +38773,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L329"
+        "L332"
       ],
       "scenarios": {
         "S1": [
@@ -38846,7 +38846,7 @@
       ],
       "groups": [],
       "passages": [
-        "L329"
+        "L332"
       ],
       "scenarios": {
         "S1": [
@@ -38870,8 +38870,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L329",
-        "L333"
+        "L332",
+        "L336"
       ],
       "scenarios": {
         "S1": [
@@ -38898,8 +38898,8 @@
       ],
       "groups": [],
       "passages": [
-        "L333",
-        "L349"
+        "L336",
+        "L352"
       ],
       "scenarios": {
         "S12": [
@@ -38954,9 +38954,9 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L145",
-        "L292",
-        "L347"
+        "L147",
+        "L294",
+        "L349"
       ],
       "scenarios": {
         "S9": [
@@ -38985,10 +38985,10 @@
       ],
       "groups": [],
       "passages": [
-        "L138",
-        "L145",
+        "L140",
         "L147",
-        "L347"
+        "L149",
+        "L349"
       ],
       "scenarios": {
         "S1": [
@@ -39016,7 +39016,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L292"
+        "L294"
       ],
       "scenarios": {
         "S10": [
@@ -39047,7 +39047,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L121"
+        "L123"
       ],
       "scenarios": {
         "S11": [
@@ -39083,8 +39083,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L122",
-        "L147"
+        "L124",
+        "L149"
       ],
       "scenarios": {
         "S1": [
@@ -39108,7 +39108,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L164"
+        "L166"
       ],
       "scenarios": {
         "S5": [
@@ -39134,11 +39134,11 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L138",
-        "L145",
+        "L140",
         "L147",
-        "L292",
-        "L335"
+        "L149",
+        "L294",
+        "L337"
       ],
       "scenarios": {
         "S1": [
@@ -39164,10 +39164,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L138",
-        "L173",
-        "L175-L177",
-        "L292"
+        "L140",
+        "L175",
+        "L177-L179",
+        "L294"
       ],
       "scenarios": {
         "S4": [
@@ -39197,7 +39197,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L138"
+        "L140"
       ],
       "scenarios": {
         "S14": [

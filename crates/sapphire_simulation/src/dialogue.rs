@@ -96,6 +96,13 @@ impl DialogueLibrary {
         Ok(DialogueId(raw))
     }
 
+    /// Starts the count of effects over. The dialogues stay.
+    pub(crate) const fn restart(&mut self) {
+        // What was loaded, and what it needs.
+        let Self { dialogues: _, applied, needs_scripts: _ } = self;
+        *applied = 0;
+    }
+
     /// Applies an effect's writes, in order.
     pub(crate) fn apply(
         &mut self,
@@ -128,7 +135,7 @@ impl DialogueLibrary {
         self.dialogues.iter().map(|&(_, digest, asset)| (asset, digest))
     }
 
-    /// Effects applied so far (rule R9).
+    /// Effects applied in this run (rule R9).
     #[must_use]
     pub const fn applied(&self) -> u64 {
         self.applied

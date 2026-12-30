@@ -650,6 +650,31 @@ impl CharacterWorld {
         }
     }
 
+    /// Starts its counts over, for a fight that does. Its bodies have gone with their actors by then.
+    pub(crate) fn restart(&mut self) {
+        let Self {
+            // The ground stays, with what the physics counted since the last step thrown away.
+            physics,
+            // The game's numbers.
+            profiles: _,
+            refused,
+            climb_casts,
+            swim_casts,
+            swims_started,
+            last_time,
+            // A live edit of the ground stays with it.
+            edited: _,
+            before_edits: _,
+        } = self;
+        debug_assert_eq!(physics.body_count(), 0);
+        let _ = physics.take_stats();
+        *refused = 0;
+        *climb_casts = 0;
+        *swim_casts = 0;
+        *swims_started = 0;
+        *last_time = Duration::ZERO;
+    }
+
     /// The collision world, for queries: cameras and hit tests read this.
     #[must_use]
     pub const fn physics(&self) -> &PhysicsWorld {

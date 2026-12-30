@@ -14,7 +14,7 @@ use sapphire_core::Name;
 use sapphire_cues::{
     CueMarks, CueTable, DODGE_WINDOW, EffectPlace, NAMED_PHASE, ULTIMATE_LAND, ultimate_landing,
 };
-use sapphire_gameplay::ActorId;
+use sapphire_gameplay::{About, ActorId, CueFrom};
 use sapphire_look::VfxShape;
 use sapphire_look::color_vision::{APART, Dichromacy, distance};
 use sapphire_look::vfx::SHAPES_APART;
@@ -161,11 +161,12 @@ fn an_ultimates_landing_is_fired_on_the_step_its_blow_lands() {
         while fight.player.step() {
             let sim = fight.player.simulation();
             let player = sim.party().on_field(fight.player.cast()[0]);
-            let blows: Vec<_> = sim.cues().filter(|cue| cue.actor == player && cue.hit.is_some()).collect();
+            let by_player = sim.cues().filter(|cue| cue.from == CueFrom::Actor(player));
+            let blows: Vec<_> = by_player.filter_map(|cue| cue.about.landed()).collect();
             hits += blows.len();
             if let Some(landing) = ultimate_landing(sim, player) {
                 assert_eq!(landing.cue, Name::new(ULTIMATE_LAND));
-                assert_eq!(landing.hit, blows[0].hit, "the blow's own place and hitstop");
+                assert_eq!(landing.about, About::Hit(blows[0]), "the blow's own place and hitstop");
                 landed.push(landing);
             }
         }
@@ -173,7 +174,8 @@ fn an_ultimates_landing_is_fired_on_the_step_its_blow_lands() {
     };
     let (landed, _) = landings("arena-ultimate");
     assert!(
-        !landed.is_empty() && landed.iter().all(|landing| landing.hit.is_some_and(|hit| hit.hitstop > 0))
+        !landed.is_empty()
+            && landed.iter().all(|landing| landing.about.landed().is_some_and(|hit| hit.hitstop > 0))
     );
     let (landed, hits) = landings("arena-fight-won");
     assert!(landed.is_empty() && hits > 0, "{hits} plain hits");

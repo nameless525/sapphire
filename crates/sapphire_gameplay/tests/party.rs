@@ -15,9 +15,9 @@ use sapphire_gameplay::replay::{
 };
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, ActorView, Buttons, CharacterWorld, CombatSet, ControllerProfile,
-    DEFEATED, HitOutcome, HurtboxId, PARTY_DEFEATED, PARTY_SWAP, PERFECT_DODGE, Party, PartyError,
-    PartyTuning, ProfileId, SWAP_IN_MOVE, SWAP_INTENT, SimConfig, Simulation, Stick, TickActions, Tuned,
-    WarpTarget, actor_body,
+    CueEvent, CueFrom, DEFEATED, HitOutcome, HurtboxId, PARTY_DEFEATED, PARTY_SWAP, PERFECT_DODGE, Party,
+    PartyError, PartyTuning, ProfileId, SWAP_IN_MOVE, SWAP_INTENT, SimConfig, Simulation, Stick, TickActions,
+    Tuned, WarpTarget, actor_body,
 };
 use sapphire_math::Vec3;
 use sapphire_moves::{MoveSet, MoveSetDocument};
@@ -135,7 +135,11 @@ impl Fight {
     }
 
     fn cues(&self) -> Vec<(ActorId, Name)> {
-        self.sim.cues().map(|cue| (cue.actor, cue.cue)).collect()
+        let by = |cue: CueEvent| {
+            let CueFrom::Actor(by) = cue.from;
+            (by, cue.cue)
+        };
+        self.sim.cues().map(by).collect()
     }
 }
 
@@ -500,7 +504,10 @@ fn an_assist_warps_and_lands_as_a_move_does() {
     let tick = landed.expect("it lands");
     assert!((6..=10).contains(&tick), "on tick {tick}");
     assert_eq!(f.view(opponent).fighter.health(), health - 16);
-    assert!(f.sim.cues().any(|cue| cue.actor == b && cue.hit.is_some()), "with its cue");
+    assert!(
+        f.sim.cues().any(|cue| cue.from == CueFrom::Actor(b) && cue.about.landed().is_some()),
+        "with its cue"
+    );
     assert!(f.view(b).hitstop_ticks > 0 && f.view(opponent).hitstop_ticks > 0);
     assert_eq!(f.sim.stats().hits_applied, 1);
 }
@@ -539,7 +546,7 @@ fn an_assists_i_frames_and_armour_work() {
     let mut outcome = None;
     for _ in 0..10 {
         f.steps(1);
-        outcome = outcome.or_else(|| f.sim.cues().find_map(|cue| cue.hit).map(|hit| hit.outcome));
+        outcome = outcome.or_else(|| f.sim.cues().find_map(|cue| cue.about.landed()).map(|hit| hit.outcome));
     }
     assert_eq!(outcome, Some(HitOutcome::Absorbed));
     assert!(f.view(c).fighter.health() < health, "it took the damage");
@@ -742,7 +749,7 @@ fn a_perfect_dodges_scale_back_follows_the_swap() {
     let mut fired = false;
     for _ in 0..10 {
         f.steps(1);
-        fired |= f.sim.cues().any(|cue| cue.cue == PERFECT_DODGE && cue.actor == a);
+        fired |= f.sim.cues().any(|cue| cue.cue == PERFECT_DODGE && cue.from == CueFrom::Actor(a));
     }
     assert!(fired, "the dodge is perfect");
     assert!(f.sim.slow_motion().is_running());
@@ -876,7 +883,8 @@ fn a_forced_swap_takes_whoever_is_standing_and_then_the_party_is_down() {
     while !f.sim.party().is_down() {
         f.steps(1);
         steps += 1;
-        down_cues += f.sim.cues().filter(|cue| cue.cue == PARTY_DEFEATED && cue.actor == a).count();
+        down_cues +=
+            f.sim.cues().filter(|cue| cue.cue == PARTY_DEFEATED && cue.from == CueFrom::Actor(a)).count();
         assert!(steps < 400, "the party never went down");
     }
     assert_eq!(down_cues, 1);
@@ -1081,14 +1089,15 @@ fn a_scripted_fight_does_what_its_comments_say() {
         let actions = scripted(tick, cast, &sim);
         sim.step(&actions);
         for cue in sim.cues() {
+            let CueFrom::Actor(by) = cue.from;
             if cue.cue == PARTY_SWAP {
-                swaps.push((sim.tick(), cue.actor));
+                swaps.push((sim.tick(), by));
             }
             if cue.cue == PARTY_DEFEATED {
                 down_at = Some(sim.tick());
             }
-            if let Some(hit) = cue.hit {
-                let current = sim.actor(cue.actor).and_then(|view| view.moves.current).map(|mv| mv.name);
+            if let Some(hit) = cue.about.hit_behind() {
+                let current = sim.actor(by).and_then(|view| view.moves.current).map(|mv| mv.name);
                 assists_landed += usize::from(current == Some(SWAP_IN_MOVE));
                 absorbed += usize::from(hit.outcome == HitOutcome::Absorbed);
                 if cue.cue == DEFEATED {
@@ -1267,14 +1276,15 @@ fn the_recorded_fight_does_what_its_script_says() {
     while player.step() {
         let sim = player.simulation();
         for cue in sim.cues() {
+            let CueFrom::Actor(by) = cue.from;
             if cue.cue == PARTY_SWAP {
-                swaps.push((sim.tick(), cue.actor));
+                swaps.push((sim.tick(), by));
             }
             if cue.cue == PARTY_DEFEATED {
                 down_at = Some(sim.tick());
             }
-            if let Some(hit) = cue.hit {
-                let current = sim.actor(cue.actor).and_then(|view| view.moves.current).map(|mv| mv.name);
+            if let Some(hit) = cue.about.hit_behind() {
+                let current = sim.actor(by).and_then(|view| view.moves.current).map(|mv| mv.name);
                 assists_landed += usize::from(current == Some(SWAP_IN_MOVE));
                 if cue.cue == DEFEATED {
                     fell.push(hit.target);
@@ -1328,15 +1338,16 @@ fn the_two_kinds_fight_does_what_its_script_says() {
     while player.step() {
         let sim = player.simulation();
         for cue in sim.cues() {
+            let CueFrom::Actor(by) = cue.from;
             if cue.cue == PARTY_SWAP {
-                swaps.push((sim.tick(), cue.actor));
+                swaps.push((sim.tick(), by));
             }
-            if let Some(hit) = cue.hit {
+            if let Some(hit) = cue.about.hit_behind() {
                 for (index, member) in [heroine, aster].into_iter().enumerate() {
-                    struck_by[index] |= cue.actor == member;
+                    struck_by[index] |= by == member;
                     struck[index] |= hit.target == member;
                 }
-                if cue.actor == aster {
+                if by == aster {
                     asters.extend(sim.actor(aster).and_then(|view| view.moves.current).map(|mv| mv.name));
                 }
             }
@@ -1387,12 +1398,13 @@ fn the_three_kinds_fight_does_what_its_script_says() {
     while player.step() {
         let sim = player.simulation();
         for cue in sim.cues() {
+            let CueFrom::Actor(by) = cue.from;
             if cue.cue == PARTY_SWAP {
-                swaps.push((sim.tick(), cue.actor));
+                swaps.push((sim.tick(), by));
             }
-            if cue.hit.is_some() {
+            if cue.about.landed().is_some() {
                 for (index, member) in [heroine, aster, third].into_iter().enumerate() {
-                    struck_by[index] |= cue.actor == member;
+                    struck_by[index] |= by == member;
                 }
             }
         }

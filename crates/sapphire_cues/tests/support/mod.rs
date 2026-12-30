@@ -158,7 +158,7 @@ impl Fight {
         self.world.tick();
         self.screen.tick(&self.world);
         let sim = self.player.simulation();
-        let hits = sim.cues().filter(|cue| cue.hit.is_some()).count();
+        let hits = sim.cues().filter(|cue| cue.about.landed().is_some()).count();
         let stand_of = |actor| Stand::of(sim, actor);
         let mut step = CueStep {
             vfx: &mut self.vfx,

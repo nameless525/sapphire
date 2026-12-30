@@ -6,131 +6,27 @@
 
 #![expect(clippy::print_stderr, reason = "what each kind's body measures is the figure owed")]
 
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::{env, fs, process};
+mod characters;
 
+use std::fs;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use characters::{TestDir, aligned, characters, content, cook_tree, copy_source, files_under};
 use sapphire_assets::AssetId;
 use sapphire_assets::mesh::Mesh;
-use sapphire_assets::physique::{
-    ANCHORS, FitSource, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId, anchor_named,
-};
+use sapphire_assets::physique::body_on;
 use sapphire_assets::skeleton::Skeleton;
+use sapphire_body::{
+    ANCHORS, AnchorId, FitSource, Frame, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId,
+};
+use sapphire_math::Transform;
 use sapphire_pipeline::content_check;
-use sapphire_pipeline::cook::{self, Cook, CookOptions, CookReport, CookStatus};
+use sapphire_pipeline::cook::{Cook, CookStatus};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::physique::{document_path, report_path};
 use sapphire_pipeline::refusal::Refusal;
 use sapphire_serialize::cooked::AlignedVec;
-
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new(name: &str) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("sapphire_body_{name}_{}_{unique}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("a temp dir");
-        Self(dir)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn content() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("tools/<crate>").join("content")
-}
-
-fn aligned(bytes: &[u8]) -> AlignedVec {
-    let mut aligned = AlignedVec::with_capacity(bytes.len());
-    aligned.extend_from_slice(bytes);
-    aligned
-}
-
-/// Every file under `dir`, past hidden folders, in path order.
-fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            if !path.file_name().unwrap().to_str().unwrap().starts_with('.') {
-                files_under(&path, out);
-            }
-        } else {
-            out.push(path);
-        }
-    }
-}
-
-/// Copies the model or clip source at `relative` under `content/` to the same place in `tree`: its sidecar without
-/// materials, merge groups and budget, so that it cooks alone, and its documents with it. It cooks even if the
-/// shipped game leaves it out.
-fn copy_source(relative: &str, tree: &Path) -> PathBuf {
-    let source = content().join(relative);
-    let mut sidecar = meta::read(&sidecar_path(&source)).unwrap();
-    let mesh = match &mut sidecar.importer {
-        ImportSettings::Vrm(settings) => Some(&mut settings.mesh),
-        ImportSettings::Gltf(settings) => Some(settings),
-        _ => None,
-    };
-    if let Some(settings) = mesh {
-        settings.materials.clear();
-        settings.merge.clear();
-    }
-    sidecar.budget = None;
-    sidecar.cook = true;
-    let model = tree.join(relative);
-    fs::create_dir_all(model.parent().unwrap()).unwrap();
-    fs::copy(&source, &model).unwrap();
-    fs::write(sidecar_path(&model), sapphire_serialize::to_ron(&sidecar).unwrap()).unwrap();
-    for document in [document_path, sapphire_pipeline::ragdoll::document_path] {
-        if document(&source).is_file() {
-            fs::copy(document(&source), document(&model)).unwrap();
-        }
-    }
-    model
-}
-
-/// Where the characters are.
-const CHARACTERS: [&str; 5] = [
-    "ambient",
-    "combat",
-    "lookdev/character",
-    "third_party/kaykit_character_animations",
-    "third_party/vrm1_constraint_twist_sample",
-];
-
-/// A tree of every character's mesh and every clip in `content/`, as [`copy_source`] copies them.
-fn characters() -> TestDir {
-    let tree = TestDir::new("characters");
-    let content = content();
-    let mut files = Vec::new();
-    files_under(&content, &mut files);
-    for path in files {
-        let relative = path.strip_prefix(&content).unwrap().to_str().unwrap().replace('\\', "/");
-        let ends = |ends: &[&str]| ends.iter().any(|end| relative.ends_with(end));
-        let character = || CHARACTERS.iter().any(|dir| path.starts_with(content.join(dir)));
-        if ends(&[".vrma", ".bvh", ".keypose.ron"]) || ends(&[".glb", ".vrm"]) && character() {
-            copy_source(&relative, &tree.0);
-        }
-    }
-    tree
-}
-
-fn cook_tree(
-    tree: &Path,
-    out: &Path,
-    cache: Option<&Path>,
-    cook: Cook,
-) -> Result<CookReport, cook::CookError> {
-    cook::cook_dir(tree, out, &CookOptions { cook, cache, locked: true, editor: false })
-}
 
 /// A mesh's body, with what it was cooked beside.
 struct Body {
@@ -213,28 +109,58 @@ fn field(text: &str, key: &str) -> f64 {
 #[test]
 fn the_cooked_bodies_are_the_same_bytes_everywhere() {
     let pins = [
-        ("VRM1_Constraint_Twist_Sample", "e6e6fe805ca32d42e30f53ebe49f7960c8c790cf9ed73e04e02970d7deeb4da5"),
+        ("VRM1_Constraint_Twist_Sample", "af8e025b937da56f90dc6b2b5e820a8563cd1674bdca053b449c9fed5432294e"),
         (
             "boss 322aa57e-957d-45f1-8d51-0c1d80f5d1d6",
-            "1031e01cb4894ea4f17d63b3fa982f1b980673e7af6ddfb1d5305cf8b588920d",
+            "4f426791f36d29701726e88c4c6ebde3f0f9b1528d8fbc8dd79b0918df7910b8",
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "bb08d6be584df0da0bef69d7cc1eb3fd2e41a29962199f622babf4edf897b265",
+            "a344b50c1684d70cd0f09aab7201d88e108483935947e7c2eaa9e5747e86e975",
         ),
-        ("character", "42b122ef070ed6719b4f5f31db4e10e1ba0ac3b2794eeaacfa05846d00304b1a"),
-        ("dockhand", "652783f9602b0e20a08b0eb5e6c24c39b1f18fcf6fcf2205296a8a6a358f6408"),
-        ("ember_lancer", "e7964f2e07a8f8b739bba78dd16dce158fc879fe3d7f53dc59de9d06e8db5e67"),
-        ("hero", "d9c226213f888655937a3fedc5e81dfad61625199d9925611f5b76b37089434d"),
-        ("lady", "c96bd58224fc20697f093f325a29a6d05523e4f9bea2ce825bda03f6d32dc72d"),
-        ("lancer", "176fe9af51227b37476255549ffbe792365f080628e3e6aa5f59055909b0a5b8"),
-        ("porter", "80346cc902a2c8b5ade94e620594c4c8f833787b038ae7ac43d9b87884176822"),
-        ("wren", "bada49fd9faa7d7d64e7e5faea62d0fb1eb394c844aa07ce38172442461c048e"),
+        ("character", "bcd0b38aedff85f08fbef4fa11265cd052a109538157c85e8b5a759b4407d280"),
+        ("dockhand", "853616fb0f40ba8e9cbdc32882534430929a23d4b2f1b6ccbf98f4175654e80b"),
+        ("ember_lancer", "eac728a3985855b52f20739125a12e9d9b26f377af0a1ea5807c910a7303234c"),
+        ("hero", "d12099ca019ff22aa419fac064c0a93646e61f4b4ffbf073398b4dfa2c69c23e"),
+        ("lady", "fc179b9501775c70c12320290fc70a801d8519379e02780b0b1ec1eaf81ec85f"),
+        ("lancer", "e5c84cb125f7e29d5f2bca0ebc6dc2cb8d308e3e9bf7c1c628dbf65845273b14"),
+        ("porter", "2b7a494de13de8c3707573c284a48eb9897e44dae0a181f044d27ddedc44e6dc"),
+        ("wren", "b25fca05998f8301de555c4dab2be50aede959a00822adc42b2d9b63457797e1"),
     ];
     let cooked: Vec<_> =
         shipped().iter().map(|body| (body.name.as_str(), blake3::hash(&body.bytes).to_hex())).collect();
     let cooked: Vec<_> = cooked.iter().map(|(name, hash)| (*name, hash.as_str())).collect();
     assert_eq!(cooked, pins);
+}
+
+/// And every kind's report, whose numbers are what a body is judged by and are in no body's bytes.
+#[test]
+fn the_reports_of_the_cooked_bodies_are_the_same_everywhere() {
+    let pins = [
+        ("VRM1_Constraint_Twist_Sample", "fdfe5e992a119b95d303a51386bb1dad446eabcd916611892c606504e295da0d"),
+        (
+            "boss 322aa57e-957d-45f1-8d51-0c1d80f5d1d6",
+            "ab1db1d62d99849e82724b9fd334a48fa34b08794f65ccf614e1290c33c61d15",
+        ),
+        (
+            "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
+            "9ce3c3db03d72057411b90d473ef3115a3fdfc7a1d1e845f113008bc48ec99e5",
+        ),
+        ("character", "d08ce3dc8b6d2e76d892542565636d0946861f37f550ca53f6bead903d3ad85d"),
+        ("dockhand", "839cd74aa5c5a1e6b451d46c7dd3fd611c54d267627398cc1407fc7e6831aef7"),
+        ("ember_lancer", "d6ab21072800f8656b85ae8045447332dd9c65cadae07282d40e13b410eb7573"),
+        ("hero", "b5ce283d0e4d09a27efd0b876deff59b81836dce953e85e995dfeb5c756a7bc2"),
+        ("lady", "d9da4d0e84fed16a9c4d665de9a4721de21b04cd60d0e1b62ad2463d152fbca3"),
+        ("lancer", "8550f74406fd8a9b923b8999c58d39898e3a641bacef7e8e342cbe4fc1f738da"),
+        ("porter", "f08487081a61f9a229a6e44262bf00083b2f489bfce2db96169b6ac9c9d81a73"),
+        ("wren", "f36f224f1ced19bbe3298dc905c610a5e18976306d4baca2462a4c052507e0fb"),
+    ];
+    let reports: Vec<_> = shipped()
+        .iter()
+        .map(|body| (body.name.as_str(), blake3::hash(body.report.as_bytes()).to_hex()))
+        .collect();
+    let reports: Vec<_> = reports.iter().map(|(name, hash)| (*name, hash.as_str())).collect();
+    assert_eq!(reports, pins);
 }
 
 #[test]
@@ -252,10 +178,8 @@ fn a_second_cook_makes_the_same_bodies() {
 #[test]
 fn every_body_holds_its_skin_and_stands_on_its_soles() {
     assert_eq!(shipped().len(), 11);
-    for Body { name, physique, skeleton, report, .. } in shipped() {
-        let skeleton = Skeleton::read(skeleton).unwrap();
-        let worn = physique.body_on(physique.rig, skeleton);
-        assert!(worn.unwrap_or_else(|error| panic!("{name}: {error}")).is_some(), "{name}");
+    for body in shipped() {
+        let Body { name, physique, report, .. } = body;
         assert_eq!(physique.fit, FitSource::Mesh, "{name}");
         let (inside, median) = (number(report, "inside_percent"), number(report, "median_mm"));
         eprintln!(
@@ -275,12 +199,12 @@ fn every_body_holds_its_skin_and_stands_on_its_soles() {
         // In the foot's own frame, whose up is the model's as long as the foot rests level: the sole's anchor, and
         // the capsule under it.
         for (foot, heel) in [(ProxyId::LeftFoot, "heel_l"), (ProxyId::RightFoot, "heel_r")] {
-            let frames = rest(physique, skeleton);
+            let frames = rest(body);
             let frame = frames[foot.segment().index()];
             let height = |point: [f32; 3]| (frame * glam::Vec3::from(point).extend(1.0)).y;
             let capsule = &physique.proxies[foot.index()];
             let lowest = (height(capsule.a) - capsule.radius_a).min(height(capsule.b) - capsule.radius_b);
-            let sole = height(physique.anchors[usize::from(anchor_named(heel).unwrap())].point);
+            let sole = height(physique.anchors[AnchorId::named(heel).unwrap().index()].point);
             // The anchor is where a ray meets a sole that needn't be flat.
             let near = physique.measures.stature * 0.01;
             assert!(lowest > sole - near, "{name}: its foot goes {} m under its sole", sole - lowest);
@@ -305,8 +229,9 @@ const LIMBS: [(ProxyId, ProxyId, SegmentId); 4] = [
 /// contact is felt where there is no leg.
 #[test]
 fn a_bent_knee_or_elbow_leaves_no_capsule_standing_past_it() {
-    for Body { name, physique, skeleton, .. } in shipped() {
-        let frames = rest(physique, Skeleton::read(skeleton).unwrap());
+    for body in shipped() {
+        let Body { name, physique, .. } = body;
+        let frames = rest(body);
         let at = |id: SegmentId| frames[id.index()].w_axis.truncate();
         let [hip, knee, ankle] = [SegmentId::LeftThigh, SegmentId::LeftShin, SegmentId::LeftFoot].map(at);
         let over = OVER * ((knee - hip).length() + (ankle - knee).length()) / 0.8;
@@ -360,16 +285,29 @@ fn a_bent_knee_or_elbow_leaves_no_capsule_standing_past_it() {
     }
 }
 
-/// Where each segment rests in the model, from the profile and the skeleton alone, as a reader finds it.
-fn rest(physique: &Physique, skeleton: &sapphire_assets::skeleton::ArchivedSkeleton) -> Vec<glam::Mat4> {
+/// The body that its profile makes on its own skeleton, as a reader has it.
+fn worn(body: &Body) -> sapphire_body::Body {
+    let skeleton = Skeleton::read(&body.skeleton).unwrap();
+    let worn = body_on(body.physique.clone(), body.physique.rig, skeleton);
+    worn.unwrap_or_else(|error| panic!("{}: {error}", body.name)).expect("every kind has a body")
+}
+
+/// Where each segment rests in the model.
+fn rest(body: &Body) -> Vec<glam::Mat4> {
+    worn(body).rest().iter().map(matrix).collect()
+}
+
+fn matrix(frame: &Frame) -> glam::Mat4 {
+    glam::Mat4::from_rotation_translation(frame.rotation, frame.translation)
+}
+
+/// Where a pose of `parents`' joints puts each joint in the model, and each segment of `physique`: by matrices from
+/// the root down, with nothing of what a reader has.
+fn by_matrices(physique: &Physique, parents: &[Option<usize>], pose: &[Transform]) -> [Vec<glam::Mat4>; 2] {
     let mut joints: Vec<glam::Mat4> = Vec::new();
-    for (joint, parent) in skeleton.rest.iter().zip(skeleton.parents.iter()) {
-        let joint = joint.to_native();
-        let local = glam::Mat4::from_rotation_translation(
-            sapphire_math::det::quat_normalize(glam::Quat::from_array(joint.rotation)),
-            joint.translation.into(),
-        );
-        joints.push(joints.get(usize::from(parent.to_native())).map_or(local, |parent| *parent * local));
+    for (joint, parent) in pose.iter().zip(parents) {
+        let local = matrix(&Frame::of(joint));
+        joints.push(parent.map_or(local, |parent| joints[parent] * local));
     }
     let mut segments: Vec<glam::Mat4> = Vec::new();
     for segment in &physique.segments {
@@ -382,7 +320,64 @@ fn rest(physique: &Physique, skeleton: &sapphire_assets::skeleton::ArchivedSkele
             }
         });
     }
-    segments
+    [joints, segments]
+}
+
+/// The furthest that a point a metre from one of `a`'s frames is from the same point of `b`'s.
+fn apart(a: &[glam::Mat4], b: &[glam::Mat4]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    let points = [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z];
+    let pairs = a.iter().zip(b).flat_map(|pair| points.map(|point| (pair, point)));
+    pairs.map(|((a, b), at)| (a.transform_point3(at) - b.transform_point3(at)).length()).fold(0.0, f32::max)
+}
+
+/// A pose of every body goes from its joints to its segments and back, with every joint turned, helpers too. The
+/// segments are where matrices put them, and so are all the joints once they're back, fingers and hair with them.
+#[test]
+fn every_bodys_pose_goes_to_segments_and_back() {
+    for body in shipped() {
+        let (skeleton, name) = (Skeleton::read(&body.skeleton).unwrap(), &body.name);
+        let worn = worn(body);
+        let parents: Vec<_> = (0..skeleton.len()).map(|joint| skeleton.parent(joint)).collect();
+        let resting: Vec<Transform> = skeleton
+            .rest
+            .iter()
+            .map(|rest| {
+                let rest = rest.to_native();
+                let turn = sapphire_math::det::quat_normalize(glam::Quat::from_array(rest.rotation));
+                Transform::from_translation_rotation(rest.translation.into(), turn)
+            })
+            .collect();
+        assert!(apart(&rest(body), &by_matrices(&body.physique, &parents, &resting)[1]) < 1e-5, "{name}");
+
+        let mut worst = [0.0_f32; 2];
+        for seed in 0..8 {
+            // At rest, and then every joint turned its own way by up to 2 radians.
+            let mut pose = resting.clone();
+            for (joint, local) in pose.iter_mut().enumerate() {
+                let part = |by: usize| ((joint * 31 + seed * 17) * by % 101) as f32 / 101.0 - 0.5;
+                let axis = glam::Vec3::new(part(3), part(7), part(11) + 0.6).normalize();
+                let angle = if seed == 0 { 0.0 } else { part(29) * 4.0 };
+                let turn = sapphire_math::det::quat_from_axis_angle(axis, angle);
+                local.rotation = sapphire_math::det::quat_mul(local.rotation, turn);
+            }
+            let [joints, segments] = by_matrices(&body.physique, &parents, &pose);
+            let found = worn.segments_from_joints(&pose);
+            let model: Vec<_> = sapphire_body::Body::in_model(&found).iter().map(matrix).collect();
+            worst[0] = worst[0].max(apart(&model, &segments));
+
+            // Every segment's own joint is put back from its rest, and the rest of the pose is left as it was.
+            let mut back = pose.clone();
+            for &id in SegmentId::ALL {
+                let joint = usize::from(worn.ride(id).joint);
+                back[joint] = resting[joint];
+            }
+            worn.joints_from_segments(&found, &mut back);
+            worst[1] = worst[1].max(apart(&by_matrices(&body.physique, &parents, &back)[0], &joints));
+        }
+        eprintln!("{name}: its segments are within {} m, and its joints within {} m", worst[0], worst[1]);
+        assert!(worst.iter().all(|&off| off < 2e-5), "{name}: {worst:?}");
+    }
 }
 
 /// The five that wear the Lancer's skeleton weigh and bend as it does, by its ragdoll and its clips, and each is as
@@ -600,14 +595,14 @@ fn a_clip_that_turns_a_joint_too_far_is_named_and_not_followed() {
     for Body { name, physique, .. } in shipped() {
         for segment in &physique.segments {
             match segment.limit {
-                JointLimit::SwingTwist { swing, twist, .. } => {
+                JointLimit::SwingTwist { swing, twist, .. } | JointLimit::Wrist { swing, twist, .. } => {
                     let far = swing.iter().chain(&twist).fold(0.0_f32, |most, bound| most.max(bound.abs()));
                     assert!(far <= most, "{name}: its {:?} turns {} degrees", segment.id, far.to_degrees());
                 }
-                JointLimit::Hinge { range, .. } => {
+                JointLimit::Hinge { range, turn, .. } => {
                     assert!(
-                        range[0] > -0.35 && range[1] < 2.9,
-                        "{name}: its {:?} bends {range:?}",
+                        range[0] > -0.35 && range[1] < 2.9 && turn.iter().all(|bound| bound.abs() < 1.4),
+                        "{name}: its {:?} bends {range:?} and turns {turn:?}",
                         segment.id
                     );
                 }

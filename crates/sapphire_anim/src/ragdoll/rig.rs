@@ -296,6 +296,12 @@ impl RagdollRig {
         ]
     }
 
+    /// The pose it started from or was last aimed at, and the rest pose before either.
+    #[must_use]
+    pub fn pose(&self) -> &[Transform] {
+        &self.locals
+    }
+
     /// Each body's drive group.
     #[must_use]
     pub fn groups(&self) -> &[BodyGroup] {

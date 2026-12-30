@@ -20,7 +20,7 @@
 //! [`EffectPlace::Crown`]: crate::EffectPlace::Crown
 
 use sapphire_core::Name;
-use sapphire_gameplay::{ActorId, CueEvent, GroundMode, Simulation};
+use sapphire_gameplay::{About, ActorId, CueEvent, CueFrom, GroundMode, Simulation};
 use sapphire_math::Vec3;
 use sapphire_moves::Shape;
 use sapphire_vfx::Placement;
@@ -247,7 +247,7 @@ impl CueMarks {
 pub fn ultimate_landing(sim: &Simulation, player: ActorId) -> Option<CueEvent> {
     let current = sim.actor(player)?.moves.current?;
     sim.move_library().get(current.at)?.cinematic()?;
-    let hit = sim.cues().find(|cue| cue.actor == player && cue.hit.is_some())?;
+    let hit = sim.cues().find(|cue| cue.from == CueFrom::Actor(player) && cue.about.landed().is_some())?;
     Some(CueEvent { cue: Name::new(ULTIMATE_LAND), ..hit })
 }
 
@@ -260,7 +260,10 @@ pub fn named_phases(sim: &Simulation) -> impl Iterator<Item = ActorId> + '_ {
         let mind = set.and_then(|set| library.mind(set));
         mind.is_some_and(|mind| mind.phases().iter().any(|phase| phase.name() == Some(cue)))
     };
-    sim.cues().filter(move |cue| cue.hit.is_none() && is_phase(cue.actor, cue.cue)).map(|cue| cue.actor)
+    sim.cues().filter_map(move |cue| {
+        let CueFrom::Actor(actor) = cue.from;
+        (cue.about == About::Nothing && is_phase(actor, cue.cue)).then_some(actor)
+    })
 }
 
 /// Fires [`DODGE_WINDOW`] on each foe of the player as its next strike comes within reach of a perfect

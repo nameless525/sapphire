@@ -1,16 +1,29 @@
 //! Which part of a body an anchor moves. A hand's palm, back and fingertips are three anchors and one hand, and
-//! a contact by any of them occupies that hand.
+//! whatever takes hold by any of them occupies that hand.
 
 use thiserror::Error;
 
-use crate::keys::{AnchorId, MemberKey};
+use crate::anchor::AnchorId;
 
-/// The part of a body that a contact moves, named by the anchor that stands for it. Only an [`EffectorMap`]
-/// gives one out, so nothing at run time can make up a hand the body doesn't have.
+/// The part of a body that an anchor moves, named by the anchor that stands for it. Only [`Self::standard`] and an
+/// [`EffectorMap`] give one out, so nothing at run time can make up a hand the body doesn't have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EffectorSlot(AnchorId);
+pub struct EffectorId(AnchorId);
 
-impl EffectorSlot {
+impl EffectorId {
+    /// The part a standard anchor moves: a hand by its palm for all three of its anchors, a foot by its heel for
+    /// all three of its own, and any other anchor by itself. None for one of a body's own.
+    #[must_use]
+    pub const fn standard(anchor: AnchorId) -> Option<Self> {
+        if !anchor.is_standard() {
+            return None;
+        }
+        match hand_or_foot(anchor) {
+            Some(part) => Some(Self(part)),
+            None => Some(Self(anchor)),
+        }
+    }
+
     /// The anchor that stands for the part.
     #[must_use]
     pub const fn anchor(self) -> AnchorId {
@@ -18,28 +31,21 @@ impl EffectorSlot {
     }
 }
 
-/// One member's hand, foot or other part: what a grip or a support occupies until it has let go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Effector {
-    pub member: MemberKey,
-    pub slot: EffectorSlot,
+/// The palm or the heel of the hand or foot that `anchor` is on. Its three anchors come in pairs, left before right:
+/// palm, back of the hand and fingertips, or heel, ball and instep.
+const fn hand_or_foot(anchor: AnchorId) -> Option<AnchorId> {
+    let number = anchor.number();
+    match number {
+        38..=43 => AnchorId::new(38 + number % 2),
+        58..=63 => AnchorId::new(58 + number % 2),
+        _ => None,
+    }
 }
 
-/// Which part each of a body's anchors belongs to. It's the body profile's, so it's made once per body and
-/// revision, and a group takes a copy with the member.
+/// Which part each of a body's anchors belongs to. It's the profile's, so it's made once per body and revision, and
+/// a group takes a copy with the member.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EffectorMap([Option<EffectorSlot>; AnchorId::LIMIT]);
-
-/// The standard anchors that share a part, the one that stands for it first. The numbers are the body profile's:
-/// its anchors in order through head, neck, torso, pelvis, arms and legs, left before right (M7 D1, section 2.1).
-const SHARED: [[u8; 3]; 4] = [
-    // Palm, back of the hand, fingertips.
-    [38, 40, 42],
-    [39, 41, 43],
-    // Heel, ball, instep.
-    [58, 60, 62],
-    [59, 61, 63],
-];
+pub struct EffectorMap([Option<EffectorId>; AnchorId::LIMIT]);
 
 impl EffectorMap {
     /// The standard body's parts, with `groups` on top: pairs of an anchor and the anchor that stands for it.
@@ -48,29 +54,22 @@ impl EffectorMap {
     /// whose anchors are fixed. The pairs' order doesn't matter.
     pub fn new(groups: &[(AnchorId, AnchorId)]) -> Result<Self, EffectorMapError> {
         let mut map = [None; AnchorId::LIMIT];
-        let mut fixed = [false; AnchorId::LIMIT];
         let mut named = [false; AnchorId::LIMIT];
-        for (number, slot) in (0..AnchorId::FIRST_CUSTOM).zip(&mut map) {
-            *slot = AnchorId::new(number).map(EffectorSlot);
-        }
-        for part in SHARED {
-            for anchor in part {
-                map[usize::from(anchor)] = AnchorId::new(part[0]).map(EffectorSlot);
-                fixed[usize::from(anchor)] = true;
-            }
+        for anchor in AnchorId::standard() {
+            map[anchor.index()] = EffectorId::standard(anchor);
         }
         for &(anchor, stands_for) in groups {
-            if fixed[anchor.index()] {
+            if hand_or_foot(anchor).is_some() {
                 return Err(EffectorMapError::Fixed(anchor));
             }
             if std::mem::replace(&mut named[anchor.index()], true) {
                 return Err(EffectorMapError::Repeated(anchor));
             }
-            map[anchor.index()] = Some(EffectorSlot(stands_for));
+            map[anchor.index()] = Some(EffectorId(stands_for));
         }
         for &(anchor, stands_for) in groups {
             // One that stands for others stands for itself, so there are no chains and no cycles.
-            if map[stands_for.index()] != Some(EffectorSlot(stands_for)) {
+            if map[stands_for.index()] != Some(EffectorId(stands_for)) {
                 return Err(EffectorMapError::NotAPart { anchor, stands_for });
             }
         }
@@ -79,7 +78,7 @@ impl EffectorMap {
 
     /// The part an anchor moves, or none for one of the body's own that the map wasn't told of.
     #[must_use]
-    pub fn slot(&self, anchor: AnchorId) -> Option<EffectorSlot> {
+    pub fn part(&self, anchor: AnchorId) -> Option<EffectorId> {
         self.0[anchor.index()]
     }
 }
@@ -98,13 +97,14 @@ pub enum EffectorMapError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anchor::ANCHORS;
 
     fn anchor(number: u8) -> AnchorId {
         AnchorId::new(number).expect("an anchor")
     }
 
     fn part(map: &EffectorMap, number: u8) -> Option<u8> {
-        map.slot(anchor(number)).map(|slot| slot.anchor().number())
+        map.part(anchor(number)).map(|part| part.anchor().number())
     }
 
     #[test]
@@ -117,6 +117,25 @@ mod tests {
         let alone = (0..=66).filter(|number| part(&map, *number) == Some(*number)).count();
         assert_eq!(alone, 67 - 8);
         assert!((72..=103).all(|number| part(&map, number).is_none()));
+    }
+
+    /// The numbers above are these names', so a name that moved in the list would show here.
+    #[test]
+    fn a_hands_and_a_foots_anchors_are_its_own_by_name() {
+        let part =
+            |name: &str| EffectorId::standard(AnchorId::named(name).expect(name)).map(EffectorId::anchor);
+        for [stands_for, second, third] in [
+            ["palm_l", "hand_back_l", "fingertips_l"],
+            ["palm_r", "hand_back_r", "fingertips_r"],
+            ["heel_l", "ball_l", "instep_l"],
+            ["heel_r", "ball_r", "instep_r"],
+        ] {
+            for name in [stands_for, second, third] {
+                assert_eq!(part(name), AnchorId::named(stands_for), "{name}");
+            }
+        }
+        let grouped = |name: &&&str| part(name) != AnchorId::named(name);
+        assert_eq!(ANCHORS.iter().filter(grouped).count(), 8, "every other anchor is a part by itself");
     }
 
     #[test]

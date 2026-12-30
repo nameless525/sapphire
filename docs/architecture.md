@@ -53,6 +53,7 @@ flowchart TB
     subgraph L2["L2 services"]
         assets[sapphire_assets]
         rhi[sapphire_rhi]
+        body[sapphire_body]
         contact["sapphire_contact (nothing uses it yet)"]
         ecs[sapphire_ecs]
         look[sapphire_look]
@@ -77,6 +78,7 @@ flowchart TB
     stage --> world
     stage --> gameplay
     stage --> ragdoll
+    ragdoll --> body
     ragdoll --> physics
     ragdoll --> anim
     physics --> jolt
@@ -87,6 +89,8 @@ flowchart TB
     render --> look
     render --> rhi
     pipeline --> assets
+    assets --> body
+    contact --> body
     pipeline --> look
     replay --> gameplay
     link_cli --> livelink
@@ -131,11 +135,10 @@ flowchart LR
 
 ### Where M7 takes the frame
 
-None of this is built yet, except the rules `check-layers` holds ([ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work). Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Four crates arrive with it, each when something first uses it:
+Of this the rules `check-layers` holds are built, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Three crates arrive with it, each when something first uses it:
 
 | Crate | Layer | Will hold |
 |---|---|---|
-| `sapphire_body` | L2 | What a body is: its segments' and anchors' ids, sizes, masses and limits, beside `sapphire_contact` (what touches what, M7 I3) |
 | `sapphire_contact_solver` | L3 | From contacts to poses |
 | `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
 | `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers |

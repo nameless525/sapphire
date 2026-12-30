@@ -106,7 +106,7 @@ use sapphire_assets::motion::Motion;
 use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::pack;
 use sapphire_assets::probes::{ArchivedProbeGrid, ProbeGrid};
-use sapphire_assets::ragdoll::{ArchivedCookedRagdoll, CookedRagdoll};
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::reflections::ReflectionProbes;
 use sapphire_assets::rig::{ArchivedCharacterRig, CharacterRig};
 use sapphire_assets::score::Score;
@@ -131,6 +131,7 @@ use sapphire_livelink::protocol::PackOutcome;
 use sapphire_livelink::{LivePacks, PushedPack};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_moves::Playable;
+use sapphire_physics::PhysicsWorld;
 use sapphire_platform::{AppInitError, Host, IoFile, IoPriority, IoThread, Os, ReadError};
 use sapphire_render::quality::QualityTier;
 use sapphire_render::texture::GpuTexture;
@@ -158,6 +159,7 @@ use crate::material_overrides::MaterialOverrides;
 #[cfg(feature = "samples")]
 use crate::outlines;
 use crate::playable::{PlayableLook, WornPart};
+use crate::ragdolls::{MeshBody, RagdollDriver};
 use crate::rims::{self, RimRigMeshes};
 use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
@@ -1778,6 +1780,8 @@ struct HeldPlayable {
     skeleton: Option<Handle<Skeleton>>,
     /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one: what its drops read.
     ragdoll: Option<Handle<CookedRagdoll>>,
+    /// Its mesh's cooked body (M7 I2), if the cook made one: what holds its drops' joints.
+    body: MeshBody,
     versions: (u32, u32, u32),
     /// Its springs' clearance fit, kept while the character draws as another kind ([`Content::keep_fit`]).
     fit: Option<KeptFit>,
@@ -4879,6 +4883,8 @@ impl Content {
             .map_err(|error| {
                 AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
             })?;
+        let body = MeshBody::load(look.mesh, self, renderer, gpu)
+            .map_err(|error| AppInitError::msg(format!("the character's body didn't load: {error}")))?;
         let skeleton_version = skeleton.as_ref().map_or(0, |skeleton| self.server.generation(skeleton));
         let mesh_version = mesh
             .as_ref()
@@ -4904,6 +4910,7 @@ impl Content {
             rig,
             skeleton,
             ragdoll,
+            body,
             versions,
             fit: None,
             motion,
@@ -5955,10 +5962,18 @@ impl Content {
         self.server.get(self.held_playable(kind)?.skeleton.as_ref()?)
     }
 
-    /// The cooked ragdoll profile of the playable kind `kind`'s skeleton (M6 A13), which
-    /// [`Self::load_playable`] loaded, if the cook made one.
-    pub(crate) fn ragdoll_of(&self, kind: AssetId) -> Option<&ArchivedCookedRagdoll> {
-        self.server.get(self.held_playable(kind)?.ragdoll.as_ref()?)
+    /// A ragdoll of the playable kind `kind`, which [`Self::load_playable`] loaded, falling onto `ground`: by its
+    /// skeleton's cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile.
+    pub(crate) fn ragdoll_of(
+        &self,
+        kind: AssetId,
+        pose: &sapphire_anim::CharacterPose,
+        ground: Arc<PhysicsWorld>,
+    ) -> Result<Option<RagdollDriver>, String> {
+        let Some(held) = self.held_playable(kind) else { return Ok(None) };
+        let cooked = held.ragdoll.as_ref().and_then(|ragdoll| self.server.get(ragdoll));
+        let (Some(cooked), Some(skeleton)) = (cooked, &held.skeleton) else { return Ok(None) };
+        RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose, ground)
     }
 
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
@@ -6861,6 +6876,10 @@ pub(crate) mod new_renderer_tests {
 }
 
 #[cfg(all(test, feature = "dev"))]
+#[path = "../../sapphire_body/tests/plain/mod.rs"]
+mod plain;
+
+#[cfg(all(test, feature = "dev"))]
 pub(crate) mod tests {
     use sapphire_anim::{ClipSource, Joint, JointTransform};
     use sapphire_assets::material::AnimeCharacterMaterial;
@@ -6878,7 +6897,8 @@ pub(crate) mod tests {
     use sapphire_rhi::{GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
     use super::*;
-    use crate::anim_graph::{GraphDriver, GraphScript, GraphShow};
+    use crate::anim_graph::{GraphScript, GraphShow};
+    use crate::bodies::GraphDriver;
     use crate::lookdev::Shot;
     use crate::scene::{LookDev, Scene};
     use crate::studio::StudioLayout;
@@ -7437,7 +7457,8 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn a_model_shares_the_mesh_but_samples_its_own_clip_and_expression() {
-        use crate::extract::{RenderMesh, RenderPose};
+        use crate::bodies::RenderPose;
+        use crate::extract::RenderMesh;
         use crate::lookdev::model::{self, Model};
         use sapphire_assets::rig::ExpressionPreset;
 
@@ -7447,20 +7468,20 @@ pub(crate) mod tests {
         let request = Model { mesh: MESH, clip: Some(SWING), tick: 9, face: None };
         let clip = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
         assert_eq!(Some(clip.mesh), stage.content.mesh_on_renderer(MESH));
-        assert!((clip.pose.morph_weights[0] - 0.3).abs() < 1e-4);
-        assert_eq!(clip.pose.morph_weights[1], 0.0);
+        assert!((clip.pose.morph_weights()[0] - 0.3).abs() < 1e-4);
+        assert_eq!(clip.pose.morph_weights()[1], 0.0);
         assert!(clip.figure.face.angle_between(Quat::from_rotation_y(0.3)) < 0.001);
         let request = Model { face: Some(ExpressionPreset::Happy), ..request };
         let happy = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
-        assert_eq!(happy.pose.morph_weights, [clip.pose.morph_weights[0], 1.0]);
+        assert_eq!(happy.pose.morph_weights(), [clip.pose.morph_weights()[0], 1.0]);
         assert_eq!(happy.figure.binds.slots().len(), 1);
-        assert_eq!(happy.pose.palette, clip.pose.palette);
+        assert_eq!(happy.pose.palette(), clip.pose.palette());
         model::spawn(&mut stage.scene, happy);
         let entity = stage.scene.preview_models[0];
         stage.source.insert(PACK, model_pack(0.25));
         assert_eq!(stage.content.remount(PACK).unwrap().changed, 1);
         stage.frames_until(|stage| {
-            stage.scene.world().get::<RenderPose>(entity).unwrap().morph_weights[1] == 0.25
+            stage.scene.world().get::<RenderPose>(entity).unwrap().morph_weights()[1] == 0.25
         });
         let fresh = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
         assert_eq!(stage.scene.world().get::<RenderPose>(entity), Some(&fresh.pose));
@@ -7869,7 +7890,7 @@ pub(crate) mod tests {
         let player = lookdev::player(&stage.content, KIND).expect("a player");
         assert!(stage.scene.water_floor().0.is_none(), "no ground yet");
         let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        stage.scene.ik_on(Arc::clone(&ground), None, &stage.content, player.pose()).expect("IK");
+        stage.scene.ik_on(Arc::clone(&ground), None, &stage.content, player.pose_to_fit()).expect("IK");
         let floor = stage.scene.water_floor().0.expect("the twin's floor");
         assert!(std::ptr::eq(floor, &*ground), "the ground IK casts in");
     }
@@ -7893,7 +7914,7 @@ pub(crate) mod tests {
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
         assert!(driver.has_springs(), "the first kind has springs");
         let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        let ik = stage.scene.ik_on(ground, None, &stage.content, driver.player.pose()).expect("IK");
+        let ik = stage.scene.ik_on(ground, None, &stage.content, driver.pose_to_fit()).expect("IK");
         stage.scene.play_graph(driver.with_ik(ik), GraphShow::new(GraphScript::Stand));
         stage.frame_on_character();
         let swung = |stage: &mut Stage, frames: usize| {
@@ -8622,10 +8643,9 @@ pub(crate) mod tests {
         for _ in 0..SWING_TICKS {
             stage.frame();
             let (_, character, part) = drawn(&stage);
-            let world = stage.scene.world();
-            let player = world.get::<crate::animate::ClipPlayer>(stage.scene.character()).expect("playing");
-            let posed = player.joint(joint).expect("the joint");
-            let root = player.joint(0).expect("the root");
+            let (world, frame) = (stage.scene.world(), stage.scene.finished().expect("a frame posed"));
+            let at = |joint| frame.joint(world, stage.scene.character(), joint);
+            let (posed, root) = (at(joint).expect("the joint"), at(0).expect("the root"));
             assert!(posed.abs_diff_eq(root * Mat4::from_translation(Vec3::X * 0.2), 1e-5), "its own joint");
             assert!(part.abs_diff_eq(character * posed * socket, 1e-5), "{part:?} {posed:?}");
             let x = part.w_axis.x;
@@ -8824,7 +8844,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn animation_reload_publishes_matching_joint_and_morph_buffers() {
-        use crate::extract::RenderPose;
+        use crate::bodies::RenderPose;
         for graph in [false, true] {
             for (extra, morphs) in [(1, 0), (0, 1)] {
                 let mut stage = Stage::new();
@@ -8867,17 +8887,21 @@ pub(crate) mod tests {
                 let entity = stage.scene.character();
                 let mut previous =
                     stage.scene.world().get::<RenderPose>(entity).expect("render pose").clone();
-                assert_eq!((previous.palette.len(), previous.morph_weights.len()), (joints, morphs));
+                assert_eq!((previous.palette().len(), previous.morph_weights().len()), (joints, morphs));
                 for _ in 0..4 {
                     let stats = stage.frame();
                     assert_eq!(stats.ignored_poses, 0);
                     assert_eq!(stats.palette_bytes as usize, joints * 48);
                     assert_eq!(stage.scene.anim_stats().evaluated, 1);
                     let pose = stage.scene.world().get::<RenderPose>(entity).expect("render pose");
-                    assert_ne!(pose.palette, previous.palette, "the clip continues moving after reload");
-                    assert_eq!(pose.morph_weights.len(), morphs);
+                    assert_ne!(pose.palette(), previous.palette(), "the clip continues moving after reload");
+                    assert_eq!(pose.morph_weights().len(), morphs);
                     if morphs > 0 {
-                        assert_ne!(pose.morph_weights, previous.morph_weights, "morph motion continues too");
+                        assert_ne!(
+                            pose.morph_weights(),
+                            previous.morph_weights(),
+                            "morph motion continues too"
+                        );
                     }
                     previous = pose.clone();
                     let figure = stage.scene.world().get::<scene::Figure>(entity).expect("figure");
@@ -8895,7 +8919,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn incomplete_animation_reload_keeps_the_published_pose_and_figure() {
-        use crate::extract::RenderPose;
+        use crate::bodies::RenderPose;
         for graph in [false, true] {
             let mut stage = Stage::new();
             if graph {
@@ -8945,13 +8969,7 @@ pub(crate) mod tests {
             let joints = if graph {
                 stage.scene.graph_player().expect("driver").pose().joint_count()
             } else {
-                stage
-                    .scene
-                    .world()
-                    .get::<crate::animate::ClipPlayer>(entity)
-                    .expect("driver")
-                    .pose()
-                    .joint_count()
+                stage.scene.world().get::<crate::bodies::ClipPlayer>(entity).expect("driver").joint_count()
             };
             assert_eq!(joints, HumanBone::REQUIRED.len(), "failed preparation keeps the prior driver");
         }
@@ -9723,8 +9741,9 @@ pub(crate) mod tests {
         stage.scene.pose_character_by_graph(driver);
         let Stage { scene, content, renderer, gpu, .. } = &mut stage;
         scene.replace_graph_program(swing_graph(4), content, renderer, gpu).expect("a fighter plays a graph");
-        assert!(scene.graph_player().expect("playing").has_replacement());
         assert_eq!(decay_of(content.character_graph().expect("a graph")), 4);
+        stage.frame();
+        assert!(stage.scene.graph_player().expect("playing").has_replacement());
     }
 
     /// A new version of the character under a graph: the graph plays on, on the new joints, posed on the
@@ -9840,8 +9859,7 @@ pub(crate) mod tests {
         };
         let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
         let ground = Arc::new(crate::ragdolls::RagdollBed::Floor.world());
-        let fall =
-            crate::ragdolls::RagdollDriver::new(&profile, driver.player.pose(), ground).expect("valid");
+        let fall = RagdollDriver::new(&profile, driver.pose_to_fit(), ground).expect("valid");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
         stage.scene.fall_on_defeat(fall);
         stage.frame();
@@ -9946,9 +9964,92 @@ pub(crate) mod tests {
             assert_eq!(frame.palette_bytes, (joints + 1) * per_joint, "the new palette: {frame:?}");
         }
     }
+
+    /// The stage makes a playable's ragdoll one way, and it's held to the playable's own body.
+    #[test]
+    fn a_playables_ragdoll_is_held_to_its_body() {
+        use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+        use sapphire_body::{Physique, SegmentId};
+
+        let (skeleton_id, mesh) = (AssetId::from_bytes([0x74; 16]), AssetId::from_bytes([0x75; 16]));
+        let (body, parents) = plain::body(skeleton_id);
+        let rest = JointTransform { translation: [0.0, 0.1, 0.0], ..JointTransform::IDENTITY };
+        let joints: Vec<_> =
+            parents.iter().map(|&parent| Joint { name: String::new(), parent, rest }).collect();
+        let skeleton = Skeleton::new(&joints).to_cooked().expect("cooked");
+        let pose = sapphire_anim::CharacterPose::new(
+            Skeleton::read(&skeleton).expect("a skeleton"),
+            &[],
+            &[],
+            Vec::new(),
+        );
+        // Its pelvis and its abdomen, which bends as far as this says until its body says otherwise.
+        let part = |joint| RagdollBody {
+            joint,
+            shape: BodyShape::Box { half_extents: Vec3::splat(0.05) },
+            mass: 5.0,
+            offset: Vec3::ZERO,
+            turn: Quat::IDENTITY,
+        };
+        let profile = sapphire_anim::RagdollProfile {
+            bodies: vec![part(1), part(2)],
+            joints: vec![RagdollJoint {
+                parent: 0,
+                child: 1,
+                anchor_in_parent: Vec3::Y * 0.1,
+                anchor_in_child: Vec3::ZERO,
+                axis_in_parent: Vec3::Y,
+                axis_in_child: Vec3::Y,
+                reference_in_parent: Vec3::Z,
+                reference_in_child: Vec3::Z,
+                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
+            }],
+        };
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        let (ragdoll, physique) = (CookedRagdoll::id(skeleton_id), Physique::id(mesh));
+        assets.extend([
+            packed(skeleton_id, AssetKind::Skeleton, &skeleton),
+            packed(ragdoll, AssetKind::Ragdoll, &profile.to_cooked().to_cooked().expect("cooked")),
+            packed(physique, AssetKind::Physique, &body.to_cooked().expect("cooked")),
+        ]);
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert(PACK, write_pack(assets).expect("a pack"));
+        let live_packs = Arc::new(LivePacks::new(source));
+        let mut server = AssetServer::new(live_packs.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now(PACK).expect("mounted");
+        /// `id`, resident.
+        fn held<T: Asset>(server: &mut AssetServer, id: AssetId) -> Handle<T> {
+            let handle = server.load_with(id, LoadPriority::Critical).expect("in the pack");
+            server.finish(&handle, |_| Ok(())).expect("resident");
+            handle
+        }
+        let character = server.load_with(MESH, LoadPriority::Critical).expect("character");
+        let playable = HeldPlayable {
+            look: look(),
+            mesh: None,
+            rig: held(&mut server, RIG),
+            skeleton: Some(held(&mut server, skeleton_id)),
+            ragdoll: Some(held(&mut server, ragdoll)),
+            body: MeshBody::of(held(&mut server, physique)),
+            versions: (0, 0, 0),
+            fit: None,
+            motion: None,
+            worn: None,
+        };
+        let mut content = Content::over_server(server, MESH, character, SKY, live_packs);
+        content.playables.push(playable);
+        let ground = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
+        let driver = content.ragdoll_of(KIND, &pose, ground).expect("its own body").expect("a ragdoll");
+        let held = driver.ragdoll().body().expect("its mesh has a body");
+        assert_eq!(held.segment(SegmentId::Abdomen), &body.segments[SegmentId::Abdomen.index()]);
+    }
+
     mod owner_exposure {
         use super::*;
+        use crate::bodies::{Finished, List, RenderPose};
+        use crate::show::SceneShow;
         use sapphire_anim::GraphInput;
+        use sapphire_ecs::prelude::Entity;
 
         struct Cpu {
             content: Content,
@@ -10006,6 +10107,7 @@ pub(crate) mod tests {
                     rig,
                     skeleton: Some(skeleton),
                     ragdoll: None,
+                    body: MeshBody::default(),
                     versions: (0, 0, 0),
                     fit: None,
                     motion: None,
@@ -10071,6 +10173,57 @@ pub(crate) mod tests {
                 }
                 panic!("clip replacements never became resident");
             }
+        }
+
+        /// A show that only looks at the stage's own character, posed as `before` until everyone's listed.
+        struct Watching {
+            character: Entity,
+            before: RenderPose,
+            listed: bool,
+        }
+
+        impl Watching {
+            fn has_moved(&self, scene: &Scene) -> bool {
+                scene.world().get::<RenderPose>(self.character) != Some(&self.before)
+            }
+        }
+
+        impl SceneShow for Watching {
+            fn list(&mut self, scene: &mut Scene, list: &mut List, _: &Content, _: f32) {
+                assert!(list.of(self.character).is_some(), "the stage lists its own first");
+                assert!(!self.has_moved(scene), "posed before everyone was listed");
+                self.listed = true;
+            }
+
+            fn posed(&mut self, scene: &mut Scene, _: &Finished) {
+                assert!(self.has_moved(scene), "it stood still, so this proves nothing");
+            }
+        }
+
+        /// Nobody on the stage has been posed when a show lists, the stage's own character included: whatever comes
+        /// of everyone being listed, all their poses can still follow.
+        #[test]
+        fn nobody_is_posed_before_everyone_is_listed() {
+            let cpu = Cpu::new(false);
+            let driver = lookdev::graph_driver(&cpu.content, KIND).expect("driver");
+            let (pose, figure) = (driver.render_pose(), driver.render_figure());
+            let plain = MeshHandle::from_raw(2);
+            let town = TownMeshes {
+                plants: Plant::ALL.map(|_| plain),
+                mountains: lookdev::MOUNTAINS.map(|_| plain),
+            };
+            let bounds = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
+            let mut scene = Scene::with_character(MeshHandle::from_raw(0), bounds, false);
+            scene.spawn_look_dev(Shot::Hero, LookDev { town, fog_cards: None, pose, figure });
+            scene.play_graph(driver, GraphShow::new(GraphScript::Stand));
+            for _ in 0..10 {
+                scene.step();
+            }
+            let character = scene.character();
+            let before = scene.world().get::<RenderPose>(character).expect("drawn").clone();
+            let mut show = Watching { character, before, listed: false };
+            scene.animate(&cpu.content, 1.0, &mut show);
+            assert!(show.listed);
         }
 
         #[test]
@@ -10165,7 +10318,7 @@ pub(crate) mod tests {
             let input = GraphInput { ticks: 5.0, ..GraphInput::default() };
             let before_revision = cpu.content.character_clips().version();
             assert!(driver.pose_frame(&input, &cpu.content.character_clips(), Mat4::IDENTITY));
-            let before = driver.player.pose().model()[1].translation.x;
+            let before = driver.pose_to_fit().model()[1].translation.x;
             cpu.remount(4.0);
             cpu.content.graphs[0].1.clips.retain(|(id, _)| *id == SWING);
             assert_eq!(cpu.content.server.generation(&cpu.content.graphs[0].1.clips[0].1), 2);
@@ -10183,7 +10336,7 @@ pub(crate) mod tests {
                 ));
             }
             assert!(
-                driver.player.pose().model()[1].translation.x > before + 0.5,
+                driver.pose_to_fit().model()[1].translation.x > before + 0.5,
                 "forward frames must sample the changed clip through the same driver"
             );
         }

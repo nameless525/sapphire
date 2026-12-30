@@ -43,6 +43,8 @@
 //!   A solver takes plain data and gives plain data, and what needs two of them sits above both (ADR 0006).
 //! - A crate that names 12 or more local crates (normal dependencies, not optional ones) has them all listed in
 //!   `[names]`. Any crate may have a list, and then it names every one that's on it.
+//! - Each type in `[types]` is defined by the crate it names and by no other: what two crates must agree on has one
+//!   home, and a copy is no dependency that a layer could show (ADR 0006).
 //! - Each file in `[lines]` is no longer than its ceiling, without its tests, and not far under it.
 //!
 //! Dev-dependencies are exempt from every other rule: tests never ship, and test-support tool
@@ -52,7 +54,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 use serde::Deserialize;
@@ -60,6 +62,7 @@ use serde::Deserialize;
 use crate::workspace;
 
 mod lines;
+mod types;
 
 /// From how many local crates named a crate needs them listed in `[names]`.
 const MANY: usize = 12;
@@ -171,6 +174,9 @@ pub struct Config {
     /// `[lines]`: how long a source file may be, by its path from the root.
     #[serde(default)]
     lines: BTreeMap<String, usize>,
+    /// `[types]`: the only crate that may define a type of that name.
+    #[serde(default)]
+    types: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -306,6 +312,8 @@ struct Package {
     name: String,
     /// `None` for path packages; `registry+…`, `sparse+…` or `git+…` otherwise.
     source: Option<String>,
+    #[serde(default)]
+    manifest_path: PathBuf,
     #[serde(default)]
     features: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -483,6 +491,15 @@ pub enum Violation {
         ceiling: usize,
         lower: usize,
     },
+    TypeElsewhere {
+        name: String,
+        krate: String,
+        home: String,
+    },
+    TypeGone {
+        name: String,
+        home: String,
+    },
 }
 
 // Sorting violations groups them by kind, then by crate.
@@ -631,6 +648,15 @@ impl fmt::Display for Violation {
                 "`{file}` has {lines} lines without its tests, well under its {ceiling} in [lines]: lower it to \
                  {lower}"
             ),
+            Self::TypeElsewhere { name, krate, home } => write!(
+                f,
+                "`{krate}` defines a `{name}` of its own, and [types] keeps that to `{home}`: use that one, or give yours \
+                 the name of what it is"
+            ),
+            Self::TypeGone { name, home } => write!(
+                f,
+                "[types] gives `{name}` to `{home}`, which doesn't define it. If it moved, give its new home"
+            ),
         }
     }
 }
@@ -667,6 +693,7 @@ pub fn run() -> anyhow::Result<()> {
     violations.extend(check_simulation_clippy_files(&config, &workspace::root())?);
     violations.extend(check_cooker_clippy_files(&config, &workspace::root())?);
     violations.extend(lines::check_files(&config, &workspace::root())?);
+    violations.extend(types::check_files(&config, &metadata)?);
     if violations.is_empty() {
         check_app_trees(&config)?;
         eprintln!("check-layers: {} crates placed, no violations", config.crates.len());

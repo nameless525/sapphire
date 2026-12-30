@@ -2,15 +2,15 @@
 //! refused and counted, the fixed bodies never falling, and a zone trip standing every ragdoll up on the
 //! new zone's ground.
 
-use sapphire_anim::Clip;
 use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+use sapphire_anim::{Clip, GraphProgram, PackedRotation, VectorRange};
 use sapphire_gameplay::TickActions;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 use sapphire_math::{Quat, Vec3};
 use sapphire_moves::Weight;
 use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
 
-use super::scene_tests::{GRAPH_CLIP, Staged, clip, fighting};
+use super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting, fighting_on};
 use super::*;
 
 /// Ragdolls of the test skeleton's hips and spine, two bodies each.
@@ -44,14 +44,14 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
             limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
         }],
     };
-    falls::Mold { profile, pose }
+    falls::Mold { profile, limits: BodyLimits::default(), pose }
 }
 
 /// The warriors' falls stocked on `scene`, as many as its tier holds, the arena's ground under them.
 pub(super) fn stock(scene: &mut Staged) {
     let arena = scene.show.arena.as_ref().expect("built");
     let ground = arena.ground();
-    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
+    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").pose_to_fit().clone();
     scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize, None);
     scene.show.falls.stock(0, Some((test_mold(pose), ground)), None).expect("a valid ragdoll");
 }
@@ -133,7 +133,7 @@ fn a_kind_keeps_the_falls_there_is_room_for() {
     let (mut scene, _, _) = crowd_on(TierId::MobileLow, &table, "crowd-15");
     let arena = scene.show.arena.as_ref().expect("built");
     let ground = arena.ground();
-    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
+    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").pose_to_fit().clone();
     let mold = || Some((test_mold(pose.clone()), Arc::clone(&ground)));
 
     // Every world there is, then two given back.
@@ -234,6 +234,56 @@ fn a_burst_drops_the_tiers_cap_and_refuses_the_rest() {
     }
 }
 
+/// A fight that starts over has its bursts to come, though its first frame is no earlier in it than the last run's last.
+#[test]
+fn a_burst_comes_again_in_a_run_drawn_no_earlier_than_the_last() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, "crowd-15");
+    scene.show.set_defeat_burst(&[2]);
+    step(&mut scene, &mut sim, &cast, &table);
+    let first = scene.anim_stats().burst_starts;
+    assert!(first > 0);
+    scene.animate_fighters(&table, &table, 1.0);
+    assert_eq!(scene.anim_stats().burst_starts, 0, "once a run");
+
+    let scenario = find_scenario(&SCENARIOS, "crowd-15").expect("listed");
+    let (mut again, cast) = scenario.start(scenario.config).expect("it starts");
+    again.step(&TickActions::NEUTRAL);
+    again.step(&TickActions::NEUTRAL);
+    assert_eq!(again.tick(), sim.tick());
+    scene.follow_simulation(&again, &cast);
+    scene.animate_fighters(&table, &table, 1.0);
+    assert_eq!(scene.anim_stats().burst_starts, first, "the next run's");
+}
+
+/// The blow that fells a warrior is heard before the frame that draws its step lists anyone, so its fall is asked for
+/// on that frame, thrown by that blow.
+#[test]
+fn a_felled_warrior_falls_on_its_steps_frame_from_the_blow_that_felled_it() {
+    use sapphire_gameplay::replay::find_script;
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+    let script = find_script("fight-back").expect("listed");
+    let felled = (0..4000).find_map(|_| {
+        let actions = script.actions(sim.tick(), &cast);
+        sim.step(&actions);
+        scene.follow_simulation(&sim, &cast);
+        sim.actor(cast[1]).filter(|warrior| warrior.fighter.is_defeated())
+    });
+    let felled = felled.expect("the script beats it");
+    let arena = scene.show.arena.as_ref().expect("built");
+    let warrior = arena.entity(1);
+    let now = sapphire_stage::anim_graph::time_ticks(felled.clock_now);
+    assert_eq!(arena.hits(1)[0].map(|hit| hit.tick), Some(now), "the step's own blow, and heard already");
+    assert!(!scene.show.falls.holds(warrior));
+    scene.animate_fighters(&table, &table, 1.0);
+    assert!(scene.show.falls.holds(warrior), "on the step's own frame");
+}
+
 /// Neither of the simulation's own pair falls, whatever asks: they show the body the fixed step solved.
 /// The same warrior falls once it is posed by its graph.
 #[test]
@@ -246,12 +296,41 @@ fn a_fixed_body_never_falls() {
     let Staged { show, .. } = &mut scene;
     let arena = show.arena.as_deref_mut().expect("built");
     let warrior = arena.entity(1);
-    show.falls.ask_all(arena, [true, true], (true, 1.0, 0.0), &mut slots);
+    show.falls.ask_all(arena, [true, true], (true, 1.0), &mut slots);
     assert_eq!(slots.held(), 0);
     assert!(!show.falls.holds(warrior));
-    show.falls.ask_all(arena, [false, false], (true, 1.0, 0.0), &mut slots);
+    show.falls.ask_all(arena, [false, false], (true, 1.0), &mut slots);
     assert_eq!(slots.held(), 1);
     assert!(show.falls.holds(warrior));
+}
+
+/// A fallen warrior's blade goes with its hand, which its ragdoll moves while its graph waits.
+#[test]
+fn a_fallen_warriors_blade_stays_in_its_hand() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+    scene.show.set_defeat_burst(&[3]);
+    let arena = scene.show.arena.as_ref().expect("built");
+    let warrior = arena.entity(1);
+    let hand = arena.blade_hand(1).expect("it holds one");
+    let blade = scene.show.warriors[0].blade.expect("it holds one");
+    let (mut fell, mut last) = (0, None);
+    for tick in 0..30 {
+        step(&mut scene, &mut sim, &cast, &table);
+        let _ = scene.frame_packet(1.0, Some((64, 36)));
+        let frame = scene.finished().expect("posed");
+        let held = frame.joint(scene.world(), warrior, hand).expect("posed");
+        let at = frame.root_of(warrior).expect("listed") * held;
+        let drawn = scene.world().get::<RenderTransform>(blade).expect("drawn").0;
+        assert!(drawn.abs_diff_eq(at, 1e-5), "tick {tick}: {drawn} for {at}");
+        if frame.outcome(warrior).ragdoll_wrote {
+            fell += u32::from(last.replace(held).is_some_and(|last: Mat4| !last.abs_diff_eq(held, 1e-4)));
+        }
+        scene.end_frame();
+    }
+    assert!(fell > 5, "its hand moved on {fell} frames of the fall");
 }
 
 /// A zone trip stands every ragdoll up, its slot given back, and has each gather its ground from the new
@@ -265,7 +344,7 @@ fn a_zone_trip_stands_every_ragdoll_on_the_new_ground() {
     let mut slots = RagdollSlots::new(4);
     let Staged { show, .. } = &mut scene;
     let arena = show.arena.as_deref_mut().expect("built");
-    show.falls.ask_all(arena, [false, false], (true, 1.0, 0.0), &mut slots);
+    show.falls.ask_all(arena, [false, false], (true, 1.0), &mut slots);
     assert_eq!(slots.held(), 1);
     let zone = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
     show.falls.arrive(&mut slots, &zone);
@@ -323,9 +402,7 @@ fn a_fall_come_to_rest_lies_there_and_frees_its_slot_for_the_next() {
     let lies = first;
     // Lying, its pose is the ragdoll's last: a frame more writes nothing to it.
     let entity = arena.entity(lies);
-    let pose = |scene: &Staged| {
-        scene.world().get::<GraphDriver>(entity).expect("posed").player.pose().model().to_vec()
-    };
+    let pose = |scene: &Staged| scene.graph_drawn(entity).expect("posed").pose().model().to_vec();
     let before = pose(&scene);
     sim.step(&TickActions::NEUTRAL);
     scene.follow_simulation(&sim, &cast);
@@ -482,9 +559,8 @@ fn a_defeat_falls_from_a_powered_reaction_and_takes_its_slot() {
 /// What enemy `index` draws: its pose's locals, to the bit.
 fn pose_bits(scene: &Staged, index: usize) -> Vec<[u32; 10]> {
     let arena = scene.show.arena.as_ref().expect("built");
-    let driver = scene.world().get::<GraphDriver>(arena.entity(index)).expect("posed");
-    driver
-        .player
+    let player = scene.graph_drawn(arena.entity(index)).expect("posed");
+    player
         .pose()
         .locals()
         .iter()
@@ -607,5 +683,124 @@ fn a_defeats_fall_takes_another_fighters_powered_slot() {
         let falling = (enemies as u32).min(cap);
         assert_eq!((falls, forced), (falling, powered), "{tier:?}: falls and reactions forced");
         assert_eq!(scene.anim_stats().ragdolls_powered, 0, "{tier:?}");
+    }
+}
+
+/// The clip a blow cuts to in [`thrown_graph`], and the pose it holds: hips back and spine bent, well off standing.
+const THROWN_CLIP: AssetId = AssetId::from_bytes([6; 16]);
+
+fn thrown_clip() -> Clip {
+    let mut clip = clip();
+    clip.name = "thrown".into();
+    let bent = PackedRotation::encode(Quat::from_rotation_x(-0.6).to_array());
+    clip.rotation_keys[0] = bent;
+    clip.rotation_keys[1] = bent;
+    let hips = [0.0, 0.8, -0.3];
+    let range = VectorRange::enclosing([hips, [0.0; 3]]);
+    clip.translations[0].range = range;
+    clip.vector_keys[0] = range.encode(hips);
+    clip.vector_keys[1] = range.encode(hips);
+    clip
+}
+
+/// A graph standing on the test's clip that cuts to `thrown` for a heavy blow, over 2 ticks.
+fn thrown_graph() -> GraphProgram {
+    let mut graph = sapphire_anim::AnimGraph::from_document(
+        r#"(type: "sapphire::assets::AnimGraph", version: 1, data: (
+            clips: [
+                (name: "turn", source: "15af86bb-67b3-4208-bc54-1618aabf450b"),
+                (name: "thrown", source: "5b0e7d2c-8a14-4f39-b6c1-2e9d3f7a4c58"),
+            ],
+            locomotion: (
+                start: "ground",
+                states: [(name: "ground", plays: Clip(clip: "turn", looping: true))],
+            ),
+            combat: (decay: 2, exit: 5, moves: [
+                (move: "stagger_heavy", clip: "thrown"),
+                (move: "knockdown", clip: "thrown"),
+            ]),
+        ))"#,
+    )
+    .expect("a good document");
+    graph.resolve(|clip| if clip.name == "thrown" { THROWN_CLIP } else { GRAPH_CLIP });
+    graph.compile_for(sapphire_anim::Target::COOKED).expect("it compiles")
+}
+
+/// The rates a throw must agree at, in ticks a frame: 15, 30, 60 and 144 frames a second, and one whose frames are of
+/// every length.
+const RATES: [&[f64]; 5] = [&[4.0], &[2.0], &[1.0], &[60.0 / 144.0], &[0.4, 1.3, 2.1, 0.7, 3.2]];
+
+/// Where the first enemy's ragdoll has its bodies on the frame it starts and a little after, drawn with frames of
+/// `lengths` in turn. A heavy blow strikes it, which fells it if `falls`: then a little after is six ticks into the
+/// fall. If it only reels, its hips stay with its graph's, so it's eight ticks after the blow, whenever it was drawn.
+fn sets_off(lengths: &[f64], falls: bool) -> (Vec<Vec3>, Vec<Vec3>) {
+    const STRUCK: u32 = 21;
+    let (standing, thrown) =
+        (clip().to_cooked().expect("cooked"), thrown_clip().to_cooked().expect("cooked"));
+    let clips = [(GRAPH_CLIP, &standing), (THROWN_CLIP, &thrown)];
+    let table =
+        ClipTable::new(0, clips.map(|(id, clip)| (id, Some(Clip::read(clip).expect("valid")))).into_iter());
+    let graph = thrown_graph();
+    let (mut scene, mut sim, cast) = fighting_on(
+        driver_of(&table, &graph).with_right_hand(1),
+        driver_of(&table, &graph),
+        crate::arena::FIGHT_SCENARIO,
+    );
+    scene.scene.set_motion_tier(TierId::DesktopHigh);
+    sim.step(&TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    stock(&mut scene);
+    let (mut at, mut steps, mut first) = (0.0_f64, 1, None);
+    let mut before: Option<(f64, Vec<Vec3>)> = None;
+    for length in lengths.iter().cycle() {
+        at += length;
+        while f64::from(steps) < at.floor() + 1.0 {
+            steps += 1;
+            if steps == STRUCK {
+                if falls {
+                    scene.show.set_defeat_burst(&[sim.tick() + 1]);
+                }
+                assert!(force_heavies(&scene, &mut sim) > 0);
+            }
+            sim.step(&TickActions::NEUTRAL);
+            scene.follow_simulation(&sim, &cast);
+        }
+        assert!(steps < 90, "nobody's ragdoll started");
+        scene.animate_fighters(&table, &table, at.fract() as f32);
+        let Some((_, fall)) = scene.show.falls.held().next().filter(|(_, fall)| fall.is_active()) else {
+            continue;
+        };
+        assert_eq!(fall.is_powered(), !falls);
+        let bodies: Vec<Vec3> = fall.ragdoll().bodies().map(|(place, _)| place).collect();
+        let (from, _) = first.get_or_insert_with(|| (at, bodies.clone()));
+        let end = if falls { *from + 6.0 } else { f64::from(STRUCK) + 7.0 };
+        if at >= end - 1e-6 {
+            // Part of the way there from the frame before, for frames that don't end on it.
+            let (then, was) = before.expect("a frame before");
+            let share = ((end - then) / (at - then)) as f32;
+            let places = was.iter().zip(&bodies).map(|(was, is)| was.lerp(*is, share)).collect();
+            return (first.expect("it started").1, places);
+        }
+        before = Some((at, bodies));
+    }
+    unreachable!("the lengths go round")
+}
+
+/// A fight's enemy that falls, or reels on a powered ragdoll, sets off as fast at any frame rate, though the blow cuts
+/// its graph to another pose on the frame it starts on: its bodies move as they did before the blow, not as far as that
+/// clip put them in one frame.
+#[test]
+fn a_fighters_ragdoll_sets_off_as_fast_at_any_frame_rate() {
+    for falls in [true, false] {
+        let went = RATES.map(|lengths| sets_off(lengths, falls));
+        let (even_start, even) = &went[2];
+        for (lengths, (start, places)) in RATES.iter().zip(&went) {
+            for (body, place) in places.iter().enumerate() {
+                let far = even[body] - even_start[body];
+                let off = if falls { *place - start[body] - far } else { *place - even[body] };
+                let off = off.length() / far.length();
+                assert!(off < 0.05, "falls {falls}, frames of {lengths:?} ticks: body {body} is {off} off");
+            }
+        }
     }
 }

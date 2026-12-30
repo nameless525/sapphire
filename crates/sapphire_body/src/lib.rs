@@ -1,0 +1,102 @@
+//! What a body is, as plain data: its 19 segments and how far each turns, its mass, the 18 capsules that give it its
+//! thickness, and the places on its skin that a contact can name. And the way between a skeleton's joints and those
+//! segments.
+//!
+//! # Owns
+//!
+//! - **The ids** ([`SegmentId`], [`ProxyId`], [`AnchorId`]) and the standard anchors' names ([`ANCHORS`]).
+//! - **Which part of a body an anchor moves** ([`EffectorId`], [`EffectorMap`]): a hand's three anchors are one hand.
+//! - **The profile** ([`Physique`]): the cooked record of one mesh's body, its bounds and its checks.
+//! - **A body that can be used** ([`Body`]): a profile on its own skeleton, with every part there to look up. It turns
+//!   a pose's joints into segments and back.
+//! - **How far a joint may turn, and how a turn is read against that** ([`JointLimit`], [`Body::read_limits`]): the
+//!   cook reads its clips by it and a solver its poses.
+//! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by.
+//!
+//! # Does not own
+//!
+//! - **Finding and loading a profile,** its file names, the document that corrects one, and which segment a
+//!   humanoid's bone is: `sapphire_assets::physique`.
+//! - **Making one:** the pipeline's `physique` module.
+//! - **What touches what** (`sapphire_contact`), and every solver.
+//!
+//! # Who asks what
+//!
+//! A reader makes a [`Body`] once, when it has a mesh's profile and skeleton, and keeps it. Making one gives an
+//! `Option`, since a mesh can have no body. After that nothing is missing, nothing is worked out twice, and what is
+//! asked every frame allocates nothing. Of these only the cook is built.
+//!
+//! | Who | Asks | Gets |
+//! |---|---|---|
+//! | Contacts (M7 I4) | Each segment under its parent, and which segments are one rigid part | [`Body::segments_from_joints`], [`Body::ride`] |
+//! | | What each weighs, how far it may turn and how thick it is | [`Body::segment`], [`Body::read_limits`], [`Body::proxy`] |
+//! | | Where a contact's end is, and the hand it occupies | [`Body::anchor`], [`Body::effectors`] |
+//! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
+//! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
+//! | The ragdoll (ADR 0006, step 6) | The same, and the limit to fall with | The same, widened to the pose it falls from |
+//! | A group's settle (M7 I5) | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
+//! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
+//! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
+//! | The cook | The same reading of a limit, a capsule and a joint's segment | [`Turn`], [`Capsule`], [`segments_by_joint`] |
+//!
+//! Eight members solved at once are the contacts' own layout (`sapphire_contact::MemberSoA8`): it is filled from the
+//! frames that [`Body::segments_from_joints`] gives.
+//!
+//! # What a lane keeps
+//!
+//! A joint's limit is read from that joint's own turn, and a hand's from one number more: how far its forearm is turned
+//! about its own length ([`JointLimit::Wrist`]). So a solver with lanes of its own keeps two things:
+//!
+//! - **The order:** a forearm's row before its hand's, as [`SegmentId`]'s numbers have them. A row that a step has moved
+//!   since is read again before its hand's is.
+//! - **The number:** the forearm's turn ([`LimitReading::twist`]) goes on to the hand's row, one register for eight
+//!   bodies. The hand's row adds it to its own twist, and brings the sum back within a half turn ([`Turn::of_wrist`]).
+//!   Bringing back the two parts by themselves isn't enough: where one passes a half turn the sum would jump.
+//!
+//! The two kinds that swing are taken apart in opposite orders: a [`JointLimit::SwingTwist`] is a swing after a twist,
+//! a [`JointLimit::Wrist`] a twist after a swing. How the room to a bound is reckoned stands with [`LimitReading`]. A
+//! lane's own test holds it to [`Body::read_limits`] on the same poses.
+//!
+//! No other row needs anything of another's. What the hand's row then pushes back, of the whole turn, is the solver's
+//! to share between the two joints: the forearm's row holds the part of it that an elbow gives.
+//!
+//! # Its dependencies
+//!
+//! The maths and the two crates every cooked format needs, and no more (ADR 0006): a solver that reads a body links
+//! neither the asset server nor a skeleton's format. `[names]` in `xtask/layers.toml` holds it to that.
+//!
+//! # Determinism
+//!
+//! `[simulation]` holds it to the simulation's `clippy.toml`, since the contacts are held to it and link this. Its
+//! arithmetic is scalar, in one order, with `sapphire_math::det`'s and `libm`'s functions.
+
+#![forbid(unsafe_code)]
+
+mod anchor;
+mod body;
+mod capsule;
+mod effector;
+mod frame;
+mod id;
+mod limit;
+mod profile;
+
+/// The tests' plain body, which names this crate as every other's tests do.
+#[cfg(test)]
+#[path = "../tests/plain/mod.rs"]
+mod plain;
+#[cfg(test)]
+extern crate self as sapphire_body;
+
+pub use anchor::{ANCHORS, AnchorId};
+pub use body::{Body, Joints, Ride, segments_by_joint};
+pub use capsule::{Capsule, line_distance, line_share};
+pub use effector::{EffectorId, EffectorMap, EffectorMapError};
+pub use frame::Frame;
+pub use id::{ProxyId, SegmentId};
+pub use limit::{JointLimit, LimitReading, Turn, across, swing_excess, swing_sides};
+pub use profile::{
+    ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, LEAST_RADIUS, MAX_SELF_PAIRS,
+    MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_TORQUE, PHYSIQUE_SUB_ASSET, Physique,
+    PhysiqueError, Segment, SegmentBinding, SegmentStrength, SelfPair, SoftRegion, Span,
+};

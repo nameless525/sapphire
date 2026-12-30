@@ -27,13 +27,16 @@ use std::path::{Path, PathBuf};
 use glam::DVec3;
 use sapphire_assets::clip::{ArchivedClip, Clip, ClipError};
 use sapphire_assets::physique::{
-    BodyAnchor, BodyProxy, FitSource, MAX_SOFT_REGIONS, PHYSIQUE_DOCUMENT_EXTENSION, PHYSIQUE_EXTENSION,
-    Physique, PhysiqueAssetError, PhysiqueOverride, ProxyId, Segment, SegmentBinding, SegmentId,
-    anchor_named, on_either_side, standard_effector,
+    PHYSIQUE_DOCUMENT_EXTENSION, PHYSIQUE_EXTENSION, PhysiqueDocumentError, PhysiqueOverride, body_on,
+    on_either_side,
 };
 use sapphire_assets::ragdoll::{CookedRagdoll, RagdollAssetError, RagdollOverride};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton, SkeletonError};
+use sapphire_body::{
+    AnchorId, BodyAnchor, BodyProxy, Capsule, EffectorId, FitSource, MAX_SOFT_REGIONS, Physique,
+    PhysiqueError, ProxyId, Segment, SegmentBinding, SegmentId, line_distance,
+};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
@@ -57,7 +60,7 @@ pub mod skin;
 pub const IMPORTER: Stage = Stage { name: "body document", version: 1 };
 /// The fit and the `.sphysique` writer. Bump it whenever they write other bytes, or another report, for the same
 /// mesh, skeleton, ragdoll, clips and document.
-pub const COOKER: Stage = Stage { name: "sphysique", version: 1 };
+pub const COOKER: Stage = Stage { name: "sphysique", version: 2 };
 
 /// A mesh's body profile, beside it.
 pub const RECIPE: Recipe =
@@ -101,7 +104,7 @@ pub enum PhysiqueCookError {
     Document {
         path: PathBuf,
         #[source]
-        source: PhysiqueAssetError,
+        source: PhysiqueDocumentError,
     },
     #[error("the skeleton")]
     Skeleton(#[source] SkeletonError),
@@ -120,7 +123,7 @@ pub enum PhysiqueCookError {
     #[error("{}: {problem}", path.display())]
     Unusable { path: PathBuf, problem: String },
     #[error("the cooked body profile")]
-    Cooked(#[source] PhysiqueAssetError),
+    Cooked(#[source] PhysiqueError),
 }
 
 impl PhysiqueCookError {
@@ -138,7 +141,7 @@ impl PhysiqueCookError {
     /// The document's field to blame, if one is: what a refusal names.
     pub fn field(&self) -> Option<&str> {
         match self {
-            Self::Document { source: PhysiqueAssetError::Invalid { field, .. }, .. } => Some(field),
+            Self::Document { source: PhysiqueDocumentError::Invalid { field, .. }, .. } => Some(field),
             _ => None,
         }
     }
@@ -218,7 +221,7 @@ pub fn cook(inputs: &Inputs<'_>) -> Result<Cooked, PhysiqueCookError> {
     };
     // A reader's checks, so a cook never writes a profile one would refuse.
     let checked = made.physique.to_cooked().and_then(|bytes| {
-        made.physique.body_on(inputs.rig, skeleton)?;
+        body_on(made.physique.clone(), inputs.rig, skeleton)?;
         Ok(bytes)
     });
     let bytes = match checked {
@@ -226,7 +229,7 @@ pub fn cook(inputs: &Inputs<'_>) -> Result<Cooked, PhysiqueCookError> {
         Err(error) => {
             // Nothing is damaged here: the body itself is past what a reader takes.
             let why = match error {
-                PhysiqueAssetError::Damaged(why) => why,
+                PhysiqueError::Damaged(why) => why,
                 error => error.to_string(),
             };
             let problem = format!("its body isn't one to use: {why}");
@@ -266,11 +269,11 @@ pub enum MakeError {
     Rig(#[from] rig::RigError),
     /// The document asks for what this body can't have.
     #[error(transparent)]
-    Document(PhysiqueAssetError),
+    Document(PhysiqueDocumentError),
 }
 
 fn invalid(field: String, problem: impl Into<String>) -> MakeError {
-    MakeError::Document(PhysiqueAssetError::Invalid { field, problem: problem.into() })
+    MakeError::Document(PhysiqueDocumentError::Invalid { field, problem: problem.into() })
 }
 
 /// What `document` leaves out of `mesh`, whose slots and regions it must name.
@@ -331,7 +334,7 @@ fn skin_in_reach(body: &rig::Body, document: &PhysiqueOverride) -> Result<(), Ma
 fn proxies_in_reach(body: &rig::Body, document: &PhysiqueOverride) -> Result<(), MakeError> {
     for (id, proxy) in &document.proxies {
         let (from, to) = body.bone(id.segment());
-        let away = |end: [f32; 3]| rig::segment_distance(glam::Vec3::from(end).as_dvec3(), from, to);
+        let away = |end: [f32; 3]| line_distance(glam::Vec3::from(end).as_dvec3(), from, to);
         for (part, end) in [("a", proxy.a), ("b", proxy.b)] {
             in_reach(body, format!("proxies.{id:?}.{part}"), away(end))?;
         }
@@ -349,12 +352,12 @@ fn anchors_in_reach(
     places: &[anchors::Place],
 ) -> Result<(), MakeError> {
     for (name, anchor) in &document.anchors {
-        let Some(place) = anchor_named(name).and_then(|number| places.get(usize::from(number))) else {
+        let Some(place) = AnchorId::named(name).and_then(|anchor| places.get(anchor.index())) else {
             continue;
         };
         if let Some(point) = anchor.point {
             let (from, to) = body.bone(place.proxy.segment());
-            let far = rig::segment_distance(glam::Vec3::from(point).as_dvec3(), from, to);
+            let far = line_distance(glam::Vec3::from(point).as_dvec3(), from, to);
             in_reach(body, format!("anchors.{name}.point"), far)?;
         }
         if let Some(radius) = anchor.radius {
@@ -369,7 +372,7 @@ pub struct Made {
     pub physique: Physique,
     pub body: rig::Body,
     pub skin: skin::Skin,
-    pub capsules: [fit::Capsule; fit::PROXIES],
+    pub capsules: [Capsule; fit::PROXIES],
     /// The standard anchors, by number.
     pub places: Vec<anchors::Place>,
     /// Each segment's limit, by its number.
@@ -398,8 +401,8 @@ pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
         let (proxy, mirrored) = on_either_side(&document.proxies, id, id.mirror(), !alike)?;
         let [a, b] = [proxy.a, proxy.b].map(|end| glam::Vec3::from(end).as_dvec3());
         let [radius_a, radius_b] = [proxy.radius_a, proxy.radius_b].map(f64::from);
-        let set = fit::Capsule { a, b, radius_a, radius_b };
-        Some(if mirrored { set.mirrored(middle) } else { set })
+        let set = Capsule { a, b, radius_a, radius_b };
+        Some(if mirrored { fit::mirrored(set, middle) } else { set })
     });
     let capsules = fit::fit(&body, &skin, alike, &set);
     let mut places = anchors::place(&body, &skin, &capsules, alike);
@@ -443,7 +446,11 @@ pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
             .collect(),
         joint_paths: body.joint_paths.clone(),
         proxies: ProxyId::ALL.iter().map(|&id| proxy(&body, id, &capsules[id.index()])).collect(),
-        anchors: places.iter().zip(0..).map(|(place, id)| anchor(&body, &soft, id, place)).collect(),
+        anchors: places
+            .iter()
+            .zip(AnchorId::standard())
+            .map(|(place, id)| anchor(&body, &soft, id, place))
+            .collect(),
         self_pairs: parts::self_pairs(&capsules, &soft),
         soft,
     };
@@ -456,7 +463,7 @@ fn array(v: DVec3) -> [f32; 3] {
 
 fn segment(
     body: &rig::Body,
-    capsules: &[fit::Capsule; fit::PROXIES],
+    capsules: &[Capsule; fit::PROXIES],
     id: SegmentId,
     limit: &limits::Widened,
 ) -> Segment {
@@ -488,7 +495,7 @@ fn segment(
     }
 }
 
-fn proxy(body: &rig::Body, id: ProxyId, capsule: &fit::Capsule) -> BodyProxy {
+fn proxy(body: &rig::Body, id: ProxyId, capsule: &Capsule) -> BodyProxy {
     let frame = body.segment(id.segment()).frame;
     BodyProxy {
         id,
@@ -502,15 +509,15 @@ fn proxy(body: &rig::Body, id: ProxyId, capsule: &fit::Capsule) -> BodyProxy {
 
 fn anchor(
     body: &rig::Body,
-    soft: &[sapphire_assets::physique::SoftRegion],
-    id: u8,
+    soft: &[sapphire_body::SoftRegion],
+    id: AnchorId,
     place: &anchors::Place,
 ) -> BodyAnchor {
     let segment = place.proxy.segment();
     let frame = body.segment(segment).frame;
     BodyAnchor {
-        id,
-        effector: standard_effector(id),
+        id: id.number(),
+        effector: EffectorId::standard(id).expect("a standard anchor").anchor().number(),
         segment,
         proxy: place.proxy,
         point: array(frame.local(place.point)),
@@ -524,9 +531,8 @@ fn anchor(
 
 #[cfg(test)]
 mod tests {
-    use sapphire_assets::physique::{ANCHOR_LIMIT, ANCHORS, FIRST_CUSTOM_ANCHOR, JointLimit, SegmentBinding};
     use sapphire_assets::skeleton::Skeleton;
-    use sapphire_contact::{AnchorId, EffectorMap};
+    use sapphire_body::JointLimit;
 
     use super::figure::{Figure, RIG, Shape, figure, figure_of};
     use super::*;
@@ -540,7 +546,7 @@ mod tests {
         assert_eq!(bytes.as_slice(), again.as_slice(), "twice the same");
         let read = Physique::from_cooked(&bytes).expect("reads");
         assert_eq!(read, made.physique);
-        let worn = read.body_on(RIG, Skeleton::read(&figure.skeleton).expect("reads"));
+        let worn = body_on(read.clone(), RIG, Skeleton::read(&figure.skeleton).expect("reads"));
         assert!(worn.expect("its own skeleton").is_some());
         assert_eq!(read.fit, FitSource::Mesh);
 
@@ -644,6 +650,26 @@ mod tests {
         assert!(!warning.contains("damaged"), "no file is: {warning}");
     }
 
+    /// A hand that rests bent on its wrist is told, by the report and by the cook's own word on the body, and one that
+    /// rests a little bent, as every hand's skin does, isn't.
+    #[test]
+    fn a_hand_that_rests_bent_is_told() {
+        for (bent, told) in [(0.0, false), (15.0, false), (40.0, true)] {
+            let bare = &[ProxyId::LeftHand];
+            let mut figure = figure_of(Shape { bare, ..Shape::T_POSE });
+            let (wrist, straight) = figure.body.bone(SegmentId::LeftHand);
+            let turn = glam::DQuat::from_rotation_z(-f64::to_radians(bent));
+            let hand = figure.capsules[ProxyId::LeftHand.index()];
+            let [a, b] = [hand.a, hand.b].map(|end| wrist + turn * (end - wrist));
+            assert!((straight - wrist).normalize().x > 0.99, "it rests straight out");
+            figure.cover("Body_00_SKIN", SegmentId::LeftHand, &Capsule { a, b, ..hand });
+            let report = cooked(&figure, None).expect("cooks").report.expect("a report");
+            let named = report.to_json().contains("\"hands_bent\": {\n    \"LeftHand\": ");
+            let note = report.note().is_some_and(|note| note.contains("LeftHand rests"));
+            assert_eq!((named, note), (told, told), "{bent}: {:?}\n{}", report.note(), report.to_json());
+        }
+    }
+
     /// The report names the parts of an arm whose palm is a guess, as an arm that rests pointing ahead has.
     #[test]
     fn a_guessed_palm_is_told() {
@@ -692,12 +718,12 @@ mod tests {
         let one = made(&format!("asymmetric: true, proxies: {{LeftThigh: ({thigh})}}"));
         assert!((one.capsules[right].a - DVec3::new(-0.1, 0.8, 0.0)).length() > 1e-3);
 
-        let at = |made: &Made, name: &str| made.places[usize::from(anchor_named(name).expect("known"))];
+        let at = |made: &Made, name: &str| made.places[AnchorId::named(name).expect("known").index()];
         let set = made("anchors: {\"palm_l\": (point: (0.7, 1.3, 0.1), radius: 0.04)}");
         assert!((at(&set, "palm_l").point - DVec3::new(0.7, 1.3, 0.1)).length() < 1e-6);
         assert!((at(&set, "palm_r").point - DVec3::new(-0.7, 1.3, 0.1)).length() < 1e-6);
         assert_eq!(at(&set, "palm_l").normal, at(&plain, "palm_l").normal, "what it leaves out stays");
-        assert_eq!(set.physique.anchors[usize::from(anchor_named("palm_r").unwrap())].radius, 0.04);
+        assert_eq!(set.physique.anchors[AnchorId::named("palm_r").expect("known").index()].radius, 0.04);
 
         let soft = |made: &Made, id| {
             made.physique.soft.iter().find(|region| region.proxy == id).map(|region| region.compression_m)
@@ -718,6 +744,22 @@ mod tests {
         assert!((range[1] - 90.0_f32.to_radians()).abs() < 1e-6);
         let other = SegmentId::RightShin;
         assert_eq!(limit(&set, other), limit(&plain, other), "a limit is its own joint's");
+
+        // An elbow's bend by itself leaves its turn the cook's, and a wrist takes a limit of its own kind.
+        let rolls = |made: &Made| match limit(made, SegmentId::LeftForearm) {
+            JointLimit::Hinge { range, turn, .. } => (range, turn),
+            other => panic!("{other:?}"),
+        };
+        let bend = made("limits: {LeftForearm: Hinge(range: (0.0, 90.0))}");
+        assert_eq!((rolls(&bend).0, rolls(&bend).1), ([0.0, 90.0_f32.to_radians()], rolls(&plain).1));
+        let both = made("limits: {LeftForearm: Hinge(range: (0.0, 90.0), turn: (-90.0, 0.0))}");
+        assert_eq!(rolls(&both).1, [-90.0_f32.to_radians(), 0.0]);
+        let set = made("limits: {LeftHand: Wrist(swing: (0.0, 90.0, 0.0, 0.0), twist: (0.0, 90.0))}");
+        let JointLimit::Wrist { swing, twist, .. } = limit(&set, SegmentId::LeftHand) else {
+            panic!("a wrist")
+        };
+        let right_angle = 90.0_f32.to_radians();
+        assert_eq!((swing, twist), ([0.0, right_angle, 0.0, 0.0], [0.0, right_angle]));
     }
 
     #[test]
@@ -754,6 +796,11 @@ mod tests {
                 "limits.LeftShin",
             ),
             ("limits: {Head: Hinge(range: (0.0, 1.0))}", "limits.Head"),
+            (
+                "limits: {LeftHand: SwingTwist(swing: (0.0, 1.0, 0.0, 1.0), twist: (0.0, 0.0))}",
+                "limits.LeftHand",
+            ),
+            ("limits: {Head: Wrist(swing: (0.0, 1.0, 0.0, 1.0), twist: (0.0, 0.0))}", "limits.Head"),
             // It rides the chest: this skeleton has no joint for it.
             (
                 "limits: {LeftClavicle: SwingTwist(swing: (0.0, 1.0, 0.0, 1.0), twist: (0.0, 0.0))}",
@@ -761,7 +808,7 @@ mod tests {
             ),
         ] {
             match figure.try_make(&[], &[], &document(data)).map(|_| ()) {
-                Err(MakeError::Document(PhysiqueAssetError::Invalid { field: named, .. })) => {
+                Err(MakeError::Document(PhysiqueDocumentError::Invalid { field: named, .. })) => {
                     assert_eq!(named, field, "{data}");
                 }
                 other => panic!("{data}: {other:?}"),
@@ -773,37 +820,5 @@ mod tests {
             format!("a: (0.0, 1.5, 0.0), b: (0.0, 1.6, 0.0), radius_a: {third:.3}, radius_b: {third:.3}");
         let set = figure.try_make(&[], &[], &document(&format!("proxies: {{Head: ({head})}}")));
         assert!((set.expect("a big head").capsules[ProxyId::Head.index()].radius_a - third).abs() < 1e-3);
-    }
-
-    /// `sapphire_contact` numbers anchors, hands, feet and segments, and this format does too. The two crates don't
-    /// know each other, so this holds them to one numbering.
-    #[test]
-    fn a_profile_and_a_contact_number_a_body_alike() {
-        assert_eq!(SegmentId::ALL.len(), usize::from(sapphire_contact::SegmentId::COUNT));
-        assert_eq!(usize::from(ANCHOR_LIMIT), AnchorId::LIMIT);
-        let taken: Vec<u8> = (0..=u8::MAX).filter(|&number| AnchorId::new(number).is_some()).collect();
-        let standard = 0..ANCHORS.len() as u8;
-        assert_eq!(taken, standard.clone().chain(FIRST_CUSTOM_ANCHOR..ANCHOR_LIMIT).collect::<Vec<_>>());
-        let map = EffectorMap::new(&[]).expect("the standard body");
-        for number in standard {
-            let slot = map.slot(AnchorId::new(number).expect("standard")).expect("a part");
-            assert_eq!(slot.anchor().number(), standard_effector(number), "{}", ANCHORS[usize::from(number)]);
-        }
-        // The hands and feet, by the names an author writes.
-        for (part, others) in [
-            ("palm_l", ["hand_back_l", "fingertips_l"]),
-            ("palm_r", ["hand_back_r", "fingertips_r"]),
-            ("heel_l", ["ball_l", "instep_l"]),
-            ("heel_r", ["ball_r", "instep_r"]),
-        ] {
-            let part = anchor_named(part).expect("known");
-            for other in others {
-                assert_eq!(standard_effector(anchor_named(other).expect("known")), part);
-            }
-        }
-        // A hand rides the segment the contact's pose buffer keeps for it.
-        let made = figure().make(&[], &[]).physique;
-        assert!(made.segments.iter().zip(0..).all(|(segment, number)| segment.id.index() == number));
-        assert!(matches!(made.segments[0].binding, SegmentBinding::Joint { .. }));
     }
 }

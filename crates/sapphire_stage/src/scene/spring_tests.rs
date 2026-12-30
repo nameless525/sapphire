@@ -16,8 +16,8 @@ use sapphire_render::MeshHandle;
 use sapphire_time::ScaleSource;
 
 use super::*;
-use crate::animate::ClipPlayer;
-use crate::extract::RenderPose;
+use crate::anim_levels::AnimPace;
+use crate::bodies::{ClipPlayer, RenderPose};
 use crate::lookdev::FigureJoints;
 use crate::orbit::OrbitCamera;
 
@@ -134,7 +134,7 @@ fn player_leaning(springs: bool, response: f32) -> ClipPlayer {
 /// The look-dev stage, with the character playing `player`.
 fn stage_playing(player: ClipPlayer) -> Scene {
     let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
-    let pose = RenderPose { palette: vec![Affine3A::IDENTITY; JOINTS], morph_weights: Vec::new() };
+    let pose = RenderPose::new(vec![Affine3A::IDENTITY; JOINTS], Vec::new());
     let figure = Figure {
         head: Vec3::new(0.0, 1.6, 0.0),
         feet: Vec3::ZERO,
@@ -158,7 +158,7 @@ fn stage(springs: bool) -> Scene {
 }
 
 /// One frame: the palette its packet sends, if it sends one.
-fn frame(scene: &mut Scene, clip: &ArchivedClip, alpha: f32) -> Option<Vec<[f32; 12]>> {
+fn frame(scene: &mut Scene, clip: &sapphire_anim::ArchivedClip, alpha: f32) -> Option<Vec<[f32; 12]>> {
     scene.take_spring_air(alpha);
     scene.animate_clip(Some((clip, 0)), alpha);
     let id = extract::instance_id(scene.character);
@@ -172,7 +172,7 @@ fn frame(scene: &mut Scene, clip: &ArchivedClip, alpha: f32) -> Option<Vec<[f32;
 }
 
 /// A step and a frame.
-fn tick(scene: &mut Scene, clip: &ArchivedClip) -> Option<Vec<[f32; 12]>> {
+fn tick(scene: &mut Scene, clip: &sapphire_anim::ArchivedClip) -> Option<Vec<[f32; 12]>> {
     scene.step();
     frame(scene, clip, 1.0)
 }
@@ -551,4 +551,105 @@ fn the_weathers_audio_hears_the_air_at_the_listener() {
     scene.set_wind(Wind::CALM);
     tick(&mut scene, held);
     assert_eq!((scene.weather_audio().wind_speed, scene.weather_audio().gust), (0.0, 0.0));
+}
+
+/// Hair at rest feels its character moved on the frame a show stands it elsewhere, not the frame after, though the clip
+/// has nothing new to say.
+#[test]
+fn hair_at_rest_feels_a_show_move_its_character() {
+    let bytes = held().to_cooked().expect("cooked");
+    let held = Clip::read(&bytes).expect("a valid clip");
+    let mut scene = stage(true);
+    let mut frame = |place: Option<Mat4>| {
+        scene.step();
+        scene.take_spring_air(1.0);
+        scene.pose_frame(
+            &mut (),
+            |scene, (), list| {
+                scene.list_own(list, Some((held, 0)), false, 1.0);
+                if let Some(place) = place {
+                    list.stand(scene.character, place);
+                }
+            },
+            |scene, (), listed| scene.pose_own(listed, Some(held), None),
+            |scene, (), frame| scene.count_own(frame),
+        );
+        (scene.anim_stats().evaluated, scene.anim_stats().springs)
+    };
+    let rested = (0..600).find(|_| frame(None) == (0, 0));
+    assert!(rested.is_some(), "it never came to rest");
+    assert_eq!(frame(None), (0, 0));
+    assert_eq!(frame(Some(Mat4::from_translation(Vec3::X * 0.5))), (0, 1));
+}
+
+/// A clip's character that something paces with others is posed when the list says so, whatever its pass made of it:
+/// held, nothing of it moves and nothing's counted, and it's sampled again as soon as it's let go, on a clock that
+/// has stopped meanwhile too.
+#[test]
+fn a_clip_is_posed_at_the_pace_on_the_list() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let clip = Clip::read(&bytes).expect("a valid clip");
+    let mut scene = stage(true);
+    let mut frame = |steps: u32, pace: Option<AnimPace>| {
+        (0..steps).for_each(|_| scene.step());
+        scene.pose_frame(
+            &mut (),
+            |scene, (), list| {
+                scene.list_own(list, Some((clip, 0)), false, 1.0);
+                if let Some(pace) = pace {
+                    list.set_pace(scene.character, pace);
+                }
+            },
+            |scene, (), listed| scene.pose_own(listed, Some(clip), None),
+            |scene, (), frame| scene.count_own(frame),
+        );
+        let stats = scene.anim_stats();
+        (
+            scene.world().get::<RenderPose>(scene.character).expect("drawn").clone(),
+            stats.evaluated,
+            stats.springs,
+            scene.finished().is_some_and(|frame| frame.paced(scene.character)),
+        )
+    };
+    let held = Some(AnimPace::Hold { off_screen: false });
+    let (before, ..) = frame(10, None);
+    let (during, evaluated, springs, paced) = frame(10, held);
+    assert!(during == before && (evaluated, springs, paced) == (0, 0, false));
+    let (after, evaluated, ..) = frame(0, None);
+    assert!(after != before && evaluated == 1, "let go on a clock that stands still");
+    let (_, evaluated, _, paced) = frame(0, None);
+    assert_eq!((evaluated, paced), (0, true), "one with nothing to do isn't held");
+}
+
+/// A show says where it stands the stage's own character, which the stage has listed for its clip. The clip keeps its
+/// hair, and the character stands where the show has it.
+#[test]
+fn a_clips_hair_runs_when_a_show_stands_its_character() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let clip = Clip::read(&bytes).expect("a valid clip");
+    // Still in the camera's view: hair out of it rests.
+    let place = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.0));
+    for shown in [false, true] {
+        let mut scene = stage_playing(player(true).with_root_motion(false));
+        let mut springs = 0;
+        for _ in 0..30 {
+            scene.step();
+            scene.take_spring_air(1.0);
+            scene.pose_frame(
+                &mut (),
+                |scene, (), list| {
+                    scene.list_own(list, Some((clip, 0)), false, 1.0);
+                    if shown {
+                        list.stand(scene.character, place);
+                    }
+                },
+                |scene, (), listed| scene.pose_own(listed, Some(clip), None),
+                |scene, (), frame| scene.count_own(frame),
+            );
+            springs += scene.anim_stats().springs;
+        }
+        assert_eq!(springs, 30, "stood by a show: {shown}");
+        let root = scene.finished().and_then(|frame| frame.root_of(scene.character)).expect("listed");
+        assert_eq!(root == place, shown);
+    }
 }

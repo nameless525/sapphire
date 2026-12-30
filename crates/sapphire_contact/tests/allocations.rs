@@ -4,10 +4,11 @@
 
 use std::alloc::System;
 
+use sapphire_body::{AnchorId, EffectorMap};
 use sapphire_contact::{
-    AnchorId, Batch, Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSet,
-    ContactSpec, EffectorMap, Endpoint, GroupClock, GroupKey, LeftOut, MemberKey, Motion, ProbeDir, Request,
-    SupportMode, loaded_supports,
+    Batch, Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSet, ContactSpec,
+    Endpoint, GroupClock, GroupKey, LeftOut, MemberKey, Motion, ProbeDir, Request, SupportMode,
+    loaded_supports,
 };
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 

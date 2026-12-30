@@ -1578,6 +1578,7 @@ dependencies = [
  "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_body",
  "sapphire_camera",
  "sapphire_colliders",
  "sapphire_core",
@@ -4218,6 +4219,7 @@ dependencies = [
  "rend",
  "rkyv",
  "ron",
+ "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
  "sapphire_core",
@@ -4254,6 +4256,21 @@ dependencies = [
  "sapphire_time",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "sapphire_body"
+version = "0.3.0"
+dependencies = [
+ "bevy_reflect",
+ "libm",
+ "rkyv",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_reflect",
+ "sapphire_serialize",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4320,6 +4337,7 @@ dependencies = [
 name = "sapphire_contact"
 version = "0.3.0"
 dependencies = [
+ "sapphire_body",
  "sapphire_core",
  "sapphire_math",
  "thiserror 2.0.21",
@@ -4742,6 +4760,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "profiling",
+ "sapphire_body",
  "sapphire_colliders",
  "sapphire_core",
  "sapphire_jolt_sys",
@@ -4780,9 +4799,9 @@ dependencies = [
  "rerecast",
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
- "sapphire_contact",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_document",
@@ -4880,9 +4899,11 @@ version = "0.3.0"
 dependencies = [
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_body",
  "sapphire_core",
  "sapphire_math",
  "sapphire_physics",
+ "sapphire_serialize",
  "thiserror 2.0.21",
 ]
 
@@ -5137,6 +5158,7 @@ dependencies = [
  "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_body",
  "sapphire_camera",
  "sapphire_core",
  "sapphire_dialogue",
@@ -5156,6 +5178,7 @@ dependencies = [
  "sapphire_render",
  "sapphire_rhi",
  "sapphire_save",
+ "sapphire_serialize",
  "sapphire_synthetic_zone",
  "sapphire_time",
  "sapphire_timeline",

@@ -77,6 +77,7 @@ pub mod anim_graph;
 pub mod anim_levels;
 pub mod animate;
 pub mod audio;
+pub mod bodies;
 pub mod content;
 pub mod cutin;
 pub mod cvars;
@@ -127,11 +128,12 @@ pub mod wakes;
 pub mod water;
 mod zone_field;
 
+pub use bodies::RenderPose;
 #[cfg(feature = "tools")]
 pub use content::CookTaken;
 pub use content::SeaDraw;
 pub use content::{Content, LaidWeather};
-pub use extract::{RenderMesh, RenderPose, RenderTransform};
+pub use extract::{RenderMesh, RenderTransform};
 pub use frame::{
     CaptureTextures, FRAME, FrameHooks, FrameLaps, LoadingFrame, Stage, StageDesc, StageTimes, ToolFrame,
     gpu_failure, gpu_instance, headless_gpu, memory_ledger,

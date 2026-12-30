@@ -196,6 +196,12 @@ impl ActorRequests {
         self.next_id
     }
 
+    /// Spawns and despawns that wait to be resolved.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> [usize; 2] {
+        [self.spawns.len(), self.despawns.len()]
+    }
+
     /// Spawns refused so far.
     #[must_use]
     pub fn refused(&self) -> u64 {
@@ -333,16 +339,17 @@ pub(crate) fn restart_pool(
     mut characters: ResMut<'_, CharacterWorld>,
     mut actors: Query<'_, '_, ActorState<'_>>,
 ) {
+    // The pool keeps its size.
+    let ActorRequests { capacity, next_id, free, spawns, despawns, refused } = &mut *requests;
     for (id, entity) in table.live.drain(..) {
         characters.despawned(id);
-        requests.free.push(entity);
+        free.push(entity);
     }
-    let requests = &mut *requests;
-    requests.free.extend(requests.spawns.drain(..).map(|pending| pending.entity));
-    requests.despawns.clear();
-    requests.next_id = 1;
-    requests.refused = 0;
-    debug_assert_eq!(requests.free.len(), requests.capacity as usize);
+    free.extend(spawns.drain(..).map(|pending| pending.entity));
+    despawns.clear();
+    *next_id = 1;
+    *refused = 0;
+    debug_assert_eq!(free.len(), *capacity as usize);
     // new() issues a clock to every pooled entity before the first real spawn does the same.
     for (
         mut clock,
@@ -372,12 +379,10 @@ pub(crate) fn restart_pool(
         *brain = Brain::default();
         *soft_lock = SoftLock::default();
         *teleports = Teleports::default();
+        // A spawn only clears it, which leaves where it was going, and the checksum reads that.
         *path = WalkPath::default();
     }
-    characters.refused = 0;
-    characters.last_time = std::time::Duration::ZERO;
-    let _ = characters.physics().take_stats();
-    debug_assert_eq!(characters.physics().body_count(), 0);
+    characters.restart();
 }
 
 /// Makes a pooled entity a new actor. Clock IDs come from the world clock in spawn order, so a replay

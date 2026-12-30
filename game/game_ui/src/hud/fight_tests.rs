@@ -86,7 +86,7 @@ fn arena_stage(shot: ArenaShot) -> (Staged, Figure) {
         mountains: [plain; lookdev::MOUNTAINS.len()],
     };
     let figure = Figure { head: Vec3::new(0.0, 1.45, 0.0), ..Figure::MANNEQUIN };
-    let pose = RenderPose { palette: vec![Default::default(); 2], morph_weights: vec![] };
+    let pose = RenderPose::new(vec![Default::default(); 2], vec![]);
     let look = LookDev { town, fog_cards: None, pose, figure };
     let cooked = sapphire_gameplay::arena::cooked_colliders().expect("it cooks");
     let set = sapphire_colliders::ColliderSet::read(&cooked).expect("it reads");
@@ -95,7 +95,7 @@ fn arena_stage(shot: ArenaShot) -> (Staged, Figure) {
     let enemy = EnemyMeshes { warrior: MeshHandle::from_raw(2), blade: Some(MeshHandle::from_raw(3)) };
     let blade_in_model = Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0));
     let held = enemy::Held {
-        pose: RenderPose { palette: vec![Default::default(); 2], morph_weights: vec![] },
+        pose: RenderPose::new(vec![Default::default(); 2], vec![]),
         figure: Figure { head: Vec3::new(0.0, 2.2, 0.0), ..Figure::MANNEQUIN },
         grip: Some(enemy::Grip { hand: 0, at: blade_in_model }),
         sizes: enemy::Look::warrior().sizes(),
@@ -189,7 +189,7 @@ fn the_shared_step_keeps_hits_even_before_the_first_draw() {
         let hit = (0..2000).any(|_| {
             step(&mut stage);
             let sim = stage.show.fight.combat.as_ref().unwrap().simulation();
-            sim.cues().any(|cue| landed(&cue).is_some())
+            sim.cues().any(|cue| cue.about.landed().is_some())
         });
         assert!(hit, "someone lands a hit by now");
         // Hit in either half of a two-step frame. Re-drawing that frame adds nothing.
@@ -265,7 +265,7 @@ fn a_new_fight_shows_nothing_the_last_one_set_going() {
         scene.end_frame();
         (shown, hud.damage_numbers)
     };
-    while !combat.simulation().cues().any(|cue| cue.hit.is_some()) {
+    while !combat.simulation().cues().any(|cue| cue.about.landed().is_some()) {
         let _ = frame(&mut scene);
         step(&mut scene, &mut combat);
         assert!(combat.simulation().tick() < 2000, "someone lands a hit by now");
@@ -315,7 +315,7 @@ fn a_steps_hits_show_once_however_often_theyre_read() {
         scene.end_frame();
         hud.damage_numbers
     };
-    while !combat.simulation().cues().any(|cue| cue.hit.is_some()) {
+    while !combat.simulation().cues().any(|cue| cue.about.landed().is_some()) {
         let _ = numbers(&mut scene);
         combat.step(&mut game_combat::combat::no_bindings);
         scene.follow_simulation(combat.simulation(), &cast);

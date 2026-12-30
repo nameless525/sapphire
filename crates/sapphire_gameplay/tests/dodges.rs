@@ -15,8 +15,8 @@ use sapphire_core::Name;
 use sapphire_gameplay::assist::{AssistWidths, TimingAssist, TimingAssistTuning};
 use sapphire_gameplay::replay::{self, Player, Replay, ReplayCommand, SCENARIOS};
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, Buttons, CueEvent, CurrentMove, PERFECT_DODGE, SimConfig, Simulation,
-    Stick, TickActions, dodge_body,
+    About, ActorActions, ActorId, ActorSpawn, Buttons, CueEvent, CueFrom, CurrentMove, PERFECT_DODGE,
+    SimConfig, Simulation, Stick, TickActions, dodge_body,
 };
 use sapphire_math::Vec3;
 use sapphire_moves::{MoveSet, MoveSetDocument};
@@ -292,6 +292,15 @@ fn perfect(sim: &Simulation) -> u64 {
     sim.stats().perfect_dodges
 }
 
+/// Who a perfect dodge fired for in the latest step.
+fn perfect_dodgers(sim: &Simulation) -> Vec<ActorId> {
+    let by = |cue: CueEvent| {
+        let CueFrom::Actor(by) = cue.from;
+        by
+    };
+    cue_of(sim, PERFECT_DODGE).into_iter().map(by).collect()
+}
+
 fn cue_of(sim: &Simulation, cue: Name) -> Vec<CueEvent> {
     sim.cues().filter(|event| event.cue == cue).collect()
 }
@@ -406,11 +415,11 @@ fn a_perfect_dodge_fires_on_its_windows_first_and_last_ticks_and_not_one_outside
         let cues = cue_of(&sim, PERFECT_DODGE);
         assert_eq!(cues.len(), usize::from(fires), "the cue, in the step it fires: tick {tick}");
         for cue in cues {
-            assert_eq!(cue.actor, dodger, "the dodger's");
+            assert_eq!(cue.from, CueFrom::Actor(dodger), "the dodger's");
             assert_eq!(cue.move_time, ticks(u64::from(tick)), "how far into its dodge");
             assert_eq!(cue.tick, 24, "the world's 24th step");
             assert_eq!(cue.local_time, SimTime::from_subticks(24_000), "on the dodger's clock");
-            assert_eq!(cue.hit, None);
+            assert_eq!(cue.about, About::Nothing);
         }
         let dodged = sim.hits().dodged();
         assert_eq!(dodged.len(), usize::from(fires), "tick {tick}");
@@ -806,7 +815,7 @@ fn what_the_sweeps_find_goes_by_dodger() {
     let who: Vec<ActorId> = sim.hits().dodged().iter().map(|swing| swing.dodger).collect();
     assert_eq!(who, [second_dodger, first_dodger]);
     assert_eq!(sim.hits().dodged()[0].attacker, second);
-    let cues: Vec<ActorId> = cue_of(&sim, PERFECT_DODGE).iter().map(|cue| cue.actor).collect();
+    let cues: Vec<ActorId> = perfect_dodgers(&sim);
     assert_eq!(cues, [second_dodger, first_dodger]);
 }
 
@@ -825,7 +834,7 @@ fn two_dodgers_on_one_step_each_fire_and_both_run_at_speed() {
     assert_eq!(perfect(&sim), 2);
     let who: Vec<ActorId> = sim.hits().dodged().iter().map(|swing| swing.dodger).collect();
     assert_eq!(who, dodgers);
-    let cues: Vec<ActorId> = cue_of(&sim, PERFECT_DODGE).iter().map(|cue| cue.actor).collect();
+    let cues: Vec<ActorId> = perfect_dodgers(&sim);
     assert_eq!(cues, dodgers);
     assert_eq!(scaled_back(&mut sim, dodgers[0]), [5000]);
     assert_eq!(scaled_back(&mut sim, dodgers[1]), [5000]);
@@ -1533,10 +1542,10 @@ fn the_replay_suites_dodge_counter_plays_what_it_says() {
         }
         for cue in sim.cues() {
             if cue.cue == PERFECT_DODGE {
-                assert_eq!(cue.actor, player);
+                assert_eq!(cue.from, CueFrom::Actor(player));
                 fired.push(tick);
             }
-            if let Some(hit) = cue.hit {
+            if let Some(hit) = cue.about.hit_behind() {
                 if hit.target == player {
                     hits_on_player.push(tick);
                 }
@@ -1634,10 +1643,10 @@ fn the_timing_assist_widens_the_windows_dodge_counter_missed() {
         }
         for cue in sim.cues() {
             if cue.cue == PERFECT_DODGE {
-                assert_eq!(cue.actor, player);
+                assert_eq!(cue.from, CueFrom::Actor(player));
                 fired.push(tick);
             }
-            if cue.hit.is_some_and(|hit| hit.target == player) {
+            if cue.about.hit_behind().is_some_and(|hit| hit.target == player) {
                 hits_on_player.push(tick);
             }
         }
@@ -1702,14 +1711,15 @@ fn every_authored_window_of_the_test_content_is_covered_by_a_replay() {
         while player.step() {
             let sim = player.simulation();
             for cue in sim.cues().filter(|cue| cue.cue == PERFECT_DODGE) {
-                let dodge = sim.actor(cue.actor).expect("alive").moves.current.expect("its dodge");
+                let CueFrom::Actor(by) = cue.from;
+                let dodge = sim.actor(by).expect("alive").moves.current.expect("its dodge");
                 let (_, mv) = set.find(dodge.name).expect("in the set");
                 for window in &mv.perfect_dodge {
                     if window.span.contains(cue.move_time) {
                         perfects.remove(&(mv.label().to_owned(), window.span.from));
                     }
                 }
-                opened.insert(cue.actor, dodge.name);
+                opened.insert(by, dodge.name);
             }
             for view in sim.actors() {
                 let now = view.moves.current;

@@ -180,7 +180,7 @@ pub use controller::{
     SWIM_FLOOR_ROOM, SceneryFloor, enters_water, in_water, stays_in_water, swim_line,
 };
 pub use cues::{
-    CUE_QUEUE_LEN, CueEvent, CueQueue, DEFEATED, HitCue, OUTCOME_CUES, PARTY_DEFEATED, PARTY_SWAP,
+    About, CUE_QUEUE_LEN, CueEvent, CueFrom, CueQueue, DEFEATED, HitCue, PARTY_DEFEATED, PARTY_SWAP,
     PERFECT_DODGE, POISE_BROKEN,
 };
 pub use dialogue::{DialogueEffect, DialogueEffectError, DialogueId, DialogueLibrary};
@@ -207,7 +207,9 @@ pub use party::{PARTY_SLOTS, Party, PartyError, PartySlot, PartyTuning, SWAP_IN_
 pub use patrol::{MAX_PATROL_POINTS, PatrolError, PatrolId, PatrolWalk};
 pub use resolve::{Fighter, HitOutcome, SlowMotion, reaction_strength};
 pub use script::{HookEvent, HookFrame, HookWants, ScriptCommand, ScriptScope, ScriptWorld};
-pub use simulation::{BetweenSteps, CombatSet, LendsFrame, SimConfig, SimRng, Simulation, StartFlagsError};
+pub use simulation::{
+    BetweenSteps, CombatSet, LendsFrame, RunKey, SimConfig, SimRng, Simulation, StartFlagsError,
+};
 pub use stats::{
     BUDGET_DESKTOP_LOW, BUDGET_MOBILE_LOW, PHYSICS_BUDGET_DESKTOP_LOW, PHYSICS_BUDGET_MOBILE_LOW, SimStats,
 };

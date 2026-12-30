@@ -72,6 +72,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_rhi` | wgpu device, capability probing, surfaces |
 | L2 | `sapphire_serialize` | Data formats: RON documents, the rkyv cooked envelope, `AssetId` |
 | L2 | `sapphire_colliders` | Static collision as plain data |
+| L2 | `sapphire_body` | What a body is as plain data: its segments, capsules, anchors, masses and limits, and the way from a skeleton's joints to its segments and back |
 | L2 | `sapphire_contact` | Contacts between posed characters, props and the world as plain data and rules, and their group's clock |
 | L2 | `sapphire_zone` | Zones as plain data: cells, spawners, triggers, checkpoints, exits |
 | L2 | `sapphire_scenario` | Scenario documents as plain data, and their own checks |
@@ -174,6 +175,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Crates depend only on lower layers and listed same-layer edges; nothing depends on a tool; every crate and feature is placed (R1, R8) | `cargo xtask check-layers` reading `xtask/layers.toml` (Lint job) |
 | Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not ([ADR 0006](docs/adr/0006-how-subsystems-join.md)) | `check-layers`, which prints the path |
 | A crate that names 12 or more workspace crates itself has them listed in `[names]`, each one and no other | `check-layers`; to add one, say why in the change. Any crate may have a list. Give it one at 10 |
+| A type that crates must agree on (`[types]`, such as `SegmentId`) is defined by one crate, and no other defines one of its name | `check-layers` reads every crate's source |
 | `scene.rs`, `content.rs` and `renderer.rs` stay under a ceiling of lines (`[lines]`), counted without their tests | `check-layers`; what a feature does goes in a module of its own |
 | The simulation's crates (`[simulation]`) never link SDL, wgpu, render, world, anim, input or platform, so replays run with no window or GPU | `check-layers`; each simulation crate carries the same `clippy.toml` |
 | Determinism in the simulation: no OS math, no `HashMap`/`RandomState`, `sapphire_math::det` for transcendentals, actors in ID order | the simulation crates' `clippy.toml` bans; replays on three OSes |

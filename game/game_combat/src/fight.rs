@@ -9,12 +9,14 @@
 //! order.
 
 mod falls;
+mod listing;
 #[cfg(feature = "dev")]
 mod live_terrain;
 #[cfg(feature = "dev")]
 pub use live_terrain::LiveTerrainStats;
 mod overhead_profile;
 mod posing;
+mod reading;
 mod stock_arena;
 
 use crate::dialogue::DialogueRunner;
@@ -22,7 +24,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use sapphire_anim::ragdoll::CookedRagdoll;
-use sapphire_anim::{FaceOrder, Skeleton};
+use sapphire_anim::{AnimStats, FaceOrder, Skeleton};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, Handle};
 #[cfg(feature = "dev")]
@@ -30,11 +32,10 @@ use sapphire_camera::CameraTuning;
 use sapphire_colliders::ColliderSet;
 use sapphire_cues::RumbleSink;
 use sapphire_dialogue::DialogueView;
-use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
-use sapphire_gameplay::Simulation;
 use sapphire_gameplay::body::{BodySample, HeadAuthority};
 use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
+use sapphire_gameplay::{RunKey, Simulation};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
 use sapphire_physics::PhysicsWorld;
@@ -47,7 +48,7 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
 use sapphire_stage::cutin::CutInShot;
-use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
+use sapphire_stage::ragdolls::{BodyLimits, MeshBody, RagdollSlots, ragdoll_cap};
 use sapphire_time::{
     SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, ScaledClock, Stopwatch, TICK_HZ, TimeScale,
 };
@@ -79,9 +80,10 @@ use crate::enemy::{self, EnemyMeshes, Look};
 use crate::playable::{self, PartyKinds};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::replay::document_file_name;
-use sapphire_stage::anim_graph::{ClipTable, FixedBodyRenderer, GraphDriver};
+use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::animate::{SpringKey, SpringRole};
 use sapphire_stage::audio::{CueSounds, Heard, Said};
+use sapphire_stage::bodies::{Finished, FixedBodyRenderer, GraphDriver, List, Posing};
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::{FrameLaps, HeldWeapon, PlayableLook, StageDesc, lookdev, vfx};
 use sapphire_stage::{RenderMesh, RenderPose, RenderTransform};
@@ -375,10 +377,13 @@ struct KindAssets {
     /// The skeleton its model's skin names, and that skeleton's ID.
     skeleton: Option<Handle<Skeleton>>,
     skeleton_id: Option<AssetId>,
-    /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one, and the version its falls were
-    /// last made from: a kind with none plays its authored defeat.
+    /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one: a kind with none plays its authored
+    /// defeat.
     ragdoll: Option<Handle<CookedRagdoll>>,
-    ragdoll_version: u32,
+    /// Its model's body, whose limits hold its falls' joints.
+    body: MeshBody,
+    /// The versions of those two that its falls were last made from.
+    fall_versions: (u32, u32),
     /// Its meshes on the renderer.
     meshes: EnemyMeshes,
     /// The versions of its mesh and skeleton last seen ([`FightShow::take_kind_changed`]).
@@ -611,14 +616,19 @@ pub struct FightShow {
     draws_latest: bool,
     /// Made once: a query made each frame would allocate.
     graph_players: Option<GraphPlayers>,
+    /// What poses each fighter this frame, by its place in the roster ([`listing`]), and what listing them came to.
+    roster: Vec<listing::Fighter>,
+    posing_stats: AnimStats,
+    /// The sound of a cut-in stood as this frame was posed, to play once it's read.
+    cutin_sound: Option<AssetId>,
     /// The frame's fighters as it poses them, and their work, kept empty between frames so a frame's lists
     /// allocate nothing (M5 C1, [`posing`]).
     posing: Vec<posing::Gathered<'static>>,
     /// The ragdolls its enemies fall as when their defeats land (M6 A11), a few for each kind.
     falls: falls::Falls,
     fighter_jobs: Vec<posing::FighterJob<'static>>,
-    /// Last world, retained-storage run and simulation tick followed.
-    followed_run: Option<(WorldId, u64, u64)>,
+    /// The run last followed.
+    followed_run: Option<RunKey>,
     /// How long the last frame's camera took: the arena's director or plain follow.
     camera_time: Duration,
     /// Zone trips (M3 W4).
@@ -768,18 +778,25 @@ impl FightShow {
         };
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
-        enemy::falls(skin, skeleton, cooked)
-            .map(|made| made.map(|(profile, pose)| (falls::Mold { profile, pose }, ground)))
+        let limits = kind
+            .skeleton
+            .as_ref()
+            .map_or_else(|| Ok(BodyLimits::default()), |skeleton| kind.body.limits(skeleton, content));
+        limits
+            .and_then(|limits| Ok((limits, enemy::falls(skin, skeleton, cooked)?)))
+            .map(|(limits, made)| made.map(|(profile, pose)| (falls::Mold { profile, limits, pose }, ground)))
             .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 
-    /// Whether the ragdoll profile of the kind at `place` has a new version since its falls were last made
-    /// (M6 A13): its falls are made again from it. Allocates nothing.
+    /// Whether the ragdoll profile or the body of the kind at `place` has a new version since its falls were last
+    /// made (M6 A13): they are made again from it. Allocates nothing.
     fn take_ragdoll_changed(&mut self, place: usize, content: &Content) -> bool {
         let Some(kind) = self.assets.kinds.get_mut(place) else { return false };
-        let Some(ragdoll) = &kind.ragdoll else { return false };
-        let version = content.version_of(ragdoll);
-        std::mem::replace(&mut kind.ragdoll_version, version) != version
+        if kind.ragdoll.is_none() {
+            return false;
+        }
+        let versions = fall_versions_of(&kind.ragdoll, &kind.body, content);
+        std::mem::replace(&mut kind.fall_versions, versions) != versions
     }
 
     /// Asks every enemy standing that neither holds a fall nor lies as one fell to fall as a ragdoll at the
@@ -1159,11 +1176,8 @@ impl FightShow {
         simulation: &Simulation,
         cast: &[sapphire_gameplay::ActorId],
     ) -> Followed {
-        let run = (simulation.world().id(), simulation.run_generation(), simulation.tick());
-        let started_over = self
-            .followed_run
-            .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
-        self.followed_run = Some(run);
+        let run = simulation.run();
+        let started_over = self.followed_run.replace(run).is_some_and(|followed| followed != run);
         if started_over {
             // The last run's prints, weather and characters' soaking and breath aren't this one's, though they're in
             // the same zone (M6 V7, after M6 Z3's review).
@@ -1252,14 +1266,16 @@ impl FightShow {
         if self.volumes.unseen(simulation) {
             self.warm_volumes(scene, simulation, cast, volumes::Pace::AtOnce);
         }
-        self.room_to_pose(stood_before);
+        self.room_to_pose(scene, stood_before);
     }
 
     /// Room in the posing lists for everyone who's here or standing by, when more stand than
     /// `stood_before`, so a wave that comes on from the spares allocates nothing there either (M5 C1).
-    fn room_to_pose(&mut self, stood_before: usize) {
+    fn room_to_pose(&mut self, scene: &mut Scene, stood_before: usize) {
         let stood = self.warriors.len() + self.spares.len();
         if stood > stood_before {
+            scene.make_room_to_list(1 + stood);
+            self.roster.reserve(1 + stood);
             self.posing.reserve(1 + stood);
             self.fighter_jobs.reserve(1 + stood);
         }
@@ -1625,7 +1641,8 @@ impl FightShow {
         self.timeline.as_ref().is_some_and(TimelineShow::holds_simulation) || self.trips.holds_simulation()
     }
 
-    /// Sample before animation, or at packet extraction when the frame has no animation pass.
+    /// Moves the timeline to `alpha`, and the fighters its tracks place: as a frame lists them, and again as it's
+    /// presented, for a stage's steps that draw nothing.
     fn sample_timeline(&mut self, alpha: f32) {
         if let Some(show) = &mut self.timeline {
             show.sample(alpha);
@@ -1871,14 +1888,10 @@ impl FightShow {
         let actors = matches!(stage, CueStage::Actors { .. });
         scene.with_screen_effects(|stack, presets| cues.step(sim, stack, presets, view_projection, stage));
         // Where each blow of the step landed, among the actors where the simulation stands them (M6 G5): one in a
-        // shedding tree shakes its leaves loose. A hit's cues each carry its place, so a place is told once.
+        // shedding tree shakes its leaves loose.
         if actors {
-            let mut last = None;
-            for point in sim.cues().filter_map(|cue| cue.hit.map(|hit| hit.point)) {
-                if last != Some(point) {
-                    scene.blow_canopy(point);
-                    last = Some(point);
-                }
+            for hit in sim.cues().filter_map(|cue| cue.about.landed()) {
+                scene.blow_canopy(hit.point);
             }
         }
     }
@@ -2268,17 +2281,18 @@ impl FightShow {
                 continue;
             }
             if let Some(mut playing) = world.get_mut::<GraphDriver>(warrior.body) {
-                playing.player.replace(Arc::clone(binding));
+                playing.replace_graph(Arc::clone(binding));
             }
         }
     }
 
-    fn animate_with_simulation(
+    /// [`SceneShow::list`], with what the fight's `simulation` solved for its own pair, if one runs.
+    fn list_with_simulation(
         &mut self,
         scene: &mut Scene,
-        content: &Content,
+        list: &mut List,
+        (content, simulation): (&Content, Option<&Simulation>),
         alpha: f32,
-        simulation: Option<&Simulation>,
     ) {
         // The waves' time for the whole frame, before posing or the timeline's focus reads a swimmer's place (M6 A19).
         // On the zone's water as the renderer draws it (M6 H1a).
@@ -2286,43 +2300,47 @@ impl FightShow {
             arena.read_wave_clock(scene.world(), alpha);
             arena.follow_water(scene.water_twin());
         }
+        let alpha = self.alpha_of_fighters(alpha);
+        // Before anyone's listed: a timeline says where some of them stand.
+        self.sample_timeline(alpha);
         if self.fighters_posed {
-            let alpha = self.alpha_of_fighters(alpha);
-            // Each graph a kind of enemy plays, by its slot (M3 B3b): the first kind's always.
-            let kinds = &self.assets.kinds;
-            let enemies: [ClipTable<'_>; MAX_KINDS] = std::array::from_fn(|slot| {
-                let played = slot == 0 || kinds.get(slot).is_some_and(|kind| kind.graph_slot == slot);
-                match played {
-                    true => content.graph_clips_of(ENEMY_GRAPH.numbered(slot as u16)),
-                    false => ClipTable::new(0, std::iter::empty()),
-                }
-            });
-            self.animate_fighters(
-                scene,
-                &content.character_clips(),
-                &enemies,
-                alpha,
-                Some((content, simulation)),
-            );
-            // Its feet's prints (M6 V7), for the stage's footprints, which keep the nearest.
-            if let Some(cues) = &self.cues {
-                for footfall in footfalls(cues.contacts()) {
-                    scene.offer_footfall(footfall);
-                }
-            }
+            let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
+            self.list_fighters(scene, list, (&player, &enemies), alpha, Some((content, simulation)));
+        } else {
+            self.list_roots(list, alpha);
         }
-        self.animate_cutin(scene, content);
     }
 
-    /// Stands, poses or ends a fight's cut-in (M5 L10, [`crate::cutin`]), queuing the sound of one it stood.
-    fn animate_cutin(&mut self, scene: &mut Scene, content: &Content) {
-        let Some(cutins) = &mut self.cutins else { return };
-        cutins.set_still(self.effect_scale.flash_swing < 1.0);
-        if let Some(sound) = cutins.animate(scene, content)
-            && let Some(cues) = &mut self.cues
-        {
-            cues.queue_flat_sound(sound);
+    /// [`SceneShow::pose`], with the fight's `simulation`, whose moves say where feet are planted.
+    fn pose_with_simulation(
+        &mut self,
+        scene: &mut Scene,
+        listed: &mut Posing,
+        (content, simulation): (&Content, Option<&Simulation>),
+        alpha: f32,
+    ) {
+        if self.fighters_posed {
+            let alpha = self.alpha_of_fighters(alpha);
+            let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
+            let moves = simulation.map(Simulation::move_library);
+            self.pose_fighters(scene, listed, (&player, &enemies), alpha, moves);
         }
+        if let Some(cutins) = &mut self.cutins {
+            cutins.set_still(self.effect_scale.flash_swing < 1.0);
+            self.cutin_sound = cutins.animate(scene, content);
+        }
+    }
+
+    /// The clips of each graph a kind of enemy plays, by its slot (M3 B3b): the first kind's always.
+    fn enemy_clips<'c>(&self, content: &'c Content) -> [ClipTable<'c>; MAX_KINDS] {
+        let kinds = &self.assets.kinds;
+        std::array::from_fn(|slot| {
+            let played = slot == 0 || kinds.get(slot).is_some_and(|kind| kind.graph_slot == slot);
+            match played {
+                true => content.graph_clips_of(ENEMY_GRAPH.numbered(slot as u16)),
+                false => ClipTable::new(0, std::iter::empty()),
+            }
+        })
     }
 
     /// Draws a playing cut-in's panel for a target of `size` pixels into `list`, under its quads from `under` on:
@@ -2567,6 +2585,15 @@ impl FightShow {
     }
 }
 
+/// The versions of what a kind's falls are made from: its ragdoll profile's and its body's.
+fn fall_versions_of(
+    ragdoll: &Option<Handle<CookedRagdoll>>,
+    body: &MeshBody,
+    content: &Content,
+) -> (u32, u32) {
+    (ragdoll.as_ref().map_or(0, |ragdoll| content.version_of(ragdoll)), body.version(content))
+}
+
 /// Loads the kind of enemy `id` until its document is resident, and the meshes its look names are on
 /// `renderer`, with their materials and the maps they name, and its skeleton is resident. `before` are the
 /// kinds loaded before it, whose graph it plays if one has its graph and its skeleton.
@@ -2595,7 +2622,8 @@ fn load_kind(
         .map(|id| content.hold(id, renderer, gpu))
         .transpose()
         .map_err(failed)?;
-    let ragdoll_version = ragdoll.as_ref().map_or(0, |ragdoll| content.version_of(ragdoll));
+    let body = MeshBody::load(look.mesh, content, renderer, gpu).map_err(failed)?;
+    let fall_versions = fall_versions_of(&ragdoll, &body, content);
     let on_renderer = |id| content.mesh_on_renderer(id).expect("a ready mesh was uploaded here");
     let meshes = EnemyMeshes {
         warrior: on_renderer(look.mesh),
@@ -2613,7 +2641,8 @@ fn load_kind(
         skeleton,
         skeleton_id,
         ragdoll,
-        ragdoll_version,
+        body,
+        fall_versions,
         meshes,
         versions: (0, 0),
         graph_slot,
@@ -2807,8 +2836,22 @@ impl SceneShow for FightShow {
         }
     }
 
-    fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.animate_with_simulation(scene, content, alpha, None);
+    fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
+        self.list_with_simulation(scene, list, (content, None), alpha);
+    }
+
+    fn pose(&mut self, scene: &mut Scene, listed: &mut Posing, content: &Content, alpha: f32) {
+        self.pose_with_simulation(scene, listed, (content, None), alpha);
+    }
+
+    fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
+        if self.fighters_posed {
+            self.read_fighters(scene, frame);
+        }
+        // The sound of a cut-in stood this frame (M5 L10, [`crate::cutin`]), after the footsteps'.
+        if let (Some(sound), Some(cues)) = (self.cutin_sound.take(), &mut self.cues) {
+            cues.queue_flat_sound(sound);
+        }
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
@@ -2816,11 +2859,8 @@ impl SceneShow for FightShow {
         let alpha = self.alpha_of_fighters(alpha);
         if let Some(arena) = &mut self.arena {
             let started = Stopwatch::start();
-            if let Some(root) = self.fixed_fighters[1].as_ref().and_then(|fixed| fixed.renderer.root()) {
-                arena.present_with_warrior_root(scene.world_mut(), alpha, aspect, root);
-            } else {
-                arena.present(scene.world_mut(), alpha, aspect);
-            }
+            let (world, frame) = scene.world_and_finished();
+            arena.present(world, frame, alpha, aspect);
             self.camera_time = started.elapsed();
             // The last shot's focus fades with the view, whose share for this frame the director has only now: one
             // it cut home from would leave its blur a frame behind.
@@ -2829,12 +2869,6 @@ impl SceneShow for FightShow {
             }
             // What the swimmers did on the water since the last presented frame: rings, a wake, splashes (M6 W5).
             arena.mark_water(scene, alpha);
-        }
-        if let Some(root) = self.fixed_fighters[0].as_ref().and_then(|fixed| fixed.renderer.root()) {
-            let entity = scene.character();
-            if let Some(mut transform) = scene.world_mut().get_mut::<RenderTransform>(entity) {
-                transform.set_if_neq(RenderTransform(root));
-            }
         }
         self.follow_hand(scene);
         self.follow_blades(scene, alpha);
@@ -3082,7 +3116,7 @@ impl Fight {
         if let Some(arena) = &self.show.arena {
             for fighter in 0..arena.fighter_count() {
                 if let Some(mut driver) = scene.world_mut().get_mut::<GraphDriver>(arena.entity(fighter)) {
-                    driver.player.pose_mut().clear_body_presentation();
+                    driver.leave_solved_body();
                 }
             }
         }
@@ -3466,7 +3500,7 @@ impl Fight {
                 let player = lookdev::graph_driver_fitted(content, kind, stand.fit.take())
                     .map_err(AppInitError::msg)?;
                 let solver = scene
-                    .ik_on(world.clone(), None, content, player.player.pose())
+                    .ik_on(world.clone(), None, content, player.pose_to_fit())
                     .map_err(AppInitError::msg)?;
                 let enemy = show.enemy_driver(content, world)?;
                 show.play_fighters(scene, player.with_ik(solver), enemy);
@@ -3733,11 +3767,20 @@ impl SceneShow for Fight {
         }
     }
 
-    fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+    fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.show.dialogue_faces.begin(self.dialogue.first_line());
         self.show.follow_dialogue(self.dialogue.view().as_ref(), self.dialogue.lines_shown());
         let simulation = self.combat.as_ref().map(Combat::simulation);
-        self.show.animate_with_simulation(scene, content, alpha, simulation);
+        self.show.list_with_simulation(scene, list, (content, simulation), alpha);
+    }
+
+    fn pose(&mut self, scene: &mut Scene, listed: &mut Posing, content: &Content, alpha: f32) {
+        let simulation = self.combat.as_ref().map(Combat::simulation);
+        self.show.pose_with_simulation(scene, listed, (content, simulation), alpha);
+    }
+
+    fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
+        self.show.posed(scene, frame);
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {

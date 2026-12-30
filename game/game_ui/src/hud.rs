@@ -21,7 +21,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use sapphire_gameplay::{CueEvent, DEFEATED, HitCue, POISE_BROKEN, Simulation};
+use sapphire_gameplay::{CueFrom, Simulation};
 use sapphire_look::UiPageState;
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Weight;
@@ -40,6 +40,7 @@ use crate::touch::TouchControls;
 use crate::wipe::{WipeAsk, ZoneWipe};
 use game_combat::fight::{Fight, Followed};
 use sapphire_stage::FrameLaps;
+use sapphire_stage::bodies::{Finished, List, Posing};
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
 use sapphire_stage::{ContentChanges, SceneShow};
@@ -586,12 +587,6 @@ impl LiveValues {
     }
 }
 
-/// The hit this cue says landed, once for each hit: what a broken guard or a defeat publishes after a
-/// hit's own cue carries the same hit, and doesn't land it again.
-pub fn landed(cue: &CueEvent) -> Option<HitCue> {
-    cue.hit.filter(|_| cue.cue != POISE_BROKEN && cue.cue != DEFEATED)
-}
-
 /// Where `point` draws in a frame `size` points large, +y down, if it's in front of the camera. It may
 /// be off the frame's edge: a number that starts there floats in.
 fn on_screen(point: Vec3, view_projection: Mat4, size: Vec2) -> Option<Vec2> {
@@ -711,13 +706,15 @@ pub fn queue_damage(hud: &mut FightHud, sim: &Simulation) {
         return;
     }
     for cue in sim.cues() {
-        let Some(hit) = landed(&cue) else { continue };
+        // What a broken guard or a defeat publishes after a hit's own cue doesn't land it again.
+        let Some(hit) = cue.about.landed() else { continue };
+        let CueFrom::Actor(attacker) = cue.from;
         hud.queue_hit(hit.damage, hit.point, hit.weight);
         // So a run on a device can be read from its log, as the HUD's buttons are.
         tracing::info!(
             target: LOG_TARGET,
             tick = cue.tick,
-            attacker = ?cue.actor,
+            attacker = ?attacker,
             target_actor = ?hit.target,
             damage = hit.damage,
             outcome = ?hit.outcome,
@@ -770,8 +767,16 @@ impl SceneShow for ShownFight {
         self.fight.follow_content(scene, content, changes);
     }
 
-    fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.fight.animate(scene, content, alpha);
+    fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
+        self.fight.list(scene, list, content, alpha);
+    }
+
+    fn pose(&mut self, scene: &mut Scene, listed: &mut Posing, content: &Content, alpha: f32) {
+        self.fight.pose(scene, listed, content, alpha);
+    }
+
+    fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
+        self.fight.posed(scene, frame);
     }
 
     fn begin_interface(&mut self, pages: UiPageState) {

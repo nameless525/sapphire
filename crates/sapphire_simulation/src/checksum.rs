@@ -20,7 +20,7 @@ use crate::controller::{
     MOVING_JUMP_MIN_SPEED, MOVING_JUMP_PREPARATION, REBOUND_JUMP_PREPARATION, REBOUND_MIN_LANDING_SPEED,
     STANDING_JUMP_MAX_SPEED, STANDING_JUMP_PREPARATION,
 };
-use crate::cues::CueQueue;
+use crate::cues::{About, CueFrom, CueQueue};
 use crate::dialogue::DialogueLibrary;
 use crate::encounter::SimZone;
 use crate::faction::Faction;
@@ -458,13 +458,20 @@ fn write_cues(hasher: &mut StateHasher, cues: &CueQueue) {
     // replay that only here shows: what a player sees and hears (pillar 3).
     hasher.u32(cues.len() as u32);
     for event in cues.replay_events() {
-        hasher.u32(event.actor.raw());
+        // An actor's number is never 0, which leaves 0 to say that something else follows.
+        let CueFrom::Actor(actor) = event.from;
+        hasher.u32(actor.raw());
         write_name(hasher, event.cue);
         hasher.u64(event.tick);
         hasher.u64(event.local_time.as_subticks());
         hasher.u64(event.move_time.as_subticks());
-        match event.hit {
-            Some(hit) => {
+        match event.about {
+            About::Nothing => hasher.u8(0),
+            // One tag for both, as before they were told apart, since recordings hold these bytes. A name needn't tell
+            // them apart, as an attack's own cue may be called `defeated`: the order does. Each hit is followed at once
+            // by what it broke or ended, which its outcome below says it did. A full queue can drop that and keep the
+            // hit, never the other way round, and the length above shows it.
+            About::Hit(hit) | About::Outcome(hit) => {
                 hasher.u8(1);
                 hasher.u32(hit.target.raw());
                 hasher.u8(hit.hurtbox);
@@ -476,7 +483,6 @@ fn write_cues(hasher: &mut StateHasher, cues: &CueQueue) {
                 hasher.u16(hit.hitstop);
                 hasher.u8(outcome_code(hit.outcome));
             }
-            None => hasher.u8(0),
         }
     }
     hasher.u64(cues.published());
@@ -1162,14 +1168,14 @@ mod sensitivity_tests {
         use crate::cues::CueEvent;
         let (mut sim, target, attacker) = world();
         let hit = CueEvent {
-            actor: attacker,
+            from: CueFrom::Actor(attacker),
             cue: Name::new("hit"),
             tick: sim.tick(),
             local_time: SimTime::from_subticks(4000),
             move_time: SimDuration::from_subticks(1000),
-            hit: None,
+            about: About::Nothing,
         };
-        let phase = CueEvent { actor: target, cue: Name::new("fierce"), ..hit };
+        let phase = CueEvent { from: CueFrom::Actor(target), cue: Name::new("fierce"), ..hit };
         let mut queue = CueQueue::default();
         queue.push(hit);
         queue.push(phase);
@@ -1203,12 +1209,12 @@ mod sensitivity_tests {
     fn the_cues_are_in_the_checksum() {
         let (mut sim, swinging, _) = world();
         let event = crate::cues::CueEvent {
-            actor: swinging,
+            from: CueFrom::Actor(swinging),
             cue: Name::new("x"),
             tick: 0,
             local_time: SimTime::ZERO,
             move_time: SimDuration::ZERO,
-            hit: None,
+            about: About::Nothing,
         };
         // world() advances a busy fight and already published cues; this oracle starts from the
         // same empty queue history that each field-specific sample below reconstructs.
@@ -1226,8 +1232,9 @@ mod sensitivity_tests {
         };
         assert_eq!(with_event(&mut sim, event), published);
         // Each field of an event, in a queue of one.
+        let stranger = CueFrom::Actor(ActorId::from_raw(99).unwrap());
         for (what, other) in [
-            ("its actor", crate::cues::CueEvent { actor: ActorId::from_raw(99).unwrap(), ..event }),
+            ("its actor", crate::cues::CueEvent { from: stranger, ..event }),
             ("its name", crate::cues::CueEvent { cue: Name::new("y"), ..event }),
             ("its tick", crate::cues::CueEvent { tick: 1, ..event }),
             ("its local time", crate::cues::CueEvent { local_time: SimTime::from_subticks(1), ..event }),
@@ -1248,8 +1255,9 @@ mod sensitivity_tests {
             hitstop: 1,
             outcome: HitOutcome::Flinched,
         };
-        let with =
-            |sim: &mut Simulation, hit| with_event(sim, crate::cues::CueEvent { hit: Some(hit), ..event });
+        let with = |sim: &mut Simulation, hit| {
+            with_event(sim, crate::cues::CueEvent { about: About::Hit(hit), ..event })
+        };
         let plain = with(&mut sim, hit);
         assert_ne!(plain, published);
         assert_eq!(with(&mut sim, hit), plain);
@@ -1322,5 +1330,39 @@ mod tests {
         let v = Vec3::new(1.0, 2.0, 3.0);
         assert_eq!(hash(|hasher| hasher.vec3(v)), hash(|hasher| hasher.f32s(&[1.0, 2.0, 3.0])));
         assert_ne!(hash(|hasher| hasher.vec3(v)), hash(|hasher| hasher.f32s(&[3.0, 2.0, 1.0])));
+    }
+
+    /// The bytes a cue leaves in the checksum, which every recording holds some of. The numbers are from when a cue
+    /// had an actor and maybe a hit.
+    #[test]
+    fn a_cues_bytes_stay_as_they_were_recorded() {
+        use crate::cues::{CueEvent, HitCue};
+        let [by, on] = [7, 9].map(|raw| ActorId::from_raw(raw).unwrap());
+        let hit = HitCue {
+            target: on,
+            hurtbox: 2,
+            point: Vec3::new(1.0, 2.0, 3.0),
+            normal: Vec3::Z,
+            weight: sapphire_moves::Weight::Heavy,
+            damage: 40,
+            poise: 12,
+            hitstop: 6,
+            outcome: HitOutcome::PoiseBroken,
+        };
+        let hash_of = |about| {
+            let mut queue = CueQueue::default();
+            queue.push(CueEvent {
+                from: CueFrom::Actor(by),
+                cue: Name::new("x"),
+                tick: 5,
+                local_time: sapphire_time::SimTime::from_subticks(4000),
+                move_time: sapphire_time::SimDuration::from_subticks(1000),
+                about,
+            });
+            hash(|hasher| write_cues(hasher, &queue))
+        };
+        assert_eq!(hash_of(About::Nothing), 0x9ba0_1b86_e4c5_930e);
+        assert_eq!(hash_of(About::Hit(hit)), 0xe276_1579_a85b_412c);
+        assert_eq!(hash_of(About::Outcome(hit)), 0xe276_1579_a85b_412c, "the order tells it apart");
     }
 }

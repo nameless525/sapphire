@@ -59,11 +59,10 @@ use sapphire_assets::{AssetChange, AssetId, AssetKind, Handle};
 use sapphire_camera::CameraTuning;
 use sapphire_core::Name;
 use sapphire_cues::CueTable;
-use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::replay::{LiveMoves, compile_document, document_file_name};
 use sapphire_gameplay::targeting::TargetingTuning;
-use sapphire_gameplay::{ActorId, MoveSetId, Simulation, Tuned};
+use sapphire_gameplay::{ActorId, MoveSetId, RunKey, Simulation, Tuned};
 use sapphire_hot_reload::sources;
 use sapphire_input::InputBindings;
 use sapphire_livelink::protocol::{GraphTrace, LiveDocument, MoveAttempt, TickWindow};
@@ -84,7 +83,8 @@ use crate::combat::Combat;
 pub use crate::documents::error_chain;
 use crate::fight::{ENEMY_GRAPH, Fight, FightShow};
 use sapphire_stage::SceneShow;
-use sapphire_stage::anim_graph::{GraphDriver, SHOW_MOVES_PATH};
+use sapphire_stage::anim_graph::SHOW_MOVES_PATH;
+use sapphire_stage::bodies::GraphDriver;
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::scene::Scene;
 
@@ -397,7 +397,7 @@ struct Waiting {
 /// A set's newest `movement`, which no step has moved by yet.
 struct Moving {
     show: bool,
-    run: (WorldId, u64),
+    run: RunKey,
     document: String,
     set: MoveSetId,
     /// The simulation's tick as the edit landed: a step after this reads it.
@@ -608,7 +608,7 @@ impl LiveTuning {
                         document: document.to_owned(),
                         show,
                         set: id,
-                        run: (sim.world().id(), sim.run_generation()),
+                        run: sim.run(),
                         tick: sim.tick(),
                         stopwatch: Stopwatch::start(),
                     });
@@ -793,7 +793,7 @@ impl LiveTuning {
         };
         self.moving.retain(|moving| {
             let Some((sim, cast)) = observed(&moving.document, moving.set, moving.show) else { return false };
-            let same_run = moving.run == (sim.world().id(), sim.run_generation());
+            let same_run = moving.run == sim.run();
             let edited_at = if same_run { moving.tick } else { 0 };
             if sim.tick() <= edited_at {
                 return true;
@@ -993,8 +993,8 @@ pub(crate) fn trace_among(
     scene: &Scene,
 ) -> Result<GraphTrace, String> {
     let (shown, _) = characters.iter().find(|(_, fixed)| !fixed).ok_or_else(|| fixed_step(owner))?;
-    let driver = scene.world().get::<GraphDriver>(*shown).ok_or("its graph has gone")?;
-    Ok(GraphTrace::of(&driver.player, document_file_name(origin), &owner.to_string(), characters.len()))
+    let player = scene.graph_drawn(*shown).ok_or("its graph has gone, or no frame has played it yet")?;
+    Ok(GraphTrace::of(player, document_file_name(origin), &owner.to_string(), characters.len()))
 }
 
 /// Pins `parameter` of the graph of file name `origin` to `value` (`Some`) on every character playing it, or
@@ -1036,7 +1036,7 @@ pub(crate) fn override_among(
         let name = Name::intern(parameter);
         for &entity in &playing {
             let driver = scene.world().get::<GraphDriver>(entity).ok_or("its graph has gone")?;
-            driver.player.check_override(name, value).map_err(|error| match error {
+            driver.check_override(name, value).map_err(|error| match error {
                 OverrideError::NoSuchParameter(_) => {
                     format!("the graph `{graph}` has no parameter `{parameter}`, and the controller no input of that name")
                 }
@@ -1050,11 +1050,10 @@ pub(crate) fn override_among(
         match set {
             Some((parameter, value)) => {
                 driver
-                    .player
-                    .set_override(Name::intern(parameter), value)
+                    .override_parameter(Name::intern(parameter), value)
                     .map_err(|error| error.to_string())?;
             }
-            None => driver.player.clear_overrides(),
+            None => driver.clear_overrides(),
         }
     }
     Ok(u32::try_from(playing.len()).unwrap_or(u32::MAX))

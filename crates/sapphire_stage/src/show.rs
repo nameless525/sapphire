@@ -12,6 +12,7 @@ use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, PostParams, UiDrawList, UiPageState, VfxFrame};
 use sapphire_world::streaming::StreamSettings;
 
+use crate::bodies::{Finished, List, Posing};
 use crate::content::Content;
 use crate::frame::FrameLaps;
 use crate::scene::Scene;
@@ -45,16 +46,25 @@ pub trait SceneShow {
     /// Takes in what this frame's loading changed, from inside [`Scene::follow_content`].
     fn follow_content(&mut self, _scene: &mut Scene, _content: &mut Content, _changes: ContentChanges) {}
 
-    /// Poses what it plays for a frame `alpha` of the way from the previous fixed step to the latest: last in
-    /// [`Scene::animate`].
-    fn animate(&mut self, _scene: &mut Scene, _content: &Content, _alpha: f32) {}
+    /// Lists the characters it plays, for a frame `alpha` of the way from the previous fixed step to the latest:
+    /// where each stands, posed this frame or not, and how much of it is. The stage's own are on the list already.
+    /// Everyone on the stage is listed before anyone is posed ([`crate::bodies`]), so nothing may move a pose here.
+    fn list(&mut self, _scene: &mut Scene, _list: &mut List, _content: &Content, _alpha: f32) {}
+
+    /// Poses the characters it listed, in the same frame, as they're listed now, and notes what that did.
+    fn pose(&mut self, _scene: &mut Scene, _listed: &mut Posing, _content: &Content, _alpha: f32) {}
+
+    /// Reads what its characters' poses came to, once everyone on the stage is posed and finished: steps, strokes, a
+    /// blade in a hand, counts. What's drawn of them is read from the [`Finished`] frame, which there's none of
+    /// before. Their components are in the world all along, and what those say earlier is part of the last frame.
+    fn posed(&mut self, _scene: &mut Scene, _frame: &Finished) {}
 
     /// What the renderer's glyph pages hold, before a frame that draws: what a glyph atlas starts its frame with,
     /// since a new renderer holds none of what it placed. The scene can't say: it never sees the renderer.
     fn begin_interface(&mut self, _pages: UiPageState) {}
 
-    /// Places what it plays and aims the camera, at the head of [`Scene::frame_packet`]. With no `aspect` this
-    /// frame draws nothing.
+    /// Places what it plays, where the frame it posed has it ([`Scene::world_and_finished`]), and aims the camera, at
+    /// the head of [`Scene::frame_packet`]. With no `aspect` this frame draws nothing.
     fn present(&mut self, _scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {}
 
     /// Writes its effects into the frame's packet, before extraction.

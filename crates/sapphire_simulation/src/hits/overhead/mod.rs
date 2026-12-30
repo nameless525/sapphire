@@ -254,7 +254,7 @@ impl ShapeFrame {
 }
 
 #[derive(Resource)]
-struct Shadow {
+pub(crate) struct Shadow {
     attacker: ActorId,
     target: ActorId,
     warrior: BodySample,
@@ -268,7 +268,7 @@ struct Shadow {
     steel_radius: f32,
     steel_bounds: [DVec3; 2],
     anatomy: Vec<ShadowCapsule>,
-    result: OverheadShadowResult,
+    pub(crate) result: OverheadShadowResult,
     delivery: Option<delivery::Route>,
 }
 

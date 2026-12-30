@@ -5,6 +5,7 @@ use std::time::Duration;
 use bevy_ecs::schedule::{IntoScheduleConfigs, ScheduleLabel, SingleThreadedExecutor, SystemSet};
 use bevy_ecs::system::ScheduleSystem;
 use bevy_ecs::system::SystemState;
+use bevy_ecs::world::WorldId;
 use sapphire_core::Name;
 use sapphire_core::alloc::AllocScope;
 use sapphire_dialogue::{DialogueError, DialogueSimulation};
@@ -94,6 +95,15 @@ impl Default for SimConfig {
     }
 }
 
+/// Which run of which simulation this is ([`Simulation::run`]): a fight that starts over in place has another, and so
+/// has another simulation in its place, at whatever tick. Within one the tick only goes up, so a step is a key and a
+/// tick: whatever puts an earlier state back in place has to take a new generation. It isn't hashed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RunKey {
+    world: WorldId,
+    generation: u64,
+}
+
 /// Runs after every step, outside its time and its allocation count, for what belongs at a tick boundary
 /// and isn't simulation: a script VM's collector (M3 L3). Whatever steps a simulation, a game or a replay's
 /// runner, runs it, since [`Simulation::step`] does. Nothing here may change simulated state.
@@ -167,7 +177,7 @@ pub struct Simulation {
     resolve: SystemState<ResolveParams>,
     stats: SimStats,
     physics_budget: Duration,
-    /// Presentation identity for a fresh run over retained storage; never simulation state.
+    /// How often its fight has started over, for [`RunKey`]. Not hashed.
     run_generation: u64,
     /// Setup opt-ins, kept in actor ID order even after an opted-in actor despawns.
     standing_jump_actors: Vec<ActorId>,
@@ -288,7 +298,7 @@ impl Simulation {
     }
 
     /// Only `FightWorld` calls this. After setup it cannot gain systems, resources, navigation
-    /// or timelines. Keep this list aligned with new() and the canonical state writer.
+    /// or timelines. `fight/restart_tests.rs` lists every resource, whether this resets it, and why.
     /// Schedules/queries have no gameplay Local state or change-detection filters to reset.
     pub(crate) fn restart_builtin_fight(&mut self, config: SimConfig) {
         self.run_generation = self.run_generation.wrapping_add(1);
@@ -313,10 +323,6 @@ impl Simulation {
         *world.resource_mut::<CurrentActions>() = CurrentActions::default();
         *world.resource_mut::<MoveStats>() = MoveStats::default();
         *world.resource_mut::<TraversalStats>() = TraversalStats::default();
-        let mut characters = world.resource_mut::<CharacterWorld>();
-        characters.climb_casts = 0;
-        characters.swim_casts = 0;
-        characters.swims_started = 0;
         *world.resource_mut::<CueQueue>() = CueQueue::default();
         world.resource_mut::<HitQuery>().reset();
         world.resource_mut::<AppliedHits>().0.clear();
@@ -332,7 +338,9 @@ impl Simulation {
         let (requests, table, clock, _, _, actors, characters) =
             self.resolve.get_mut(world).expect(ACTORS_EXIST);
         actors::restart_pool(requests, table, clock, characters, actors);
-        self.ecs.world_mut().resource_mut::<MoveLibrary>().restart();
+        let world = self.ecs.world_mut();
+        world.resource_mut::<MoveLibrary>().restart();
+        world.resource_mut::<DialogueLibrary>().restart();
         self.stats = SimStats { budget: config.step_budget, ..SimStats::default() };
         self.physics_budget = config.physics_budget;
     }
@@ -1659,12 +1667,10 @@ impl Simulation {
         self.ecs.world().resource::<HitQuery>()
     }
 
-    /// Which run occupies this world's retained storage, for presentation to detect a restart even
-    /// at the same tick. Starts at zero and changes only on a built-in fight reset; it is not hashed.
-    /// Replacing the Simulation entirely is a separate owner lifecycle, requiring its own reset.
+    /// Which run this is, for whoever follows it to tell when it's another: see [`RunKey`].
     #[must_use]
-    pub fn run_generation(&self) -> u64 {
-        self.run_generation
+    pub fn run(&self) -> RunKey {
+        RunKey { world: self.ecs.world().id(), generation: self.run_generation }
     }
 
     /// The simulation's counters (rule R9).

@@ -14,9 +14,9 @@
 use std::collections::HashMap;
 
 use glam::{DMat4, DVec3};
-use sapphire_assets::physique::SegmentId;
+use sapphire_body::{SegmentId, line_distance, line_share, segments_by_joint};
 
-use super::rig::{Body, Frame, Moves, SEGMENTS, along, segment_distance};
+use super::rig::{Body, Frame, Moves, SEGMENTS};
 use crate::mesh::ImportedMesh;
 
 /// The fewest skin vertices a segment is fitted to alone.
@@ -69,7 +69,12 @@ impl Skin {
     /// The skin of `mesh`, on `body`, whose skeleton rests at `rest`.
     pub fn new(mesh: &ImportedMesh, body: &Body, rest: &[Frame], choice: &Choice) -> Self {
         let Some(skin) = &mesh.skin else { return Self::default() };
-        let owners = owners(body, rest, skin.joints.iter().map(|joint| joint.parent));
+        let parents: Vec<_> = skin.joints.iter().map(|joint| joint.parent).collect();
+        let moving = |id| match body.segment(id).moves {
+            Moves::Joint { joint, .. } => Some(joint),
+            Moves::Parent => None,
+        };
+        let owners = segments_by_joint(moving, &parents);
         let held: Vec<bool> =
             held_joints(skin.joints.iter().map(|joint| (joint.name.as_str(), joint.parent)));
         let binds: Vec<(usize, DMat4)> = skin
@@ -125,7 +130,7 @@ impl Skin {
                         let segment = body.beside(heaviest(&share), at);
                         let (from, to) = body.bone(segment);
                         let near = choice.within[segment.index()]
-                            .is_none_or(|within| segment_distance(at, from, to) <= within);
+                            .is_none_or(|within| line_distance(at, from, to) <= within);
                         if never || hangs > 0.5 || choice.regions.contains(&region) {
                             left_out += 1;
                             return u32::MAX;
@@ -182,7 +187,7 @@ impl Skin {
     /// Whether `at`, on `segment`, is as near the bone as the document wants.
     pub fn near(&self, body: &Body, segment: SegmentId, at: DVec3) -> bool {
         let (from, to) = body.bone(segment);
-        self.within[segment.index()].is_none_or(|within| segment_distance(at, from, to) <= within)
+        self.within[segment.index()].is_none_or(|within| line_distance(at, from, to) <= within)
     }
 
     /// One sample for each equal share of the skin's area, at places in the triangles that fill them evenly: the
@@ -223,6 +228,17 @@ impl Skin {
         let segments = segments.to_vec();
         self.points.iter().filter(move |point| point.near && segments.contains(&point.segment))
     }
+
+    /// How far the hand `id` of `body` rests off the way its forearm goes, in radians, by the middle of its skin past
+    /// the wrist: none for one with no skin there. A skeleton's joints don't say it, since many have no finger.
+    pub fn hand_bends(&self, body: &Body, id: SegmentId) -> Option<f64> {
+        let along = body.along(id);
+        let ways =
+            self.samples.iter().filter(|(_, segment)| *segment == id).map(|(at, _)| *at - body.pivot(id));
+        let past: Vec<DVec3> = ways.filter(|way| way.dot(along) > 0.0).collect();
+        let middle: DVec3 = past.iter().sum();
+        (middle.length() > 1e-9).then(|| middle.angle_between(along))
+    }
 }
 
 /// Whether what covers `segment` hangs off it: a sleeve or a skirt, where a torso's clothes lie on it.
@@ -244,20 +260,6 @@ fn heaviest(share: &[f64; SEGMENTS]) -> SegmentId {
         }
     }
     SegmentId::ALL[best]
-}
-
-/// Which segment each joint's skin is on: its own, or the nearest above it. The skeleton's joints over the pelvis
-/// are the pelvis's.
-fn owners(body: &Body, rest: &[Frame], parents: impl Iterator<Item = Option<u16>>) -> Vec<SegmentId> {
-    let mut owners: Vec<SegmentId> = Vec::with_capacity(rest.len());
-    for (joint, parent) in parents.enumerate() {
-        let own = SegmentId::ALL.iter().copied().find(|&id| {
-            matches!(body.segment(id).moves, Moves::Joint { joint: moved, .. } if usize::from(moved) == joint)
-        });
-        let above = parent.map_or(SegmentId::Pelvis, |parent| owners[usize::from(parent)]);
-        owners.push(own.unwrap_or(above));
-    }
-    owners
 }
 
 /// Which joints hold a weapon rather than a part of the body: those named as slots, and all under them.
@@ -357,7 +359,7 @@ impl Body {
         };
         if let Some(arm) = arm {
             let (from, to) = self.bone(segment);
-            return if along(at, from, to) >= 1.0 { arm } else { segment };
+            return if line_share(at, from, to) >= 1.0 { arm } else { segment };
         }
         let rides = |id: SegmentId| self.segment(id).moves == Moves::Parent;
         let (neck, head) = (self.pivot(SegmentId::Neck), self.pivot(SegmentId::Head));
@@ -365,14 +367,14 @@ impl Body {
             && matches!(segment, SegmentId::Abdomen | SegmentId::Chest | SegmentId::Head)
         {
             let share = (at - neck).dot(head - neck) / (head - neck).length_squared();
-            let narrow = segment_distance(at, neck, head) < 0.1 * self.landmarks.size;
+            let narrow = line_distance(at, neck, head) < 0.1 * self.landmarks.size;
             if narrow && if segment == SegmentId::Head { share < 1.0 } else { share > 0.0 } {
                 return SegmentId::Neck;
             }
         }
         if rides(SegmentId::Chest) && segment == SegmentId::Abdomen {
             let (spine, chest) = (self.pivot(SegmentId::Abdomen), self.pivot(SegmentId::Chest));
-            if along(at, spine, chest) >= 1.0 {
+            if line_share(at, spine, chest) >= 1.0 {
                 return SegmentId::Chest;
             }
         }

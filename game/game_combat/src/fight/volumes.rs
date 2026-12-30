@@ -31,8 +31,7 @@
 
 use std::time::Duration;
 
-use sapphire_ecs::bevy_ecs::world::WorldId;
-use sapphire_gameplay::{ActorId, EncounterPhase, SimEncounter, Simulation, StartVolume, ZoneId};
+use sapphire_gameplay::{ActorId, EncounterPhase, RunKey, SimEncounter, Simulation, StartVolume, ZoneId};
 use sapphire_math::Vec3;
 use sapphire_stage::scene::Scene;
 use sapphire_time::Stopwatch;
@@ -88,8 +87,8 @@ pub struct VolumeStats {
 /// A fight's encounters as the stage follows them.
 #[derive(Default)]
 pub(super) struct Volumes {
-    /// A single-zone run has no shelf row. Its world and generation still distinguish it from the last.
-    binding: Option<(WorldId, u64, Option<ZoneId>)>,
+    /// A single-zone run has no shelf row, and its key still tells it from the last.
+    binding: Option<(RunKey, Option<ZoneId>)>,
     /// Each encounter's, in the zone's order.
     warmth: Vec<Warmth>,
     /// Each encounter's phase as of the last frame, for what's changed.
@@ -100,8 +99,7 @@ pub(super) struct Volumes {
 impl Volumes {
     /// Either content or the first step may see a new run first.
     pub(super) fn unseen(&self, simulation: &Simulation) -> bool {
-        self.binding
-            != Some((simulation.world().id(), simulation.run_generation(), simulation.current_zone()))
+        self.binding != Some((simulation.run(), simulation.current_zone()))
             || self.warmth.len() != simulation.zone().map_or(0, |zone| zone.encounters().len())
     }
 
@@ -150,7 +148,7 @@ impl FightShow {
         }
         let stood_before = self.warriors.len() + self.spares.len();
         self.warm_volumes(scene, simulation, cast, Pace::Within { budget, spent: streamed.time });
-        self.room_to_pose(stood_before);
+        self.room_to_pose(scene, stood_before);
     }
 
     /// Looks at the fight's encounters and warms what's near, at `pace`.
@@ -166,8 +164,7 @@ impl FightShow {
         let unseen = volumes.unseen(simulation);
         if unseen {
             volumes.detach(scene);
-            volumes.binding =
-                Some((simulation.world().id(), simulation.run_generation(), simulation.current_zone()));
+            volumes.binding = Some((simulation.run(), simulation.current_zone()));
         }
         let Some(zone) = simulation.zone() else { return };
         let stopwatch = Stopwatch::start();

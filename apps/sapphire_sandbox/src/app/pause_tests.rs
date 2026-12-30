@@ -26,7 +26,7 @@ fn arena_stage(shot: ArenaShot) -> Staged {
         mountains: [plain; lookdev::MOUNTAINS.len()],
     };
     let figure = Figure { head: Vec3::new(0.0, 1.45, 0.0), ..Figure::MANNEQUIN };
-    let pose = RenderPose { palette: vec![Default::default(); 2], morph_weights: vec![] };
+    let pose = RenderPose::new(vec![Default::default(); 2], vec![]);
     let look = LookDev { town, fog_cards: None, pose, figure };
     let cooked = sapphire_gameplay::arena::cooked_colliders().expect("it cooks");
     let set = sapphire_colliders::ColliderSet::read(&cooked).expect("it reads");
@@ -35,7 +35,7 @@ fn arena_stage(shot: ArenaShot) -> Staged {
     let mut scene = Scene::with_character(MeshHandle::from_raw(0), bounds, false);
     let enemy = EnemyMeshes { warrior: MeshHandle::from_raw(2), blade: Some(MeshHandle::from_raw(3)) };
     let held = enemy::Held {
-        pose: RenderPose { palette: vec![Default::default(); 2], morph_weights: vec![] },
+        pose: RenderPose::new(vec![Default::default(); 2], vec![]),
         figure: Figure { head: Vec3::new(0.0, 2.2, 0.0), ..Figure::MANNEQUIN },
         grip: Some(enemy::Grip { hand: 0, at: Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)) }),
         sizes: enemy::Look::warrior().sizes(),

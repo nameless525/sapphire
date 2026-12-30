@@ -3,14 +3,15 @@
 use glam::{DMat4, DVec3};
 use sapphire_assets::clip::ArchivedClip;
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, Vertex};
-use sapphire_assets::physique::{PhysiqueOverride, ProxyId, SegmentId};
+use sapphire_assets::physique::PhysiqueOverride;
 use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::Skeleton;
+use sapphire_body::{Capsule, ProxyId, SegmentId};
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 
-use super::fit::{Capsule, PROXIES, ratios};
+use super::fit::{PROXIES, ratios};
 use super::rig::{Body, Frame, Moves, rest_frames, tests};
 use super::{Made, MakeError, Source, make};
 use crate::mesh::{ImportedMesh, ImportedSkin, SkinWeights};

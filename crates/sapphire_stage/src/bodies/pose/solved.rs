@@ -1,18 +1,21 @@
-//! Presents the simulation’s constrained body and layers cosmetic springs over it.
-
-use std::time::Duration;
+//! The pose of a body the simulation solved: it presents the simulation's constrained body and layers cosmetic
+//! springs over it. No graph, IK or ragdoll moves it, and what the simulation reads its hits from may not be
+//! moved here either, which [`FixedBodyRenderer::publish`] asserts.
 
 use sapphire_anim::graph::BodyReadSpan;
-use sapphire_anim::{BodySample, ClipSource, FaceLayer, SpringFrame, SpringWork};
+use sapphire_anim::{BodySample, ClipSource, FaceLayer};
 use sapphire_gameplay::{ActorId, Simulation};
-use sapphire_math::{Affine3A, Mat4, Vec3};
+use sapphire_math::{Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
-use sapphire_world::light_rig::CharacterLightRig;
 
-use super::{ClipTable, GraphDriver};
-use crate::animate::{SpringKey, SpringView};
-use crate::scene::Figure;
-use crate::{RenderPose, RenderTransform};
+use crate::anim_graph::ClipTable;
+use crate::bodies::drawn::Drawn;
+use crate::bodies::finish::{FinishInput, PoseChange, finish};
+use crate::bodies::graph::GraphDriver;
+use crate::bodies::list::{Listed, SpringTurn};
+use crate::bodies::read::Outcome;
+use crate::ragdolls::PosedAt;
+
 /// A render consumer of an authoritative simulation body.
 pub struct FixedBodyRenderer {
     sample: BodySample,
@@ -33,7 +36,7 @@ impl FixedBodyRenderer {
     /// Duration of the impact release on each actor's own clock.
     pub const IMPACT_RELEASE_TICKS: u64 = 2;
 
-    pub(super) fn bind_simulation(
+    pub(in crate::bodies) fn bind_simulation(
         driver: &mut GraphDriver,
         clips: &ClipTable<'_>,
         versions: Option<(u32, u32, u32)>,
@@ -149,15 +152,14 @@ impl FixedBodyRenderer {
         assert_eq!(versions, self.character_versions, "fixed body rig binding changed");
     }
 
+    /// Shows the body read for this frame where it's `listed`, with its `springs` over it.
     pub fn publish(
         &mut self,
         driver: &mut GraphDriver,
-        render: &mut RenderPose,
-        figure: &mut Figure,
-        rig: &mut CharacterLightRig,
-        view: &SpringView,
-        key: SpringKey,
-    ) -> (bool, SpringWork, Duration) {
+        drawn: &mut Drawn<'_>,
+        listed: &Listed,
+        springs: SpringTurn,
+    ) -> Outcome {
         assert!(self.ready, "presenting requires a body read");
         driver.grounded = self.sample.grounded();
         let span = self.sample.span().expect("read a stamped body");
@@ -170,7 +172,6 @@ impl FixedBodyRenderer {
             }
         }
         self.last_generation = Some(span.after.generation);
-        let root = self.root().expect("the sampled body is ready");
         let retained = self.impact_release.map_or(0.0, |(retained, _)| retained);
         let pose_key = self.sample.pose_key().map(|key| (key, retained));
         // The eyes go over the published body on its owner's clock (M6 A22), as the face does.
@@ -182,40 +183,33 @@ impl FixedBodyRenderer {
         };
         driver.player.set_eyes_share(share);
         let eyes = driver.player.published_eyes(body_now);
-        let face_moved = driver.take_face_moved();
         let pose_moved = pose_key != self.last_pose || eyes != self.last_eyes;
         if pose_moved {
             assert!(self.sample.publish_to(driver.player.pose_mut()), "fixed body rig binding changed");
             driver.player.turn_published_eyes(body_now);
-            *figure = driver.render_figure();
-            rig.head = figure.head;
-        } else if face_moved {
-            figure.binds = driver.face_binds();
         }
         self.last_pose = pose_key;
         self.last_eyes = eyes;
         let ticks = self.impact_release.map_or_else(|| body_now, |(_, ticks)| ticks);
-        // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
-        let active = driver.springs_run(view, &RenderTransform(root), figure, key);
-        let wind = if active { driver.springs_air(view, &root, figure) } else { Vec3::ZERO };
-        let frame =
-            SpringFrame { world_from_model: Affine3A::from_mat4(root), ticks, pose_moved, active, wind };
-        let (springs, elapsed) =
-            driver.run_springs(&frame, self.sample.grounded(), figure, view.floor().then_some(root));
-        let pose = driver.player.pose();
+        let grounded = self.sample.grounded();
+        let input = FinishInput {
+            pose: if pose_moved { PoseChange::Whole } else { PoseChange::None },
+            travel: Vec3::ZERO,
+            springs_ticks: ticks,
+            springs_run: springs.run,
+            // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
+            wind: springs.wind,
+            on_ground: springs.floor && grounded,
+            torso_contact: grounded,
+        };
+        let mut outcome = Outcome { evaluated: pose_moved, ..Outcome::default() };
+        outcome.finished(finish(driver.body(), drawn, &listed.root, &input));
         assert!(
-            self.sample.protected_matches_with_morph(pose, self.cosmetic_morph),
+            self.sample.protected_matches_with_morph(driver.player.pose(), self.cosmetic_morph),
             "cosmetics changed the authoritative contact body"
         );
-        if pose_moved || springs.wrote_pose {
-            pose.write_palette(&mut render.palette);
-        }
-        // The face goes over what's drawn, never into the pose the simulation solved (M5 C5).
-        if face_moved || pose_moved || springs.wrote_pose {
-            driver.write_morphs(&mut render.morph_weights);
-        }
-        driver.posed = true;
-        (pose_moved, springs, elapsed)
+        driver.posed = Some(PosedAt { ticks: body_now, root: listed.root });
+        outcome
     }
 }
 

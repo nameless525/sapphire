@@ -699,6 +699,26 @@ impl ZoneGround {
         Ok(())
     }
 
+    /// As it was built, for a fight that starts over.
+    fn restart(&mut self) {
+        let Self {
+            // What was cooked.
+            asset: _,
+            pack: _,
+            digest: _,
+            physics: _,
+            spawners: _,
+            cooked: _,
+            tables: _,
+            // Its searches were dropped as the fight left it.
+            navigation: _,
+            zone,
+        } = self;
+        if let Some(zone) = zone {
+            zone.restart();
+        }
+    }
+
     /// Its triggers, encounters and checkpoints, while it waits on the shelf.
     #[must_use]
     pub fn zone(&self) -> Option<&SimZone> {
@@ -755,8 +775,10 @@ pub(crate) struct ZoneShelf {
 impl ZoneShelf {
     /// Every zone on the shelf as it was built, for a fight that starts over: none has done anything.
     pub(crate) fn restart(&mut self) {
-        for zone in self.rows.iter_mut().flatten().filter_map(|row| row.zone.as_mut()) {
-            zone.restart();
+        // The fight starts over in the zone it's in.
+        let Self { rows, current: _ } = self;
+        for row in rows.iter_mut().flatten() {
+            row.restart();
         }
     }
 

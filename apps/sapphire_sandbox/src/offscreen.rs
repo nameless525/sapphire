@@ -464,7 +464,7 @@ impl Flags<'_> {
                 if let Some(ik) = &options.ik {
                     let look = ik.look.map(|look| (look, 0.0));
                     let solver = scene
-                        .ik_on(world.clone(), look, content, player.pose())
+                        .ik_on(world.clone(), look, content, player.pose_to_fit())
                         .map_err(AppInitError::msg)?;
                     player = player.with_ik(solver);
                 }
@@ -477,7 +477,7 @@ impl Flags<'_> {
                 let player = sapphire_stage::lookdev::graph_driver(content, playable.kind)
                     .map_err(AppInitError::msg)?;
                 let solver = scene
-                    .ik_on(world.clone(), None, content, player.player.pose())
+                    .ik_on(world.clone(), None, content, player.pose_to_fit())
                     .map_err(AppInitError::msg)?;
                 let enemy = fight.enemy_driver(content, world)?;
                 fight.set_defeat_burst(&options.defeat_burst);
@@ -662,13 +662,14 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 .with_springs_on(options.springs != Some(false));
             if let Some(ik) = &options.ik {
                 let block = sapphire_stage::studio::upload_block(renderer)?;
-                let solver = scene.start_ik(ik, block, content, player.pose()).map_err(AppInitError::msg)?;
+                let solver =
+                    scene.start_ik(ik, block, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
                 player = player.with_ik(solver);
             }
             if let Some(bed) = options.ragdoll_drop {
                 let block = sapphire_stage::studio::upload_block(renderer)?;
                 let mut ragdoll = scene
-                    .start_ragdoll_drop(bed, block, content, player.pose())
+                    .start_ragdoll_drop(bed, block, content, player.pose_to_fit())
                     .map_err(AppInitError::msg)?;
                 ragdoll.ask(bed.throw());
                 player = player.with_ragdoll(ragdoll);
@@ -683,14 +684,14 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             if let Some(ik) = &options.ik {
                 let block = sapphire_stage::studio::upload_block(renderer)?;
                 let solver =
-                    scene.start_ik(ik, block, content, driver.player.pose()).map_err(AppInitError::msg)?;
+                    scene.start_ik(ik, block, content, driver.pose_to_fit()).map_err(AppInitError::msg)?;
                 driver = driver.with_ik(solver);
             }
             // Its defeat falls onto the bed (M6 A11), when no clip drops it.
             let fall = match options.ragdoll_drop.filter(|_| options.clip.is_none()) {
                 Some(bed) => {
                     let block = sapphire_stage::studio::upload_block(renderer)?;
-                    let pose = driver.player.pose();
+                    let pose = driver.pose_to_fit();
                     Some(scene.start_ragdoll_drop(bed, block, content, pose).map_err(AppInitError::msg)?)
                 }
                 None => None,

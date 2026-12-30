@@ -57,6 +57,8 @@ sapphire_livelink = { workspace = true, optional = true }
 sapphire_synthetic_zone = { workspace = true, optional = true }
 
 [dev-dependencies]
+# A body for the test enemy.
+sapphire_body.workspace = true
 # How far apart two elements' colours stay for a dichromat's eyes (M6 N15).
 sapphire_look.workspace = true
 sapphire_reflect.workspace = true

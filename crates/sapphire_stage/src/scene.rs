@@ -2410,11 +2410,8 @@ impl Scene {
     ) -> Result<RagdollDriver, String> {
         let kind = lookdev::character_kind(content)?;
         let none = || format!("playable kind {kind}'s skeleton cooked no ragdoll profile");
-        let cooked = content.ragdoll_of(kind).ok_or_else(none)?;
         let ground = Arc::new(bed.world());
-        // The cook's none (no bodies) is no profile, as no file is.
-        let driver = RagdollDriver::cooked(cooked, content.body_limits_of(kind)?, pose, ground.clone())?
-            .ok_or_else(none)?;
+        let driver = content.ragdoll_of(kind, pose, ground.clone())?.ok_or_else(none)?;
         let height = IkGround::stand(&ground, 0.0, 0.0);
         self.set_demo_ground(block, bed.blocks(), height);
         Ok(driver)

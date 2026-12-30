@@ -3,7 +3,7 @@
 
 use sapphire_anim::ragdoll::RagdollReactions;
 use sapphire_anim::{CharacterPose, Skeleton, Transform};
-use sapphire_body::Body;
+use sapphire_body::{Body, JointLimit, SegmentId};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_ragdoll::{
@@ -212,4 +212,15 @@ fn a_body_on_another_skeleton_is_refused() {
     let mut askew = rest;
     askew[ARM].rotation = Quat::from_rotation_z(0.05);
     assert!(refused(&askew), "the same joints, one of them turned");
+}
+
+/// It says whose limits it's held to.
+#[test]
+fn it_knows_the_body_that_holds_it() {
+    let (_, ragdoll, body) = humanoid();
+    assert!(ragdoll.body().is_none());
+    let limit = body.segment(SegmentId::LeftUpperArm).limit;
+    assert!(matches!(limit, JointLimit::SwingTwist { .. }));
+    let ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    assert_eq!(ragdoll.body().map(|body| body.segment(SegmentId::LeftUpperArm).limit), Some(limit));
 }

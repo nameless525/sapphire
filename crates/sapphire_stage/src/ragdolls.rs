@@ -389,6 +389,12 @@ impl MeshBody {
         content.contains(id).then(|| content.hold(id, renderer, gpu)).transpose().map(Self)
     }
 
+    /// `body`, loaded already.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn of(body: Handle<Physique>) -> Self {
+        Self(Some(body))
+    }
+
     /// The version it's at: a new one means hot reload replaced it. Allocates nothing.
     #[must_use]
     pub fn version(&self, content: &Content) -> u32 {

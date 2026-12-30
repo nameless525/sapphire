@@ -235,6 +235,12 @@ impl Ragdoll {
         Ok(self)
     }
 
+    /// The body that holds its joints, if it was [given one](Self::held_to).
+    #[must_use]
+    pub fn body(&self) -> Option<&Body> {
+        self.limbs.held.as_ref().map(|held| &*held.body)
+    }
+
     /// Starts it from a pose, `now`, the locals of a pose of the character it was made for, placed in the
     /// world by `world_from_model`, moving as it moved from `before` over the `seconds` between them (0
     /// for a ragdoll that starts still). Wakes it. Allocates nothing.

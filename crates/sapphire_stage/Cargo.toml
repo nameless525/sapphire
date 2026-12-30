@@ -58,6 +58,7 @@ sapphire_synthetic_zone.workspace = true
 bevy_reflect.workspace = true
 sapphire_reflect.workspace = true
 sapphire_save.workspace = true
+sapphire_serialize.workspace = true
 serde.workspace = true
 
 [features]

@@ -60,7 +60,7 @@ use crate::arena::{ArenaActors, FighterKind};
 /// What a kind of enemy's ragdolls are made from.
 pub(crate) struct Mold {
     pub(crate) profile: RagdollProfile,
-    /// How far their elbows and knees go, by the body of the kind's mesh.
+    /// How far their joints go, by the body of the kind's mesh.
     pub(crate) limits: BodyLimits,
     /// A pose of the kind's skeleton.
     pub(crate) pose: CharacterPose,
@@ -201,6 +201,17 @@ impl Falls {
         falls
             .map(|fall| (fall.driver.ragdoll().joint_count(), fall.driver.ragdoll().bodies().len()))
             .collect()
+    }
+
+    /// How far forward the back of each of the kind at `kind`'s falls bends, by the body that holds it, if one does.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn bends_of_kind(&self, kind: usize) -> Vec<Option<f32>> {
+        use sapphire_body::{JointLimit, SegmentId};
+        let bend = |fall: &Fall| match fall.driver.ragdoll().body()?.segment(SegmentId::Abdomen).limit {
+            JointLimit::SwingTwist { swing: [_, forward, ..], .. } => Some(forward),
+            _ => None,
+        };
+        self.pool.iter().filter(|fall| fall.kind == kind).map(bend).collect()
     }
 
     /// A zone trip: every fall goes back, and every ragdoll gathers its ground from `world` from now on.

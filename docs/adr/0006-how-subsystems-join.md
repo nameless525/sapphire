@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits from it, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, and [the ground](#6-props) that presentation asks, with no props in it yet. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits from it, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, the simulation's [props](#6-props) and the ground that presentation asks, with none of them in it yet, and the first part of the contact solver. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -196,7 +196,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 
 | Adding | What stops you |
 |---|---|
-| A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included, nor the ground, which whoever runs a solver asks for it. A crate that's placed nowhere is refused, and told about the list. The ragdoll is in it now, and the others join as they arrive |
+| A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included, nor the ground, which whoever runs a solver asks for it. A crate that's placed nowhere is refused, and told about the list. The ragdoll and the contact solver are in it now, and the others join as they arrive |
 | A second copy of a body's ids, its profile or its hands and feet | `check-layers`: `[types]`, which names the one crate that may define each |
 | Something that asks about surfaces | A question needs a `Purpose`, and a new one doesn't compile until it says what it meets. A test finds any other `Ground` or `PhysicsWorld` kept in the stage, the camera, the cues, the game or the apps, and lists the few that may have one, with why |
 | A show with props | `SceneShow::place_props` is the one method with no default, so a show says that it has none or passes on another's |
@@ -226,7 +226,7 @@ A list is required from 12 names and never refused for being short, because two 
 
 - **An event bus, or a registry of stages.** Order would come from who registers first, and nobody could read it in one place.
 - **ECS systems for the frame.** They allocate and wake a worker each frame (`Scene::animate`'s docs), and hide the order in constraints.
-- **Everything in the stage.** It names 23 workspace crates and has over 40,000 lines without its tests, and the tests of a group would need the renderer.
+- **Everything in the stage.** It names 25 workspace crates and has over 40,000 lines without its tests, and the tests of a group would need the renderer.
 - **One queue for cues and hooks.** Their orders differ and hooks feed the simulation, so every recording with a script would move.
 
 ## How we get there
@@ -235,12 +235,12 @@ Each step is a pull request of its own. The first four move no picture and no ch
 
 1. **Rules** (built)**:** this document, `[solvers]`, `[names]`, `[lines]`, and the plan's text.
 2. **Body** (built)**:** `sapphire_body`, one set of ids, one bone map. After I2.
-3. **Frame:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
-4. **Cues:** `from`, `about`, `RunKey`, the tables and tests.
-5. **Props** (D3b's part C): `PropId`, two states, drawn and heard. `Ground` is there already, and waits for them.
+3. **Frame** (built)**:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
+4. **Cues** (built)**:** `from`, `about`, `RunKey`, the tables and tests.
+5. **Props** (D3b's part C): `PropId`, two states, drawn and heard. The simulation has the first two, and `Ground` waits for them. Until a show places them they stop a body and nobody sees them.
 6. **The ragdoll from the body** (D4), and the cook's checks. Its limits are (built). Its shapes and its masses aren't yet. The masses have one fault to mend: as a body lands on a light foot, the foot goes past its ankle's limit, by 11° for one frame on the warrior and 19° for 14 on the lancer. At three times the mass it's 7° and 9°. At ten more passes, 10° and 2°. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
 7. **The group's three crates,** in the order the plan's edges give:
-   1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone.
+   1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone. Its first part is built.
    2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`.
    3. D5 makes `sapphire_response` and gives the group its second solver. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
    4. D6 comes last, on D5, I6, I8 and I9.

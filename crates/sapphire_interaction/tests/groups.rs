@@ -62,7 +62,7 @@ fn a_handshake_is_taken_held_and_let_go() {
     assert!(stage.groups.groups().is_empty());
     let whats: Vec<What> = stage.events.iter().map(|event| event.what).collect();
     let [one, other] = members;
-    let left = [What::Left(one, who(0)), What::Left(other, who(1)), What::GroupEnded];
+    let left = [What::Left(one, who(0), None), What::Left(other, who(1), None), What::GroupEnded];
     assert_eq!(whats, [&[What::Met(key(group, &hands)), ended], &left[..]].concat());
 }
 
@@ -483,9 +483,12 @@ fn three() -> (Stage, GroupKey, [MemberKey; 3], [Request; 2]) {
 fn an_unreadable_member_is_torn_out_after_15_ticks_and_the_others_stay() {
     // A clip that nobody can read, a place that's none, and one that's so far off that a solve can't reach it.
     let nowhere = Frame { translation: sapphire_math::Vec3::NAN, ..Frame::IDENTITY };
-    for (clip, place) in
-        [(unreadable(), None), (standing(1.0), Some(nowhere)), (standing(1.0), Some(root(300.0, 0.0, 0.0)))]
-    {
+    for (clip, place, why) in [
+        (unreadable(), None, Torn::Unread),
+        (standing(1.0), Some(nowhere), Torn::Unread),
+        (unreadable(), Some(root(300.0, 0.0, 0.0)), Torn::Unread),
+        (standing(1.0), Some(root(300.0, 0.0, 0.0)), Torn::TooFar),
+    ] {
         // Whoever it is, the first of the group too.
         for lost in [1, 0] {
             let (mut stage, group, members, [hands, shoulder]) = three();
@@ -506,7 +509,8 @@ fn an_unreadable_member_is_torn_out_after_15_ticks_and_the_others_stay() {
             }
             stage.actors[lost].root = place.unwrap_or(stood);
             stage.frame(TICK);
-            assert_eq!(stage.when(What::Left(members[lost], who(lost as u64))), [first + 16]);
+            let left = What::Left(members[lost], who(lost as u64), Some(why));
+            assert_eq!(stage.when(left), [first + 16], "{why:?}");
             stage.frames(20);
             assert!(stage.happened(What::Ended(key(group, &hands), Why::Torn)));
             assert_eq!(stage.happened(What::Ended(key(group, &shoulder), Why::Torn)), lost == 0);
@@ -514,7 +518,7 @@ fn an_unreadable_member_is_torn_out_after_15_ticks_and_the_others_stay() {
             if lost == 1 {
                 assert!(stage.gap((2, "palm_l"), (0, "shoulder_top_l")) < HELD, "and hold on");
             }
-            assert!(stage.kept.is_empty(), "nothing is kept of what can't be read");
+            assert!(stage.kept.is_empty(), "nobody is drawn on from there");
         }
     }
 }
@@ -539,6 +543,56 @@ fn a_member_who_is_unreadable_now_and_then_stays() {
         assert!(stage.hands() < HELD);
     }
     assert_eq!(stage.groups.seat(who(1)), Some((group, members[1])));
+}
+
+#[test]
+fn only_new_poses_that_cant_be_read_count() {
+    // Two of them with a long rest between: how long the rest was says nothing of the pose.
+    let (mut stage, group, members, _) = three();
+    for _ in 0..4 {
+        for (clip, plays, frames) in [(unreadable(), true, 1), (unreadable(), false, 100)] {
+            (stage.actors[1].clip, stage.actors[1].plays) = (clip, plays);
+            stage.frames(frames);
+            assert!(stage.hands() < HELD);
+        }
+    }
+    assert_eq!(stage.groups.seat(who(1)), Some((group, members[1])));
+    // Every other frame brings one, as with a clip that's drawn in steps, and none of them can be read.
+    let (mut stage, _, members, _) = three();
+    let first = stage.frames_so_far();
+    stage.actors[1].clip = unreadable();
+    for frame in 0..60 {
+        stage.actors[1].plays = frame % 2 == 0;
+        stage.frame(TICK);
+    }
+    assert_eq!(stage.when(What::Left(members[1], who(1), Some(Torn::Unread))), [first + 31]);
+}
+
+#[test]
+fn whoever_walks_off_is_told_to_be_too_far() {
+    // Of two it's the second, whoever walks and whether or not the first has a new pose.
+    for (walks, the_other_plays) in [(1, true), (1, false), (0, true), (0, false)] {
+        let (mut stage, _, members) = Stage::pair(0.75);
+        stage.actors[1 - walks].plays = the_other_plays;
+        for _ in 1..300 {
+            stage.actors[walks].root.translation.z += if walks == 1 { 1.0 } else { -1.0 };
+            stage.frame(TICK);
+        }
+        let left = What::Left(members[1], who(1), Some(Torn::TooFar));
+        assert_eq!(stage.when(left).len(), 1, "{:?}", stage.events);
+        assert_eq!(stage.groups.seat(who(0)).map(|(_, member)| member), Some(members[0]));
+    }
+    // Two walk off together. The third, who stands and has no new pose, is the one that's far from most.
+    let (mut stage, _, members, _) = three();
+    stage.actors[2].plays = false;
+    for step in 1..300 {
+        for (actor, z) in stage.actors.iter_mut().zip([0.0, 0.75]) {
+            actor.root = root(step as f32, z, actor_yaw(z));
+        }
+        stage.frame(TICK);
+        assert!(stage.hands() < HELD, "step {step}");
+    }
+    assert_eq!(stage.when(What::Left(members[2], who(2), Some(Torn::TooFar))).len(), 1);
 }
 
 #[test]
@@ -582,7 +636,8 @@ fn each_way_of_leaving() {
         stage.frame(TICK);
         assert_eq!(stage.kept.len(), usize::from(is_kept), "{way:?}");
         let ended = What::Ended(key(group, &hands), why);
-        let left = What::Left(members[1], who(1));
+        let how = if let Tear(why) = way { Some(why) } else { None };
+        let left = What::Left(members[1], who(1), how);
         if let Some(ticks) = ghost_ticks {
             assert_eq!(stage.when(left), [first], "at once");
             stage.frames(20);

@@ -3,6 +3,8 @@
 use sapphire_contact::{ContactId, ContactKey, GroupKey, LeftOut, MemberKey, Source};
 use thiserror::Error;
 
+use crate::leave::Torn;
+
 /// Who somebody is, as the stage numbers them. A character that swaps its body is somebody else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Who {
@@ -31,9 +33,9 @@ pub enum What {
     Met(ContactKey),
     /// It was in force, and has let go. For good, but for [`Why::GaveWay`].
     Ended(ContactKey, Why),
-    /// Out of the group, and free for another: by the game's word, or as their pose couldn't be read for a quarter of a
-    /// second.
-    Left(MemberKey, Who),
+    /// Out of the group, and free for another. None if they were told to part, and else how they were torn out: by the
+    /// game's word, or by the group itself ([`Torn::Unread`], [`Torn::TooFar`]).
+    Left(MemberKey, Who, Option<Torn>),
     /// The last one of the group, whose key names nothing now.
     GroupEnded,
 }

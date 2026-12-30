@@ -5,7 +5,8 @@
 //! |---|---|---|
 //! | Bad with somebody new in the solve | 6, 6, 12, 24, then 48 between tries | They wait, and the others go on ([`Tries`]) |
 //! | Bad with nobody new in it | 15 | Every hold is let go |
-//! | A member's pose can't be read | 15 | They're held as last drawn, and then torn out |
+//! | A member's pose can't be read | 15 for which it was new | They're held as last drawn, and then torn out |
+//! | A member is over 256 m from most others | 15 | As above |
 //! | A contact at full weight, over 20 mm open | 15 | It's let go ([`Holds`]) |
 //! | A contact at full weight, within 5 mm | | It's met |
 //!
@@ -64,6 +65,13 @@ pub(crate) struct Patience {
 }
 
 impl Patience {
+    /// For so many ticks nobody could tell whether it's bad, so they don't count.
+    pub(crate) fn pause(&mut self, ticks: u64) {
+        if let Some(since) = &mut self.since {
+            *since += ticks;
+        }
+    }
+
     /// Whether it has been bad for too long. From then on it's counted anew.
     pub(crate) fn is_over(&mut self, tick: u64, is_bad: bool) -> bool {
         if !is_bad {

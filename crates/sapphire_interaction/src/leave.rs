@@ -23,8 +23,12 @@ pub enum Torn {
     Fell,
     /// They're somewhere else at once: a teleport, a cut, a restart.
     Moved,
-    /// They aren't there any more, or nobody can read how they stand.
+    /// They aren't there any more.
     Gone,
+    /// Nobody can read how they stand. The group itself tears them out for it, after a quarter of a second.
+    Unread,
+    /// They're so far from most of the others that one solve can't reach both, 256 m. The group itself does this too.
+    TooFar,
 }
 
 impl Torn {
@@ -182,7 +186,7 @@ impl Group {
         } else {
             self.empty(member, Why::Torn);
         }
-        self.say(What::Left(member, who));
+        self.say(What::Left(member, who, Some(why)));
         (why.is_drawn_on() && !kept.is_nothing()).then_some((who, kept))
     }
 
@@ -220,7 +224,7 @@ impl Group {
         let (who, kept) = (seat.who, seat.added.clone());
         self.drop_wishes(member);
         self.empty(member, Why::Asked);
-        self.say(What::Left(member, who));
+        self.say(What::Left(member, who, None));
         (!kept.is_nothing()).then_some((who, kept))
     }
 

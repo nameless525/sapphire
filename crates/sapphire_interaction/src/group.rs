@@ -92,6 +92,9 @@ pub(crate) enum Standing {
     },
 }
 
+/// Whom the group itself is to tear out, by their place, and what for.
+type Lost = [Option<Torn>; MemberKey::SLOTS];
+
 /// Whether somebody has ever had a pose, and whether it's this frame's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Given {
@@ -127,8 +130,8 @@ pub(crate) struct Seat {
     pub(crate) drawn: Pose,
     pub(crate) drawn_at: Frame,
     pub(crate) added: Kept,
-    /// How long their pose hasn't been readable.
-    pub(crate) unread: Patience,
+    /// How long they couldn't be led, for a pose that nobody can read or a place that's too far off.
+    pub(crate) astray: Patience,
     /// Of ghosts it's never this frame's.
     pub(crate) given: Given,
     /// As [`Group::place`] last had it.
@@ -144,6 +147,13 @@ impl Seat {
 
     fn is_new(&self) -> bool {
         matches!(self.standing, Standing::New { .. })
+    }
+
+    /// Whether a solve could read their pose if they were near.
+    fn is_readable(&self) -> bool {
+        let mut pose = self.target;
+        pose[0] = Frame { translation: Vec3::ZERO, ..self.root }.then(pose[0]);
+        self.root.translation.is_finite() && check_target(&pose).is_ok()
     }
 
     /// They have no new pose any more, or not yet.
@@ -219,13 +229,13 @@ impl Group {
     }
 
     /// Step 1: everybody's pose in the group's own frame, whose origin stays near them. Whoever is in and can't be read is
-    /// held as they were drawn, and whoever is new and can't be read is in no solve. Gives the places of those who couldn't
-    /// be read for too long, a bit each.
-    fn place(&mut self, work: &mut Work) -> u8 {
+    /// held as they were drawn, and whoever is new and can't be read is in no solve. Gives those of whom that has been so for
+    /// too long.
+    fn place(&mut self, work: &mut Work) -> Lost {
         self.origin = self.near_origin();
         let origin = self.origin.unwrap_or_default();
         let now = self.clock.tick();
-        let mut lost = 0;
+        let mut lost = Lost::default();
         for seat in self.seats.iter_mut().flatten().filter(|seat| seat.given != Given::Never) {
             let is_posed = seat.given == Given::Now;
             let mut put = |pose: &Pose, root: Frame| {
@@ -249,9 +259,11 @@ impl Group {
             } else {
                 Role::Out
             };
+            // Without a new pose all there is to tell is whether they're within reach.
             let is_judged = !is_new && (is_posed || seat.role == Role::Out);
-            if is_judged && seat.unread.is_over(now, seat.role != Role::Led) {
-                lost |= 1 << seat.key.slot();
+            if is_judged && seat.astray.is_over(now, seat.role != Role::Led) {
+                let is_unread = is_posed && !seat.is_readable();
+                lost[seat.key.slot()] = Some(if is_unread { Torn::Unread } else { Torn::TooFar });
             }
         }
         let has_moved = |seat: &Seat| match seat.standing {
@@ -316,7 +328,13 @@ impl Group {
             self.clock = self.clock.cut().unwrap_or(self.clock);
         }
         let Ok(interval) = self.clock.advance(&[span.min(most)]) else { return };
-        if interval.ticks().len() > 0 {
+        let ticks = interval.ticks().len() as u64;
+        for seat in self.seats.iter_mut().flatten() {
+            if seat.given == Given::Before && seat.role == Role::Held {
+                seat.astray.pause(ticks);
+            }
+        }
+        if ticks > 0 {
             let Self { seats, wishes, .. } = &mut *self;
             let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
             let is_in = |spec: &ContactSpec| {
@@ -400,7 +418,7 @@ impl Group {
     }
 
     /// Step 4: who's in, what's met, and what's let go from the next tick on.
-    fn judge(&mut self, work: &Work, solved: &Solved, lost: u8) {
+    fn judge(&mut self, work: &Work, solved: &Solved, lost: Lost) {
         let now = self.clock.tick();
         self.let_the_lost_go(lost);
         if solved.tried != 0 && solved.answer != Answer::Good {
@@ -444,14 +462,14 @@ impl Group {
 
     /// Whoever can't be read waits if they're new, and is torn out if they were in and it has been so for too long. The
     /// others go on.
-    fn let_the_lost_go(&mut self, lost: u8) {
-        for slot in 0..self.seats.len() {
+    fn let_the_lost_go(&mut self, lost: Lost) {
+        for (slot, why) in lost.into_iter().enumerate() {
             let has_place = |seat: &&mut Seat| seat.given != Given::Never && !seat.is_ghost();
             let Some(seat) = self.seats[slot].as_mut().filter(has_place) else { continue };
             let key = seat.key;
-            if lost >> slot & 1 != 0 {
-                // Nothing is kept of a pose that nobody can read.
-                let _ = self.tear(key, Torn::Gone);
+            if let Some(why) = why {
+                let kept = self.tear(key, why);
+                debug_assert!(kept.is_none(), "nobody is drawn on from there");
             } else if let Standing::New { told, .. } = &mut seat.standing
                 && seat.role == Role::Out
                 && !std::mem::replace(told, true)
@@ -643,7 +661,7 @@ impl Group {
             drawn: *body.rest(),
             drawn_at: Frame::IDENTITY,
             added: Kept::NOTHING,
-            unread: Patience::default(),
+            astray: Patience::default(),
             given: Given::Never,
             role: Role::Out,
             is_shown: false,

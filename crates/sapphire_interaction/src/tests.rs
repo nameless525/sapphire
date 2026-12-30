@@ -48,7 +48,7 @@ impl Told {
                     self.gave_way += 1;
                 }
                 What::Ended(key, _) => assert!(self.ended.insert(key), "ended twice: {key:?}"),
-                What::Left(member, who) => {
+                What::Left(member, who, _) => {
                     let gone = self.inside.remove(&(event.group, member));
                     assert!(gone.is_none_or(|gone| gone == who), "{event:?}");
                 }

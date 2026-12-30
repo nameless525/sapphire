@@ -102,7 +102,7 @@ pub const STEP: FigureStep = FigureStep {
     position_passes: 2,
     led: std::ptr::null(),
     led_count: 0,
-    reserved: 0,
+    reach: 0.02,
 };
 
 /// [`STEP`] with some parts led.

@@ -363,7 +363,7 @@ impl NativeFigure {
             position_passes: step.position_passes,
             led: self.given.led.as_ptr(),
             led_count: self.given.led.len() as u32,
-            reserved: 0,
+            reach: step.reach,
         };
         let mut report = sys::FigureReport::default();
         let states = &mut self.given.states;

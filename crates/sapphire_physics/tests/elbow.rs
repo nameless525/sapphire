@@ -7,7 +7,7 @@ use sapphire_body::Turn;
 use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    Figure, FigureDesc, FigureStep, Joint, JointLimit, Led, MOST_SLACK, Part, PartSet, PartState,
+    Figure, FigureDesc, FigureStep, Joint, JointLimit, Led, MOST_SLACK, Part, PartSet, PartState, REACH,
 };
 
 /// The upper arm hangs down, and the elbow bends the forearm forward, to +Z, about −X.
@@ -91,6 +91,7 @@ impl Arm {
             gravity: Vec3::ZERO,
             velocity_passes: 10,
             position_passes: 3,
+            reach: REACH,
             led: &[Led { part: 0, position: Vec3::ZERO, rotation: Quat::IDENTITY }],
         };
         assert_eq!(self.figure.step(&step, &mut self.states, None).unwrap().touching, PartSet::default());

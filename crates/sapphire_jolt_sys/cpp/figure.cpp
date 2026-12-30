@@ -158,7 +158,7 @@ bool IsValid(const SjPartState &state)
 bool IsValid(const SjFigureStep &step)
 {
     return step.seconds >= 1.0e-7f && step.seconds <= 0.1f && Within(step.gravity, 1000.0f) && step.velocity_passes >= 2
-        && step.velocity_passes <= 32 && step.position_passes <= 32;
+        && step.velocity_passes <= 32 && step.position_passes <= 32 && step.reach >= 0.02f && step.reach <= 0.2f;
 }
 
 // One for each of the figure's places.
@@ -645,6 +645,10 @@ public:
         settings.mNumVelocitySteps = step.velocity_passes;
         settings.mNumPositionSteps = step.position_passes;
         settings.mPenetrationSlop = mOverlap;
+        // Jolt wouldn't look again at two that haven't moved, as what's about to be struck hasn't.
+        if (step.reach > settings.mSpeculativeContactDistance)
+            SapphireStateVisitor::sLookAgain(mSystem);
+        settings.mSpeculativeContactDistance = step.reach;
         settings.mBaumgarte = cContactCorrection;
         mSystem.SetPhysicsSettings(settings);
         mSystem.SetGravity(Load(step.gravity));

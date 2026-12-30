@@ -3,7 +3,7 @@
 use glam::Vec3;
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    FigureDesc, FigureStep, GroundPiece, Joint, JointLimit, Led, Part, PartState,
+    FigureDesc, FigureStep, GroundPiece, Joint, JointLimit, Led, Part, PartState, REACH,
 };
 
 pub const FLOOR: GroundPiece = GroundPiece::Plane { normal: Vec3::Y, offset: 0.0 };
@@ -86,6 +86,7 @@ pub fn step(led: &[Led]) -> FigureStep<'_> {
         gravity: Vec3::Y * -9.81,
         velocity_passes: 10,
         position_passes: 2,
+        reach: REACH,
         led,
     }
 }

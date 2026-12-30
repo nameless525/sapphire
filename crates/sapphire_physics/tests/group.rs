@@ -9,7 +9,7 @@ use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, qua
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureError, FigureRoom, FigureStep, GroundPiece, Joint, JointLimit, Led, MAX_JOINTS,
-    MAX_PARTS, Met, Part, PartState, Push,
+    MAX_PARTS, Met, Part, PartState, Push, REACH,
 };
 
 /// Parts of a person. The other hand is 3 on, and so is the other foot.
@@ -503,6 +503,28 @@ fn ground_that_changes_elsewhere_is_forgotten_by_nobody() {
     let still = sinks(|figure, _| figure.change_ground([FLOOR].into_iter()).unwrap());
     let forgotten = sinks(|figure, pieces| figure.set_ground(pieces.into_iter()).unwrap());
     assert!(kept < 1.1 * still && forgotten > 0.5, "{kept} m, {still} m on ground that stays, {forgotten} m");
+}
+
+/// A ball that closes in by 5 cm in a step on one 2.5 cm away is too slow to be swept. It's stopped if the step reaches that
+/// far, also when the two have been looked at before and nothing was found between them.
+#[test]
+fn a_step_stops_what_it_reaches() {
+    let ends = |reach: f32| {
+        let mut crowd = loose(1, |_| Vec3::ZERO);
+        crowd.parts.push(crowd.parts[0]);
+        crowd.rest.push(PartState { position: Vec3::X, ..PartState::default() });
+        crowd.states.push(PartState { position: Vec3::X * 0.225, ..PartState::default() });
+        let mut figure = made(WIDE, &crowd);
+        let mut states = crowd.states.clone();
+        for _ in 0..3 {
+            figure.step(&adrift(), &mut states, None).unwrap();
+        }
+        states[0].velocity = Vec3::X * 6.0;
+        figure.step(&FigureStep { reach, ..adrift() }, &mut states, None).unwrap();
+        0.2 - states[0].position.distance(states[1].position)
+    };
+    let (short, far) = (ends(REACH), ends(0.05));
+    assert!(short > 0.01 && far < 0.001, "{short} m deep, and {far} m");
 }
 
 /// What's in a piece's place now has never been touched, whatever was there before.

@@ -774,6 +774,8 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
         FigureStep { gravity: [f32::INFINITY, 0.0, 0.0], ..STEP },
         FigureStep { velocity_passes: 1, ..STEP },
         FigureStep { position_passes: 33, ..STEP },
+        FigureStep { reach: 0.019, ..STEP },
+        FigureStep { reach: f32::NAN, ..STEP },
     ];
     for bad in steps {
         assert_eq!(world.move_figure(&bad, &mut states).0, Status::INVALID_VALUE, "{bad:?}");

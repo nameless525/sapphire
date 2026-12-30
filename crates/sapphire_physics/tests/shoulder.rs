@@ -9,7 +9,7 @@ use sapphire_math::det::{
 };
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    Figure, FigureDesc, FigureStep, Joint, JointLimit, Led, Part, PartSet, PartState,
+    Figure, FigureDesc, FigureStep, Joint, JointLimit, Led, Part, PartSet, PartState, REACH,
 };
 
 /// The arm's length, and what the first part of its swing is about. The second is about `AXIS` × `ABOUT`.
@@ -120,6 +120,7 @@ impl Arm {
             gravity: Vec3::ZERO,
             velocity_passes: 10,
             position_passes: 3,
+            reach: REACH,
             led: &[Led { part: 0, position: Vec3::ZERO, rotation: Quat::IDENTITY }],
         };
         assert_eq!(self.figure.step(&step, &mut self.states, None).unwrap().touching, PartSet::default());

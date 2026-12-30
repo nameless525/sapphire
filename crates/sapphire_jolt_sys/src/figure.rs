@@ -143,7 +143,8 @@ pub struct FigureStep {
     /// By rising number of their part. Every other part falls.
     pub led: *const Led,
     pub led_count: u32,
-    pub reserved: u32,
+    /// How close two surfaces are whose touch it foresees, 0.02 to 0.2 m.
+    pub reach: f32,
 }
 
 /// How hard one part was pushed by another of a higher number, or by the ground, over a step. On the other it's the

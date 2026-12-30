@@ -186,6 +186,9 @@ pub struct Led {
     pub rotation: Quat,
 }
 
+/// The least [`FigureStep::reach`], and enough where nothing closes in by more in a step: 2.4 m/s at 120 a second.
+pub const REACH: f32 = 0.02;
+
 /// One step of a [`Figure`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FigureStep<'a> {
@@ -197,6 +200,10 @@ pub struct FigureStep<'a> {
     pub position_passes: u32,
     /// The parts that are led, by rising number. The others fall.
     pub led: &'a [Led],
+    /// How close two surfaces are whose touch the step foresees, from [`REACH`] to 0.2 m. What closes in by more in a step
+    /// can end it inside, unless it's so fast that it's swept. A larger one takes more contacts, and a heap that rests
+    /// trembles with it, so it's for a step with a blow, or with something fast.
+    pub reach: f32,
 }
 
 /// What a part touched.

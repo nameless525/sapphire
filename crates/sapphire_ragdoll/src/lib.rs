@@ -73,7 +73,7 @@ use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, Led, MAX_GROUND_PIECES,
-    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState,
+    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState, REACH,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
@@ -416,6 +416,7 @@ impl Ragdoll {
                 gravity: if hold.is_some() { Vec3::ZERO } else { Vec3::NEG_Y * GRAVITY },
                 velocity_passes: quality.velocity_passes,
                 position_passes: quality.position_passes,
+                reach: REACH,
                 led: hold.as_slice(),
             };
             let done = match self.figure.step(&request, &mut self.limbs.states, None) {
@@ -961,6 +962,7 @@ mod tests {
             gravity: Vec3::NEG_Y * GRAVITY,
             velocity_passes: 4,
             position_passes: 2,
+            reach: REACH,
             led: &[],
         };
         let mut height = |figure: &mut Figure| {
@@ -1007,6 +1009,7 @@ mod tests {
             gravity: Vec3::ZERO,
             velocity_passes: 4,
             position_passes: 2,
+            reach: REACH,
             led: &[],
         };
         let mut figure = Figure::new(&desc, &states).expect("a chain");

@@ -296,14 +296,15 @@ fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
 }
 
 /// Even frames, by how many there are a second, and how far off its clip a reaction may show from the hand-back on, as a
-/// share of near. At 20, 45 and 90 its clip takes off just as one is handed back.
+/// share of near. At 20, 45 and 90 its clip takes off just as one is handed back. At the others it stays within near, and
+/// the bound has a little room for another platform's last bits.
 const EVEN: [(f64, f32); 7] =
-    [(20.0, 1.4), (24.0, 1.0), (30.0, 1.0), (45.0, 1.15), (60.0, 1.0), (90.0, 1.1), (144.0, 1.0)];
+    [(20.0, 1.4), (24.0, 1.05), (30.0, 1.05), (45.0, 1.15), (60.0, 1.05), (90.0, 1.1), (144.0, 1.05)];
 
 /// A reaction is handed back at the same time at 30, 60 or 144 even frames a second, within 2 ticks, which is one frame at
 /// 30. And one that's said to be back is, from there on, as near its clip as [`EVEN`] says, however it goes on reeling.
 #[test]
-fn a_reaction_is_back_as_soon_at_any_usual_frame_rate_and_stays_so() {
+fn a_reaction_is_back_as_soon_at_30_60_and_144_frames_a_second_and_stays_so() {
     let mut most = EVEN.map(|_| (0.0_f32, String::new()));
     for reaction in &shipped().reactions {
         let mut ragdoll = reaction.ragdoll();

@@ -1578,6 +1578,7 @@ dependencies = [
  "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_body",
  "sapphire_camera",
  "sapphire_colliders",
  "sapphire_core",
@@ -1585,6 +1586,7 @@ dependencies = [
  "sapphire_dialogue",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_ground",
  "sapphire_hot_reload",
  "sapphire_input",
  "sapphire_jobs",
@@ -4309,6 +4311,7 @@ dependencies = [
  "profiling",
  "sapphire_colliders",
  "sapphire_core",
+ "sapphire_ground",
  "sapphire_math",
  "sapphire_physics",
  "sapphire_reflect",
@@ -4412,6 +4415,7 @@ dependencies = [
  "sapphire_core",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_ground",
  "sapphire_look",
  "sapphire_math",
  "sapphire_moves",
@@ -4595,6 +4599,17 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "xxhash-rust",
+]
+
+[[package]]
+name = "sapphire_ground"
+version = "0.3.0"
+dependencies = [
+ "sapphire_colliders",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_physics",
+ "sapphire_serialize",
 ]
 
 [[package]]
@@ -4783,6 +4798,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "profiling",
+ "sapphire_body",
  "sapphire_colliders",
  "sapphire_core",
  "sapphire_jolt_sys",
@@ -4923,9 +4939,11 @@ version = "0.3.0"
 dependencies = [
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_body",
  "sapphire_core",
  "sapphire_math",
  "sapphire_physics",
+ "sapphire_serialize",
  "thiserror 2.0.21",
 ]
 
@@ -5121,6 +5139,7 @@ dependencies = [
  "postcard",
  "rkyv",
  "ron",
+ "sapphire_math",
  "sapphire_reflect",
  "serde",
  "thiserror 2.0.21",
@@ -5180,11 +5199,13 @@ dependencies = [
  "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_body",
  "sapphire_camera",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_ground",
  "sapphire_jobs",
  "sapphire_livelink",
  "sapphire_loc",
@@ -5199,6 +5220,7 @@ dependencies = [
  "sapphire_render",
  "sapphire_rhi",
  "sapphire_save",
+ "sapphire_serialize",
  "sapphire_synthetic_zone",
  "sapphire_time",
  "sapphire_timeline",
@@ -6917,6 +6939,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "cc",
  "memchr",
  "sapphire_time",
  "sapphire_watch",

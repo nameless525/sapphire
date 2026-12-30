@@ -639,6 +639,7 @@ pub(crate) fn limit_holds(limit: &JointLimit) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::plain;
 
     pub(crate) const RIG: AssetId = mesh(7);
 
@@ -646,132 +647,8 @@ pub(crate) mod tests {
         AssetId::from_bytes([number; 16])
     }
 
-    /// A body on a skeleton of a root, a joint a segment but the neck's and the clavicles', and a twist helper
-    /// above each hand: its profile and its joints' parents.
     pub(crate) fn body() -> (Physique, Vec<Option<u16>>) {
-        let mut parents = vec![None];
-        let mut profile = Physique { joint_count: 0, ..Physique::none(RIG) };
-        let mut at = vec![None; SegmentId::ALL.len()];
-        for &id in SegmentId::ALL {
-            let mut above = id.parent();
-            while let Some(parent) = above.filter(|parent| at[parent.index()].is_none()) {
-                above = parent.parent();
-            }
-            let mut parent = above.map_or(0, |above| at[above.index()].expect("a joint above"));
-            let first = profile.joint_paths.len() as u16;
-            let fixed = id.may_ride_parent() && id != SegmentId::Chest;
-            let binding = if fixed {
-                SegmentBinding::FixedParent { translation: [0.03, 0.1, 0.0], rotation: [0.0, 0.6, 0.0, 0.8] }
-            } else {
-                match id {
-                    SegmentId::Pelvis => profile.joint_paths.push(0),
-                    SegmentId::LeftHand | SegmentId::RightHand => {
-                        parents.push(Some(parent));
-                        parent = parents.len() as u16 - 1;
-                        profile.joint_paths.push(parent);
-                    }
-                    _ => {}
-                }
-                parents.push(Some(parent));
-                let joint = parents.len() as u16 - 1;
-                at[id.index()] = Some(joint);
-                let count = profile.joint_paths.len() as u16 - first;
-                SegmentBinding::Joint { joint, helpers: Span { first, count } }
-            };
-            profile.segments.push(Segment {
-                id,
-                parent: id.parent(),
-                binding,
-                has_solved_translation: id == SegmentId::Pelvis,
-                strength: SegmentStrength { frequency_hz: 8.0, damping_ratio: 1.0, max_torque: 90.0 },
-                mass: 2.0,
-                inertia: [0.02, 0.01, 0.02],
-                inertia_turn: [0.0, 0.0, 0.0, 1.0],
-                com_offset: [0.0, 0.1, 0.0],
-                limit: match id {
-                    SegmentId::Pelvis => JointLimit::Free,
-                    id if id.is_hinged() => JointLimit::Hinge {
-                        axis: [1.0, 0.0, 0.0],
-                        along: [0.0, 1.0, 0.0],
-                        reference: [0.0, 0.0, 0.0, 1.0],
-                        range: [-0.1, 2.6],
-                        slack: 0.1,
-                        turn: [-1.4, 1.4],
-                        margin: 0.1,
-                    },
-                    id if id.is_hand() => JointLimit::Wrist {
-                        twist_axis: [0.0, 1.0, 0.0],
-                        swing_axis: [1.0, 0.0, 0.0],
-                        reference: [0.0, 0.0, 0.0, 1.0],
-                        swing: [-1.3, 1.3, -0.6, 0.6],
-                        twist: [-1.4, 1.4],
-                        margin: 0.1,
-                    },
-                    _ => JointLimit::SwingTwist {
-                        twist_axis: [0.0, 1.0, 0.0],
-                        swing_axis: [1.0, 0.0, 0.0],
-                        reference: [0.0, 0.0, 0.0, 1.0],
-                        swing: [-0.5, 1.0, -0.5, 0.5],
-                        twist: [-0.3, 0.3],
-                        margin: 0.1,
-                    },
-                },
-                pose_weight: 1.0,
-            });
-        }
-        profile.joint_count = parents.len() as u16;
-        profile.proxies = ProxyId::ALL
-            .iter()
-            .map(|&id| BodyProxy {
-                id,
-                segment: id.segment(),
-                a: [0.0; 3],
-                b: [0.0, 0.2, 0.0],
-                radius_a: 0.05,
-                radius_b: 0.04,
-            })
-            .collect();
-        profile.soft = vec![SoftRegion {
-            proxy: ProxyId::Pelvis,
-            center: [0.0; 3],
-            extent: [0.1; 3],
-            compression_m: 0.012,
-            rest_depth_m: 0.004,
-            falloff_m: 0.006,
-            bulge: 0.5,
-            bulge_width_m: 0.02,
-        }];
-        profile.anchors = AnchorId::standard()
-            .map(|id| BodyAnchor {
-                id: id.number(),
-                effector: EffectorId::standard(id).expect("a standard anchor").anchor().number(),
-                segment: SegmentId::Pelvis,
-                proxy: ProxyId::Pelvis,
-                point: [0.0, 0.0, 0.05],
-                normal: [0.0, 0.0, 1.0],
-                tangent: [0.0, 1.0, 0.0],
-                offset: 0.0,
-                radius: 0.02,
-                region: Some(0),
-            })
-            .collect();
-        profile.self_pairs =
-            vec![SelfPair { a: ProxyId::LeftThigh, b: ProxyId::RightThigh, keep_out: true, deform: true }];
-        profile.measures = BodyMeasures {
-            stature: 1.6,
-            hip_height: 0.8,
-            chest_depth: 0.2,
-            shoulder_width: 0.3,
-            hip_width: 0.2,
-            upper_arm: 0.3,
-            forearm: 0.3,
-            hand: 0.15,
-            thigh: 0.4,
-            shin: 0.4,
-            foot: 0.2,
-            mass: 38.0,
-        };
-        (profile, parents)
+        plain::body(RIG)
     }
 
     #[test]

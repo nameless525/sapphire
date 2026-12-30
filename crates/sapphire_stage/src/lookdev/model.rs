@@ -26,8 +26,9 @@ use sapphire_render::{CharacterDetail, FaceExpression, MeshHandle, Renderer};
 use sapphire_rhi::GpuContext;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 
+use crate::bodies::RenderPose;
 use crate::content::Content;
-use crate::extract::{RenderMesh, RenderPose, RenderTransform};
+use crate::extract::{RenderMesh, RenderTransform};
 use crate::scene::{CharacterLevels, Figure, Scene};
 
 /// Where a model stands: where the enemy shot's warrior does, facing the character
@@ -242,7 +243,7 @@ impl ModelAssets {
         };
         let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
         pose.write_palette(&mut palette);
-        Ok((RenderPose { palette, morph_weights }, figure, place * root))
+        Ok((RenderPose::new(palette, morph_weights), figure, place * root))
     }
 }
 

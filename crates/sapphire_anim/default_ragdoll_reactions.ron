@@ -23,8 +23,8 @@
         from_landing: (least: 0, count: 20),
         // Ticks over which the pose goes back to the graph once the body is back on it.
         hand_back: 6,
-        // Back on the pose: every body within this many metres of where the graph has it, and turned within
-        // this many degrees of it.
+        // Near the pose: every body within this many metres of where the graph has it, and turned within this
+        // many degrees of it. It's back on it once it's near and not on its way past.
         near: 0.05,
         near_degrees: 8.0,
     ),

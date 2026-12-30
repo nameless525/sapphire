@@ -1,0 +1,12 @@
+(
+    type: "sapphire::gameplay::ScenarioDocument",
+    version: 1,
+    data: (
+        about: "the player in the cooper's yard, a zone whose document has props: baskets to kick, a crate to push, a stack to knock over and barrels to roll",
+        max_actors: 8,
+        colliders: "content/zones/coopers_yard/coopers_yard.colliders.ron",
+        zone: Some("content/zones/coopers_yard/coopers_yard.zone.ron"),
+        moves: ["content/combat/player/player.moves.ron"],
+        cast: [(moves: "player", at: "player_start", faction: 1, soft_lock: true)],
+    ),
+)

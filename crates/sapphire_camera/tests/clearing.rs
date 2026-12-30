@@ -11,8 +11,9 @@ use common::{
     without_clearing,
 };
 use sapphire_camera::{CameraDirector, CameraPose, Rig};
+use sapphire_ground::Ground;
 use sapphire_math::{Vec2, Vec3};
-use sapphire_physics::{PhysicsWorld, Shape};
+use sapphire_physics::Shape;
 
 const PLAYER: Vec3 = Vec3::ZERO;
 const ENEMY: Vec3 = Vec3::new(0.0, 0.0, 5.0);
@@ -20,7 +21,7 @@ const ENEMY: Vec3 = Vec3::new(0.0, 0.0, 5.0);
 const CHEST: Vec3 = Vec3::new(0.0, 1.3, 0.0);
 
 /// A wall a stall's size just behind the player, as the view stands to frame an enemy at [`ENEMY`].
-fn wall_behind() -> PhysicsWorld {
+fn wall_behind() -> Ground {
     ground_with(&[(Shape::Box { half_extents: Vec3::new(3.0, 2.5, 0.8) }, Vec3::new(0.0, 2.5, -1.8))])
 }
 
@@ -40,7 +41,7 @@ fn both_framed(pose: &CameraPose, moment: &Moment) -> bool {
 /// Runs `seconds` of `script` at 60 Hz and gives back the last pose.
 fn settle(
     camera: &mut CameraDirector,
-    world: &PhysicsWorld,
+    world: &Ground,
     seconds: f32,
     script: impl Fn(f32) -> Moment,
 ) -> CameraPose {
@@ -328,7 +329,7 @@ fn releasing_lock_before_leaving_a_wall_also_releases_the_lean() {
 }
 
 /// Choices that go on being made with nothing moving: the view hunting, or making a choice of nothing.
-fn choices_once_settled(mut camera: CameraDirector, world: &PhysicsWorld, enemy: Vec3) -> u32 {
+fn choices_once_settled(mut camera: CameraDirector, world: &Ground, enemy: Vec3) -> u32 {
     let script = move |_: f32| Moment::against(PLAYER, enemy);
     settle(&mut camera, world, 20.0, script);
     camera.take_stats();

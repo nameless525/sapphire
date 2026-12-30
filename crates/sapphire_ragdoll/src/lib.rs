@@ -19,6 +19,22 @@
 //! Limbs meet the ground and each other, but not a body they're jointed to, nor one they overlap in the pose the
 //! character was made in.
 //!
+//! # Limits
+//!
+//! The joints of a character whose [`Body`] is known go as far as the body's file says ([`Ragdoll::held_to`]), which clips
+//! are read against too. Without one they keep the profile's.
+//!
+//! Clips go past a body's limits, and a limit that pulled against a pose would shake or throw the limb. So wherever a
+//! ragdoll is told how to stand, that call opens its limits as far, and nothing else does:
+//!
+//! - **a start,** to the pose it's given. A fall keeps to that until the next start;
+//! - **[`Ragdoll::drive_toward`],** to the target and to the one before it, which the frame's steps pull between. As the
+//!   target comes back within the body's limits, so do they;
+//! - **[`Ragdoll::let_loose`],** to how its bodies stand.
+//!
+//! An open limit still holds what a blow or a wall does to the limb: it reaches the pose and goes no further. The solver
+//! makes a joint anew only when its limit has moved.
+//!
 //! # Time and sleep
 //!
 //! The clock is the owner's: a frame of 0 seconds (a frozen clock, hitstop) steps nothing and the pose holds to the
@@ -38,6 +54,7 @@
 //! The one drop that is pinned comes to rest the same on arm64 and x86-64 too. Not every fall has to, since only
 //! presentation sees it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_anim::ragdoll::{
@@ -50,13 +67,16 @@ pub use sapphire_anim::ragdoll::{
     RagdollShape,
 };
 use sapphire_anim::{AnimStats, CharacterPose, Transform};
-use sapphire_math::det::{max, min, quat_angle_between, quat_conjugate, quat_nlerp, quat_rotate};
+use sapphire_body::{Body, Frame, JointLimit as BodyLimit, SegmentBinding, SegmentId};
+use sapphire_math::det::{
+    max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
+};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, MAX_GROUND_PIECES, MAX_PARTS,
-    Part, PartState,
+    MOST_SLACK, Part, PartState,
 };
 
 const _: () = assert!(MAX_RAGDOLL_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND_PIECES);
@@ -76,6 +96,14 @@ pub const MAX_STEPS: u32 = 6;
 /// the upper arm about its own length, where it has next to no inertia: the solver holds a joint between two such bodies
 /// badly. The profile's own share is less.
 const LEAST_INERTIA: f32 = 0.7;
+
+/// How far a body's rest may lie from its character's, in metres and in radians: more than any rounding, and less than two
+/// skeletons differ by.
+const SAME_PLACE: f32 = 1e-3;
+const SAME_TURN: f32 = 1e-2;
+
+/// The least an elbow may stray, in radians: some, for the solver.
+const LEAST_SLACK: f32 = 1e-3;
 
 /// How closely each step is solved: a tier's. The passes over what's still apart are what hold the joints to their
 /// limits, more than those over the velocities.
@@ -114,6 +142,8 @@ pub struct RagdollWork {
     pub shapes_dropped: u32,
     /// Whether it fell asleep this frame.
     pub slept: bool,
+    /// Joints whose limits had moved since the update before, a start's aside, and that the solver made anew.
+    pub joints_moved: u32,
 }
 
 impl RagdollWork {
@@ -141,6 +171,10 @@ pub enum RagdollMakeError {
     /// A body too small or too light for the solver, or a processor it can't run on.
     #[error(transparent)]
     Figure(#[from] FigureError),
+    /// A body whose segments don't rest where the character's skeleton does, or that has no segment for one of the
+    /// ragdoll's.
+    #[error("its body is on another skeleton")]
+    OtherSkeleton,
 }
 
 /// One character's ragdoll: see the [module docs](self).
@@ -164,6 +198,8 @@ pub struct Ragdoll {
     targets_from: Vec<(Vec3, Quat)>,
     /// What each joint's child turns about the joint's anchor: every body below it, kilogram square metres.
     carried: Vec<f32>,
+    /// [`RagdollWork::joints_moved`], until the next update says it.
+    joints_moved: u32,
 }
 
 impl Ragdoll {
@@ -185,8 +221,24 @@ impl Ragdoll {
             targets: vec![(Vec3::ZERO, Quat::IDENTITY); count],
             targets_from: vec![(Vec3::ZERO, Quat::IDENTITY); count],
             carried: vec![0.0; limbs.joints.len()],
+            joints_moved: 0,
             limbs,
         })
+    }
+
+    /// Holds its joints to `body`'s limits, the character's own, in place of its profile's: see the [module docs](self).
+    /// For one that hasn't started yet. Allocates.
+    pub fn held_to(mut self, body: Arc<Body>) -> Result<Self, RagdollMakeError> {
+        self.limbs.hold_to(body, &self.rig)?;
+        // Its joints are of other kinds now, which a start makes.
+        self.started = false;
+        Ok(self)
+    }
+
+    /// The body that holds its joints, if it was [given one](Self::held_to).
+    #[must_use]
+    pub fn body(&self) -> Option<&Body> {
+        self.limbs.held.as_ref().map(|held| &*held.body)
     }
 
     /// Starts it from a pose, `now`, the locals of a pose of the character it was made for, placed in the
@@ -213,6 +265,7 @@ impl Ragdoll {
         self.ground_holds = false;
         self.touching = 0;
         self.powered = None;
+        self.joints_moved = 0;
         self.rest.wake(self.limbs.places());
     }
 
@@ -242,15 +295,34 @@ impl Ragdoll {
     }
 
     /// The pose a powered ragdoll's drives pull toward from its next frame: `target`, the locals of a pose
-    /// of the character it was made for, placed at `world_from_model`. The joints no body drives take the
-    /// target's turns as they are, so a hand or a toe plays what the target does. A body whose target isn't a place it
-    /// can be held at (not finite, or kilometres off) keeps the one it had. Allocates nothing.
+    /// of the character it was made for, placed at `world_from_model`. Its limits open as far ([module docs](self)). The
+    /// joints no body drives take the target's turns as they are, so a hand or a toe plays what the target does. A body
+    /// whose target isn't a place it can be held at (not finite, or kilometres off) keeps the one it had. Nothing if it
+    /// isn't powered. Allocates nothing.
     pub fn drive_toward(&mut self, target: &[Transform], world_from_model: &Mat4) {
+        if !self.is_powered() {
+            return;
+        }
+        let mut taken = 0_u32;
         self.rig.aim(target, world_from_model, |index, place| {
             if place.0.abs().max_element() <= FARTHEST && (place.1.length_squared() - 1.0).abs() <= 5e-4 {
                 self.targets[index] = place;
+                taken |= 1 << index;
             }
         });
+        self.limbs.carry(target, &self.targets, Some(taken));
+        // The drives' own targets, so that no limit is ever between a limb and where it's pulled.
+        self.limbs.open_to([&self.targets_from, &self.targets]);
+        self.hold_joints();
+    }
+
+    /// Hands the figure its joints as they now are.
+    fn hold_joints(&mut self) {
+        match self.figure.set_joints(&self.limbs.joints) {
+            Ok(moved) => self.joints_moved += moved,
+            // A body's limits are within the solver's, and the bodies' places are finite, so nothing reaches this.
+            Err(error) => debug_assert!(false, "{error}"),
+        }
     }
 
     /// A blow on a powered ragdoll: every torso body but the root (the spine, the chest, the head) moves at
@@ -266,13 +338,18 @@ impl Ragdoll {
     }
 
     /// Lets a powered ragdoll go loose where it is, as it moves (a defeat's fall from a powered reaction):
-    /// its drives stop and its root has its mass again. Wakes it. Allocates nothing.
+    /// its drives stop, its root has its mass again, and its limits open as far as its bodies stand. Wakes it. Allocates
+    /// nothing.
     pub fn let_loose(&mut self) {
         if self.powered.take().is_none() {
             return;
         }
         let Part { mass, inertia, .. } = self.limbs.parts[0];
         self.limbs.gives[0] = (1.0 / mass, 1.0 / inertia);
+        if self.started {
+            self.limbs.open_as_it_stands();
+            self.hold_joints();
+        }
         self.rest.wake(self.limbs.places());
     }
 
@@ -281,12 +358,17 @@ impl Ragdoll {
     /// target's, in radians. Nothing before a start.
     #[must_use]
     pub fn off_target(&self) -> (f32, f32) {
-        if !self.started {
-            return (0.0, 0.0);
-        }
-        self.limbs.places().zip(&self.targets).fold((0.0, 0.0), |(far, turned), (body, target)| {
-            (max(far, (body.0 - target.0).length()), max(turned, quat_angle_between(body.1, target.1)))
-        })
+        self.off_targets().fold((0.0, 0.0), |most, off| (max(most.0, off.0), max(most.1, off.1)))
+    }
+
+    /// How far each body is from its own target, as [`Self::off_target`] has the farthest, in the profile's order: what
+    /// [`ComingBack`](sapphire_anim::ragdoll::ComingBack) judges it by. None before a start.
+    pub fn off_targets(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let targets = if self.started { &self.targets[..] } else { &[] };
+        self.limbs
+            .places()
+            .zip(targets)
+            .map(|(body, target)| ((body.0 - target.0).length(), quat_angle_between(body.1, target.1)))
     }
 
     /// Each body's drive group, in the profile's order.
@@ -313,6 +395,15 @@ impl Ragdoll {
         self.rest.wake(self.limbs.places());
     }
 
+    /// Wakes it if it sleeps and `ground` isn't what it last stepped on in the box from `low` to `high`: what it lies
+    /// on may have moved, or something may have come against it. Allocates nothing.
+    pub fn wake_on(&mut self, ground: &RagdollGround, (low, high): (Vec3, Vec3)) {
+        let near = |shape: &&RagdollShape| shape.may_touch(low, high);
+        if self.is_asleep() && self.ground.iter().filter(near).ne(ground.shapes().iter().filter(near)) {
+            self.rest.wake(self.limbs.places());
+        }
+    }
+
     /// Steps it `seconds` of the owner's clock against `ground`, at `quality`: see the module docs.
     /// Nothing moves before a start, while it sleeps or when no time passes. Allocates nothing.
     pub fn update(&mut self, seconds: f32, ground: &RagdollGround, quality: RagdollQuality) -> RagdollWork {
@@ -321,6 +412,7 @@ impl Ragdoll {
             return work;
         }
         work.stepped = true;
+        work.joints_moved = std::mem::take(&mut self.joints_moved);
         work.shapes_dropped = ground.dropped();
         work.shapes_dropped += self.stand_on(ground);
         let seconds = min(seconds, MAX_FRAME_SECONDS);
@@ -528,6 +620,68 @@ struct Limbs {
     /// How easily each body moves, and turns about its own axes. A powered one's root does neither.
     gives: Vec<(f32, Vec3)>,
     states: Vec<PartState>,
+    /// What the character's body holds, if it's known.
+    held: Option<Held>,
+}
+
+/// A character's body, whose limits hold the joints in place of its profile's.
+#[derive(Debug)]
+struct Held {
+    body: Arc<Body>,
+    /// One for each of [`Limbs::joints`].
+    joints: Vec<HeldJoint>,
+}
+
+/// A joint as the body has it: a segment's, in the frame of the nearest segment above it that the ragdoll has a body for.
+#[derive(Debug)]
+struct HeldJoint {
+    id: SegmentId,
+    /// The segments between the two, the uppermost first: a clavicle, a neck. No ragdoll has a body for one.
+    between: Vec<SegmentId>,
+    /// Whether a pose can move the child's socket in the parent: a joint lies between the two bodies' own, a segment's or
+    /// a helper.
+    moves: bool,
+    /// Where what's between puts the child's segment in the parent's, unturned itself, as the pose last given has it.
+    seat: Frame,
+    /// The parent body's turn in its segment, and the child's.
+    turns: [Quat; 2],
+}
+
+/// Where the pose `segments` puts `id` in the segment over `between`, but for its own turn. A helper over any of them
+/// counts, since it's in the frame of the segment it leads to.
+fn seat(segments: &[Frame; SegmentId::COUNT], between: &[SegmentId], id: SegmentId) -> Frame {
+    let hangs = Frame { rotation: Quat::IDENTITY, ..segments[id.index()] };
+    between.iter().map(|id| segments[id.index()]).chain([hangs]).fold(Frame::IDENTITY, Frame::then)
+}
+
+/// `limit` as a figure takes it, or `None` for a kind no joint of a ragdoll has.
+fn limit_of(limit: &BodyLimit) -> Option<Limit> {
+    match *limit {
+        BodyLimit::SwingTwist { swing, twist, .. } => Some(Limit::Ball { swing, twist }),
+        BodyLimit::Hinge { range: [min, max], slack, turn, .. } => {
+            Some(Limit::LooseHinge { min, max, slack: slack.clamp(LEAST_SLACK, MOST_SLACK), turn })
+        }
+        BodyLimit::Wrist { .. } | BodyLimit::Free => None,
+    }
+}
+
+/// A limit that lets a joint go wherever either of the two does. They're one joint's, so of one kind.
+fn either(a: Limit, b: Limit) -> Limit {
+    let wider = |a: [f32; 2], b: [f32; 2]| [min(a[0], b[0]), max(a[1], b[1])];
+    match (a, b) {
+        (Limit::Ball { swing: [a, b, c, d], twist }, Limit::Ball { swing: [e, f, g, h], twist: other }) => {
+            let ([a, b], [c, d]) = (wider([a, b], [e, f]), wider([c, d], [g, h]));
+            Limit::Ball { swing: [a, b, c, d], twist: wider(twist, other) }
+        }
+        (
+            Limit::LooseHinge { min: least, max: most, slack, turn },
+            Limit::LooseHinge { min: low, max: high, slack: other, turn: about },
+        ) => {
+            let [least, most] = wider([least, most], [low, high]);
+            Limit::LooseHinge { min: least, max: most, slack: max(slack, other), turn: wider(turn, about) }
+        }
+        _ => a,
+    }
 }
 
 impl Limbs {
@@ -537,7 +691,7 @@ impl Limbs {
             Part { shape: Shape::Sphere { radius: 1.0 }, mass: 1.0, inertia: Vec3::ONE },
             |limit| match limit {
                 JointLimit::ConeTwist { swing, twist_min, twist_max } => {
-                    Limit::Cone { swing, twist_min, twist_max }
+                    Limit::Ball { swing: [-swing, swing, -swing, swing], twist: [twist_min, twist_max] }
                 }
                 JointLimit::Hinge { min, max } => Limit::Hinge { min, max },
             },
@@ -560,9 +714,115 @@ impl Limbs {
             shapes: vec![BodyShape::Box { half_extents: Vec3::ONE }; count],
             gives: vec![(1.0, Vec3::ONE); count],
             states: vec![PartState::default(); count],
+            held: None,
         };
         limbs.start(rig, (rest, rest, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY);
         limbs
+    }
+
+    /// Takes `body`'s limits for every joint. It's as `rig` made it, at rest.
+    fn hold_to(&mut self, body: Arc<Body>, rig: &RagdollRig) -> Result<(), RagdollMakeError> {
+        let rest = rig.pose();
+        let joints = rest.len() as u16;
+        if body.segment_of_joint(joints).is_some() || body.segment_of_joint(joints - 1).is_none() {
+            return Err(RagdollMakeError::OtherSkeleton);
+        }
+        let segments = body.segments_from_joints(rest);
+        let same = Body::in_model(&segments).iter().zip(body.rest()).all(|(a, b)| {
+            a.translation.distance(b.translation) < SAME_PLACE
+                && quat_angle_between(a.rotation, b.rotation) < SAME_TURN
+        });
+        // A segment the ragdoll has a body for: its joint moves both.
+        let own = |id: SegmentId| Some(body.ride(id)).filter(|ride| ride.on == id).map(|ride| ride.joint);
+        let held = |joint: &Joint| {
+            let [parent, child] = [joint.parent, joint.child].map(|body| &rig.bodies()[body]);
+            let id = SegmentId::ALL.iter().copied().find(|&id| own(id) == Some(child.joint))?;
+            let mut between = Vec::new();
+            let mut above = id.parent()?;
+            while own(above) != Some(parent.joint) {
+                between.insert(0, above);
+                above = above.parent()?;
+            }
+            limit_of(&body.segment(id).limit)?;
+            let of_a_joint = |id: SegmentId| match body.segment(id).binding {
+                SegmentBinding::Joint { helpers, .. } => Some(helpers.count),
+                SegmentBinding::FixedParent { .. } => None,
+            };
+            let moves =
+                of_a_joint(id) > Some(0) || between.iter().any(|&between| of_a_joint(between).is_some());
+            let seat = seat(&segments, &between, id);
+            Some(HeldJoint { id, between, moves, seat, turns: [parent.turn, child.turn] })
+        };
+        let joints = same.then(|| self.joints.iter().map(held).collect::<Option<Vec<_>>>()).flatten();
+        self.held = Some(Held { joints: joints.ok_or(RagdollMakeError::OtherSkeleton)?, body });
+        self.open_as_it_stands();
+        Ok(())
+    }
+
+    /// Takes what the pose `locals` does with the joints no body moves: how a clavicle turns the arm's limits, and where it,
+    /// or a helper in a spine, puts the socket. `places` are where the pose has the bodies, and `taken` those it's of, a
+    /// bit each: a joint between any others keeps what it had. So does one whose seat is as it was, to the bit, but at a
+    /// start, which takes them all.
+    fn carry(&mut self, locals: &[Transform], places: &[(Vec3, Quat)], taken: Option<u32>) {
+        let Some(Held { body, joints }) = &mut self.held else { return };
+        if !joints.iter().any(|held| held.moves) {
+            return;
+        }
+        let segments = body.segments_from_joints(locals);
+        for (held, joint) in joints.iter_mut().zip(&mut self.joints).filter(|(held, _)| held.moves) {
+            let both = (1 << joint.parent) | (1 << joint.child);
+            if taken.is_some_and(|taken| taken & both != both) {
+                continue;
+            }
+            let seat = seat(&segments, &held.between, held.id);
+            if taken.is_some() && seat == held.seat {
+                continue;
+            }
+            held.seat = seat;
+            let [parent, child] = [joint.parent, joint.child].map(|body| places[body]);
+            let socket = child.0 + quat_rotate(child.1, joint.anchor[1]) - parent.0;
+            joint.anchor[0] = quat_rotate(quat_conjugate(parent.1), socket);
+        }
+    }
+
+    /// Opens the limits as far as the bodies at each of `ways`.
+    fn open_to<const N: usize>(&mut self, ways: [&[(Vec3, Quat)]; N]) {
+        let Some(Held { body, joints }) = &self.held else { return };
+        let widened = ways.map(|places| {
+            // What no joint of the ragdoll moves stays at rest, where nothing reads it.
+            let mut segments = *body.rest();
+            for (held, joint) in joints.iter().zip(&self.joints) {
+                let [parent, child] = [(joint.parent, held.turns[0]), (joint.child, held.turns[1])]
+                    .map(|(body, turn)| quat_mul(places[body].1, quat_conjugate(turn)));
+                let above = quat_mul(parent, held.seat.rotation);
+                segments[held.id.index()].rotation = quat_normalize(quat_mul(quat_conjugate(above), child));
+            }
+            body.limits_widened_to(&segments)
+        });
+        for (held, joint) in joints.iter().zip(&mut self.joints) {
+            let own = &body.segment(held.id).limit;
+            let (BodyLimit::SwingTwist { twist_axis: axis, swing_axis: reference, reference: rest, .. }
+            | BodyLimit::Hinge { axis, along: reference, reference: rest, .. }) = *own
+            else {
+                continue;
+            };
+            // As the parent has it and as the child does, which lie together where the joint reads 0.
+            let above = quat_normalize(quat_mul(held.seat.rotation, Quat::from_array(rest)));
+            let of_both = |v: [f32; 3]| {
+                let v = Vec3::from(v);
+                let [parent, child] = held.turns.map(quat_conjugate);
+                [quat_rotate(parent, quat_rotate(above, v)).normalize(), quat_rotate(child, v).normalize()]
+            };
+            (joint.axis, joint.reference) = (of_both(axis), of_both(reference));
+            let limits = widened.iter().filter_map(|widened| limit_of(&widened[held.id.index()]));
+            joint.limit = limits.reduce(either).unwrap_or(joint.limit);
+        }
+    }
+
+    fn open_as_it_stands(&mut self) {
+        let mut places = [(Vec3::ZERO, Quat::IDENTITY); MAX_RAGDOLL_BODIES];
+        places.iter_mut().zip(self.places()).for_each(|(to, place)| *to = place);
+        self.open_to([&places]);
     }
 
     fn start(
@@ -595,6 +855,10 @@ impl Limbs {
         for (index, joint) in self.joints.iter_mut().enumerate() {
             joint.anchor = rig.anchors(index);
         }
+        let mut places = [(Vec3::ZERO, Quat::IDENTITY); MAX_RAGDOLL_BODIES];
+        places.iter_mut().zip(self.places()).for_each(|(to, place)| *to = place);
+        self.carry(moving.0, &places, None);
+        self.open_as_it_stands();
     }
 
     fn desc(&self) -> FigureDesc<'_> {

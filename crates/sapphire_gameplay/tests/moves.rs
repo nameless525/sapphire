@@ -5,7 +5,7 @@ mod support;
 use sapphire_core::Name;
 use sapphire_gameplay::replay;
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, Buttons, CUE_QUEUE_LEN, CurrentMove, INTENT_RING_LEN,
+    ActorActions, ActorId, ActorSpawn, Buttons, CUE_QUEUE_LEN, CueFrom, CurrentMove, INTENT_RING_LEN,
     MAX_ACTIVE_HURTBOXES, MAX_ACTIVE_VOLUMES, MoveRef, SimConfig, Simulation, Stick, TickActions, WarpTarget,
 };
 use sapphire_math::{Vec3, det};
@@ -552,7 +552,7 @@ fn a_string_a_dodge_cancel_and_a_dash_attack_play_from_a_cooked_document() {
             starts.push((step, mv.name, mv.elapsed));
         }
         for cue in sim.cues() {
-            assert_eq!(cue.actor, actor);
+            assert_eq!(cue.from, CueFrom::Actor(actor));
             assert_eq!(cue.tick, step + 1, "the world's tick on this step");
             cues.push((step, cue.cue));
         }

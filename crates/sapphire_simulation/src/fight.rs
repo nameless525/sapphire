@@ -11,8 +11,8 @@ use sapphire_zone::ZoneError;
 use crate::zone::{ZoneEntry, ZoneEntryError, ZoneGround, ZoneId, ZoneLoadError};
 use crate::{
     ActorId, ActorSpawn, ControllerProfile, Faction, MoveSetId, PARTY_SLOTS, Party, PartyError, PartyTuning,
-    PhysicsWorldError, Place, ProfileError, ProfileId, SimConfig, Simulation, SpawnError, ZoneCast,
-    ZoneStartError,
+    PhysicsWorldError, Place, ProfileError, ProfileId, PropError, SimConfig, Simulation, SpawnError,
+    ZoneCast, ZoneStartError,
 };
 
 /// Why a scenario couldn't set its world up, as with a replay that asks for too small a pool.
@@ -30,6 +30,8 @@ pub enum ScenarioError {
     Patrol(#[from] crate::patrol::PatrolError),
     #[error(transparent)]
     World(#[from] PhysicsWorldError),
+    #[error(transparent)]
+    Prop(#[from] PropError),
     #[error(transparent)]
     Profile(#[from] ProfileError),
     #[error(transparent)]
@@ -293,7 +295,8 @@ impl FightWorld {
 impl FightWorld {
     /// Loads the world and cast into a new simulation, then applies starting overrides.
     /// The setup callback must leave the cast and party in place at tick zero. Navigation
-    /// belongs to a zone. Custom systems and resources must manage their own reset state.
+    /// belongs to a zone, and scripts to a simulation that never restarts, since nothing here starts
+    /// them over. Custom systems and resources must manage their own reset state.
     pub fn start(
         config: SimConfig,
         fight: FightSetup<'_>,
@@ -316,6 +319,11 @@ impl FightWorld {
         if simulation.navigation().is_some() && simulation.current_zone().is_none() {
             return Err(ScenarioError::RuntimeProfiles(
                 "a resettable fight requires navigation to belong to a zone".into(),
+            ));
+        }
+        if simulation.scripts().is_some() {
+            return Err(ScenarioError::RuntimeProfiles(
+                "a resettable fight can't have scripts, which a restart would leave as they were".into(),
             ));
         }
         let initial_party = *simulation.party();
@@ -403,3 +411,6 @@ impl FightActors {
         Ok([first, enemy])
     }
 }
+
+#[cfg(test)]
+mod restart_tests;

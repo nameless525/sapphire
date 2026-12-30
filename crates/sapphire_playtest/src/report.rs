@@ -12,7 +12,7 @@
 //!   second's part begins when the first's ends.
 //! - **The player's side** is the scenario's first actor, whose input the file holds, and every member of
 //!   its party, if it has one.
-//! - **Damage taken and hits:** each hit landed on the player's side ([`HitCue`]'s `damage`, as the attack
+//! - **Damage taken and hits:** each hit landed on the player's side (`HitCue`'s `damage`, as the attack
 //!   says), once a hit. **Falls:** each [`DEFEATED`] cue on the player's side.
 //! - **Dodges:** each start of a move with a perfect-dodge window, by the player's side, seen as a new playing
 //!   (`CurrentMove::serial`) after a step. A move that starts and is cut off within one step isn't seen.
@@ -34,8 +34,8 @@ use bevy_reflect::TypePath;
 use sapphire_core::thermal::ThermalState;
 use sapphire_gameplay::replay::{ARCHITECTURE, Player, Replay, Scenario, document::encounter_path};
 use sapphire_gameplay::{
-    ActorActions, ActorId, Buttons, DEFEATED, EncounterPhase, HitCue, PERFECT_DODGE, POISE_BROKEN,
-    Simulation, Stick,
+    About, ActorActions, ActorId, Buttons, CueFrom, DEFEATED, EncounterPhase, PERFECT_DODGE, Simulation,
+    Stick,
 };
 use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::AssetId;
@@ -775,25 +775,23 @@ fn count(replay: Replay, scenarios: &[Scenario]) -> Result<(Vec<Part>, u64, u32)
         counts.counters += countered.min((fired - counters_before) as u32);
         counters_before = fired;
         for cue in sim.cues() {
-            match cue.hit {
-                Some(HitCue { target, damage, .. }) if members.contains(&target) => {
-                    if cue.cue == DEFEATED {
-                        counts.falls += 1;
-                    } else if cue.cue != POISE_BROKEN {
-                        counts.hits_taken += 1;
-                        counts.damage_taken += u64::from(damage);
-                    }
+            let CueFrom::Actor(by) = cue.from;
+            match cue.about {
+                About::Hit(hit) if members.contains(&hit.target) => {
+                    counts.hits_taken += 1;
+                    counts.damage_taken += u64::from(hit.damage);
                 }
-                Some(HitCue { damage, .. })
-                    if members.contains(&cue.actor) && cue.cue != DEFEATED && cue.cue != POISE_BROKEN =>
-                {
+                About::Hit(hit) if members.contains(&by) => {
                     counts.hits_landed += 1;
-                    counts.damage_dealt += u64::from(damage);
+                    counts.damage_dealt += u64::from(hit.damage);
                 }
-                None if cue.cue == PERFECT_DODGE && members.contains(&cue.actor) => {
-                    counts.perfect_dodges += 1
+                About::Outcome(hit) if cue.cue == DEFEATED && members.contains(&hit.target) => {
+                    counts.falls += 1;
                 }
-                _ => {}
+                About::Nothing if cue.cue == PERFECT_DODGE && members.contains(&by) => {
+                    counts.perfect_dodges += 1;
+                }
+                About::Hit(_) | About::Outcome(_) | About::Nothing => {}
             }
         }
         if let Some(&(presses, idle)) = usize::try_from(tick - 1).ok().and_then(|index| input.get(index)) {

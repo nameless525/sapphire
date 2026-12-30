@@ -75,7 +75,7 @@ fn struck_from(ahead: f32) -> (Option<AssetId>, sapphire_core::Name) {
         let buttons = if step % 20 == 0 { Buttons::LIGHT } else { Buttons::NONE };
         tick.set(cast[0], ActorActions { buttons, stick: Stick::CENTER }).expect("room");
         sim.step(&tick);
-        let forced = sim.cues().filter_map(|cue| cue.hit).any(|hit| {
+        let forced = sim.cues().filter_map(|cue| cue.about.landed()).any(|hit| {
             hit.target == cast[1] && matches!(hit.outcome, HitOutcome::Flinched | HitOutcome::PoiseBroken)
         });
         scene.follow_simulation(&sim, &cast);
@@ -91,8 +91,8 @@ fn struck_from(ahead: f32) -> (Option<AssetId>, sapphire_core::Name) {
     let warrior = sim.actor(cast[1]).expect("alive");
     let reaction = warrior.moves.current.expect("it reacts").name;
     let warrior = scene.show.warriors[0].body;
-    let driver = scene.world().get::<sapphire_stage::anim_graph::GraphDriver>(warrior).expect("playing");
-    (driver.player.move_clip(), reaction)
+    let player = scene.graph_drawn(warrior).expect("playing");
+    (player.move_clip(), reaction)
 }
 
 #[test]

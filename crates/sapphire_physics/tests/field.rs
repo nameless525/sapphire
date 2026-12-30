@@ -559,9 +559,9 @@ fn a_height_field_replaced_in_place_is_met_at_its_new_height() {
     assert_eq!(world.floor_below(at, 64.0), Some(after));
 }
 
-/// A statics-only world copied, then the copy taking a field (M6 W14d: the arena's shared world, which a push
-/// changes by a copy while others hold it): the copy digests and is met as the world taking the same field in place
-/// is, holds no body, and the world it was copied from stays as it was.
+/// A statics-only world copied, then the copy taking a field (M6 W14d: a scene's ground, which stands on a copy of its
+/// fight's scenery and takes a terrain push of its own): the copy digests and is met as the world taking the same field
+/// in place is, holds no body, and the world it was copied from stays as it was.
 #[test]
 fn a_world_copied_then_edited_is_the_world_edited_in_place() {
     let source = world(false);

@@ -319,13 +319,14 @@ impl App for SandboxApp {
                     .with_root_motion(!options.clip_in_place)
                     .with_springs_on(options.springs != Some(false));
                 if let (Some(ik), Some(block)) = (&options.ik, renderer.ik_block) {
-                    let solver =
-                        scene.start_ik(ik, block, &content, player.pose()).map_err(AppInitError::msg)?;
+                    let solver = scene
+                        .start_ik(ik, block, &content, player.pose_to_fit())
+                        .map_err(AppInitError::msg)?;
                     player = player.with_ik(solver);
                 }
                 if let (Some(bed), Some(block)) = (options.ragdoll_drop, renderer.ik_block) {
                     let mut ragdoll = scene
-                        .start_ragdoll_drop(bed, block, &content, player.pose())
+                        .start_ragdoll_drop(bed, block, &content, player.pose_to_fit())
                         .map_err(AppInitError::msg)?;
                     ragdoll.ask(bed.throw());
                     player = player.with_ragdoll(ragdoll);
@@ -338,7 +339,7 @@ impl App for SandboxApp {
                 let mut driver = lookdev::graph_driver(&content, playable.kind).map_err(AppInitError::msg)?;
                 if let (Some(ik), Some(block)) = (&options.ik, renderer.ik_block) {
                     let solver = scene
-                        .start_ik(ik, block, &content, driver.player.pose())
+                        .start_ik(ik, block, &content, driver.pose_to_fit())
                         .map_err(AppInitError::msg)?;
                     driver = driver.with_ik(solver);
                 }
@@ -347,7 +348,7 @@ impl App for SandboxApp {
                 let fall = match (bed, renderer.ik_block) {
                     (Some(bed), Some(block)) => Some(
                         scene
-                            .start_ragdoll_drop(bed, block, &content, driver.player.pose())
+                            .start_ragdoll_drop(bed, block, &content, driver.pose_to_fit())
                             .map_err(AppInitError::msg)?,
                     ),
                     _ => None,
@@ -375,7 +376,6 @@ impl App for SandboxApp {
             let (pose, figure) = lookdev::hold(&mut content, &playable, &mut renderer.renderer, &device.gpu)?;
             let ground =
                 show.fight.show.load_arena_ground(&mut content, &mut renderer.renderer, &device.gpu)?;
-            let world = ground.share();
             let look = LookDev { town, fog_cards: renderer.fog_cards, pose, figure };
             let held = show.fight.show.held_enemy(&content)?;
             show.fight.show.spawn_arena(&mut scene, Arena { shot, look, ground, enemy, held });
@@ -417,9 +417,8 @@ impl App for SandboxApp {
                     .with_springs_on(options.springs != Some(false));
                 if let Some(ik) = &options.ik {
                     let look = ik.look.map(|look| (look, 0.0));
-                    let solver = scene
-                        .ik_on(world.clone(), look, &content, player.pose())
-                        .map_err(AppInitError::msg)?;
+                    let solver =
+                        scene.ik_on(look, &content, player.pose_to_fit()).map_err(AppInitError::msg)?;
                     player = player.with_ik(solver);
                 }
                 scene.play_clip(player);
@@ -429,10 +428,8 @@ impl App for SandboxApp {
                 content.load_graph(playable.kind, &mut renderer.renderer, &device.gpu)?;
                 show.fight.show.load_enemy_graph(&mut content, &mut renderer.renderer, &device.gpu)?;
                 let player = lookdev::graph_driver(&content, playable.kind).map_err(AppInitError::msg)?;
-                let solver = scene
-                    .ik_on(world.clone(), None, &content, player.player.pose())
-                    .map_err(AppInitError::msg)?;
-                let enemy = show.fight.show.enemy_driver(&content, world)?;
+                let solver = scene.ik_on(None, &content, player.pose_to_fit()).map_err(AppInitError::msg)?;
+                let enemy = show.fight.show.enemy_driver(&content)?;
                 show.fight.show.set_defeat_burst(&options.defeat_burst);
                 show.fight.show.set_powered_reactions(!options.powered_reactions_off);
                 show.fight.show.play_fighters(
@@ -741,7 +738,7 @@ impl App for SandboxApp {
                 dt,
                 platform,
                 self.scene.sound(),
-                self.show.fight.cue_sounds(self.input.is_paused()),
+                self.show.fight.cue_sounds(self.input.is_paused(), &self.scene),
             );
         }
         // Live link's audio reports, and a pushed pack's audio added again (M6 U12b).

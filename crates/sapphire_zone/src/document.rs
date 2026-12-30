@@ -3,7 +3,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::zone::ZoneDocument",
-//!     version: 2,
+//!     version: 3,
 //!     data: (
 //!         grid: (cell_size: 32.0),
 //!         placements: [
@@ -74,6 +74,8 @@
 //!         sounds: Some((beds: [(name: "gate_wind", position: (3.2, 4.0, -20.0), shape: Sphere(radius: 12.0), edge: 6.0, cue: "4a1c2f0e-0b6d-4d43-9a57-3c41e6a8b201")])),
 //!         // Effects the world plays while their cells are in (the `effects` module): embers over the gate's brazier.
 //!         effects: [(id: "5b0e7a13", effect: "ember_drift", position: (3.2, 1.1, -20.0), looped: true)],
+//!         // Crates and barrels the simulation moves (the `props` module), each of a kind with a document of its own.
+//!         props: [(name: "gate_crate", kind: "../../props/crate.prop.ron", position: (2.0, 0.4, -18.0), turn: 15.0)],
 //!     ),
 //! )
 //! ```
@@ -82,7 +84,7 @@
 //! fields are errors. Everything is plain and reflected, so the editor can edit a document by a
 //! reflection path (`placements[3].at[1]`) and splice the text.
 //!
-//! **Stable IDs:** a spawner's, trigger's, checkpoint's, spline's or exit's name is its identity. Its ID
+//! **Stable IDs:** a spawner's, trigger's, checkpoint's, spline's, exit's or prop's name is its identity. Its ID
 //! is the name's hash ([`Name`]), which no other entry's addition or order can change, so a replay and
 //! a save can name it. A placement, an instance, a light, an atmosphere volume, a wind volume or a placed effect has
 //! an `id` instead (M6 T8a, version 2): unique across those lists, made on insert, what an editor selects it by however the
@@ -98,9 +100,9 @@
 //! off it or cut off from the one before fails by its field: the pipeline's `zone` module has that.
 //!
 //! **Prefabs** are resolved at cook, so nothing about them reaches the runtime: the pipeline's `zone`
-//! module has what a prefab is. `day`, `rigs` and each atmosphere volume's `look` are paths from this
+//! module has what a prefab is. `day`, `rigs`, each atmosphere volume's `look` and each prop's `kind` are paths from this
 //! document's directory, since those documents are no asset kind: the cook checks them and holds their text in
-//! the zone.
+//! the zone, or, of a prop's kind, what it says.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -128,6 +130,7 @@ use crate::grid::{Bounds, Grid, MAX_COORDINATE, Place};
 use crate::ids;
 use crate::layers;
 use crate::look::{ZoneFog, ZoneFroxels, ZoneWeather, ZoneWind};
+use crate::props::{self, CookedPropLook, PropKind, ZoneProp};
 use crate::reflections::{self, ReflectionProbe};
 use crate::rooms::{self, ZoneRoom};
 use crate::sounds::{self, ZoneSounds};
@@ -285,17 +288,23 @@ pub struct ZoneDocument {
     /// its placements, instances and lights, which a cook appends to its own in this order: the [`layers`] module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<String>,
+    /// Its props (M7 D3b): crates and barrels the simulation moves, each of a kind described in a document of its own:
+    /// the [`props`] module. At most [`props::MAX_PROPS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<ZoneProp>,
 }
 
 impl Versioned for ZoneDocument {
     /// 1: M3 W1. 2: M6 T8a's IDs, which a version 1 document reads with from its entries' places
     /// ([`ZoneDocument::with_place_ids`]); every other field it adds is optional, so a version 1 document decodes as it is.
     /// M6 T8b's `layers` is one of those: optional at version 2, so a zone that names none writes as it did.
-    const VERSION: u32 = 2;
+    /// 3: M7 D3b's `props`, optional too, so a version 2 document decodes as it is, with none.
+    const VERSION: u32 = 3;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
             1 => data.decode::<Self>().map(Self::with_place_ids).map_err(VersionError::Decode),
+            2 => data.decode::<Self>().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -722,6 +731,8 @@ pub struct ZoneGeometry {
     pub proxies: BTreeMap<Place, AssetId>,
     /// A shelter tile for each cell, at the cook's texel (M6 W6), if its weather may let rain or snow fall.
     pub shelter: Option<crate::shelter::CookedZoneShelter>,
+    /// Each kind its props name, in [`ZoneDocument::prop_kinds`]' order (M7 D3b).
+    pub prop_kinds: Vec<PropKind>,
 }
 
 impl ZoneDocument {
@@ -751,6 +762,13 @@ impl ZoneDocument {
     #[must_use]
     pub fn volume_looks(&self) -> Vec<&str> {
         atmosphere::looks(&self.volumes)
+    }
+
+    /// Every kind its props name, by path, each once in the order first named: the files a cook reads for
+    /// [`ZoneGeometry::prop_kinds`].
+    #[must_use]
+    pub fn prop_kinds(&self) -> Vec<&str> {
+        props::kinds(&self.props).into_iter().map(|(_, kind)| kind).collect()
     }
 
     /// Every ambience it names, its own first and then its volumes' in their order, each once, with the field that
@@ -912,6 +930,7 @@ impl ZoneDocument {
             surfaces::check(table, self.colliders.is_some(), self.terrain.is_some())?;
         }
         anchors::check(&self.anchors)?;
+        props::check(&self.props)?;
         if let Some(sounds) = &self.sounds {
             sounds::check(sounds)?;
         }
@@ -1041,19 +1060,32 @@ impl ZoneDocument {
 
     /// What the simulation reads of this document, with stable IDs, in ID order. A document that names a
     /// `terrain` is refused by that field: its field of heights is the cook's to make from the tiles, as the
-    /// navigation is, so only a cooked zone holds it (M6 W12a).
+    /// navigation is, so only a cooked zone holds it (M6 W12a). So is one with props, whose kinds are documents of
+    /// their own: [`Self::simulation_with`] takes them.
     pub fn simulation(&self) -> Result<ZoneSimulation, ZoneError> {
+        self.simulation_with(&[]).map(|(simulation, _)| simulation)
+    }
+
+    /// [`Self::simulation`] of a zone with props, from each of [`Self::prop_kinds`] as read, in its order, with what
+    /// presentation reads of each prop: the pairing a cooked zone holds them to.
+    pub fn simulation_with(
+        &self,
+        kinds: &[PropKind],
+    ) -> Result<(ZoneSimulation, Vec<CookedPropLook>), ZoneError> {
         if self.terrain.is_some() {
             return Err(ZoneError::invalid(
                 "terrain",
                 "its field of heights is the cook's to make from its tiles: read the cooked zone",
             ));
         }
-        self.simulation_but_terrain()
+        self.simulation_but_terrain(kinds)
     }
 
-    /// [`Self::simulation`] with no terrain, which a cook fills.
-    fn simulation_but_terrain(&self) -> Result<ZoneSimulation, ZoneError> {
+    /// [`Self::simulation_with`] with no terrain, which a cook fills.
+    fn simulation_but_terrain(
+        &self,
+        kinds: &[PropKind],
+    ) -> Result<(ZoneSimulation, Vec<CookedPropLook>), ZoneError> {
         self.check()?;
         let mut spawners: Vec<CookedSpawner> = self
             .spawners
@@ -1139,7 +1171,8 @@ impl ZoneDocument {
         water.sort_unstable_by_key(|body| body.id);
         check_distinct("water", &water, |body| (body.id, &body.name))?;
         let sorted_set = |ids: &[AssetId]| ids.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
-        Ok(ZoneSimulation {
+        let (props, looks) = props::cook(&self.props, kinds)?;
+        let simulation = ZoneSimulation {
             colliders: self.colliders,
             spawners,
             patrols,
@@ -1151,12 +1184,14 @@ impl ZoneDocument {
             water,
             terrain: None,
             anchors: anchors::cook(&self.anchors)?,
-        })
+            props,
+        };
+        Ok((simulation, looks))
     }
 
     /// The cooked zone, from what a cook made of its geometry.
     pub fn cook(&self, geometry: ZoneGeometry) -> Result<Zone, ZoneError> {
-        let mut simulation = self.simulation_but_terrain()?;
+        let (mut simulation, props) = self.simulation_but_terrain(&geometry.prop_kinds)?;
         if geometry.navigation.is_some() != self.navigation.is_some() {
             let problem = format!(
                 "the document asks for {} and the cook made {}",
@@ -1332,6 +1367,7 @@ impl ZoneDocument {
             ambience,
             floaters: Vec::new(),
             far: Vec::new(),
+            props,
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for &place in &places {

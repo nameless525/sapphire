@@ -3,20 +3,29 @@
 use std::time::Duration;
 
 use sapphire_math::{Vec2, Vec3, det};
-use sapphire_moves::{ControllerProfile, MAX_JUMP_REACH, ProfileError};
+use sapphire_moves::{ControllerProfile, MAX_JUMP_REACH, PUSH_FORCE, ProfileError};
 use sapphire_physics::{BodyDesc, BodyId, CollisionGroups, Group, GroupMask, Pose, Shape};
 use sapphire_time::SimDuration;
 
 use crate::checksum::StateHasher;
+use crate::props::FALLEN;
 
-/// What a character's capsule hits: the scenery, invisible walls and other characters.
-fn capsule_groups() -> CollisionGroups {
-    CollisionGroups::new(Group::Character.mask(), Group::World | Group::Character | Group::CharacterBlocker)
+/// What a character's capsule hits: the scenery, invisible walls and other characters, and in a world with `props`,
+/// those. The checksum holds this, so in a world without any it says nothing of them.
+pub(super) fn capsule_groups(props: bool) -> CollisionGroups {
+    let scenery = Group::World | Group::Character | Group::CharacterBlocker;
+    CollisionGroups::new(Group::Character.mask(), if props { scenery | Group::Prop } else { scenery })
 }
 
-/// What a defeated character's capsule is: in no group, so nothing meets it, and meeting only scenery.
-pub(super) fn fallen_groups() -> CollisionGroups {
-    CollisionGroups::new(GroupMask::NONE, Group::World | Group::CharacterBlocker)
+/// What a defeated character's capsule is: in no group, so nothing meets it, and meeting only scenery. Among props, a
+/// heavy one is a floor to it still ([`FALLEN`]).
+pub(super) fn fallen_groups(props: bool) -> CollisionGroups {
+    let scenery = Group::World | Group::CharacterBlocker;
+    if props {
+        CollisionGroups::new(FALLEN, scenery | Group::Prop)
+    } else {
+        CollisionGroups::new(GroupMask::NONE, scenery)
+    }
 }
 
 /// Writes every number as canonical bytes: destructured, so a new field can't be forgotten.
@@ -53,6 +62,7 @@ pub(super) fn write_canonical(profile: &ControllerProfile, hasher: &mut StateHas
         swim_depth,
         swim_speed,
         stamina,
+        push_force,
     } = *profile;
     hasher.f32s(&[
         height,
@@ -91,6 +101,11 @@ pub(super) fn write_canonical(profile: &ControllerProfile, hasher: &mut StateHas
             hasher.f32(seconds);
         }
         None => hasher.u8(0),
+    }
+    // Nothing unless it's set, so a recording made before there was one still finds its profiles.
+    if let Some(newtons) = push_force {
+        hasher.u8(1);
+        hasher.f32(newtons);
     }
 }
 
@@ -183,7 +198,7 @@ impl ResolvedProfile {
             id,
             shape: self.capsule(),
             pose: Pose::new(feet + self.feet_to_center(), det::quat_from_rotation_y(yaw)),
-            groups: capsule_groups(),
+            groups: capsule_groups(false),
         }
     }
 
@@ -215,6 +230,11 @@ impl ResolvedProfile {
 
     pub(super) const fn walkable_cos(&self) -> f32 {
         self.walkable_cos
+    }
+
+    /// The most it pushes a prop with, in newtons.
+    pub(crate) fn push_force(&self) -> f32 {
+        self.authored.push_force.unwrap_or(PUSH_FORCE)
     }
 
     pub(super) const fn turn_rate(&self) -> f32 {

@@ -10,6 +10,8 @@ license.workspace = true
 [dependencies]
 # Profiles, poses, the ground's plain data and the rules every ragdoll solver shares.
 sapphire_anim.workspace = true
+# What a character's body is, and how far its elbows and knees go.
+sapphire_body.workspace = true
 sapphire_math.workspace = true
 # The bodies and joints, in a world of the ragdoll's own.
 sapphire_physics.workspace = true
@@ -20,6 +22,8 @@ thiserror.workspace = true
 sapphire_assets.workspace = true
 # Counts allocations under R6's test.
 sapphire_core.workspace = true
+# The ID that a test's body is on.
+sapphire_serialize.workspace = true
 
 [lints]
 workspace = true

@@ -13,9 +13,9 @@
 //!
 //! ```
 //! # use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, Rig, Subject};
+//! # use sapphire_ground::Ground;
 //! # use sapphire_math::{Vec2, Vec3};
-//! # use sapphire_physics::PhysicsWorld;
-//! let world = PhysicsWorld::new(Vec::new(), 0).unwrap();
+//! let ground = Ground::default(); // The scene's: `Scene::ground`.
 //! let mut camera = CameraDirector::new(CameraTuning::default_tuning(), 7).unwrap();
 //! camera.set_rig(Rig::Combat, true);
 //! let player = Subject { position: Vec3::ZERO, height: 1.7, radius: 0.35 };
@@ -35,7 +35,7 @@
 //!         aspect: 16.0 / 9.0,
 //!         face: None,            // The normal of the face the player climbs, for `Rig::Climb`.
 //!     },
-//!     &world,
+//!     &ground,
 //! );
 //!
 //! // The view, and the yaw the next tick's stick turns by, in `CombatControls::next_tick`:
@@ -105,8 +105,8 @@
 //!
 //! # Collision
 //!
-//! The `collision` module's docs have the method. It casts spheres through `sapphire_physics` against
-//! `Group::World | Group::CameraBlocker`: the eye's sweep never enters a collider, a thin occluder is
+//! The `collision` module's docs have the method. It sweeps a sphere against the scene's ground
+//! ([`Purpose::Camera`](sapphire_ground::Purpose::Camera)): the eye's sweep never enters a collider, a thin occluder is
 //! passed behind for a while rather than pumped in front of, and the rest come in early and leave
 //! slowly. A takeover's eye keeps to the same rule with no arm ([`CameraDirector::set_takeover`]).
 //!

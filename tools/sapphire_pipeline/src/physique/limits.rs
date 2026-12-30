@@ -559,6 +559,17 @@ pub enum Part {
     Turn,
 }
 
+/// Where `angle` goes past the nearer of its two bounds, and that bound: none within them. The way back can be on round
+/// through a half turn, as a reader's room counts it, and the angle is then past a half turn.
+fn beyond(angle: f64, [least, most]: [f64; 2]) -> Option<(f64, f64)> {
+    let past = [least - angle, angle - most];
+    if past[0].max(past[1]) <= 0.0 {
+        return None;
+    }
+    let [below, above] = past.map(|past| if past < 0.0 { past + 2.0 * PI } else { past });
+    Some(if below < above { (least - below, least) } else { (most + above, most) })
+}
+
 /// Where a clip takes a joint further than any limit follows it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Past {
@@ -658,7 +669,9 @@ impl Widening {
             match (bound.limit, bound.most) {
                 (Limit::Swing { swing, wrist, .. }, Limit::Swing { swing: most, twist: rolls, .. }) => {
                     let part = if wrist { Part::WholeTurn } else { Part::Twist };
-                    past(part, twist, rolls[usize::from(twist > 0.0)]);
+                    if let Some((angle, most)) = beyond(twist, rolls) {
+                        past(part, angle, most);
+                    }
                     let over = swing_excess(turn.swing, most).max(1.0);
                     let angle = turn.swung();
                     past(Part::Swing, angle, angle / over);
@@ -667,9 +680,12 @@ impl Widening {
                     }
                 }
                 (_, Limit::Hinge { range, slack, turn: rolls, .. }) => {
-                    past(Part::Bend, one, range[usize::from(one > 0.0)]);
+                    for (part, angle, bounds) in [(Part::Bend, one, range), (Part::Turn, twist, rolls)] {
+                        if let Some((angle, most)) = beyond(angle, bounds) {
+                            past(part, angle, most);
+                        }
+                    }
                     past(Part::Sideways, other, slack);
-                    past(Part::Turn, twist, rolls[usize::from(twist > 0.0)]);
                 }
                 _ => {}
             }
@@ -773,6 +789,8 @@ impl Bound {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use sapphire_assets::clip::{Clip, PackedRotation, RotationTrack};
     use sapphire_assets::physique::body_on;
     use sapphire_assets::rig::HumanBone;
@@ -1025,6 +1043,73 @@ mod tests {
                 assert!(swing.iter().all(|bound| bound.abs() <= FARTHEST + 1e-9), "{swing:?}");
                 assert!(twist.iter().all(|bound| bound.abs() <= degrees(115.0) + 1e-9), "{twist:?}");
             }
+        }
+    }
+
+    /// A turn past a half turn is past the bound that is nearer on round, and one within its bounds is past none.
+    #[test]
+    fn a_turn_is_past_the_nearer_of_its_bounds() {
+        let bounds = [-115.0, 95.0].map(degrees);
+        for (angle, past) in [
+            (0.0, None),
+            (-115.0, None),
+            (95.0, None),
+            (100.0, Some((100.0, 95.0))),
+            (-120.0, Some((-120.0, -115.0))),
+            (165.0, Some((165.0, 95.0))),
+            (175.0, Some((-185.0, -115.0))),
+            (-175.0, Some((-175.0, -115.0))),
+        ] {
+            let found = beyond(degrees(angle), bounds);
+            assert_eq!(found.is_some(), past.is_some(), "{angle}");
+            if let Some(((found, bound), (wanted, most))) = found.zip(past) {
+                assert!(
+                    (found - degrees(wanted)).abs() < 1e-12 && bound == degrees(most),
+                    "{angle}: {found}"
+                );
+            }
+        }
+    }
+
+    /// The clips' scripts know a shoulder's and an ankle's limits too. `joint_limits.json`, beside them, has poses and how
+    /// far past the furthest that a clip may go each is: `test_figure_pose.py` holds the scripts to it, and this the cook.
+    #[test]
+    fn the_scripts_read_a_shoulder_and_an_ankle_as_the_cook_does() {
+        #[derive(serde::Deserialize)]
+        struct Table {
+            rest: BTreeMap<String, [f64; 3]>,
+            poses: Vec<Posed>,
+        }
+        /// `joint` turned from how it rests by `turn`, a rotation vector in the model's space, all in degrees.
+        #[derive(serde::Deserialize)]
+        struct Posed {
+            joint: String,
+            what: String,
+            turn: [f64; 3],
+            past: f64,
+        }
+        let table: Table =
+            serde_json::from_str(include_str!("../../../motion/joint_limits.json")).expect("reads");
+        let figure = figure();
+        let joint = |name: &str| {
+            let named = |(bone, _): &&(HumanBone, usize)| format!("{bone:?}") == name;
+            figure.bones.iter().find(named).expect("a bone").1
+        };
+        for (name, at) in &table.rest {
+            let off = figure.rest[joint(name)].position.distance(DVec3::from(*at));
+            assert!(off < 1e-6, "{name} rests {off} m from where the table has it");
+        }
+        let bounds: Vec<Bound> = figure.make(&[], &[]).limits.iter().map(|limit| limit.bound).collect();
+        for Posed { joint: name, what, turn, past } in table.poses {
+            let mut pose: Vec<DQuat> = figure.rest.iter().map(|rest| rest.rotation).collect();
+            let turned = &mut pose[joint(&name)];
+            *turned = DQuat::from_scaled_axis(DVec3::from(turn.map(degrees))) * *turned;
+            let mut widening = Widening::new(bounds.clone());
+            widening.add(&turns(&figure.body, &pose), 0);
+            let id = SegmentId::ALL.iter().find(|id| format!("{id:?}") == name).expect("a segment");
+            let found = widening.past[id.index()].iter().map(|past| past.angle.abs() - past.most.abs());
+            let found = found.fold(0.0, f64::max).to_degrees();
+            assert!((found - past).abs() < 0.01, "{name}, {what}: {found} past, and the table has {past}");
         }
     }
 

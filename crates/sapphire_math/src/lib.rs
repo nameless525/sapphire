@@ -38,7 +38,8 @@
 //! # Determinism
 //!
 //! [`det`] holds the transcendental functions and rotation helpers the simulation may use, and
-//! [`rng`] its seeded random numbers. Both give one result per input on every target.
+//! [`rng`] its seeded random numbers. Both give one result per input on every target. [`float_state`] keeps
+//! the processor computing as they assume, whatever a library has done to the thread.
 //!
 //! # Not here yet
 //!
@@ -48,6 +49,7 @@ pub mod bounds;
 pub mod color;
 pub mod det;
 pub mod ease;
+pub mod float_state;
 pub mod frustum;
 pub mod projection;
 pub mod rng;

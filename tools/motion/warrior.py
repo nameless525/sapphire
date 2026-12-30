@@ -633,14 +633,18 @@ def row_of(name):
     return name.removesuffix('_behind')
 
 
-def reaction(name, body, left, right, sword, free, carry=None):
+# An elbow that keeps its way.
+STILL_LEFT_ELBOW = [(0, LEFT_ELBOW), (1, LEFT_ELBOW)]
+
+
+def reaction(name, body, left, right, sword, free, carry=None, left_elbow=STILL_LEFT_ELBOW):
     _, _, ticks, root, _, _ = move_data(row_of(name))
 
     def build(tick):
         grip = curve(tick, sword)
         if carry is None:
             return authored(tick, body, left, right, grip[:3], turn(*grip[3:]), curve(tick, free),
-                            linear(tick, root)[2])
+                            linear(tick, root)[2], left_elbow=curve(tick, left_elbow))
         blade = turn(*grip[3:])
         offset, lift, roll, envelope = carry
         weight, = curve(tick, envelope)
@@ -648,7 +652,7 @@ def reaction(name, body, left, right, sword, free, carry=None):
         direction = norm(add(axis, (0,lift*weight,0)))
         blade = qmul(qmul(aim_rotation(axis, direction), blade), qaxis(Y, roll*weight))
         pose = authored(tick, body, left, right, add(grip[:3], mul(offset,weight)),
-                        blade, curve(tick, free), linear(tick, root)[2])
+                        blade, curve(tick, free), linear(tick, root)[2], left_elbow=curve(tick, left_elbow))
         pose.roll_preference = .08 + 1.62*weight
         if row_of(name) == 'stagger_light':
             pose.cuff_clearance, = curve(tick, [(0,(0,)), (2,(.65,)), (5,(1,)), (ticks,(1,))])
@@ -729,25 +733,35 @@ def stagger_light(name='stagger_light', body=STAGGER_LIGHT_BODY):
         ((-.105,0,.015), 0, 70, [(0,(0,)), (3,(.75,)), (6,(1,)), (12,(1,)), (18,(0,))]))
 
 
-def stagger_heavy(name='stagger_heavy', body=STAGGER_HEAVY_BODY):
+# Where the free hand goes in a heavy stagger: thrown up and back with the chest, then hanging ahead of the buckle.
+STAGGER_HEAVY_FREE = [(0, GUARD_FREE), (5, (.66,1.18,-.05)), (8, (.75,1.29,-.19)), (15, (.67,.87,.23)),
+                      (22, (.55,.64,.28)), (29, (.58,.66,.26)), (41, GUARD_FREE)]
+# From behind the chest leaves it: the arm trails, long and low, the elbow behind the shoulder, until the buckle.
+STAGGER_HEAVY_BEHIND_ELBOW = [(0, LEFT_ELBOW), (3, (-.05,-.6,-.8)), (10, (-.05,-.6,-.8)), (14, LEFT_ELBOW)]
+STAGGER_HEAVY_BEHIND_FREE = [(0, GUARD_FREE), (5, (.88,.96,0)), (8, (.94,.96,-.12)), (15, (.67,.87,.23)),
+                             (22, (.55,.64,.28)), (29, (.58,.66,.26)), (41, GUARD_FREE)]
+
+
+def stagger_heavy(name='stagger_heavy', body=STAGGER_HEAVY_BODY, free=STAGGER_HEAVY_FREE,
+                  left_elbow=STILL_LEFT_ELBOW):
     # Bigger recoil, a backward catch step, then a visible buckle and a low exposed hold.
     return reaction(name, body, [
-        (0, GUARD_LEFT), (4, GUARD_LEFT), (9, (.43,.10,.14,16,26)),
-        (15, (.45,-.37,.17,17,19)), (20, (.46,-.61,0,17,0)),
+        (0, GUARD_LEFT), (4, GUARD_LEFT), (9, (.43,.10,.14,16,2)),
+        (15, (.45,-.37,.17,17,4)), (20, (.46,-.61,0,17,0)),
         (34, (.46,-.61,0,17,0)), (37, (.40,-.68,.066,14,4)),
         (41, rest_boot(GUARD_LEFT,-.9375)),
     ], [
-        (0, GUARD_RIGHT), (1, GUARD_RIGHT), (5, (-.38,-.57,.095,-20,-6)),
-        (8, (-.41,-.98,.055,-23,-11)), (11, (-.43,-1.21,0,-23,-8)), (26, (-.43,-1.21,0,-23,0)),
-        (31, (-.41,-1.25,.073,-20,7)), (35, rest_boot(GUARD_RIGHT,-.9375)),
+        (0, GUARD_RIGHT), (1, GUARD_RIGHT), (5, (-.355,-.57,.095,-13,42)),
+        (8, (-.35,-.98,.055,-8,38)), (11, (-.35,-1.21,0,-7,20)), (17, (-.35,-1.21,0,-7,44)),
+        (22, (-.35,-1.21,0,-7,51)), (27, (-.35,-1.21,0,-7,53)), (31, (-.28,-1.18,.03,-6,54)),
+        (35, (*rest_boot(GUARD_RIGHT,-.9375)[:4], 24)), (41, rest_boot(GUARD_RIGHT,-.9375)),
     ], [
         (0, GUARD_GRIP + GUARD_SWORD), (5, (-.77,1.29,.14,40,-76,-10)),
         (10, (-.88,1.23,-.14,58,-112,-18)), (17, (-.63,.68,.06,112,-84,-3)),
         (23, (-.58,.58,.12,121,-54,0)), (30, (-.58,.60,.14,115,-48,-2)),
         (41, GUARD_GRIP + GUARD_SWORD),
-    ], [(0, GUARD_FREE), (5, (.66,1.18,-.05)), (8, (.75,1.29,-.19)), (15, (.67,.87,.23)), (22, (.55,.64,.28)),
-        (29, (.58,.66,.26)), (41, GUARD_FREE)],
-        ((-.14,.025,-.06), .195, 105, [(0,(0,)), (8,(0,)), (16,(1,)), (30,(1,)), (38,(0,))]))
+    ], free,
+        ((-.14,.025,-.06), .195, 105, [(0,(0,)), (8,(0,)), (16,(1,)), (30,(1,)), (38,(0,))]), left_elbow)
 
 
 DOWN = (-.075,-.53,-.14, -81,-9,-8, -5,-5,-2, -2,1,-1, 20,19,2)
@@ -768,13 +782,19 @@ def settle_down_carry(pose, weight, held):
         pose.cuff_approach = qrot(blade, X), DOWN_CUFF_ELBOW
 
 
-def low_pose(tick, body, left, right, sword, free, root=0, floor_hand=0, carry=0):
+# Where the free arm's elbow goes on the floor: under the arm, so that the forearm lies along the ground in front.
+FLOOR_ELBOW = (1, -.4, -.6)
+# And where the arm bears weight as the body rolls: further out of its way.
+BRACED_ELBOW = (1, -.15, -.28)
+
+
+def low_pose(tick, body, left, right, sword, free, root=0, floor_hand=0, carry=0, floor_elbow=FLOOR_ELBOW):
     grip = curve(tick, sword)
     hips, *upper = split_body(curve(tick, body))
     pose = Pose(add(hips, (0, 0, carry)), *upper)
     pose.boots((curve(tick, left), curve(tick, right)), root, knees_up=floor_hand)
     pose.sword(grip[:3], turn(*grip[3:]), RIGHT_ELBOW)
-    pose.free_hand(curve(tick, free), lerp(LEFT_ELBOW, (1, -.15, -.28), floor_hand))
+    pose.free_hand(curve(tick, free), lerp(LEFT_ELBOW, floor_elbow, floor_hand))
     return pose
 
 
@@ -810,14 +830,14 @@ def knockdown():
     ]
     # The free boot is carried into flight as the right toe finishes its
     # push. Aim both tracks in travel space before the launch.
-    left = [(0, (.37,-.105,.235,13,8)), (2, (.38,-.028,.196,14,6)),
-            (4, (.39,.025,.205,14,8)), moving(9,.41,.47,.35,14,14),
-            moving(17,.47,.64,.51,17,22), moving(26,.43,.65,.31,20,3),
-            moving(31,.41,.73,.14,19,-9), (40, rest_boot(DOWN_LEFT,travel))]
+    left = [(0, (.31,-.105,.13,8,52)), (2, (.34,-.028,.10,10,42)),
+            (4, (.38,.025,.15,13,20)), moving(9,.41,.47,.35,14,-4),
+            moving(17,.47,.64,.51,17,-14), moving(26,.43,.65,.31,20,-22),
+            moving(31,.41,.73,.14,19,-14), (40, rest_boot(DOWN_LEFT,travel))]
     right = [(0, (-.275,.166,0,-17,10)), (3, (-.275,.166,0,-18,22)),
              (4, (-.286,.126,.050,-19,23)), (5, (-.317,.060,.083,-20,23)),
-             (6, (-.35,.00,.106,-20,22)), moving(10,-.38,.06,.30,-23,17),
-             moving(18,-.44,.35,.56,-23,28), moving(27,-.42,.60,.20,-24,2),
+             (6, (-.35,.00,.106,-20,22)), moving(10,-.38,.06,.30,-21,14),
+             moving(18,-.44,.35,.56,-18,-14), moving(27,-.42,.60,.20,-21,-18),
              (39, rest_boot(DOWN_RIGHT,travel))]
     sword = [(0, (-.755,1.040,.347,47,-23,-26)),
              (2, (-.803,1.100,.393,49,-29,-27)),
@@ -868,13 +888,15 @@ def recover():
         (36, (.036,-.115,-.009, 8,-12,-4, 12,-8,2, 7,-9,3, -12,26,-2)),
         (40, GUARD),
     ]
-    left = [(0, DOWN_LEFT), (3, DOWN_LEFT), (7, (.43,.50,.083,21,-15)),
-            (11, (.386,.219,0,15,-6)), (14, (.386,.219,0,15,0)),
-            (31, (.386,.219,0,15,0)), (35, (.374,.28,.042,13,6)),
+    # The left boot is on its toes under the kneeling shin until the knee has left the ground. The right one stands
+    # flat out to the side, turned out as far as the leg is.
+    left = [(0, DOWN_LEFT), (3, DOWN_LEFT), (7, (.33,.28,.08,6,10)),
+            (11, (.315,.15,0,11,30)), (14, (.315,.15,0,11,42)), (18, (.315,.15,0,11,58)),
+            (24, (.315,.15,0,11,48)), (30, (.315,.15,0,11,26)), (35, (.355,.25,.07,13,12)),
             (40, rest_boot(GUARD_LEFT,travel))]
-    right = [(0, DOWN_RIGHT), (4, DOWN_RIGHT), (9, (-.40,.40,.132,-18,11)),
-             (14, (-.42,.008,.084,-20,27)), (18, (-.41,-.18,0,-20,29)),
-             (25, (-.41,-.18,0,-20,13)), (29, (-.375,-.15,.047,-18,6)),
+    right = [(0, DOWN_RIGHT), (4, DOWN_RIGHT), (9, (-.25,.063,.087,-60,15)),
+             (14, (-.38,.075,.086,-60,21)), (18, (-.43,-.006,0,-68,0)),
+             (25, (-.43,-.006,0,-68,0)), (29, (-.37,-.15,.04,-56,8)),
              (33, rest_boot(GUARD_RIGHT,travel))]
     sword = [
         (0, DOWN_GRIP + DOWN_SWORD),
@@ -896,7 +918,8 @@ def recover():
     def build(tick):
         travel_at = linear(tick, root)[2]
         folded = curve(tick, [(0,(1,)), (14,(.87,)), (22,(.37,)), (29,(0,))])[0]
-        pose = low_pose(tick, body, left, right, sword, free, travel_at, floor_hand=folded)
+        pose = low_pose(tick, body, left, right, sword, free, travel_at, floor_hand=folded,
+                        floor_elbow=curve(tick, [(12,FLOOR_ELBOW), (24,BRACED_ELBOW)]))
         wrist, pole = pose.free_target
         plant = curve(tick, [(0,(1,)), (15,(1,)), (23,(0,))])[0]
         pose.free_hand(sub(wrist, (0, 0, travel_at * plant)), pole)
@@ -961,7 +984,8 @@ def death():
             (57, (.625,.215,-.19))]
     def build(tick):
         pose = low_pose(tick, body, left, right, sword, free, linear(tick, root)[2],
-                        floor_hand=curve(tick, [(0,(0,)), (25,(.35,)), (45,(1,))])[0])
+                        floor_hand=curve(tick, [(0,(0,)), (25,(.35,)), (45,(1,))])[0],
+                        floor_elbow=BRACED_ELBOW)
         catch, = curve(tick, [(0,(0,)), (31,(0,)), (44,(1,))])
         hand, elbow = pose.free_target
         pose.free_hand(add(hand, mul((.25,-.015,.2),catch)),
@@ -1435,7 +1459,8 @@ CLIPS = {
     # Side variants (M6 A8): a hit from behind plays these over the row's timing, root and boots.
     'stagger_light_behind': (lambda: stagger_light('stagger_light_behind', from_behind(STAGGER_LIGHT_BODY, 1)),
                              'A blow from behind: the trunk thrown forward over the same catch step.'),
-    'stagger_heavy_behind': (lambda: stagger_heavy('stagger_heavy_behind', from_behind(STAGGER_HEAVY_BODY, .8)),
+    'stagger_heavy_behind': (lambda: stagger_heavy('stagger_heavy_behind', from_behind(STAGGER_HEAVY_BODY, .8),
+                                                     STAGGER_HEAVY_BEHIND_FREE, STAGGER_HEAVY_BEHIND_ELBOW),
                              'A blow from behind: the trunk pitched forward over the same backstep and hold.'),
     'knockdown': (knockdown, 'Backward fall, floor rebound and a still landing pose.'),
     'recover': (recover, 'Roll onto the free hand, fold a boot beneath the hips and push up.'),
@@ -1565,11 +1590,11 @@ SWORD_HAND = {
         (20, (128, 43, (-0.30, -0.90, -0.32))),
     ],
     'stagger_heavy': [
-        (0, (128, 43, (-0.30, -0.90, -0.32))), (4, (141, 45, (-0.39, -0.88, -0.26))),
-        (8, (169, 51, (0.12, -0.89, -0.44))), (12, (204, 53, (-0.42, -0.86, -0.31))),
-        (16, (131, 34, (0.56, -0.83, 0.09))), (20, (142, 33, (0.90, -0.18, 0.39))),
-        (26, (158, 55, (0.74, -0.62, 0.25))), (31, (225, 63, (-0.38, -0.72, -0.59))),
-        (36, (187, 41, (0.74, 0.13, -0.66))), (42, (128, 43, (-0.30, -0.90, -0.32))),
+        (0, (128, 43, (-0.30, -0.90, -0.32))), (4, (149, 36, (-0.12, -0.91, -0.41))),
+        (8, (174, 50, (-0.00, -0.96, -0.29))), (12, (194, 60, (0.94, -0.23, -0.24))),
+        (16, (211, 49, (0.13, 0.04, -0.99))), (20, (193, 39, (0.46, 0.35, -0.82))),
+        (26, (175, 35, (0.71, 0.47, -0.53))), (31, (162, 34, (0.67, 0.31, -0.68))),
+        (36, (144, 33, (0.74, 0.20, -0.64))), (42, (128, 43, (-0.30, -0.90, -0.32))),
     ],
     'stagger_light_behind': [
         (0, (173, 34, (-0.15, -0.81, -0.58))), (2, (192, 20, (0.05, -0.40, -0.91))),

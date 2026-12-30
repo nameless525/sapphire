@@ -112,7 +112,22 @@ pub struct ControllerProfile {
     /// none, A19). `None`, the default,
     /// is no stamina at all: traversal never tires.
     pub stamina: Option<f32>,
+
+    /// How hard it pushes a heavy prop it walks into, in newtons, or [`PUSH_FORCE`] for `None`. A prop that takes more
+    /// than this to slide stays where it is.
+    ///
+    /// Not in a document yet, and a cooked set leaves it out: a recording knows a set by its cooked bytes, so a new field
+    /// there would refuse every recording made before it.
+    #[serde(skip)]
+    #[reflect(ignore)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub push_force: Option<f32>,
 }
+
+/// What a character pushes with whose [`ControllerProfile::push_force`] says nothing, in newtons. Where both frictions are 0.5
+/// that slides crates up to 91 kg: one of 60 kg goes at 0.7 m/s for a walker at 2 m/s and at 2 m/s for a runner at 6,
+/// and one of 300 kg, which takes 1,472 N, stays.
+pub const PUSH_FORCE: f32 = 450.0;
 
 /// How a character is getting about besides its feet (spec §5.22, M6 A14): held beside the controller's
 /// ground mode, in the state checksum, and compared by name in a body's graph (`traversal == Climbing`).
@@ -190,6 +205,7 @@ impl Default for ControllerProfile {
             swim_depth: 0.75,
             swim_speed: 2.5,
             stamina: None,
+            push_force: None,
         }
     }
 }
@@ -357,6 +373,9 @@ impl ControllerProfile {
         if let Some(stamina) = self.stamina {
             positive("stamina", stamina)?;
         }
+        if let Some(force) = self.push_force {
+            not_negative("push_force", force)?;
+        }
         Ok(())
     }
 
@@ -463,6 +482,8 @@ impl ControllerProfile {
             swim_speed,
             // Optional, so `document_issues` holds it on its own.
             stamina: _,
+            // In no document.
+            push_force: _,
         } = *self;
         [
             height,

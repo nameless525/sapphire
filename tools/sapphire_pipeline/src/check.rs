@@ -61,7 +61,7 @@
 //! | `stale-waiver`, `unexplained-waiver` | error | A waiver nothing needs, or one with no reason. |
 //! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, a kind's model that isn't a static mesh source of the tree, or a `strokes` entry naming no foliage tile of the tree or one that doesn't read (M6 G7). |
 //! | `idle-strokes` | warning | A foliage document's tile holding strokes of a kind that grass alone places (M6 G8): a tile thins what a cook places, and grass is placed at run time by the terrain's cover, so they do nothing. `content-check` says it as a note. |
-//! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them, a wind volume's shape, radius, falloff, kind or count, M6 Y1b, and a fog volume's shape, density, colour, falloff, edge or count, M6 V2), or an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`. |
+//! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them, a wind volume's shape, radius, falloff, kind or count, M6 Y1b, and a fog volume's shape, density, colour, falloff, edge or count, M6 V2), an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`, or a prop's kind (M7 D3b) that's missing or doesn't read as one. |
 //! | `cue-group` | error | A cue whose `group` names a voice group no mix of the tree has (M6 U3's backfill): it would play limited by no group. A cue that doesn't read is the cook's to refuse. |
 //! | `terrain-document` | error | A terrain document (M6 W12a) that doesn't read or a field of it that's wrong, named: an empty or non-finite height range, a tile outside its cells or a cell with none; its layer table that isn't one of the tree's or doesn't read; a tile that isn't one of the tree's or whose header is malformed. For each zone that names a terrain, the terrain read against the zone's grid as a cook would: a cell size that isn't whole 2 m steps, a tile of the wrong size, a control map's layer past the table, spare bits set, and neighbours whose edge samples differ. |
 //! | `variant` | error | A costume or skin variant (M6 C9) whose document doesn't read, whose base isn't a mesh source of the tree, one of whose slots the base hasn't on a cook (or is a merge group's, as [`variant::slots`] refuses), or one of whose attachments is no mesh source of the tree, so its worn result can't be judged. The rest is the cook's to refuse by its field: a joint, a material its slot can't draw with, a skinned attachment. |
@@ -186,7 +186,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 16: the `fbx-transparency-texture` rule.
 /// 17: the `texture-wrap` rule.
 /// 18: the `unlit-emission` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 18 };
+/// 19: M7 D3b, the `zone-document` rule reads each kind a zone's props name.
+pub const CHECKER: Stage = Stage { name: "content check", version: 19 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -1945,8 +1946,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `zone-document`: each zone document, its layers appended (M6 T8b), read and checked as a cook would, and each
-    /// look its atmosphere volumes name (M6 V1) read from its directory as a day. A cook refuses the same; this says
-    /// so before one, by the field.
+    /// look its atmosphere volumes name (M6 V1) read from its directory as a day, as each kind its props name (M7 D3b)
+    /// is as one. A cook refuses the same; this says so before one, by the field.
     fn zone_documents(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Zone(_))) {
             let path = &asset.path;
@@ -1954,12 +1955,13 @@ impl<'a> Checker<'a> {
             // The zone whole, its layers read and appended as a cook does (M6 T8b).
             let read = zone::read_whole_as(path, &bytes, blake3::hash(&bytes), self.root, None, self.files)
                 .map_err(|error| chain(&error).replace('\n', ": "));
-            let looks = read.and_then(|whole| {
+            let named = read.and_then(|whole| {
                 zone::volume_looks(path, whole.document(), self.files)
+                    .and_then(|_| zone::props::kinds(path, whole.document(), self.files))
                     .map(drop)
                     .map_err(|error| error.to_string())
             });
-            if let Err(message) = looks {
+            if let Err(message) = named {
                 self.find(asset, Rule::ZoneDocument, None, message);
             }
         }

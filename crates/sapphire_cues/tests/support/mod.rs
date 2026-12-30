@@ -14,9 +14,9 @@ use sapphire_audio::{AudioFrame, AudioSystem, CueRng, Emitter, Listener, MockBac
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, Subject};
 use sapphire_cues::{CueDispatcher, CueMarks, CueStep, RumbleSink, Stand, actor_emitter};
 use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
+use sapphire_ground::Ground;
 use sapphire_look::VfxFrame;
 use sapphire_math::{Mat4, Vec2, Vec3};
-use sapphire_physics::PhysicsWorld;
 use sapphire_render::PostEffects;
 use sapphire_time::ScaledClock;
 use sapphire_vfx::{EffectLibrary as VfxLibrary, VfxBudget, VfxWorld};
@@ -73,7 +73,7 @@ pub struct Fight {
     pub camera: CameraDirector,
     /// The same camera, which no cue fires a shake on.
     still_camera: CameraDirector,
-    empty: PhysicsWorld,
+    empty: Ground,
     pub audio: AudioSystem<MockBackend>,
     random: CueRng,
     pub pad: FakePad,
@@ -128,7 +128,7 @@ impl Fight {
             presets,
             camera: CameraDirector::new(tuning.clone(), 7).expect("valid"),
             still_camera: CameraDirector::new(tuning, 7).expect("valid"),
-            empty: PhysicsWorld::new(Vec::new(), 0).expect("empty"),
+            empty: Ground::default(),
             audio,
             random: CueRng::new(7),
             pad: FakePad(Vec::with_capacity(1 << 12)),
@@ -158,7 +158,7 @@ impl Fight {
         self.world.tick();
         self.screen.tick(&self.world);
         let sim = self.player.simulation();
-        let hits = sim.cues().filter(|cue| cue.hit.is_some()).count();
+        let hits = sim.cues().filter(|cue| cue.about.landed().is_some()).count();
         let stand_of = |actor| Stand::of(sim, actor);
         let mut step = CueStep {
             vfx: &mut self.vfx,

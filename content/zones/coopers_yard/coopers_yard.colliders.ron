@@ -1,0 +1,12 @@
+// The cooper's yard's static collision: the paving, and its two walls.
+(
+    type: "sapphire::colliders::ColliderDocument",
+    version: 1,
+    data: (
+        colliders: [
+            (name: "ground", shape: Box(half_extents: (16.0, 0.5, 16.0)), position: (0.0, -0.5, 0.0)),
+            (name: "wall_north", shape: Box(half_extents: (5.0, 1.2, 0.2)), position: (0.0, 1.2, 8.0)),
+            (name: "wall_east", shape: Box(half_extents: (0.2, 1.2, 5.0)), position: (8.0, 1.2, 3.0)),
+        ],
+    ),
+)

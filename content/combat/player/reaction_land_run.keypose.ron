@@ -27,9 +27,9 @@
 
                 LeftUpperArm: (x: -10, y: -31.7, z: -41.7),
                 LeftLowerArm: (x: 55.3, y: -88.3, z: -56.7),
-                RightUpperArm: (x: -11.9, y: 3.7, z: 68.9),
-                RightLowerArm: (x: -3.7, y: 85.2, z: 17.4),
-                RightHand: (x: -109.4, y: -18.2, z: -41.9),
+                RightUpperArm: (x: -70.5, y: 39, z: 73.7),
+                RightLowerArm: (x: -41.3, y: 29.2, z: 0.9),
+                RightHand: (x: -38.6, y: 4.5, z: -3.5),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),
@@ -82,9 +82,9 @@
                 LeftLowerArm: (x: 164.6, y: -84.2, z: -166),
                 LeftHand: (x: 0.5, y: -0.2, z: -0.2),
                 RightShoulder: (z: 0.2),
-                RightUpperArm: (x: -11.7, y: 2.7, z: 67.4),
-                RightLowerArm: (x: -2.5, y: 85.3, z: 17.6),
-                RightHand: (x: -112.7, y: -20.7, z: -40.2),
+                RightUpperArm: (x: -72, y: 38.6, z: 72.9),
+                RightLowerArm: (x: -41.3, y: 29.4, z: 0.9),
+                RightHand: (x: -38.6, y: 2.8, z: -3.5),
             }, morphs: {"__hem_fold_left": 0.24, "__hem_fold_right": 0.12}),
 
             // Lower the heel, accept weight, then roll forward over the same ball.
@@ -107,9 +107,9 @@
                 LeftLowerArm: (x: 20.4, y: -86.2, z: -21.8),
                 LeftHand: (x: 1.3, y: -0.5, z: -0.6),
                 RightShoulder: (x: 0.1, y: 0.1, z: 0.5),
-                RightUpperArm: (x: -8.3, y: -3.9, z: 60.3),
-                RightLowerArm: (x: 0.6, y: 84.5, z: 14.9),
-                RightHand: (x: -134, y: -23.4, z: -29.8),
+                RightUpperArm: (x: -76.8, y: 34.7, z: 70.4),
+                RightLowerArm: (x: -43, y: 30.4, z: 0.9),
+                RightHand: (x: -38.5, y: -6.2, z: 0.5),
             }, morphs: {"__hem_fold_left": 0.21, "__hem_fold_right": 0.41}),
 
             // Lower the heel, accept weight, then roll forward over the same ball.
@@ -132,9 +132,9 @@
                 LeftLowerArm: (x: 27.1, y: -87.1, z: -28.5),
                 LeftHand: (x: 2.7, y: -1.1, z: -1.2),
                 RightShoulder: (x: 0.2, y: 0.2, z: 0.9),
-                RightUpperArm: (x: -1.7, y: -11.4, z: 51.7),
-                RightLowerArm: (x: 1.4, y: 80.2, z: 8.2),
-                RightHand: (x: -161, y: -16.5, z: -17.9),
+                RightUpperArm: (x: -77.7, y: 27.7, z: 64.4),
+                RightLowerArm: (x: -51.5, y: 26.2, z: 0.8),
+                RightHand: (x: -39.6, y: -16.2, z: 7.4),
             }, morphs: {"__hem_fold_left": 0.15, "__hem_fold_right": 0.73}),
 
             // Lower the heel, accept weight, then roll forward over the same ball.
@@ -157,9 +157,9 @@
                 LeftLowerArm: (x: 169.1, y: -81.5, z: -170.6),
                 LeftHand: (x: 4.4, y: -1.7, z: -2),
                 RightShoulder: (x: 0.3, y: 0.3, z: 1.6),
-                RightUpperArm: (x: 0.9, y: -13.7, z: 48.7),
-                RightLowerArm: (x: 1.4, y: 77.1, z: 6.2),
-                RightHand: (x: -168.1, y: -10.8, z: -13.2),
+                RightUpperArm: (x: -77.4, y: 24.8, z: 60.5),
+                RightLowerArm: (x: -54.5, y: 21.7, z: 0.6),
+                RightHand: (x: -40.5, y: -20, z: 11.5),
             }, morphs: {"__hem_fold_left": 0.06, "__hem_fold_right": 0.94}),
 
             // Lower the heel, accept weight, then roll forward over the same ball.
@@ -182,9 +182,9 @@
                 LeftLowerArm: (x: 172.2, y: -77.4, z: -173.8),
                 LeftHand: (x: 6.1, y: -2.3, z: -2.9),
                 RightShoulder: (x: 0.4, y: 0.4, z: 2.2),
-                RightUpperArm: (x: -1.3, y: -11.9, z: 49.3),
-                RightLowerArm: (x: 1.4, y: 79.5, z: 7.6),
-                RightHand: (x: -163.5, y: -17.6, z: -10.1),
+                RightUpperArm: (x: -78.3, y: 27.3, z: 61.5),
+                RightLowerArm: (x: -51.5, y: 24.8, z: 0.7),
+                RightHand: (x: -39.5, y: -18.7, z: 6),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 1}),
 
             // Lower the heel, accept weight, then roll forward over the same ball.
@@ -207,9 +207,9 @@
                 LeftLowerArm: (x: 171.2, y: -79.2, z: -172.7),
                 LeftHand: (x: 7.8, y: -2.9, z: -3.7),
                 RightShoulder: (x: 0.5, y: 0.5, z: 2.8),
-                RightUpperArm: (x: -6.4, y: -6.8, z: 50.8),
-                RightLowerArm: (x: 3.4, y: 82.9, z: 11.4),
-                RightHand: (x: -157.5, y: -32, z: -8),
+                RightUpperArm: (x: -80.8, y: 33, z: 61.4),
+                RightLowerArm: (x: -47.6, y: 26.7, z: 0.8),
+                RightHand: (x: -38.1, y: -14.2, z: -3.7),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 1}),
 
             // Join the run with its left ball still loaded.
@@ -233,9 +233,9 @@
                 LeftLowerArm: (x: 168, y: -82.4, z: -169.5),
                 LeftHand: (x: 9, y: -3.3, z: -4.3),
                 RightShoulder: (x: 0.6, y: 0.6, z: 3.2),
-                RightUpperArm: (x: -12.2, y: -0.2, z: 52.6),
-                RightLowerArm: (x: 4.3, y: 84.2, z: 14),
-                RightHand: (x: -151.4, y: -45.5, z: -8.3),
+                RightUpperArm: (x: -81.2, y: 38.1, z: 57.5),
+                RightLowerArm: (x: -49.3, y: 23.5, z: 0.7),
+                RightHand: (x: -37.7, y: -7.5, z: -12.2),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),

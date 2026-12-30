@@ -348,7 +348,7 @@ fn grass_without_terrain_is_refused_by_name() {
     let grove = Grove::new(&dir.0);
     grove.cook();
     let zone = format!(
-        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), foliage: Some("{FOLIAGE_ID}"), colliders: Some("{}")))"#,
+        r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 32.0), foliage: Some("{FOLIAGE_ID}"), colliders: Some("{}")))"#,
         foliage_cook::COLLIDERS
     );
     let path = grove.foliage.with_file_name("grove.zone.ron");

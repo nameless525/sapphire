@@ -17,13 +17,14 @@ use game_combat::combat::CombatOption;
 use game_combat::documents::FightDocuments;
 use game_flow::boot::Boot;
 use game_ui::menus::{MenuDocument, PlayerSettings};
+use sapphire_gameplay::CueFrom;
+use sapphire_math::{Affine3A, Quat};
 use sapphire_platform::{
     App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, Scancode,
     Timestamp, WindowId,
 };
 use sapphire_render::quality::QualitySettings;
 use sapphire_rhi::wgpu;
-use sapphire_stage::anim_graph::GraphDriver;
 use sapphire_stage::{FrameLaps, Readback, SceneShow, Stage, headless_gpu};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -83,23 +84,24 @@ impl App for OutsideCaller {
             stage.step();
         }
         let guard_joints = |stage: &Stage<GameShow>| {
-            let driver = stage
-                .scene
-                .world()
-                .get::<GraphDriver>(stage.scene.character())
-                .expect("the heroine has a graph");
-            let pose = driver.player.pose();
+            let pose = stage.scene.graph_drawn(stage.scene.character())?.pose();
             // Hair and clothing have their own secondary motion. Check the guard's body and sword.
-            ["J_Bip_C_Hips", "J_Bip_L_Foot", "J_Bip_R_Foot", "J_Bip_R_Hand"].map(|name| {
+            // Each with how it's turned at rest.
+            Some(["J_Bip_C_Hips", "J_Bip_L_Foot", "J_Bip_R_Foot", "J_Bip_R_Hand"].map(|name| {
                 let joint = pose.joint_names().iter().position(|candidate| candidate == name).unwrap();
-                pose.model()[joint]
-            })
+                (pose.model()[joint], pose.rest_rotation(joint))
+            }))
         };
-        let held_pose = guard_joints(&stage);
+        assert!(guard_joints(&stage).is_none(), "steps alone pose nobody: a frame does");
         let title = frame(&mut stage)?;
         assert_eq!(tick(&stage), 0, "the title holds the fight");
         let guard = guard_joints(&stage);
-        assert_ne!(guard, held_pose, "the title poses the heroine in her guard");
+        let turned =
+            |(joint, rest): &(Affine3A, Quat)| Quat::from_affine3(&(*joint).into()).angle_between(*rest);
+        assert!(
+            guard.is_some_and(|joints| joints.iter().any(|joint| turned(joint) > 0.2)),
+            "the title poses the heroine in her guard: {guard:?}"
+        );
 
         // Play waits on the title for the fades the boot left to warm there (M4 C7), which no frame builds.
         assert!(stage.show.play_waits(), "the boot left the fades to the title");
@@ -141,12 +143,16 @@ impl App for OutsideCaller {
             let combat = stage.show.shown.fight.combat.as_ref().expect("a fight stands");
             let her = combat.cast()[0];
             let step = sapphire_core::Name::new("step");
-            let cued = combat.simulation().cues().filter(|cue| cue.cue == step && cue.actor == her).count();
+            let cued = combat
+                .simulation()
+                .cues()
+                .filter(|cue| cue.cue == step && cue.from == CueFrom::Actor(her))
+                .count();
             let on_her = sapphire_audio::CueTarget::On(sapphire_cues::emitter_of(her));
             let sound = STEP_SOUND.parse::<sapphire_serialize::AssetId>().expect("an asset id");
             let heard = stage
                 .show
-                .cue_sounds()
+                .cue_sounds(&stage.scene)
                 .requests
                 .iter()
                 .filter(|request| request.cue == sound && request.target == on_her)

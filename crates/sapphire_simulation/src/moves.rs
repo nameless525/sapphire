@@ -61,7 +61,7 @@ use crate::actors::{ActorId, ActorTable};
 use crate::assist::{TimingAssist, TimingAssistTuning};
 use crate::brain::Brain;
 use crate::controller::{CharacterController, ResolvedProfile, in_water};
-use crate::cues::{CueEvent, CueQueue};
+use crate::cues::{About, CueEvent, CueFrom, CueQueue};
 use crate::intents::{Intent, IntentRing};
 use crate::movement::{ActorTransform, RootDelta};
 use crate::party::Party;
@@ -224,12 +224,14 @@ impl MoveLibrary {
     /// Start a fresh fight on each latest set. Hashes, resolved profiles and root paths are immutable
     /// preparation; old pinned revisions have no users after the actor pool is reset.
     pub(crate) fn restart(&mut self) {
-        self.stand_ins.clear();
-        for revisions in &mut self.sets {
-            let mut latest = revisions.pop().expect("a loaded set has a current revision");
+        // Minds are what was loaded, already fitted to the newest revisions.
+        let Self { sets, minds: _, stand_ins } = self;
+        stand_ins.clear();
+        for revisions in sets {
+            let latest = revisions.pop().expect("a loaded set has a current revision");
             revisions.clear();
-            latest.number = 0;
-            revisions.push(latest);
+            let Revision { number: _, set, hash, movement, root_paths } = latest;
+            revisions.push(Revision { number: 0, set, hash, movement, root_paths });
         }
     }
 
@@ -1294,12 +1296,12 @@ fn read_stretch(stage: &mut Stage<'_>, mv: &Move, running: &mut Running, stretch
     for cue in &mv.cues {
         if stretch.contains(cue.time()) {
             stage.cues.push(CueEvent {
-                actor: stage.id,
+                from: CueFrom::Actor(stage.id),
                 cue: cue.name(),
                 tick: stage.tick,
                 local_time: running.started_at + cue.time(),
                 move_time: cue.time(),
-                hit: None,
+                about: About::Nothing,
             });
         }
     }

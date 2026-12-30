@@ -11,7 +11,7 @@
 // One reflection probe (M5 L2) stands in the open square among the posts, its box the paving's whole square.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [

@@ -1,0 +1,607 @@
+//! Every shipped enemy kind's heavy reactions held on its powered ragdoll (M6 A12): the clips they really play, from
+//! their first tick, on the profiles they are really cooked. `ragdoll_profiles.rs` drives toward a pose near the rest,
+//! which no joint's limit stands in the way of. A reaction's own pose can, and then the body is handed back off it, with
+//! what it holds.
+
+#![expect(clippy::print_stderr, reason = "how far off each is, is the figure owed")]
+
+#[path = "support/characters.rs"]
+mod characters;
+
+use std::fs;
+use std::sync::{Arc, OnceLock};
+
+use characters::{TestDir, aligned, characters, content, cook_tree, files_under};
+use sapphire_anim::ragdoll::{ComingBack, CookedRagdoll, RagdollProfile, RagdollReactions, ReactionTiming};
+use sapphire_anim::{
+    CharacterPose, DeathFall, HitTaken, RagdollGround, RagdollShape, Transform, rest_pose, sample,
+};
+use sapphire_assets::AssetId;
+use sapphire_assets::clip::Clip;
+use sapphire_assets::physique::body_on;
+use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton};
+use sapphire_body::{Body, JointLimit, LimitReading, Physique, SegmentId};
+use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize};
+use sapphire_math::{Mat4, Quat, Vec2, Vec3};
+use sapphire_moves::{EnemyDocument, MoveSetDocument};
+use sapphire_pipeline::cook::Cook;
+use sapphire_pipeline::meta::{self, sidecar_path};
+use sapphire_ragdoll::{Ragdoll, RagdollQuality};
+use sapphire_serialize::cooked::AlignedVec;
+
+/// A clip that a heavy reaction of a kind of enemy plays.
+struct Reaction {
+    /// Its mesh's skeleton's file, the move and the clip.
+    name: String,
+    clip_id: AssetId,
+    clip: AlignedVec,
+    /// The tick that its body lands on, if it does.
+    lands: Option<u32>,
+    skeleton: AlignedVec,
+    ragdoll: AlignedVec,
+    /// The body of the kind's mesh, and its skeleton's ID.
+    body: AlignedVec,
+    rig: AssetId,
+    /// Where the blows it's played for come from: a clip of a move's own for one side is played for that side alone, and
+    /// the move's other clip never is.
+    sides: Vec<Vec2>,
+}
+
+/// A mesh with a body and a ragdoll, and every clip on its skeleton.
+struct Character {
+    name: String,
+    skeleton: AlignedVec,
+    ragdoll: AlignedVec,
+    body: AlignedVec,
+    rig: AssetId,
+    clips: Vec<(String, AlignedVec)>,
+}
+
+/// Every heavy reaction and every character, cooked once for the whole binary.
+struct Shipped {
+    /// Kinds that share a skeleton share their reactions.
+    reactions: Vec<Reaction>,
+    characters: Vec<Character>,
+}
+
+fn shipped() -> &'static Shipped {
+    static SHIPPED: OnceLock<Shipped> = OnceLock::new();
+    SHIPPED.get_or_init(|| {
+        let (tree, out) = (characters(), TestDir::new("reactions"));
+        let report =
+            cook_tree(&tree.0, &out.0, None, Cook::Desktop).unwrap_or_else(|error| panic!("{error:?}"));
+        let cooked = |id: AssetId| {
+            let asset = report.assets.iter().find(|asset| asset.id == id).unwrap_or_else(|| panic!("{id}"));
+            aligned(&fs::read(&asset.output).unwrap())
+        };
+        let mut files = Vec::new();
+        files_under(&content(), &mut files);
+        let ending = |end: &'static str| {
+            files.iter().filter(move |path| path.to_str().unwrap().ends_with(end)).map(|path| path.as_path())
+        };
+        let with_id = |end: &'static str, id: AssetId| {
+            let path = ending(end).find(|path| meta::read(&sidecar_path(path)).unwrap().id == id).unwrap();
+            fs::read_to_string(path).unwrap()
+        };
+        let mut reactions: Vec<Reaction> = Vec::new();
+        for kind in ending(".enemy.ron") {
+            let kind = EnemyDocument::parse(&fs::read_to_string(kind).unwrap()).unwrap();
+            let moves = MoveSetDocument::parse(&with_id(".moves.ron", kind.moves)).unwrap();
+            let graph = with_id(".animgraph.ron", kind.look.graph);
+            let graph = sapphire_pipeline::anim_graph::read(graph.as_bytes()).unwrap();
+            let named = &moves.fighter.as_ref().unwrap().reactions;
+            for name in [&named.heavy, &named.poise_break].into_iter().flatten() {
+                let played = moves.moves.iter().find(|played| played.name == *name).unwrap();
+                let lands = played.cues.iter().find(|cue| cue.name == "body_land").map(|cue| cue.at);
+                let rows = graph.layers.iter().filter_map(|layer| match &layer.plays {
+                    sapphire_assets::graph::v2::LayerMotion::Combat(combat) => Some(&combat.moves),
+                    _ => None,
+                });
+                let row = rows.flatten().find(|row| row.name == *name).unwrap();
+                let side = |from: Vec2| HitTaken::new(from, None, 2, 0.0).unwrap().side;
+                let own = |from: Vec2| row.variants.iter().find(|variant| variant.from == side(from));
+                let clips = std::iter::once(&row.clip).chain(row.variants.iter().map(|side| &side.clip));
+                for clip in clips {
+                    let played = |from: &Vec2| own(*from).map_or(&row.clip, |variant| &variant.clip) == clip;
+                    let sides: Vec<_> = SIDES.into_iter().filter(played).collect();
+                    let clip = graph.clips.iter().find(|played| played.name == *clip).unwrap();
+                    let bytes = cooked(clip.id);
+                    let skeleton = *Clip::read(&bytes).unwrap().skeleton.as_ref().unwrap();
+                    let body = cooked(Physique::id(kind.look.mesh));
+                    let name = format!("{}: {name} by {}", kind.name, clip.name);
+                    if let Some(held) = reactions.iter_mut().find(|held| {
+                        held.clip.as_slice() == bytes.as_slice() && held.body.as_slice() == body.as_slice()
+                    }) {
+                        for from in sides {
+                            if !held.sides.contains(&from) {
+                                held.sides.push(from);
+                            }
+                        }
+                        continue;
+                    }
+                    reactions.push(Reaction {
+                        name,
+                        clip_id: clip.id,
+                        clip: bytes,
+                        lands,
+                        skeleton: cooked(skeleton),
+                        ragdoll: cooked(CookedRagdoll::id(skeleton)),
+                        body,
+                        rig: skeleton,
+                        sides,
+                    });
+                }
+            }
+        }
+        let named = |ending: &'static str| {
+            let is =
+                move |path: &std::path::Path| path.extension().is_some_and(|extension| extension == ending);
+            report.assets.iter().filter(move |asset| is(&asset.output)).map(|asset| {
+                let name = asset.output.file_stem().unwrap().to_str().unwrap().to_owned();
+                (name, aligned(&fs::read(&asset.output).unwrap()))
+            })
+        };
+        let clips: Vec<_> = named("sclip").collect();
+        let on = |rig: AssetId| {
+            let on = clips
+                .iter()
+                .filter(|clip| Clip::read(&clip.1).unwrap().skeleton.as_ref().is_some_and(|on| *on == rig));
+            on.map(|(name, clip)| (name.clone(), aligned(clip))).collect()
+        };
+        let characters = named("sphysique").map(|(name, body)| {
+            let rig = Physique::read(&body).unwrap().to_native().rig;
+            let [skeleton, ragdoll] = [rig, CookedRagdoll::id(rig)].map(cooked);
+            Character { name, skeleton, ragdoll, body, rig, clips: on(rig) }
+        });
+        Shipped { characters: characters.collect(), reactions }
+    })
+}
+
+/// A mesh's body, on its skeleton.
+fn body_of(body: &[u8], rig: AssetId, skeleton: &ArchivedSkeleton) -> Arc<Body> {
+    let body = Physique::read(body).unwrap().to_native();
+    Arc::new(body_on(body, rig, skeleton).unwrap().unwrap())
+}
+
+/// A ragdoll as a fight makes it: its profile's, held to `body`.
+fn ragdoll_of(ragdoll: &[u8], skeleton: &ArchivedSkeleton, body: Arc<Body>) -> Ragdoll {
+    let profile = CookedRagdoll::read(ragdoll).unwrap();
+    let profile = RagdollProfile::from_cooked(profile, skeleton.len()).unwrap();
+    let pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
+    Ragdoll::new(&profile, &pose).unwrap().held_to(body).unwrap()
+}
+
+impl Reaction {
+    fn skeleton(&self) -> &ArchivedSkeleton {
+        Skeleton::read(&self.skeleton).unwrap()
+    }
+
+    fn body(&self) -> Arc<Body> {
+        body_of(&self.body, self.rig, self.skeleton())
+    }
+
+    fn ragdoll(&self) -> Ragdoll {
+        ragdoll_of(&self.ragdoll, self.skeleton(), self.body())
+    }
+}
+
+/// The reactions that are handed back off their pose, as their count runs out: the clip, the worst part, and its degrees
+/// from the blow that leaves it furthest. No limit keeps one there: a ragdoll's open as far as its target goes.
+///
+/// - A warrior staggered from in front. The blow throws its head and chest 25 cm and 39° off as its clip moves on, and
+///   it's back 2 ticks too late. What's furthest by then is the sword's hand, which goes on coming home.
+/// - A boss staggered from in front, 57 mm and 4.6° off and a tick short of back. It's near its pose at tick 8 too,
+///   on its way out.
+const LEFT: &[(&str, &str, f32)] = &[
+    ("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "handslot.r", 7.9),
+    ("6c067cf8-3326-5673-a760-e33e31d4134f", "head", 4.6),
+];
+
+/// The blow whose hand-back the frame rate moves by more: the clip, a boss's, and where it came from. It reels out, comes
+/// within 2 mm of near at tick 8 and reels again. By how its frames fall it's back then or at tick 19. What shows from
+/// either stays near, as it has to for them all.
+const ON_THE_EDGE: (&str, Vec2) = ("6c067cf8-3326-5673-a760-e33e31d4134f", Vec2::NEG_X);
+
+/// How a reaction was handed back.
+struct HandedBack {
+    /// The tick of its clip, which the blow struck on its first.
+    tick: f64,
+    /// Whether it was back, or its count ran out.
+    back: bool,
+    /// How far its bodies were off, in metres and in radians.
+    off: (f32, f32),
+    /// The furthest any body then showed off its clip until the hand-back was over, as shares of near.
+    shows: f32,
+}
+
+/// A reaction struck from `from` on its clip's first tick and drawn every `ticks`, driven until it's back as the stage
+/// judges it ([`ComingBack`]) or its count runs out, and on while its clip is blended over it. `held` is its pose as it's
+/// handed back, beside `now`, its clip's.
+fn struck(
+    reaction: &Reaction,
+    ragdoll: &mut Ragdoll,
+    from: Vec2,
+    ticks: f64,
+    [now, held]: [&mut Vec<Transform>; 2],
+) -> HandedBack {
+    let reactions = RagdollReactions::shipped();
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: -5.0 });
+    let clip = Clip::read(&reaction.clip).unwrap();
+    let rest = rest_pose(reaction.skeleton());
+    // Moving as `keep_motion` has it: from the pose it holds, still.
+    sample(clip, 0.0, &rest, now);
+    ragdoll.start_powered((now, now, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY, reactions.drives());
+    let blow = reactions.strike(&HitTaken::new(from, None, 2, 0.0).unwrap(), &Mat4::IDENTITY);
+    ragdoll.strike(blow.velocity, blow.spin);
+    let ReactionTiming { least, count } = reactions.timing(reaction.lands.is_some());
+    let anchor = reaction.lands.unwrap_or(0);
+    let [least, count] = [anchor + least, anchor + count].map(f64::from);
+    let frame = |ragdoll: &mut Ragdoll, tick: f64, now: &mut Vec<Transform>| {
+        sample(clip, tick as f32, &rest, now);
+        ragdoll.drive_toward(now, &Mat4::IDENTITY);
+        ragdoll.update((ticks / 60.0) as f32, &ground, RagdollQuality::DESKTOP_HIGH);
+    };
+    let (mut coming, mut tick, mut back) = (ComingBack::default(), 0.0, false);
+    while !back && tick < count {
+        tick += ticks;
+        frame(ragdoll, tick, now);
+        back = coming.is_back(reactions, tick, ragdoll.off_targets()) && tick >= least;
+    }
+    held.clone_from(now);
+    ragdoll.write_pose(held);
+    let off = ragdoll.off_target();
+
+    let (mut shows, mut since, mut then) = (0.0_f32, 0.0, now.clone());
+    while since < f64::from(reactions.hand_back) {
+        let (far, turned) = ragdoll.off_target();
+        let share = (far / reactions.near).max(turned / reactions.near_degrees.to_radians());
+        // The blend takes away as much of it as has passed of the hand-back.
+        shows = shows.max(share * (1.0 - since as f32 / reactions.hand_back as f32));
+        since += ticks;
+        frame(ragdoll, tick + since, &mut then);
+    }
+    HandedBack { tick, back, off, shows }
+}
+
+const SIDES: [Vec2; 4] = [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X];
+
+#[test]
+fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
+    let reactions = RagdollReactions::shipped();
+    let mut left = Vec::new();
+    for reaction in &shipped().reactions {
+        let skeleton = reaction.skeleton();
+        let mut ragdoll = reaction.ragdoll();
+        let [mut now, mut held] = [(); 2].map(|()| rest_pose(skeleton));
+        let mut worst: Option<(f32, usize)> = None;
+        for from in SIDES {
+            let HandedBack { tick, back, off, shows } =
+                struck(reaction, &mut ragdoll, from, 1.0, [&mut now, &mut held]);
+            if !back {
+                let off = furthest_off(skeleton, &held, &now);
+                worst = Some(worst.map_or(off, |worst| if off.0 > worst.0 { off } else { worst }));
+            }
+            eprintln!(
+                "{} from {from}: {} at {tick}, {:.0} mm of {} and {:.1}° of {} off, then {shows:.2} of that at most",
+                reaction.name,
+                if back { "back" } else { "out of time" },
+                1e3 * off.0,
+                1e3 * reactions.near,
+                off.1.to_degrees(),
+                reactions.near_degrees,
+            );
+        }
+        if let Some((degrees, joint)) = worst {
+            left.push((reaction.clip_id.to_string(), skeleton.names[joint].to_string(), degrees));
+        }
+    }
+    let as_listed = left.len() == LEFT.len()
+        && left.iter().zip(LEFT).all(|(left, listed)| {
+            (left.0.as_str(), left.1.as_str()) == (listed.0, listed.1) && (left.2 - listed.2).abs() < 1.0
+        });
+    assert!(as_listed, "these are left: {left:#?}");
+}
+
+/// Strikes a reaction from `from`, drawn at each of `rates` even frames a second. One that's said to be back is: from there
+/// on it shows no further off its clip than near, however it goes on reeling. And it's back at the same time at each rate,
+/// within 2 ticks, which is one frame at 30.
+fn held_at_rates(reaction: &Reaction, ragdoll: &mut Ragdoll, from: Vec2, rates: &[f64]) {
+    let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
+    let at = rates.iter().map(|rate| {
+        let HandedBack { tick, back, shows, .. } =
+            struck(reaction, ragdoll, from, 60.0 / rate, [&mut now, &mut held]);
+        assert!(!back || shows <= 1.0, "{} from {from} at {rate}: {shows} of near", reaction.name);
+        tick
+    });
+    let at: Vec<_> = at.collect();
+    eprintln!("{} from {from}: handed back at {at:.1?}", reaction.name);
+    let at_60 = at[rates.iter().position(|rate| *rate == 60.0).unwrap()];
+    let apart = at.iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at_60).abs()));
+    let edge = (reaction.clip_id.to_string().as_str(), from) == ON_THE_EDGE;
+    assert!(apart <= 2.0 || edge, "{} from {from}: {at:?}", reaction.name);
+}
+
+/// Each clip struck from the sides its graph plays it for. The others can't be seen, and one of them wouldn't pass: a
+/// captain's `stagger_heavy` struck from behind, where its graph plays `stagger_heavy_behind`, swings past its pose at tick
+/// 10. At 30 frames a second it's handed back there and shows 1.63 times as far off as near, where at 60 and 144 it's back
+/// at tick 19. See [`ComingBack`], and the test below for all four sides.
+#[test]
+fn a_reaction_is_back_as_soon_at_any_usual_frame_rate_and_stays_so() {
+    let mut blows = 0;
+    for reaction in &shipped().reactions {
+        let mut ragdoll = reaction.ragdoll();
+        for from in &reaction.sides {
+            held_at_rates(reaction, &mut ragdoll, *from, &[30.0, 60.0, 144.0]);
+            blows += 1;
+        }
+    }
+    assert_eq!(blows, BLOWS, "a clip or a side is new, or one has gone");
+}
+
+/// How many blows the graphs have a clip for: from each of the four sides, for the 8 heavy moves of the kinds that differ.
+const BLOWS: usize = 32;
+
+/// From all four sides, whichever its graph plays a clip for, where a frame is a tick or less.
+#[test]
+fn a_reaction_from_any_side_is_back_as_soon_at_60_frames_a_second_or_more() {
+    for reaction in &shipped().reactions {
+        let mut ragdoll = reaction.ragdoll();
+        for from in SIDES {
+            held_at_rates(reaction, &mut ragdoll, from, &[60.0, 144.0]);
+        }
+    }
+}
+
+/// The joint furthest from its target's turn, in the model's space, and how far that is in degrees.
+fn furthest_off(skeleton: &ArchivedSkeleton, held: &[Transform], wanted: &[Transform]) -> (f32, usize) {
+    let pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
+    let in_model = |locals: &[Transform]| {
+        let mut turns: Vec<Quat> = Vec::new();
+        for (joint, local) in locals.iter().enumerate() {
+            let above = pose.parent(joint).map_or(Quat::IDENTITY, |parent| turns[parent]);
+            turns.push(quat_normalize(quat_mul(above, local.rotation)));
+        }
+        turns
+    };
+    let off =
+        in_model(held).into_iter().zip(in_model(wanted)).map(|(a, b)| quat_angle_between(a, b).to_degrees());
+    off.zip(0..).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+}
+
+/// How far each elbow and knee bends, strays and turns.
+fn hinges(body: &Body, locals: &[Transform]) -> Vec<(SegmentId, [f32; 3], [[f32; 2]; 3])> {
+    let read = body.read_limits(&body.segments_from_joints(locals));
+    let bends = SegmentId::ALL.iter().filter_map(|&id| match body.segment(id).limit {
+        JointLimit::Hinge { range, slack, turn, .. } => {
+            let LimitReading { swing: [bend, stray], twist, .. } = read[id.index()].unwrap();
+            Some((id, [bend, stray, twist], [range, [-slack, slack], turn]))
+        }
+        _ => None,
+    });
+    bends.collect()
+}
+
+/// A fall from any pose of a heavy reaction, thrown as a killing blow throws it, keeps elbows and knees to what the body's
+/// file says, sideways too, or to where the fall began if that was past it. Lying still they're within 3° of it, which is
+/// the solver's mix of a stray with a turn and what the body's weight adds. A landing pushes one further for a frame or
+/// two, as it did a hinge: that's 1 frame in 100.
+#[test]
+fn elbows_and_knees_keep_to_their_limits_through_a_fall() {
+    const FRAMES: usize = 240;
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    for reaction in &shipped().reactions {
+        let (skeleton, body) = (reaction.skeleton(), reaction.body());
+        let clip = Clip::read(&reaction.clip).unwrap();
+        let mut ragdoll = reaction.ragdoll();
+        let rest = rest_pose(skeleton);
+        let (mut now, mut held) = (rest.clone(), rest.clone());
+        // How far past any elbow or knee bends, strays and turns, a frame, in degrees; and when it has come to rest.
+        let (mut frames, mut lying) = ([const { Vec::new() }; 3], [0.0_f32; 3]);
+        for tick in [0.0, 6.0, 12.0, 18.0, 24.0] {
+            for from in [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X] {
+                sample(clip, tick, &rest, &mut now);
+                ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+                let hit = HitTaken::new(from, None, 2, 0.0).unwrap();
+                let throw = DeathFall::shipped().throw(Some(&hit), &Mat4::IDENTITY);
+                ragdoll.throw(throw.velocity, throw.spin);
+                let began = hinges(&body, &now);
+                for frame in 1..=FRAMES {
+                    ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+                    held.copy_from_slice(&now);
+                    ragdoll.write_pose(&mut held);
+                    let mut past = [0.0_f32; 3];
+                    for ((_, at, limits), (_, began, _)) in hinges(&body, &held).into_iter().zip(&began) {
+                        for part in 0..3 {
+                            let [least, most] = limits[part];
+                            let [least, most] = [least.min(began[part]), most.max(began[part])];
+                            let off = (least - at[part]).max(at[part] - most).to_degrees();
+                            past[part] = past[part].max(off);
+                        }
+                    }
+                    for part in 0..3 {
+                        frames[part].push(past[part]);
+                        if frame == FRAMES {
+                            lying[part] = lying[part].max(past[part]);
+                        }
+                    }
+                }
+            }
+        }
+        let [often, most] = [99, 100].map(|share| {
+            frames.each_mut().map(|past| {
+                past.sort_by(f32::total_cmp);
+                past[(past.len() * share / 100).min(past.len() - 1)]
+            })
+        });
+        eprintln!("{}: 99 in 100 frames {often:.1?}, most {most:.1?}, lying {lying:.1?}", reaction.name);
+        assert!(lying.iter().all(|past| *past < 3.0), "{}: {lying:?} lying still", reaction.name);
+        assert!(often.iter().all(|past| *past < 5.0), "{}: {often:?} in 99 of 100 frames", reaction.name);
+    }
+}
+
+/// A fall that begins with its elbows and knees past a limit begins there: they aren't thrown back to it. Nor is a
+/// forearm turned back to where its hinge would have it.
+#[test]
+fn a_fall_begins_with_the_elbows_and_knees_it_has() {
+    for reaction in &shipped().reactions {
+        let (skeleton, body) = (reaction.skeleton(), reaction.body());
+        let mut ragdoll = reaction.ragdoll();
+        let rest = rest_pose(skeleton);
+        for past in 0..4 {
+            let mut segments = body.segments_from_joints(&rest);
+            for &id in SegmentId::ALL {
+                let JointLimit::Hinge { axis, along, reference, range, slack, turn, .. } =
+                    body.segment(id).limit
+                else {
+                    continue;
+                };
+                let [axis, along] = [axis, along].map(Vec3::from);
+                let by = |part: usize| if part == past { 15.0_f32.to_radians() } else { 0.0 };
+                // Bent back too far, strayed too far, turned too far, or all within but the forearm turned.
+                let [bend, stray, twist] = match past {
+                    0 => [range[0] - by(0), 0.0, 0.0],
+                    1 => [0.5, slack + by(1), 0.0],
+                    2 => [0.5, 0.0, turn[1] + by(2)],
+                    _ => [0.5, 0.0, 0.9 * turn[1]],
+                };
+                let turns = [(axis, bend), (along.cross(axis), stray), (along, twist)]
+                    .map(|(axis, angle)| quat_from_axis_angle(axis, angle));
+                segments[id.index()].rotation = turns.into_iter().fold(Quat::from_array(reference), quat_mul);
+            }
+            let mut began = rest.clone();
+            body.joints_from_segments(&segments, &mut began);
+            ragdoll.start(&began, &began, 0.0, &Mat4::IDENTITY);
+            for _ in 0..10 {
+                ragdoll.update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::DESKTOP_HIGH);
+            }
+            let mut held = began.clone();
+            ragdoll.write_pose(&mut held);
+            for ((id, at, _), (_, began, _)) in hinges(&body, &held).into_iter().zip(hinges(&body, &began)) {
+                let off = at.iter().zip(began).map(|(at, began)| (at - began).abs().to_degrees());
+                let off = off.fold(0.0, f32::max);
+                assert!(off < 1.0, "{}, {past}: {id:?} went from {began:?} to {at:?}", reaction.name);
+            }
+        }
+    }
+}
+
+/// How far each joint stands past its body's limits, in degrees, in [`SegmentId::ALL`]'s order: 0 for a hand's, which no
+/// body of a ragdoll has.
+fn past(body: &Body, locals: &[Transform]) -> [f32; SegmentId::COUNT] {
+    let read = body.read_limits(&body.segments_from_joints(locals));
+    let mut past = [0.0; SegmentId::COUNT];
+    for (&id, past) in SegmentId::ALL.iter().zip(&mut past).filter(|(id, _)| !id.is_hand()) {
+        *past = read[id.index()].map_or(0.0, |read| read.past().to_degrees());
+    }
+    past
+}
+
+/// A fall from any pose of a heavy reaction keeps every joint to what the body's file says, or to where the fall began if
+/// that was past it: lying still, and in 99 frames of 100. What goes past for longer is a foot with the body's weight on
+/// it. Let go still in the air, no joint is pulled anywhere, but by limbs that begin in each other.
+#[test]
+fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let quality = RagdollQuality::DESKTOP_HIGH;
+    for reaction in &shipped().reactions {
+        let (skeleton, body) = (reaction.skeleton(), reaction.body());
+        let clip = Clip::read(&reaction.clip).unwrap();
+        let mut ragdoll = reaction.ragdoll();
+        let rest = rest_pose(skeleton);
+        let (mut now, mut held) = (rest.clone(), rest.clone());
+        let (mut frames, mut lying, mut thrown) = (Vec::new(), 0.0_f32, (0.0_f32, 0));
+        for tick in [0.0, 6.0, 12.0, 18.0, 24.0] {
+            sample(clip, tick, &rest, &mut now);
+            ragdoll.start(&now, &now, 0.0, &Mat4::from_translation(Vec3::Y * 3.0));
+            let touching: u32 = (0..3).map(|_| ragdoll.update(1.0 / 60.0, &ground, quality).contacts).sum();
+            held.copy_from_slice(&now);
+            ragdoll.write_pose(&mut held);
+            for (joint, (held, now)) in held.iter().zip(&now).enumerate().skip(1) {
+                let turned = quat_angle_between(held.rotation, now.rotation).to_degrees();
+                if touching == 0 && turned > thrown.0 {
+                    thrown = (turned, joint);
+                }
+            }
+            let began = past(&body, &now);
+            for from in [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X] {
+                ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+                let hit = HitTaken::new(from, None, 2, 0.0).unwrap();
+                let throw = DeathFall::shipped().throw(Some(&hit), &Mat4::IDENTITY);
+                ragdoll.throw(throw.velocity, throw.spin);
+                for _ in 0..240 {
+                    ragdoll.update(1.0 / 60.0, &ground, quality);
+                    held.copy_from_slice(&now);
+                    ragdoll.write_pose(&mut held);
+                    let past = past(&body, &held);
+                    frames
+                        .push(past.iter().zip(&began).map(|(past, began)| past - began).fold(0.0, f32::max));
+                }
+                lying = lying.max(*frames.last().unwrap());
+            }
+        }
+        frames.sort_by(f32::total_cmp);
+        let [often, most] = [99, 100].map(|share| frames[(frames.len() * share / 100).min(frames.len() - 1)]);
+        let (thrown, joint) = thrown;
+        eprintln!(
+            "{}: 99 in 100 frames {often:.1}, most {most:.1}, lying {lying:.1}, let go {thrown:.1} at {}",
+            reaction.name, skeleton.names[joint]
+        );
+        assert!(often < 7.0 && lying < 7.0, "{}: {often}, and {lying} lying still", reaction.name);
+        assert!(thrown < 3.0, "{}: {thrown} at {}", reaction.name, skeleton.names[joint]);
+    }
+}
+
+/// Whoever is let go still in the air, from anywhere in any clip on their skeleton, isn't turned by their own joints: each
+/// socket is where the clip has it, past a neck, a clavicle or a helper in the spine, and each limit open as far. One foot
+/// is, by 4°, in a defeat's clip that swings it some 160° by 47°: the solver's ellipse is a little inside the body's there.
+/// Limbs that begin in each other part, so those poses are left out.
+#[test]
+fn nobody_let_go_from_their_own_clips_is_thrown_by_their_joints() {
+    let (mut ground, quality) = (RagdollGround::new(), RagdollQuality::DESKTOP_HIGH);
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: -50.0 });
+    for character in &shipped().characters {
+        let skeleton = Skeleton::read(&character.skeleton).unwrap();
+        let body = body_of(&character.body, character.rig, skeleton);
+        let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body);
+        let rest = rest_pose(skeleton);
+        let (mut now, mut held) = (rest.clone(), rest.clone());
+        let (mut turns, mut worst, mut touched) = (Vec::new(), (0.0_f32, String::new()), 0);
+        for (name, clip) in &character.clips {
+            let clip = Clip::read(clip).unwrap();
+            for tick in (0..=clip.ticks.to_native()).step_by(5) {
+                sample(clip, f32::from(tick), &rest, &mut now);
+                ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+                let touching: u32 =
+                    (0..2).map(|_| ragdoll.update(1.0 / 60.0, &ground, quality).contacts).sum();
+                if touching > 0 {
+                    touched += 1;
+                    continue;
+                }
+                held.copy_from_slice(&now);
+                ragdoll.write_pose(&mut held);
+                let turned = held.iter().zip(&now).enumerate().skip(1).map(|(joint, (held, now))| {
+                    (quat_angle_between(held.rotation, now.rotation).to_degrees(), joint)
+                });
+                let (turned, joint) = turned.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                turns.push(turned);
+                if turned > worst.0 {
+                    worst = (turned, format!("{} in {name} at {tick}", skeleton.names[joint]));
+                }
+            }
+        }
+        turns.sort_by(f32::total_cmp);
+        let often = turns.get(turns.len() * 9 / 10).copied().unwrap_or(0.0);
+        eprintln!(
+            "{}: {} clips, let go {} times and {touched} touching: 9 in 10 under {often:.2}, worst {:.2}, {}",
+            character.name,
+            character.clips.len(),
+            turns.len(),
+            worst.0,
+            worst.1
+        );
+        assert!(often < 0.1 && worst.0 < 5.0, "{}: {often}, and {worst:?}", character.name);
+    }
+}

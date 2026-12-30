@@ -485,6 +485,7 @@ impl SyntheticZone {
                 water: Vec::new(),
                 terrain: None,
                 anchors: Vec::new(),
+                props: Vec::new(),
             },
             presentation: ZonePresentation {
                 cell_size: self.cell_size,
@@ -528,6 +529,7 @@ impl SyntheticZone {
                 far: Vec::new(),
                 froxels: None,
                 far_trees: None,
+                props: Vec::new(),
             },
         };
         dress(&mut zone);

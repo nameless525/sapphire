@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
-use sapphire_gameplay::{ActorId, ActorView, Simulation, Stick};
+use sapphire_gameplay::{About, ActorId, ActorView, Simulation, Stick};
 use sapphire_math::{Vec2, Vec3};
 use sapphire_platform::{
     Event, FingerId, KeyEvent, Keycode, LifecycleEvent, Modifiers, Scancode, Timestamp, TouchDeviceId,
@@ -623,10 +623,11 @@ fn each_hit_counts_once() {
         rig.frame();
         rig.step();
         for cue in rig.sim().cues() {
-            cues += u32::from(cue.hit.is_some());
-            match game_ui::hud::landed(&cue) {
-                Some(hit) => taken += hit.damage,
-                None => followed += u32::from(cue.hit.is_some()),
+            cues += u32::from(cue.about.hit_behind().is_some());
+            match cue.about {
+                About::Hit(hit) => taken += hit.damage,
+                About::Outcome(_) => followed += 1,
+                About::Nothing => {}
             }
         }
         if rig.player().fighter.is_defeated() {

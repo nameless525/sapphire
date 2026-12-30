@@ -9,8 +9,7 @@ use sapphire_math::Mat4;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 
 use super::{Figure, NearFade};
-use crate::anim_graph::GraphDriver;
-use crate::animate::ClipPlayer;
+use crate::bodies::Finished;
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::playable::WornPart;
 
@@ -64,22 +63,23 @@ pub(crate) fn spawn(
     HeldItem { entity, grip, rest, socket }
 }
 
-/// Moves `item` to where `holder`'s pose has its joint this frame: by the clip or the graph that poses it, or
-/// where its held pose has it when neither does (or a graph hasn't posed it yet). `holder_figure` is the
+/// Moves `item` to where `holder`'s pose has its joint in `frame`: by the clip or the graph that poses it, or
+/// where its held pose has it when neither does (or hasn't yet). `holder_figure` is the
 /// holder's own figure for a holder that has none on its entity. Allocates nothing.
-pub(crate) fn place(world: &mut World, holder: Entity, holder_figure: Figure, item: &HeldItem) {
+pub(crate) fn place(
+    world: &mut World,
+    frame: Option<&Finished>,
+    holder: Entity,
+    holder_figure: Figure,
+    item: &HeldItem,
+) {
     let character = world.entity(holder);
     let place = character.get::<RenderTransform>().map_or(Mat4::IDENTITY, |transform| transform.0);
-    let (clip, graph) = (character.get::<ClipPlayer>(), character.get::<GraphDriver>());
-    let joint = match item.grip {
-        Grip::RightHand => {
-            clip.and_then(ClipPlayer::right_hand).or_else(|| graph.and_then(GraphDriver::right_hand))
-        }
-        Grip::Joint(joint) => {
-            clip.and_then(|clip| clip.joint(joint)).or_else(|| graph.and_then(|graph| graph.joint(joint)))
-        }
-    }
-    .unwrap_or(item.rest);
+    let joint = frame.and_then(|frame| match item.grip {
+        Grip::RightHand => frame.right_hand(world, holder),
+        Grip::Joint(joint) => frame.joint(world, holder, joint),
+    });
+    let joint = joint.unwrap_or(item.rest);
     let rig = character.get::<CharacterLightRig>().map_or(LightRigId::DEFAULT, |rig| rig.rig);
     let holder = character.get::<Figure>().copied().unwrap_or(holder_figure);
     let at = joint * item.socket;

@@ -11,8 +11,9 @@ use sapphire_audio::{AudioFrame, AudioSystem, CueRng, Listener, MockBackend, Moc
 use sapphire_core::Name;
 use sapphire_core::alloc::{CountingAllocator, PER_THREAD_COUNTS, count_in_scope};
 use sapphire_cues::{Contact, CueDispatcher, Underfoot};
+use sapphire_ground::{Ground, RayTally};
 use sapphire_math::{Quat, Vec3};
-use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, RayTally, Shape, StaticCollider, StaticShape};
+use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_vfx::{EffectLibrary as VfxLibrary, VfxBudget, VfxWorld};
 use sapphire_world::screen_effects::EffectLibrary as ScreenLibrary;
 use sapphire_zone::{
@@ -51,9 +52,12 @@ fn slab(id: u32, x: f32) -> StaticCollider {
 
 /// The zone's ground: a lawn (collider 0) west, a path (1) east and a step (2) north no row names, its colliders by
 /// name in ID order as a cooked set has them, and its surfaces as the cook writes them, archived.
-fn ground() -> (PhysicsWorld, Vec<u8>) {
+fn ground() -> (Ground, Vec<u8>) {
     let world = PhysicsWorld::new(vec![slab(0, -2.0), slab(1, 2.0), slab(2, 6.0)], 0).expect("a world");
-    (world, rkyv::to_bytes::<rkyv::rancor::Error>(&cooked_surfaces()).expect("archives").to_vec())
+    (
+        Ground::on(&world),
+        rkyv::to_bytes::<rkyv::rancor::Error>(&cooked_surfaces()).expect("archives").to_vec(),
+    )
 }
 
 /// The surfaces [`ground`] archives: stone and grass, the lawn grass and the path stone.
@@ -137,10 +141,10 @@ fn ids(texts: &[&str]) -> Vec<AssetId> {
 
 #[test]
 fn grass_is_heard_over_a_grass_collider_and_stone_over_a_stone_one() {
-    let (world, bytes) = ground();
+    let (ground, bytes) = ground();
     let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(&bytes).expect("reads");
     let surfaces = SurfaceMap::new(archived, COLLIDERS);
-    let underfoot = Underfoot { world: &world, surfaces: &surfaces, layers: None };
+    let underfoot = Underfoot { ground: &ground, surfaces: &surfaces, layers: None };
     let (grass, stone) = (ids(&GRASS), ids(&STONE));
 
     let mut tally = RayTally::default();
@@ -204,6 +208,7 @@ fn a_foot_on_terrain_takes_the_kind_of_the_layer_under_it() {
         memberships: Group::World.mask(),
     };
     let world = PhysicsWorld::new(vec![slab(0, -2.0), slab(1, 2.0), slab(2, 6.0), cell], 0).expect("a world");
+    let ground = Ground::on(&world);
     let mut tile = TileFile::filled(17, Control::default(), [255; 4], 0, [0, 0]);
     for j in 0..17 {
         for i in 8..17 {
@@ -221,7 +226,7 @@ fn a_foot_on_terrain_takes_the_kind_of_the_layer_under_it() {
     let named = |bytes: &[u8], layers: Option<&GroundLayers>, x: f32| {
         let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(bytes).expect("reads");
         let map = SurfaceMap::new(archived, COLLIDERS);
-        let underfoot = Underfoot { world: &world, surfaces: &map, layers };
+        let underfoot = Underfoot { ground: &ground, surfaces: &map, layers };
         let z = if x < 16.0 { 0.0 } else { 4.0 };
         let footing = underfoot.footing(Vec3::new(x, 0.08, z), &mut RayTally::default());
         footing.expect("ground").ground.map(|ground| ground.name)
@@ -242,10 +247,10 @@ fn a_footstep_fires_and_finds_its_ground_with_no_allocation_once_warmed() {
     if !PER_THREAD_COUNTS {
         return;
     }
-    let (world, bytes) = ground();
+    let (ground, bytes) = ground();
     let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(&bytes).expect("reads");
     let surfaces = SurfaceMap::new(archived, COLLIDERS);
-    let underfoot = Underfoot { world: &world, surfaces: &surfaces, layers: None };
+    let underfoot = Underfoot { ground: &ground, surfaces: &surfaces, layers: None };
     let mut mixer = Mixer::new();
     let fire = |mixer: &mut Mixer| {
         let mut tally = RayTally::default();

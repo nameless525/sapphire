@@ -20,7 +20,7 @@ use sapphire_zone::prefab::Assembly;
 const ZONE: &str = r##"// A yard: «庭» — é.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [

@@ -126,6 +126,29 @@ impl RagdollShape {
         }
     }
 
+    /// Whether it might reach into the box from `low` to `high`.
+    #[must_use]
+    pub fn may_touch(&self, low: Vec3, high: Vec3) -> bool {
+        self.may_touch_by(self.bounds(), low, high)
+    }
+
+    /// The same, given its [`Self::bounds`].
+    fn may_touch_by(&self, bounds: Option<(Vec3, Vec3)>, low: Vec3, high: Vec3) -> bool {
+        match (bounds, self) {
+            // A plane meets a box if the box's lowest corner along its normal is below it.
+            (None, &Self::Plane { normal, offset }) => {
+                let corner = Vec3::new(
+                    if normal.x > 0.0 { low.x } else { high.x },
+                    if normal.y > 0.0 { low.y } else { high.y },
+                    if normal.z > 0.0 { low.z } else { high.z },
+                );
+                normal.dot(corner) <= offset
+            }
+            (None, _) => true,
+            (Some((from, to)), _) => from.cmple(high).all() && low.cmple(to).all(),
+        }
+    }
+
     /// How far `point` is outside the shape (less than 0 inside it), and the way out from the nearest
     /// place on its surface. `came_from` is where the point was a sub-step ago: a box is left by the face
     /// it was entered through (one resting within 1 mm of a face came through it, unless `side`, its
@@ -407,21 +430,7 @@ impl RagdollGround {
 
     /// Whether shape `index` might reach into the box from `low` to `high`.
     pub(crate) fn may_touch(&self, index: usize, low: Vec3, high: Vec3) -> bool {
-        match self.bounds[index] {
-            None => match self.shapes[index] {
-                // A plane meets a box if the box's lowest corner along its normal is below it.
-                RagdollShape::Plane { normal, offset } => {
-                    let corner = Vec3::new(
-                        if normal.x > 0.0 { low.x } else { high.x },
-                        if normal.y > 0.0 { low.y } else { high.y },
-                        if normal.z > 0.0 { low.z } else { high.z },
-                    );
-                    normal.dot(corner) <= offset
-                }
-                _ => true,
-            },
-            Some((shape_low, shape_high)) => shape_low.cmple(high).all() && low.cmple(shape_high).all(),
-        }
+        self.shapes[index].may_touch_by(self.bounds[index], low, high)
     }
 }
 

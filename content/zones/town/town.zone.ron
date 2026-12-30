@@ -4,7 +4,7 @@
 // code stay out of it, and in the shared pack, until a document can name them (M3 S3).
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         // A street's width: about 44 by 120 m of town makes about a dozen cells.
         grid: (cell_size: 32.0),

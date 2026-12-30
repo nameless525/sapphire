@@ -1017,6 +1017,8 @@ def main(args=None, folder=FOLDER, stamp=STAMP):
             check_ground(move.name, move.check(verbose=verbose and selected))
     if writing:
         documents = []
+        # Not through `elbow.py` yet: the simulation's weapon paths come from these, and the replays are recorded
+        # against them. `test_elbow.py` says until when.
         for name, move in built.items():
             if name == 'light_3':
                 document = sleeve_document(move)

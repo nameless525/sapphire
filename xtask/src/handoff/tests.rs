@@ -77,7 +77,7 @@ fn the_contract_agrees_with_the_plans_tools() {
     assert_eq!(ids.len(), 46);
 
     let source = read(&format!("{M7}/m7_release_review.py"));
-    for (place, table) in [(0, "WRITERS"), (1, "LATER_WRITERS")] {
+    for (place, table) in [(0, "WRITERS"), (1, "LATER_WRITERS"), (2, "THIRD_WRITERS")] {
         let opening = format!("\n{table} = {{");
         let from = source.find(&opening).unwrap() + opening.len();
         let writers: BTreeMap<u32, u32> = source[from..source[from..].find('}').unwrap() + from]
@@ -97,12 +97,12 @@ fn the_contract_agrees_with_the_plans_tools() {
         );
     }
 
-    // The plan's tools have the numbers and not whose they are, and a zone's go to two packages: its props come
-    // before what can be done with them.
+    // The plan's tools have the numbers and not whose they are, and a zone's go to two packages: its props, and
+    // those of several parts, come before what can be done with them.
     let reserved = |format: &str| -> Vec<(u32, &str)> {
         contract.versions[format].next.iter().map(|next| (next.version, next.package.as_str())).collect()
     };
-    assert_eq!(reserved("Zone"), [(34, "D3"), (35, "I9")]);
+    assert_eq!(reserved("Zone"), [(34, "D3"), (35, "D3"), (36, "I9")]);
     assert_eq!(reserved("Zone document"), [(3, "D3")]);
 
     let source = read(&format!("{M7}/test_m7_registry.py"));

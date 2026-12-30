@@ -17,7 +17,8 @@ const _: () = assert!(MAX_PARTS == sys::MAX_PARTS && MAX_GROUND_PIECES == sys::M
 pub(crate) struct NativeFigure {
     world: u64,
     parts: usize,
-    joints: usize,
+    /// What its joints are held to.
+    joints: Vec<Joint>,
 }
 
 impl Drop for NativeFigure {
@@ -48,6 +49,30 @@ fn checked(status: Status) -> Result<(), FigureError> {
     }
 }
 
+fn joint(from: &Joint) -> sys::Joint {
+    let &Joint { parent, child, anchor, axis, reference, limit } = from;
+    let (kind, limit) = match limit {
+        JointLimit::Ball { swing: [a, b, c, d], twist: [least, most] } => {
+            (sys::JOINT_BALL, [a, b, c, d, least, most])
+        }
+        JointLimit::Hinge { min, max } => (sys::JOINT_HINGE, [min, max, 0.0, 0.0, 0.0, 0.0]),
+        JointLimit::LooseHinge { min, max, slack, turn: [least, most] } => {
+            (sys::JOINT_LOOSE_HINGE, [min, max, slack, least, most, 0.0])
+        }
+    };
+    // One past any part is as wrong as this is.
+    let index = |part: usize| u32::try_from(part).unwrap_or(u32::MAX);
+    sys::Joint {
+        parent: index(parent),
+        child: index(child),
+        kind,
+        anchor: anchor.map(|v| v.to_array()),
+        axis: axis.map(|v| v.to_array()),
+        reference: reference.map(|v| v.to_array()),
+        limit,
+    }
+}
+
 /// `desc` as Jolt takes it, valid for `call`, and on the stack: a start allocates nothing.
 fn with_figure<R>(
     desc: &FigureDesc<'_>,
@@ -62,25 +87,8 @@ fn with_figure<R>(
         *to = sys::Part { size, shape, mass, inertia: inertia.to_array() };
     }
     let mut joints = [sys::Joint::default(); MAX_PARTS];
-    for (to, joint) in joints.iter_mut().zip(desc.joints) {
-        let &Joint { parent, child, anchor, axis, reference, limit } = joint;
-        let (kind, limit) = match limit {
-            JointLimit::Cone { swing, twist_min, twist_max } => {
-                (sys::JOINT_CONE, [swing, twist_min, twist_max])
-            }
-            JointLimit::Hinge { min, max } => (sys::JOINT_HINGE, [min, max, 0.0]),
-        };
-        // One past any part is as wrong as this is.
-        let index = |part: usize| u32::try_from(part).unwrap_or(u32::MAX);
-        *to = sys::Joint {
-            parent: index(parent),
-            child: index(child),
-            kind,
-            anchor: anchor.map(|v| v.to_array()),
-            axis: axis.map(|v| v.to_array()),
-            reference: reference.map(|v| v.to_array()),
-            limit,
-        };
+    for (to, from) in joints.iter_mut().zip(desc.joints) {
+        *to = joint(from);
     }
     call(&sys::Figure {
         parts: parts.as_ptr(),
@@ -170,7 +178,7 @@ impl NativeFigure {
             let mut world = 0;
             // SAFETY: both pointers are to their types, valid for the call.
             checked(unsafe { sys::sj_world_create(&config, &mut world) })?;
-            let made = Self { world, parts, joints: desc.joints.len() };
+            let made = Self { world, parts, joints: desc.joints.to_vec() };
             // SAFETY: `with_figure` points it to as many parts and joints as it says, and `rest` holds a state for each.
             checked(unsafe { sys::sj_figure_create(world, figure, rest.as_ptr()) })?;
             Ok(made)
@@ -178,14 +186,47 @@ impl NativeFigure {
     }
 
     pub(crate) fn start(&mut self, desc: &FigureDesc<'_>, from: &[PartState]) -> Result<(), FigureError> {
-        if (desc.parts.len(), desc.joints.len()) != (self.parts, self.joints) {
+        if (desc.parts.len(), desc.joints.len()) != (self.parts, self.joints.len()) {
             return Err(FigureError::Invalid);
         }
         let states = states(from, self.parts)?;
         with_figure(desc, |figure| {
             // SAFETY: as in `new`.
             checked(unsafe { sys::sj_figure_start(self.world, figure, states.as_ptr()) })
-        })
+        })?;
+        self.joints.copy_from_slice(desc.joints);
+        Ok(())
+    }
+
+    pub(crate) fn set_joints(&mut self, joints: &[Joint]) -> Result<u32, FigureError> {
+        if joints.len() != self.joints.len() {
+            return Err(FigureError::Invalid);
+        }
+        let mut made = 0;
+        for (index, to) in joints.iter().enumerate() {
+            if self.joints[index] == *to {
+                continue;
+            }
+            if let Err(error) = self.set_joint(index, to) {
+                // Those before it go back to what they were.
+                for (index, to) in joints.iter().enumerate().take(index) {
+                    let before = self.joints[index];
+                    if before != *to {
+                        let back = self.set_joint(index, &before);
+                        debug_assert_eq!(back, Ok(()));
+                    }
+                }
+                return Err(error);
+            }
+            made += 1;
+        }
+        self.joints.copy_from_slice(joints);
+        Ok(made)
+    }
+
+    fn set_joint(&mut self, index: usize, to: &Joint) -> Result<(), FigureError> {
+        // SAFETY: a `Joint`, valid for the call.
+        checked(unsafe { sys::sj_figure_joint(self.world, index as u32, &joint(to)) })
     }
 
     pub(crate) fn set_ground(&mut self, from: impl Iterator<Item = GroundPiece>) -> Result<(), FigureError> {

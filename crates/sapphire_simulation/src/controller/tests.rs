@@ -551,6 +551,8 @@ fn every_profile_field_is_in_its_hash() {
         ControllerProfile { swim_speed: good.swim_speed + 0.1, ..good },
         ControllerProfile { stamina: Some(30.0), ..good },
         ControllerProfile { stamina: Some(31.0), ..good },
+        ControllerProfile { push_force: Some(0.0), ..good },
+        ControllerProfile { push_force: Some(500.0), ..good },
     ];
     let hash = |profile: &ControllerProfile| {
         let mut sim = Simulation::new(SimConfig::default());

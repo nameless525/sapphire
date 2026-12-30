@@ -34,7 +34,6 @@
 //! [`Combat::due_zone_entry`]: crate::combat::Combat::due_zone_entry
 //! [`Combat::enter_zone`]: crate::combat::Combat::enter_zone
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::{AssetId, UnmountReport};
@@ -487,10 +486,7 @@ impl Fight {
                 }
             });
         }
-        if let Some(old) = self.show.arena.as_ref().map(|arena| arena.ground()) {
-            self.show.replace_ik_ground(scene, &old, &ground);
-        }
-        scene.stand_on(Arc::clone(&ground));
+        scene.stand_on(&ground);
         // The layers its footsteps read, built on a job before the zone was ready to arrive in (M6 W13c): the swap
         // builds none. A trip to the zone on stage keeps its own.
         let layers = scene.ground_layers();
@@ -500,11 +496,11 @@ impl Fight {
             // where they came in.
             show.follow_roster(scene, combat.simulation(), combat.cast());
             if let Some(arena) = &mut show.arena {
-                arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground), surfaces, layers);
+                arena.arrive(combat.simulation(), combat.cast(), surfaces, layers);
             }
         }
-        // Every ragdoll stands up and gathers its ground from the new zone (M6 A11).
-        show.falls.arrive(scene.ragdoll_slots_mut(), &ground);
+        // Every ragdoll stands up (M6 A11).
+        show.falls.arrive(scene.ragdoll_slots_mut());
         if let Some(cutins) = &mut show.cutins {
             cutins.cut(scene);
         }
@@ -516,7 +512,7 @@ impl Fight {
 }
 
 /// What [`zone_ground`] finds: the world and its surfaces.
-type Arrived = (Arc<PhysicsWorld>, SurfaceMap);
+type Arrived = (PhysicsWorld, SurfaceMap);
 
 /// What the stage stands on in zone `zone`: its colliders, its terrain and its ice, as the simulation's are, or none.
 /// The zone's collision as presentation stands on it, and the kinds of ground its `surfaces` name there (M6 A6),
@@ -549,7 +545,7 @@ fn zone_ground(content: &Content, zone: AssetId) -> Result<Arrived, String> {
     let statics = zone_statics(set, simulation.terrain.as_ref(), &simulation.water)
         .map_err(|error| error.to_string())?;
     let world = PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?;
-    Ok((Arc::new(world), surfaces))
+    Ok((world, surfaces))
 }
 
 #[cfg(test)]
@@ -701,7 +697,9 @@ mod tests {
             if held {
                 let text = include_str!("../../../../content/sequences/square_look.timeline.ron");
                 let timeline = sapphire_timeline::TimelineDocument::from_ron(text).unwrap().cook().unwrap();
-                fight.show.play_timeline(Arc::new(timeline), sapphire_sequencer::Origin::default());
+                fight
+                    .show
+                    .play_timeline(std::sync::Arc::new(timeline), sapphire_sequencer::Origin::default());
             }
             fight.advance_trip(&mut scene, &mut content);
             assert_eq!(fight.show.holds_simulation(), held);

@@ -49,6 +49,7 @@ use crate::faction::Faction;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner, MoveSetId};
 use crate::party::Party;
+use crate::props::PropError;
 use crate::resolve::Fighter;
 use crate::simulation::SimRng;
 use crate::targeting::SoftLock;
@@ -95,6 +96,8 @@ pub enum ZoneStartError {
     ColliderSet(#[from] sapphire_colliders::ColliderError),
     #[error(transparent)]
     World(#[from] PhysicsWorldError),
+    #[error(transparent)]
+    Props(#[from] PropError),
     /// The zone's spawner spawns a set of moves nobody said the ID of.
     #[error("spawner `{spawner}`: nothing says what `{spawns}` is")]
     UnknownMoves { spawner: String, spawns: String },
@@ -291,14 +294,31 @@ impl SimEncounter {
 
     /// Where it was before anything happened, in the storage it has.
     fn restart(&mut self) {
-        self.phase = EncounterPhase::Waiting;
-        self.waves_begun = 0;
-        self.spawned = 0;
-        self.wave_at = 0;
-        self.spawn_at = 0;
-        self.fighters.fill(None);
-        self.woken = 0;
-        self.slots = [TokenSlot::default(); MAX_TOKENS as usize];
+        let Self {
+            // What its document says.
+            id: _,
+            starts_on: _,
+            tokens: _,
+            token_rest: _,
+            waves: _,
+            spawns: _,
+            phase,
+            waves_begun,
+            spawned,
+            wave_at,
+            spawn_at,
+            fighters,
+            woken,
+            slots,
+        } = self;
+        *phase = EncounterPhase::Waiting;
+        *waves_begun = 0;
+        *spawned = 0;
+        *wave_at = 0;
+        *spawn_at = 0;
+        fighters.fill(None);
+        *woken = 0;
+        *slots = [TokenSlot::default(); MAX_TOKENS as usize];
     }
 
     /// Its document's ID.
@@ -648,17 +668,21 @@ impl SimZone {
     /// Where it was before anything happened, for a fight that starts over: nobody's in a trigger, no
     /// encounter has begun and no checkpoint's been reached. It takes nothing from the heap.
     pub(crate) fn restart(&mut self) {
-        for trigger in &mut self.triggers {
-            trigger.inside = false;
-            trigger.found = false;
-            trigger.fires = 0;
-            trigger.last_fire = None;
+        // The tables' hash, the anchors and the water are what its document says.
+        let Self { tables: _, triggers, encounters, checkpoints, anchors: _, water: _, stats } = self;
+        for trigger in triggers {
+            // Where it is and what it says are its document's too.
+            let SimTrigger { position: _, volume: _, event: _, inside, found, fires, last_fire } = trigger;
+            *inside = false;
+            *found = false;
+            *fires = 0;
+            *last_fire = None;
         }
-        for encounter in &mut self.encounters {
+        for encounter in encounters {
             encounter.restart();
         }
-        self.checkpoints.restart();
-        self.stats = ZoneStats::default();
+        checkpoints.restart();
+        *stats = ZoneStats::default();
     }
 
     /// What a zone keeps once a trip has left it, whose fighters the entry despawned: an encounter they

@@ -257,6 +257,17 @@ jobs:
       - name: Package
         shell: bash
         run: cargo --locked xtask --locked package --platform windows $PACKAGE_KIND
+      # What `check-fused` read, to be read again elsewhere: a package it refuses isn't kept.
+      - name: Keep the game that was refused
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: refused-windows
+          path: |
+            target/shipping/game_app.exe
+            target/shipping/game_app.pdb
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Write the symbol store
         shell: bash
         run: cargo --locked xtask --locked symbols --package target/package/windows
@@ -346,16 +357,31 @@ jobs:
         run: cargo test --locked --no-fail-fast --package sapphire_jolt_sys --package sapphire_physics --package sapphire_ragdoll
       # The cooker's texture encoders (C3) call an AVX2 intrinsic GCC 11 added, and the SDK compiles with GCC
       # 10: the cooker's C++ takes a header that defines it (`SAPPHIRE_COOKER_CXXFLAGS`). The SDK's newer GCCs
-      # can't link here (gcc-14 finds no libgcc_s), and the game needs neither.
+      # can't link here (gcc-14 finds no libgcc_s), and the game needs neither. It's packaged though Jolt's tests
+      # above fail, so one run says what's wrong with either.
       - name: Package
+        id: package
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           export SAPPHIRE_COOKER_CXXFLAGS="-include $PWD/tools/sapphire_pipeline/compat/gcc10_avx2.h"
           cargo --locked xtask --locked package --platform linux $PACKAGE_KIND
+      # What `check-fused` read, to be read again elsewhere: a package it refuses isn't kept.
+      - name: Keep the game that was refused
+        if: ${{ !cancelled() && steps.package.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: refused-linux
+          path: target/shipping/game_app
+          if-no-files-found: ignore
+          retention-days: 3
+      # The rest goes by the package alone, so a good one is kept though Jolt's tests failed.
       - name: Write the symbol store
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: bash
         run: cargo --locked xtask --locked symbols --package target/package/linux
       - name: Keep the package
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-linux
@@ -363,6 +389,7 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ env.KEEP_DAYS }}
       - name: Keep the symbol store
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symbols-linux

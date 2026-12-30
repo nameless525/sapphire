@@ -727,15 +727,17 @@ const DODGE_CLIP: &str = "b7f89e184c1b5ed08bbc00f8cc5949ab8afec0e2860df4981c8719
 const SPIN_TABLE: &str = "20194ffbf790bbd46345cb28ebf6c4e48994ef6fc769353240653eefc3499653";
 const SPIN_CLIP: &str = "a03aeea8d61965722a816ef0fa6d3c22a30d80dc0771e2fcc6df1e8470f830b6";
 // A4's foot lock moved the run, walk and chop pins: their clips' leg tracks, and the legs'
-// paths in these every-bone tables (root motion and the hands' paths hold).
+// paths in these every-bone tables (root motion and the hands' paths hold). Knees the source straightens
+// moved the walk's again, and the foot lock's solve near straight the chop's, by under 0.04 mm.
 const RUN_TABLE: &str = "f7b49d71dd0d9876baf36ce87ce62a4e5dbebec8ae472ce9b2bdf07564de7e5f";
 const RUN_CLIP: &str = "d033816aa815e80e207a16c2bab861a5fc8f22e7482cc9778fc9e7ddbeca3f25";
-const WALK_TABLE: &str = "431bf3c09493cb5da352af45a362e757d9e0172ee681c1f1f1f46633af0bd8b2";
-const WALK_CLIP: &str = "46d16c056fcf286dce45310299a96a5b5fd6ab21b0a63b35587a2ab3f5a111bf";
-const CHOP_TABLE: &str = "565c140be385bfabe1aba6f0c7d780b50e72c81dd49a8c12549ccf6245491947";
-const CHOP_CLIP: &str = "f2bd8c8cb38c6c9bafe04a065f2b9829e3db072d69798559fc4fca0308df1e81";
-const MIRRORED_TABLE: &str = "55f852a02384ea16f83aae2c17ee2954eb8c3212d47067b4bef34ec1db028566";
-const MIRRORED_CLIP: &str = "4f815c2e0a5e6b9ec9a3826a57a4b3629bfad14ff2c0d0e4d1224c66bd9be3f6";
+const WALK_TABLE: &str = "7abc23b73f5990b8d5c46fcbae6cf4439b54f00a9346573e639b1b10119e3bac";
+const WALK_CLIP: &str = "0d2873cceda99aca72becdbfc301e1538b9b74e9b6d8b7a44793321258e05dd5";
+const CHOP_TABLE: &str = "449b7007c239126f4bd57a8dd2805e151830d950a646874cdfd7d8fb03d78655";
+const CHOP_CLIP: &str = "299be02fa1cd68e0369439930c591fb56e7fb826d5db8d21712020450f0b9246";
+// Elbows the source straightens moved the side dodge's (`hinge`).
+const MIRRORED_TABLE: &str = "38fd31d8baf61030cc17ee0a908259a1d4363a1813a3087b9f60fa23618218a2";
+const MIRRORED_CLIP: &str = "4e85ef571dd658f80de8500df9c03b01f5c5dfbe44b9d4e01549b0eaad2bcbf0";
 const FBX_TABLE: &str = "6bc755c9e99648c1f2c8af5bf770f6fc5d58ac1edcbd28fc49b0e1de7d2d5375";
 const FBX_CLIP: &str = "2b7a2c07ac55b52f0d68fcc01f86f6ea1ec17558295d08e017a0af6cae638ea8";
 

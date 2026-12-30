@@ -44,7 +44,7 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
             limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
         }],
     };
-    falls::Mold { profile, pose }
+    falls::Mold { profile, limits: BodyLimits::default(), pose }
 }
 
 /// The warriors' falls stocked on `scene`, as many as its tier holds, with the arena's ground under everyone.

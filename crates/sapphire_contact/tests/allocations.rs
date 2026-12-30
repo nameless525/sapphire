@@ -4,10 +4,11 @@
 
 use std::alloc::System;
 
+use sapphire_body::{AnchorId, EffectorMap};
 use sapphire_contact::{
-    AnchorId, Batch, Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSet,
-    ContactSpec, EffectorMap, Endpoint, GroupClock, GroupKey, LeftOut, MemberKey, Motion, ProbeDir, Request,
-    SupportMode, loaded_supports,
+    Batch, Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSet, ContactSpec,
+    Endpoint, GroupClock, GroupKey, LeftOut, MemberKey, Motion, ProbeDir, Request, SupportMode,
+    loaded_supports,
 };
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 
@@ -39,7 +40,12 @@ fn support(place: u16, number: u16, generation: u32, reach: f32) -> Request {
         flags: ContactFlags::LOAD_BEARING,
         breaks: None,
     };
-    Request { contact: Contact::new(spec).expect("a contact"), motion: Motion::Ramp { ticks: 9 } }
+    Request {
+        contact: Contact::new(spec).expect("a contact"),
+        motion: Motion::Ramp { ticks: 9 },
+        let_go_ticks: 9,
+        make_way_ticks: 9,
+    }
 }
 
 #[test]

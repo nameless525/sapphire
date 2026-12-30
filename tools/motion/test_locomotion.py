@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import locomotion
 import moves
+from elbow import settle
 from figure_pose import same_pose
 from hem_fold import apply_ground_hem_folds
 from moves import sidecar
@@ -55,7 +56,7 @@ class Walks(unittest.TestCase):
             move = build()
             apply_ground_hem_folds(move)
             path = FOLDER / f'{name}.keypose.ron'
-            self.assertEqual(path.read_text(), move.ron(), f'run tools/motion/locomotion.py --write {name}')
+            self.assertEqual(path.read_text(), settle(move).ron(), f'run tools/motion/locomotion.py --write {name}')
             meta = path.with_suffix('.ron.meta')
             self.assertEqual(meta.read_text(), sidecar(meta, id), name)
 

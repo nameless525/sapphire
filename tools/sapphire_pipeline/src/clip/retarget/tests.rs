@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use glam::{Affine3A, Quat, Vec3};
+use sapphire_anim::CharacterPose;
 use sapphire_assets::AssetId;
+use sapphire_assets::clip::Clip;
 use sapphire_assets::rig::HumanBone::{self, *};
 use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
 
@@ -17,7 +19,7 @@ use crate::clip::contacts::{ContactSettings, PlantedRun, planted_runs};
 use crate::clip::report::Positions;
 use crate::clip::source::ClipSource;
 use crate::clip::tests::{angle_between, root_of};
-use crate::clip::{self, ClipCookError, ClipOptions, ClipSettings, ClipTarget, foot_lock};
+use crate::clip::{self, ClipCookError, ClipOptions, ClipSettings, ClipTarget, foot_lock, hinge};
 use crate::import::gltf::clips;
 use crate::import::gltf::clips::ClipImportError;
 use crate::import::vrm;
@@ -1012,21 +1014,37 @@ const STRAY: f32 = 0.25;
 
 /// A rest-relative turn holds the angle between a bone on the two rigs at what it is at rest,
 /// whatever the clip does. So this holds every clip the sidecars retarget, at every tick, to the
-/// rests' difference: a bone that strayed past it would mean a channel the method drops.
+/// rests' difference, and a limb's to what [`hinge`] keeps its knee or elbow by: a bone that strayed past
+/// it would mean a channel the method drops.
 #[test]
 fn mapped_bones_point_where_the_sources_do_within_what_their_rests_differ_by() {
     let (skeleton, map) = character();
     let rest = pose(&still(0), skeleton, 0);
+    let rest_bends = posed_bends(&still(0), Rig { skeleton, map }, 0);
     let mut failures = Vec::new();
     for file in FILES {
         let kaykit = Kaykit::open(file);
         let source_rest = pose(&still(0), &kaykit.skeleton, 0);
+        let source_bends = posed_bends(&still(0), kaykit.rig(), 0);
         for retarget in &kaykit.settings.retarget {
             for name in &retarget.names {
                 let (sampled, out) = kaykit.on_character(name);
                 for tick in 0..=usize::from(out.ticks) {
                     let (from, to) = (pose(&sampled, &kaykit.skeleton, tick), pose(&out, skeleton, tick));
+                    let bends = posed_bends(&sampled, kaykit.rig(), tick);
+                    // A limb the source straightens is kept from past straight, by this and no more.
+                    let kept = |limb: usize| {
+                        let rests = [source_bends[limb], rest_bends[limb]].map(f32::to_radians);
+                        hinge::change(bends[limb].to_radians(), rests).unwrap_or(0.0).to_degrees()
+                    };
                     for (upper, lower, bound) in SEGMENTS {
+                        let kept = match upper {
+                            LeftUpperLeg | LeftLowerLeg => kept(0),
+                            RightUpperLeg | RightLowerLeg => kept(1),
+                            LeftUpperArm | LeftLowerArm => kept(2),
+                            RightUpperArm | RightLowerArm => kept(3),
+                            _ => 0.0,
+                        };
                         let angle = |a: Vec3, b: Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
                         let at_rest = angle(
                             along(&source_rest, &kaykit.map, upper, lower),
@@ -1034,7 +1052,7 @@ fn mapped_bones_point_where_the_sources_do_within_what_their_rests_differ_by() {
                         );
                         let now =
                             angle(along(&from, &kaykit.map, upper, lower), along(&to, map, upper, lower));
-                        if at_rest > bound || now > at_rest + STRAY {
+                        if at_rest > bound || now > at_rest + kept + STRAY {
                             failures.push(format!(
                                 "{name} tick {tick} {}: {now} degrees, {at_rest} at rest, bound {bound}",
                                 upper.name()
@@ -1104,7 +1122,7 @@ fn a_spin_of_the_root_carries_over_and_the_body_turns_with_it() {
         map: None,
     };
     let cooked = clip::cook(&out, &target, &ClipOptions::default()).to_cooked().unwrap();
-    let cooked = sapphire_assets::clip::Clip::read(&cooked).unwrap();
+    let cooked = Clip::read(&cooked).unwrap();
     for (tick, turn) in to.rotation.iter().enumerate() {
         let (_, played, _) = root_of(cooked, tick as f32).to_scale_rotation_translation();
         assert!(angle_between(played, *turn) < 1.5f32.to_radians(), "tick {tick}: {played} against {turn}");
@@ -1601,40 +1619,73 @@ fn assert_only_the_legs_moved(unlocked: &SampledClip, locked: &SampledClip, rig:
     assert_eq!(root(unlocked), root(locked), "{name}: root motion moved");
 }
 
-/// Every clip the sidecars retarget, on every rig they send it to, as the cook makes it (a mirror
-/// mirrored first, the feet locked).
-fn shipped_slides() -> Vec<ShippedSlide> {
+/// One clip the sidecars retarget onto one rig, before and after its feet lock.
+struct ShippedRetarget<'a> {
+    name: &'a str,
+    target: &'a str,
+    settings: &'a ClipSettings,
+    adjust: &'a BTreeMap<HumanBone, Turn>,
+    gain: &'a BTreeMap<HumanBone, f32>,
+    source_rig: Rig<'a>,
+    source: SampledClip,
+    rig: Rig<'a>,
+    unlocked: SampledClip,
+    locked: SampledClip,
+}
+
+/// Hands `each` every clip the sidecars retarget, on every rig they send it to, as the cook makes it (a
+/// mirror mirrored first, the feet locked).
+fn for_each_shipped_retarget(mut each: impl FnMut(ShippedRetarget<'_>)) {
     let targets = sidecar_targets();
-    let mut slides = Vec::new();
     for file in FILES {
         let kaykit = Kaykit::open(file);
         let settings = &kaykit.settings;
         for entry in &settings.retarget {
             let (_, who, skeleton, map) =
                 targets.iter().find(|target| target.0 == entry.target).expect("a rig this test knows");
-            let target = Rig { skeleton, map };
+            let rig = Rig { skeleton, map };
             for name in &entry.names {
-                let sampled = match settings.mirror.get(name) {
+                let source = match settings.mirror.get(name) {
                     Some(of) => clip::mirror::mirror(&kaykit.sampled(of), kaykit.rig()).unwrap(),
                     None => kaykit.sampled(name),
                 };
-                let unlocked = retarget(&sampled, kaykit.rig(), target, &options_of(entry)).unwrap();
-                let retargeted = worst_slide(&unlocked, target, &settings.contacts);
-                let out = locked(&kaykit, unlocked.clone(), target);
-                assert_only_the_legs_moved(&unlocked, &out, target, name);
-                let worst = worst_run(&out, target, &settings.contacts);
-                slides.push(ShippedSlide {
-                    name: name.clone(),
-                    target: who.clone(),
-                    source: worst_slide(&sampled, kaykit.rig(), &settings.contacts),
-                    retargeted,
-                    worst,
-                    held: worst_held(&out, target, &settings.contacts),
-                    roll: worst.map_or(0.0, |run| roll(&out, target, &settings.contacts, run)),
+                let unlocked = retarget(&source, kaykit.rig(), rig, &options_of(entry)).unwrap();
+                let locked = locked(&kaykit, unlocked.clone(), rig);
+                let (target, source_rig) = (who, kaykit.rig());
+                let (adjust, gain) = (&entry.adjust, &entry.gain);
+                each(ShippedRetarget {
+                    name,
+                    target,
+                    settings,
+                    adjust,
+                    gain,
+                    source_rig,
+                    source,
+                    rig,
+                    unlocked,
+                    locked,
                 });
             }
         }
     }
+}
+
+fn shipped_slides() -> Vec<ShippedSlide> {
+    let mut slides = Vec::new();
+    for_each_shipped_retarget(|clip| {
+        let (rig, contacts) = (clip.rig, &clip.settings.contacts);
+        assert_only_the_legs_moved(&clip.unlocked, &clip.locked, rig, clip.name);
+        let worst = worst_run(&clip.locked, rig, contacts);
+        slides.push(ShippedSlide {
+            name: clip.name.to_owned(),
+            target: clip.target.to_owned(),
+            source: worst_slide(&clip.source, clip.source_rig, contacts),
+            retargeted: worst_slide(&clip.unlocked, rig, contacts),
+            worst,
+            held: worst_held(&clip.locked, rig, contacts),
+            roll: worst.map_or(0.0, |run| roll(&clip.locked, rig, contacts, run)),
+        });
+    });
     slides
 }
 
@@ -1689,3 +1740,270 @@ fn every_shipped_retarget_holds_its_planted_feet() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// How far past straight a shipped retarget may bend a knee or an elbow once cooked, in degrees.
+const PAST_STRAIGHT: f32 = 1.0;
+
+/// The limbs with a hinge: its name, and the bones above it, below it and at the end.
+const LIMBS: [(&str, [HumanBone; 3]); 4] = [
+    ("left knee", [LeftUpperLeg, LeftLowerLeg, LeftFoot]),
+    ("right knee", [RightUpperLeg, RightLowerLeg, RightFoot]),
+    ("left elbow", [LeftUpperArm, LeftLowerArm, LeftHand]),
+    ("right elbow", [RightUpperArm, RightLowerArm, RightHand]),
+];
+
+/// The bend of each of [`LIMBS`]' hinges in a pose of `rig`, in degrees: forward is positive. A knee's is
+/// about the line across the hips at rest as the thigh carries it; an elbow's brings the hand to the front
+/// of the rest, as the upper arm carries it. `model` is each joint's place and turn.
+fn hinge_bends(rig: Rig<'_>, model: impl Fn(u16) -> (Vec3, Quat)) -> [f32; 4] {
+    let rest = pose(&still(0), rig.skeleton, 0);
+    let across = position(&rest, rig.map, LeftUpperLeg) - position(&rest, rig.map, RightUpperLeg);
+    let turns = rotations(&still(0), rig.skeleton, 0);
+    LIMBS.map(|(_, [upper, lower, end])| {
+        let joint = |bone| rig.map.joint(bone).unwrap();
+        let ((root, turn), (hinge, _), (tip, _)) =
+            (model(joint(upper)), model(joint(lower)), model(joint(end)));
+        let arm = matches!(upper, LeftUpperArm | RightUpperArm);
+        let about = if arm { along(&rest, rig.map, upper, lower).cross(Vec3::Z) } else { across };
+        let about = turn * turns[usize::from(joint(upper))].inverse() * about;
+        let (above, below) = ((hinge - root).normalize(), (tip - hinge).normalize());
+        // A shin folds back and a forearm to the front: both are a turn against this line.
+        let forward = about.reject_from(above).normalize();
+        above.cross(below).dot(forward).atan2(above.dot(below)).to_degrees()
+    })
+}
+
+/// [`hinge_bends`] of `sampled` at `tick`.
+fn posed_bends(sampled: &SampledClip, rig: Rig<'_>, tick: usize) -> [f32; 4] {
+    let (model, turns) = (pose(sampled, rig.skeleton, tick), rotations(sampled, rig.skeleton, tick));
+    hinge_bends(rig, |joint| (at(&model, joint), turns[usize::from(joint)]))
+}
+
+/// The least each hinge of `sampled` bends, and at which tick.
+fn least_bends(sampled: &SampledClip, rig: Rig<'_>) -> [(f32, usize); 4] {
+    least_of((0..=usize::from(sampled.ticks)).map(|tick| posed_bends(sampled, rig, tick)))
+}
+
+/// How far each hinge of `sampled` moves about its limb's root in each tick, as a share of the bone
+/// between them.
+fn hinge_steps(sampled: &SampledClip, rig: Rig<'_>) -> Vec<[f32; 4]> {
+    let uppers: Vec<[Vec3; 4]> = (0..=usize::from(sampled.ticks))
+        .map(|tick| {
+            let model = pose(sampled, rig.skeleton, tick);
+            LIMBS.map(|(_, [upper, lower, _])| along(&model, rig.map, upper, lower))
+        })
+        .collect();
+    let step = |pair: &[[Vec3; 4]]| std::array::from_fn(|limb| pair[0][limb].distance(pair[1][limb]));
+    uppers.windows(2).map(step).collect()
+}
+
+fn least_of(ticks: impl Iterator<Item = [f32; 4]>) -> [(f32, usize); 4] {
+    ticks.enumerate().fold([(f32::INFINITY, 0); 4], |least, (tick, bends)| {
+        std::array::from_fn(
+            |limb| {
+                if bends[limb] < least[limb].0 { (bends[limb], tick) } else { least[limb] }
+            },
+        )
+    })
+}
+
+/// No knee or elbow of a shipped retarget folds backward, posed from the clip's cooked bytes as the game
+/// poses it. The source's never do, but its rig rests with its knees bent 5 to 10° more than the targets
+/// do, and its elbows 6° more than the character, the lancer and the boss do, so the turns alone take a
+/// limb the source straightens that far past straight. The foot lock once folded a knee on from there (53°
+/// on the boss's `Walking_A`, 35° on the lancer's `Walking_Backwards`). `--nocapture` prints each
+/// clip's least bends.
+#[test]
+fn every_shipped_retarget_bends_its_knees_and_elbows_forward() {
+    #![allow(clippy::print_stdout, reason = "the table, with --nocapture")]
+    let mut failures = Vec::new();
+    for_each_shipped_retarget(|clip| {
+        let ShippedRetarget { name, target, rig, .. } = clip;
+        let clip_target = ClipTarget {
+            skeleton: Some((AssetId::from_bytes([1; 16]), rig.skeleton)),
+            morph_defaults: &[],
+            map: Some(rig.map),
+        };
+        let ClipSettings { error, contacts, .. } = *clip.settings;
+        let options = ClipOptions { error, contacts, events: &[] };
+        let cooked = clip::cook(&clip.locked, &clip_target, &options).to_cooked().unwrap();
+        let skeleton = rig.skeleton.to_cooked().unwrap();
+        let mut posed = CharacterPose::new(Skeleton::read(&skeleton).unwrap(), &[], &[], Vec::new());
+        let cooked = least_of((0..=u32::from(clip.locked.ticks)).map(|tick| {
+            posed.sample(Clip::read(&cooked).unwrap(), tick as f32);
+            posed.finish();
+            hinge_bends(rig, |joint| {
+                let (_, turn, place) = posed.model()[usize::from(joint)].to_scale_rotation_translation();
+                (place, turn)
+            })
+        }));
+        let (source, unlocked) =
+            (least_bends(&clip.source, clip.source_rig), least_bends(&clip.unlocked, rig));
+        for (limb, (hinge, _)) in LIMBS.into_iter().enumerate() {
+            let [source, unlocked, (bend, tick)] = [source, unlocked, cooked].map(|least| least[limb]);
+            println!(
+                "{name} on {target}, {hinge}: {bend:.1}\u{b0} at {tick} (unlocked {:.1}\u{b0} at {}, {:.1}\u{b0} at {} \
+                 on the source's rig)",
+                unlocked.0, unlocked.1, source.0, source.1
+            );
+            if bend < -PAST_STRAIGHT {
+                failures.push(format!("{name} on {target}: the {hinge} bends {bend}\u{b0} at tick {tick}"));
+            }
+        }
+    });
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// No knee or elbow of a shipped retarget jumps where its source's doesn't. Within a tick a knee moves
+/// about its hip, by the thighs' lengths, no further than these add up to, and an elbow about its shoulder
+/// likewise:
+///
+/// - what the source's moves;
+/// - what the thigh's turn makes of the two thighs pointing otherwise at rest: the turn, by how far apart
+///   their directions are;
+/// - what a sidecar's adjustment of the thigh, or of a bone above it, makes of the turn of what it hangs
+///   from: that turn, by how far the adjustment moves a direction;
+/// - what keeping the foot on its line costs: the thigh takes its share of each change in what
+///   [`hinge`] adds to the bend, about half, which is never more than the source's own bend changes by,
+///   times the shin's gain. Where a knee bends fast this is the largest of the three added to the source's.
+///
+/// That's the clip before the foot lock. The one that ships isn't held to it: the lock moves a knee with the
+/// ankle it corrects, up to 90 mm in a tick over the bound (`Hit_B` on the warrior), so no one margin would
+/// say anything. What is held of the lock is that it moves a knee by its corrections alone: where it leaves
+/// an ankle within a micrometer it moves the knee by no more than the millimeter its solve may for that.
+///
+/// `--nocapture` prints each clip's largest step, in millimeters on its rig: the source's, before the lock
+/// and after it, then the most each of these two goes over the bound.
+#[test]
+fn no_shipped_retargets_knee_or_elbow_jumps() {
+    #![allow(clippy::print_stdout, reason = "the table, with --nocapture")]
+    let mut failures = Vec::new();
+    let mut left = 0;
+    for_each_shipped_retarget(|clip| {
+        let ticks = 0..=usize::from(clip.locked.ticks);
+        for tick in ticks.clone() {
+            let [before, after] =
+                [&clip.unlocked, &clip.locked].map(|out| pose(out, clip.rig.skeleton, tick));
+            for (hinge, [_, knee, ankle]) in LIMBS.into_iter().take(2) {
+                let moved = |bone| {
+                    position(&before, clip.rig.map, bone).distance(position(&after, clip.rig.map, bone))
+                };
+                if moved(ankle) < 1e-6 {
+                    left += 1;
+                    if moved(knee) > 0.001 {
+                        failures.push(format!(
+                            "{} on {}, tick {tick}: the foot lock moved only the {hinge}, by {:.1} mm",
+                            clip.name,
+                            clip.target,
+                            moved(knee) * 1000.0
+                        ));
+                    }
+                }
+            }
+        }
+        let source = hinge_steps(&clip.source, clip.source_rig);
+        let (unlocked, locked) = (hinge_steps(&clip.unlocked, clip.rig), hinge_steps(&clip.locked, clip.rig));
+        let bends: Vec<[f32; 4]> =
+            ticks.clone().map(|tick| posed_bends(&clip.source, clip.source_rig, tick)).collect();
+        let turns: Vec<Vec<Quat>> =
+            ticks.map(|tick| rotations(&clip.source, clip.source_rig.skeleton, tick)).collect();
+        let rest = pose(&still(0), clip.rig.skeleton, 0);
+        let source_rest = pose(&still(0), clip.source_rig.skeleton, 0);
+        for (limb, (hinge, [upper, lower, end])) in LIMBS.into_iter().enumerate() {
+            let [upper_length, lower_length] = [(upper, lower), (lower, end)].map(|(from, to)| {
+                position(&rest, clip.rig.map, from).distance(position(&rest, clip.rig.map, to))
+            });
+            let mm = |share: f32| share * upper_length * 1000.0;
+            let bend = |tick: usize| (bends[tick + 1][limb] - bends[tick][limb]).abs().to_radians();
+            let joint = usize::from(clip.source_rig.map.joint(upper).unwrap());
+            let apart = along(&source_rest, clip.source_rig.map, upper, lower).distance(along(
+                &rest,
+                clip.rig.map,
+                upper,
+                lower,
+            ));
+            // The bones adjusted on the way to this one: what each hangs from on the source, and how far it
+            // moves a direction at most.
+            let joint_of = |bone| clip.rig.map.joint(bone).map(usize::from);
+            let hangs = |joint: usize, above: usize| below(clip.rig.skeleton, joint, above);
+            let adjusted: Vec<(usize, f32)> = clip
+                .adjust
+                .iter()
+                .filter(|(bone, _)| {
+                    let (bone, upper) = (joint_of(**bone), joint_of(upper).unwrap());
+                    bone.is_some_and(|bone| bone == upper || hangs(upper, bone))
+                })
+                .map(|(bone, turn)| {
+                    let bone = joint_of(*bone).unwrap();
+                    // A bone the source lacks turns as the one above it.
+                    let above = clip.rig.map.iter().filter(|(_, joint)| hangs(bone, usize::from(*joint)));
+                    let (_, parent) = above
+                        .filter_map(|(other, joint)| Some((joint, clip.source_rig.map.joint(other)?)))
+                        .max_by_key(|(joint, _)| depth(clip.rig.skeleton, usize::from(*joint)))
+                        .unwrap();
+                    let by = angle_between(turn.quat(), Quat::IDENTITY);
+                    (usize::from(parent), 2.0 * (by * 0.5).sin())
+                })
+                .collect();
+            // Near straight, the upper bone's share of a bend is the lower's of the limb's length.
+            let kept = clip.gain.get(&lower).copied().unwrap_or(1.0);
+            let share = kept * lower_length / (upper_length + lower_length);
+            let (mut over, mut over_locked) = ((f32::NEG_INFINITY, 0), (f32::NEG_INFINITY, 0));
+            for tick in 0..source.len() {
+                let turned = |joint: usize| angle_between(turns[tick][joint], turns[tick + 1][joint]);
+                let carried = turned(joint) * apart
+                    + adjusted.iter().map(|(parent, by)| turned(*parent) * by).sum::<f32>();
+                let bound = source[tick][limb] + carried + share * bend(tick) + STEP_STRAY;
+                let past = |steps: &[[f32; 4]], over: (f32, usize)| {
+                    let by = mm(steps[tick][limb] - bound + STEP_STRAY);
+                    if by > over.0 { (by, tick + 1) } else { over }
+                };
+                (over, over_locked) = (past(&unlocked, over), past(&locked, over_locked));
+                if unlocked[tick][limb] > bound {
+                    failures.push(format!(
+                        "{} on {}, {hinge}, to tick {}: {:.1} mm, {:.1} on the source, bound {:.1}",
+                        clip.name,
+                        clip.target,
+                        tick + 1,
+                        mm(unlocked[tick][limb]),
+                        mm(source[tick][limb]),
+                        mm(bound)
+                    ));
+                }
+            }
+            let most = |steps: &[[f32; 4]]| {
+                let steps = steps.iter().map(|step| step[limb]).enumerate();
+                let (tick, step) = steps.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                format!("{:.1}@{}", mm(step), tick + 1)
+            };
+            println!(
+                "STEP|{}|{}|{hinge}|{}|{}|{}|{:.2}@{}|{:.2}@{}",
+                clip.name,
+                clip.target,
+                most(&source),
+                most(&unlocked),
+                most(&locked),
+                over.0,
+                over.1,
+                over_locked.0,
+                over_locked.1
+            );
+        }
+    });
+    assert!(left > 0, "the foot lock moved every ankle at every tick");
+    assert!(
+        failures.is_empty(),
+        "{} failures, first {:#?}",
+        failures.len(),
+        &failures[..failures.len().min(12)]
+    );
+}
+
+/// How many joints `joint` hangs below.
+fn depth(skeleton: &Skeleton, joint: usize) -> usize {
+    (0..joint).filter(|&above| below(skeleton, joint, above)).count()
+}
+
+/// What a retargeted hinge's step may differ from its bound by, as a share of the bone above it: under half
+/// a millimeter on the character's thigh.
+const STEP_STRAY: f32 = 0.001;

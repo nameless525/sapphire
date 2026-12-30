@@ -228,7 +228,7 @@ same executable. Both modes render the final capture in full.
 To compare the modes on one Vulkan runner, dispatch [Capture experiment](../.github/workflows/capture-experiment.yml)
 with the CI run ID (`producer_run_id`) and the exact 40-character commit the Linux golden producer
 checked out (`source_sha`). For a pull request this can be the merge commit. The input artifact expires
-after one day.
+after seven days.
 
 Exact RGB matches skip FLIP's perceptual calculation. The result still uses the same metric pooling
 and colorized error-map path, and alpha remains ignored as before. Any changed RGB channel takes

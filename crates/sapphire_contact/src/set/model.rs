@@ -5,10 +5,12 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use super::{Batch, BatchError, Cap, DEFAULT_RAMP_TICKS, LeftOut, Motion, Request, Source};
+use sapphire_body::{AnchorId, EffectorId, EffectorMap};
+
+use super::tests::GROUP;
+use super::{Batch, BatchError, Cap, LeftOut, Motion, Request, Source};
 use crate::contact::{Contact, ContactEnd, ContactFlags, ContactKind, ContactSpec, Endpoint, Owner};
-use crate::effector::EffectorMap;
-use crate::keys::{AnchorId, ContactId, MemberKey};
+use crate::keys::{ContactId, ContactKey, MemberKey};
 
 const FULL: u32 = 65_532;
 const SIXTH: u32 = FULL / 6;
@@ -24,6 +26,8 @@ pub(super) struct ModelRow {
     goal: u32,
     /// The weights still to come of the ramp it's on, the next one first.
     ramp: Option<Vec<u32>>,
+    let_go_ticks: u16,
+    make_way_ticks: u16,
     pub(super) released: Option<u16>,
     /// Whose weight it took over in the last tick.
     pub(super) took_over: Option<Key>,
@@ -131,8 +135,12 @@ impl ModelRow {
         self.goal == 0 || self.released.is_some()
     }
 
-    fn step(&mut self, request: Option<&Request>) {
-        let let_go = Motion::Ramp { ticks: self.released.unwrap_or(DEFAULT_RAMP_TICKS) };
+    fn step(&mut self, request: Option<&Request>, newcomer: Option<u16>) {
+        self.let_go_ticks = request.map_or(self.let_go_ticks, |request| request.let_go_ticks);
+        self.make_way_ticks = request.map_or(self.make_way_ticks, |request| request.make_way_ticks);
+        // Nobody is hurried to under nine ticks, nor to fewer than they say they need.
+        let newcomer = newcomer.map(|ticks| ticks.max(9).max(self.make_way_ticks));
+        let let_go = Motion::Ramp { ticks: self.released.unwrap_or(self.let_go_ticks) };
         let (goal, motion) = match request {
             Some(request) => (request.contact.spec().weight.units(), request.motion),
             None => (0, let_go),
@@ -152,6 +160,10 @@ impl ModelRow {
                 if self.ramp.is_none() || self.goal != goal {
                     self.ramp = Some(ramp(self.weight, goal, ticks));
                 }
+                for ticks in [self.released, newcomer].into_iter().flatten() {
+                    let sooner = ramp(self.weight, goal, ticks);
+                    self.ramp = self.ramp.take().filter(|left| left.len() <= sooner.len()).or(Some(sooner));
+                }
                 self.goal = goal;
                 let left = self.ramp.as_mut().expect("just set");
                 self.weight = if left.is_empty() { goal } else { left.remove(0) };
@@ -161,15 +173,15 @@ impl ModelRow {
 }
 
 impl Model {
-    fn slot(&self, member: MemberKey, anchor: AnchorId) -> Option<AnchorId> {
+    fn part_of(&self, member: MemberKey, anchor: AnchorId) -> Option<AnchorId> {
         let (_, parts) = self.members.get(&member.slot())?;
-        parts.slot(anchor).map(|slot| slot.anchor())
+        parts.part(anchor).map(EffectorId::anchor)
     }
 
     /// The hand or foot that acts, as its member and the anchor that stands for it.
     fn part(&self, contact: &Contact) -> Option<(MemberKey, Option<AnchorId>)> {
         match acting(contact)?.0 {
-            ContactEnd::Anchor { member, anchor } => Some((member, self.slot(member, anchor))),
+            ContactEnd::Anchor { member, anchor } => Some((member, self.part_of(member, anchor))),
             _ => None,
         }
     }
@@ -178,7 +190,7 @@ impl Model {
     fn held(&self, contact: &Contact) -> Option<(Owner, Option<AnchorId>)> {
         let (_, target) = acting(contact)?;
         let part = match target {
-            ContactEnd::Anchor { member, anchor } => Some(self.slot(member, anchor).unwrap_or(anchor)),
+            ContactEnd::Anchor { member, anchor } => Some(self.part_of(member, anchor).unwrap_or(anchor)),
             _ => None,
         };
         Some((target.owner(), part))
@@ -279,7 +291,9 @@ impl Model {
         let mut left_out = BTreeMap::new();
         let mut refusals = Vec::new();
         let mut refuse = |ask: &Ask, why| {
-            refusals.push(BatchError::Mandatory { contact: ask.1.contact.spec().id, why });
+            let (contact, generation) = key(&ask.1.contact);
+            let contact = ContactKey { group: GROUP, contact, generation };
+            refusals.push(BatchError::Mandatory { contact, why });
         };
         let (mut fit, mut releases) = (Vec::new(), Vec::new());
         for ask in &asks {
@@ -388,7 +402,17 @@ impl Model {
                 }
                 (row.source, row.contact) = (*source, as_held(request).contact);
             }
-            row.step(heir.map(|(_, request)| as_held(request)).as_ref());
+            let waits = |ask: &&&Ask| {
+                let contact = &ask.1.contact;
+                contact.spec().id == former.contact.spec().id || self.exclude(&former.contact, contact)
+            };
+            let comes_over = |ask: &&Ask| match ask.1.motion {
+                Motion::Ramp { ticks } => ticks,
+                _ => 0,
+            };
+            let newcomer = new.iter().filter(waits).map(comes_over).min();
+            let newcomer = newcomer.filter(|_| heir.is_none_or(|(_, request)| !holds(request)));
+            row.step(heir.map(|(_, request)| as_held(request)).as_ref(), newcomer);
             rows.push(row);
         }
 
@@ -412,10 +436,12 @@ impl Model {
                     weight: 0,
                     goal: 0,
                     ramp: None,
+                    let_go_ticks: request.let_go_ticks,
+                    make_way_ticks: request.make_way_ticks,
                     released: None,
                     took_over: None,
                 };
-                row.step(Some(&request));
+                row.step(Some(&request), None);
                 started.push(row);
             }
         }

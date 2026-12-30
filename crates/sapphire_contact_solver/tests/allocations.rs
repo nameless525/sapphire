@@ -1,0 +1,72 @@
+//! A solve allocates nothing, whatever it's asked, once its room is made.
+//! Installs `CountingAllocator` as this test binary's global allocator.
+
+#![expect(clippy::print_stderr, reason = "how much room each group takes is the figure owed")]
+
+use std::alloc::System;
+
+use sapphire_contact_solver::{
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+};
+use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
+
+mod common;
+use common::*;
+
+#[global_allocator]
+static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
+
+#[test]
+fn a_solve_allocates_nothing() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let cases = cases();
+    let tight = Room { members: 8, goals: 46, rows: 150, numbers: 3000, obstacles: 2, pairs: 400 };
+    for room in [Room::EIGHT, tight] {
+        let (mut scratch, mut out) = (Scratch::new(room), Solution::new(room));
+        for (name, _, scene) in &cases {
+            for iterations in [8, 200] {
+                scene.problem(iterations, |problem| {
+                    let (report, made) = alloc::count_in_scope(|| solve(problem, &mut scratch, &mut out));
+                    assert_eq!(made.allocations, 0, "{name}: {report:?}");
+                    assert!(report.is_ok(), "{name}: {report:?}");
+                });
+            }
+        }
+    }
+}
+
+/// As full as a room gets: each contact more that still fits, up to the first that doesn't.
+#[test]
+fn a_full_room_allocates_nothing() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    for room in [Room::FOUR, Room::SIX, Room::EIGHT] {
+        let (mut scratch, mut out) = (Scratch::new(room), Solution::new(room));
+        for count in 0..=40 {
+            many_faced(count).problem(8, |problem| {
+                let (report, made) = alloc::count_in_scope(|| solve(problem, &mut scratch, &mut out));
+                assert_eq!(made.allocations, 0, "{count}: {report:?}");
+            });
+        }
+    }
+}
+
+/// The room for eight is 220 KiB, the one for six 171 and the one for four 125, the answer's in it. The first ones were
+/// smaller by 24, 34 and 6 KiB, and left out limits and pairs of close groups that people can stand in.
+#[test]
+fn a_room_is_as_small_as_was_planned() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    for (room, most) in [(Room::EIGHT, 221), (Room::SIX, 172), (Room::FOUR, 126)] {
+        let (_made, used) = alloc::count_in_scope(|| (Scratch::new(room), Solution::new(room)));
+        eprintln!("{} members: {} KiB", room.members, used.bytes.div_ceil(1024));
+        assert!(used.bytes <= most * 1024, "{} members: {} bytes", room.members, used.bytes);
+    }
+}

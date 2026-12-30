@@ -26,16 +26,16 @@ impl Chain {
             inertia: Vec3::new(0.02, 0.008, 0.02) * size * size,
         };
         let joint = |child: usize| {
-            let cone = !child.is_multiple_of(2);
-            let (axis, reference) = if cone { (Vec3::Y, Vec3::Z) } else { (Vec3::Z, Vec3::Y) };
+            let ball = !child.is_multiple_of(2);
+            let (axis, reference) = if ball { (Vec3::Y, Vec3::Z) } else { (Vec3::Z, Vec3::Y) };
             Joint {
                 parent: child - 1,
                 child,
                 anchor: [Vec3::Y * half, Vec3::NEG_Y * half],
                 axis: [axis; 2],
                 reference: [reference; 2],
-                limit: if cone {
-                    JointLimit::Cone { swing: 1.0, twist_min: -0.5, twist_max: 0.5 }
+                limit: if ball {
+                    JointLimit::Ball { swing: [-1.0, 1.0, -1.0, 1.0], twist: [-0.5, 0.5] }
                 } else {
                     JointLimit::Hinge { min: -0.2, max: 2.0 }
                 },

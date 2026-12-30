@@ -246,6 +246,15 @@ fn figures() {
         }
     });
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in new grounds");
+    let joints = common::figure::joints();
+    let ((), counts) = counted(|| {
+        for wide in [1.5, 0.5, 1.0] {
+            let limit = [-wide, wide, -wide, 1.0, -0.5, 0.5];
+            assert_eq!(world.hold(0, &Joint { limit, ..joints[0] }), Status::OK);
+            assert_eq!(world.hold(1, &joints[1]), Status::OK);
+        }
+    });
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in new limits");
     for ground in &grounds {
         let (_, counts) = counted(|| assert_eq!(world.ground(ground), Status::OK));
         assert_eq!(counts, [0; 3]);

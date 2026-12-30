@@ -21,6 +21,8 @@ thiserror.workspace = true
 xxhash-rust.workspace = true
 
 [dev-dependencies]
+# Reads an elbow as a body's limits are read.
+sapphire_body.workspace = true
 # Counts allocations under R6's test.
 sapphire_core.workspace = true
 # The cooked form's buffer, for the tests that build a world from a document.

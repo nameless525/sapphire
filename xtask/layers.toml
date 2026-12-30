@@ -49,6 +49,10 @@ sapphire_serialize = { kind = "runtime", layer = 2 }
 # Static collision as plain data: groups, the document and the cooked format, beneath the physics
 # crate and the asset server, so the cooker can read and check them without linking a collision library (M2 D3).
 sapphire_colliders = { kind = "runtime", layer = 2 }
+# What a body is as plain data (M7 I2, ADR 0006): its segments, limits, capsules and anchors by their ids, and the
+# cooked profile that holds them. Beneath the asset server, which loads profiles, so that a solver reads a body
+# without linking it. In [simulation] because the contacts are, which use its ids.
+sapphire_body = { kind = "runtime", layer = 2 }
 # Contacts between posed characters, props and the world as plain data and rules (M7 I3): the active set, its
 # weight ramps and the group's clock. A crate of its own so that animation, physics and the stage share the
 # types with no edge between them, and `sapphire_assets` doesn't grow. In [simulation] because physics is.
@@ -90,6 +94,9 @@ sapphire_nav = { kind = "runtime", layer = 3 }
 sapphire_body_pose = { kind = "runtime", layer = 3 }
 # Presentation animation adds jobs and secondary motion beside the shared pose evaluator.
 sapphire_anim = { kind = "runtime", layer = 3 }
+# From contacts to poses (M7 I4, ADR 0006): plain data in and out, so what decides who is in a group never solves, and
+# this never asks who is. Presentation, so not in [simulation], which may not reach it.
+sapphire_contact_solver = { kind = "runtime", layer = 3 }
 sapphire_input = { kind = "runtime", layer = 3 }
 sapphire_render = { kind = "runtime", layer = 3 }
 # Time of day's model (keys, timelines, looks), beside the renderer rather than above it: the
@@ -152,6 +159,11 @@ sapphire_controls = { kind = "runtime", layer = 5 }
 # screen effects and rumble. It needs gameplay, the camera and the world alike, so it sits above
 # them, and it reads a step's cues and feeds nothing back, so it stays out of [simulation].
 sapphire_cues = { kind = "runtime", layer = 5 }
+# Groups of characters in contact (M7 I5, ADR 0006): who is in one, its clock, and what an answer of the solver means.
+# Above both solvers, which never see each other, and it alone knows them. Plain data in and out: the stage hands it
+# segments and draws what comes back, so it links no ECS, skeleton or renderer. Presentation, so not in [simulation],
+# which may not reach it.
+sapphire_interaction = { kind = "runtime", layer = 5 }
 # A stage (M3 S1): a GPU, cooked content and a scene, stepped and drawn. Above all of the engine's
 # systems, since it's what runs them for a frame, and below the game and every app, so they and the
 # editor's viewport can share it. Beside controls and cues with no edge to them: what plays on a stage is a
@@ -256,6 +268,12 @@ edges = [
     ["sapphire_colliders", "sapphire_serialize"],
     ["sapphire_colliders", "sapphire_reflect"],
     ["sapphire_assets", "sapphire_colliders"],
+    # Cooked body profiles are named and versioned the same way, and packs store them.
+    ["sapphire_body", "sapphire_serialize"],
+    ["sapphire_body", "sapphire_reflect"],
+    ["sapphire_assets", "sapphire_body"],
+    # A contact names a body's anchors, hands and segments by the body's own ids.
+    ["sapphire_contact", "sapphire_body"],
     # Cooked zones are named and versioned the same way, and packs store them.
     ["sapphire_zone", "sapphire_serialize"],
     ["sapphire_zone", "sapphire_reflect"],
@@ -304,6 +322,8 @@ edges = [
 # may be in their dependency trees through normal dependencies, so a replay builds quickly and runs
 # with no window and no GPU. Each also has a clippy.toml banning what breaks determinism: the same
 # file in every one, holding every workspace ban too, since a crate's file replaces the workspace's.
+# A crate that isn't listed and keeps the same bans, as sapphire_contact_solver and sapphire_interaction do, is held to
+# that file too.
 #
 # `wgpu-types` isn't listed: bevy_reflect's `std` feature names it as a weak optional dependency
 # (`wgpu-types?/std`), and `cargo metadata`'s graph keeps those though nothing builds it. `cargo tree
@@ -312,7 +332,7 @@ edges = [
 # `runners` are the tools that run those crates in a job of their own: the same tree rule, with no
 # clippy.toml, since they read files and print, and no result goes through them.
 [simulation]
-crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_contact", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_pose_formats", "sapphire_scenario", "sapphire_script", "sapphire_simulation", "sapphire_timeline", "sapphire_zone"]
+crates = ["sapphire_body", "sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_contact", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_pose_formats", "sapphire_scenario", "sapphire_script", "sapphire_simulation", "sapphire_timeline", "sapphire_zone"]
 runners = ["sapphire_replay"]
 forbidden = [
     # cpal, kira and sapphire_audio, the mixer and its backends: a run's checksums can't depend on its sound (M6 U16).
@@ -321,8 +341,10 @@ forbidden = [
     "naga",
     "sapphire_anim",
     "sapphire_audio",
+    "sapphire_contact_solver",
     "sapphire_ground",
     "sapphire_input",
+    "sapphire_interaction",
     "sapphire_platform",
     "sapphire_ragdoll",
     "sapphire_render",
@@ -358,7 +380,7 @@ sapphire_jolt_sys = ["sapphire_physics"]
 # `forbidden`: what no solver may reach either. The ground is asked by whoever runs one, who hands it the shapes. The
 # table and both lists have to be here.
 [solvers]
-crates = ["sapphire_ragdoll"]
+crates = ["sapphire_contact_solver", "sapphire_ragdoll"]
 forbidden = ["sapphire_ground"]
 
 # Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
@@ -367,8 +389,17 @@ forbidden = ["sapphire_ground"]
 # lines as they are, and say why in the change. A crate needs its list from 12 names on, and
 # keeps it if it falls under that. Give it one at 10: two changes that each add a name then both write theirs
 # here, where without a list each would leave 11, and their merge 12 and nothing listed.
+#
+# `sapphire_body` and `sapphire_contact` have one for another reason: whatever solves a body or a contact reads them,
+# and must link no asset server, no skeleton's format and no other solver by them (ADR 0006). So has the solver of
+# contacts, which takes nothing but what those two say. And so has the crate that asks it for a group.
 [names]
+sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
+sapphire_contact = ["sapphire_body", "sapphire_math"]
+sapphire_contact_solver = ["sapphire_body", "sapphire_contact", "sapphire_math"]
+sapphire_interaction = ["sapphire_body", "sapphire_contact", "sapphire_contact_solver", "sapphire_math"]
 sapphire_assets = [
+    "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",
     "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_navmesh", "sapphire_pose_formats",
     "sapphire_reflect", "sapphire_serialize", "sapphire_strings", "sapphire_timeline", "sapphire_zone",
@@ -396,8 +427,10 @@ sapphire_cues = [
 ]
 # Few, but listed: with physics on it a camera could be stopped by something no foot stands on.
 sapphire_camera = ["sapphire_ground", "sapphire_math", "sapphire_reflect", "sapphire_serialize"]
+# `sapphire_body` (M7 I2): the stage loads a mesh's body, for its own characters and for the game's, and gives its
+# limits to their ragdolls (`ragdolls::MeshBody`), so the game names neither.
 sapphire_stage = [
-    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core",
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_body", "sapphire_camera", "sapphire_core",
     "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground", "sapphire_jobs", "sapphire_loc",
     "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
     "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",
@@ -445,7 +478,8 @@ sapphire_document = [
     "sapphire_tod", "sapphire_vfx", "sapphire_zone",
 ]
 sapphire_pipeline = [
-    "sapphire_anim", "sapphire_assets", "sapphire_bytecode", "sapphire_colliders", "sapphire_core",
+    "sapphire_anim", "sapphire_assets", "sapphire_body",
+    "sapphire_bytecode", "sapphire_colliders", "sapphire_core",
     "sapphire_dialogue", "sapphire_document", "sapphire_look", "sapphire_math", "sapphire_moves",
     "sapphire_nav", "sapphire_navmesh", "sapphire_reflect", "sapphire_serialize", "sapphire_strings",
     "sapphire_synthetic_zone", "sapphire_time", "sapphire_timeline", "sapphire_tod", "sapphire_vfx",
@@ -460,6 +494,18 @@ sapphire_editor = [
     "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_tod",
     "sapphire_ui", "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
+
+# Types that one crate defines for all: no other may define one of the same name. With a second copy, two crates could
+# number one body two ways, and no dependency would show it (ADR 0006). A `use … as` one of these names counts as a
+# definition. The check reads lines, so it can't see a type declared on the line of the macro call it's in, or a copy
+# under another name.
+[types]
+AnchorId = "sapphire_body"
+EffectorId = "sapphire_body"
+EffectorMap = "sapphire_body"
+Physique = "sapphire_body"
+ProxyId = "sapphire_body"
+SegmentId = "sapphire_body"
 
 # The longest a file may be without its tests, in steps of 250 lines, so that two changes in flight seldom both
 # touch a number. These run what other modules do, or say in what order, and what a new feature does belongs in

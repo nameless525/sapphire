@@ -29,7 +29,8 @@
 //! - No crate in `[simulation]` reaches a `forbidden` crate through normal dependencies, so a
 //!   replay job builds quickly and runs with no window or GPU (M2 D1). Each has a `clippy.toml`
 //!   banning what breaks determinism: the same file in all of them, and holding every ban in
-//!   the workspace's, since clippy reads the nearest file instead of adding them up.
+//!   the workspace's, since clippy reads the nearest file instead of adding them up. A crate
+//!   outside `[simulation]` that has one, as `sapphire_contact_solver` does, holds the same.
 //! - No crate in `[cooker]` reaches a `forbidden` crate through normal dependencies: the renderer
 //!   and the world would cost a cook after every shader edit (M1 A8's follow-up), and a collision
 //!   library has no business there (M2 D3). Each has a `clippy.toml` banning std's
@@ -44,6 +45,8 @@
 //!   Nor does one reach a crate that `[solvers]` forbids: the ground, which is asked by whoever runs a solver.
 //! - A crate that names 12 or more local crates (normal dependencies, not optional ones) has them all listed in
 //!   `[names]`. Any crate may have a list, and then it names every one that's on it.
+//! - Each type in `[types]` is defined by the crate it names and by no other: what two crates must agree on has one
+//!   home, and a copy is no dependency that a layer could show (ADR 0006).
 //! - Each file in `[lines]` is no longer than its ceiling, without its tests, and not far under it.
 //!
 //! Dev-dependencies are exempt from every other rule: tests never ship, and test-support tool
@@ -53,7 +56,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 use serde::Deserialize;
@@ -61,6 +64,7 @@ use serde::Deserialize;
 use crate::workspace;
 
 mod lines;
+mod types;
 
 /// From how many local crates named a crate needs them listed in `[names]`.
 const MANY: usize = 12;
@@ -172,6 +176,9 @@ pub struct Config {
     /// `[lines]`: how long a source file may be, by its path from the root.
     #[serde(default)]
     lines: BTreeMap<String, usize>,
+    /// `[types]`: the only crate that may define a type of that name.
+    #[serde(default)]
+    types: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -308,6 +315,8 @@ struct Package {
     name: String,
     /// `None` for path packages; `registry+…`, `sparse+…` or `git+…` otherwise.
     source: Option<String>,
+    #[serde(default)]
+    manifest_path: PathBuf,
     #[serde(default)]
     features: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -490,6 +499,15 @@ pub enum Violation {
         ceiling: usize,
         lower: usize,
     },
+    TypeElsewhere {
+        name: String,
+        krate: String,
+        home: String,
+    },
+    TypeGone {
+        name: String,
+        home: String,
+    },
 }
 
 // Sorting violations groups them by kind, then by crate.
@@ -644,6 +662,15 @@ impl fmt::Display for Violation {
                 "`{file}` has {lines} lines without its tests, well under its {ceiling} in [lines]: lower it to \
                  {lower}"
             ),
+            Self::TypeElsewhere { name, krate, home } => write!(
+                f,
+                "`{krate}` defines a `{name}` of its own, and [types] keeps that to `{home}`: use that one, or give yours \
+                 the name of what it is"
+            ),
+            Self::TypeGone { name, home } => write!(
+                f,
+                "[types] gives `{name}` to `{home}`, which doesn't define it. If it moved, give its new home"
+            ),
         }
     }
 }
@@ -680,6 +707,7 @@ pub fn run() -> anyhow::Result<()> {
     violations.extend(check_simulation_clippy_files(&config, &workspace::root())?);
     violations.extend(check_cooker_clippy_files(&config, &workspace::root())?);
     violations.extend(lines::check_files(&config, &workspace::root())?);
+    violations.extend(types::check_files(&config, &metadata)?);
     if violations.is_empty() {
         check_app_trees(&config)?;
         eprintln!("check-layers: {} crates placed, no violations", config.crates.len());
@@ -823,25 +851,34 @@ fn bans(text: &str) -> anyhow::Result<Bans> {
     })
 }
 
-/// Reads the workspace's clippy.toml and each simulation crate's, and checks them.
+/// Reads the workspace's clippy.toml, each simulation crate's and that of any other crate that has one, and checks
+/// them.
 fn check_simulation_clippy_files(config: &Config, root: &Path) -> anyhow::Result<Vec<Violation>> {
     let workspace_path = root.join("clippy.toml");
     let workspace = std::fs::read_to_string(&workspace_path)
         .with_context(|| format!("failed to read {}", workspace_path.display()))?;
-    let crates: Vec<(&str, Option<String>)> = config
-        .simulation
-        .crates
+    let listed = &config.simulation.crates;
+    let folder = root.join("crates");
+    let mut others = Vec::new();
+    for entry in std::fs::read_dir(&folder).with_context(|| format!("failed to read {}", folder.display()))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !listed.contains(&name) && entry.path().join("clippy.toml").is_file() {
+            others.push(name);
+        }
+    }
+    others.sort();
+    let crates: Vec<(&str, Option<String>)> = listed
         .iter()
-        .map(|name| {
-            let path = root.join("crates").join(name).join("clippy.toml");
-            (name.as_str(), std::fs::read_to_string(path).ok())
-        })
+        .chain(&others)
+        .map(|name| (name.as_str(), std::fs::read_to_string(folder.join(name).join("clippy.toml")).ok()))
         .collect();
     check_simulation_clippy(&workspace, &crates)
 }
 
 /// Each crate must have a clippy.toml (`None` if not), holding every ban in the workspace's, and
-/// the same bytes as the first crate's, so a ban can't quietly go missing from one.
+/// the same bytes as the first crate's, so a ban can't quietly go missing from one. A crate that
+/// `[simulation]` doesn't list needs none, but one it has is held to the same: it replaces the workspace's.
 fn check_simulation_clippy(
     workspace: &str,
     crates: &[(&str, Option<String>)],
@@ -868,7 +905,7 @@ fn check_simulation_clippy(
         match first {
             None => first = Some((krate, text)),
             Some((other, its_text)) if its_text != text => {
-                problem(format!("differs from `{other}`'s: every crate in [simulation] holds the same file"));
+                problem(format!("differs from `{other}`'s: every crate that has one holds the same file"));
             }
             Some(_) => {}
         }
@@ -2140,6 +2177,47 @@ mod tests {
         assert!(check_simulation_clippy(workspace, &[("a", file("not toml ["))]).is_err());
     }
 
+    /// A crate outside `[simulation]` may do without the file. If it has one, it's the same.
+    #[test]
+    fn a_crate_that_copies_the_simulations_clippy_file_is_held_to_it() {
+        let config = Config::parse(
+            r#"
+            [crates]
+            [solvers]
+            crates = []
+            forbidden = []
+            [simulation]
+            crates = ["listed"]
+            runners = []
+            forbidden = []
+            "#,
+        )
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("sapphire_layers_clippy_{}", std::process::id()));
+        let good = include_str!("../../crates/sapphire_gameplay/clippy.toml");
+        for (path, text) in [
+            ("clippy.toml", include_str!("../../clippy.toml")),
+            ("crates/listed/clippy.toml", good),
+            ("crates/copies/clippy.toml", good),
+            ("crates/plain/Cargo.toml", ""),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let sound = check_simulation_clippy_files(&config, &root).unwrap();
+        std::fs::write(root.join("crates/copies/clippy.toml"), good.replace("f32::sin\"", "f32::sun\""))
+            .unwrap();
+        let drifted = check_simulation_clippy_files(&config, &root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(sound, []);
+        assert_eq!(drifted.len(), 1);
+        assert!(
+            drifted[0].to_string().contains("`copies`'s clippy.toml differs from `listed`'s"),
+            "{drifted:?}"
+        );
+    }
+
     /// The shipped files: every simulation crate holds them, and what they must hold is there.
     #[test]
     fn the_shipped_simulation_crates_ban_std_and_glams_math() {
@@ -2157,8 +2235,18 @@ mod tests {
             "f32::exp",
             "f32::powf",
             "f64::sin",
+            "f32::mul_add",
+            "f32::algebraic_add",
             "glam::Quat::from_axis_angle",
             "glam::Quat::slerp",
+            "glam::Quat::mul_vec3",
+            "glam::Vec3A::cross",
+            "glam::Vec4::reflect",
+            "glam::Mat4::inverse",
+            "glam::Mat4::mul_transpose_vec4",
+            "glam::Mat4::to_scale_rotation_translation",
+            "glam::Affine3A::inverse",
+            "glam::Affine3A::to_scale_rotation_translation",
             "glam::Vec3::slerp",
             "glam::Vec3::angle_between",
             "sapphire_math::spring::damp",

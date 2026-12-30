@@ -49,7 +49,7 @@ use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, Ragdoll
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::RunKey;
 use sapphire_math::Vec3;
-use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
+use sapphire_stage::ragdolls::{BodyLimits, PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
 
 use crate::LOG_TARGET;
 use crate::arena::{ArenaActors, FighterKind};
@@ -57,6 +57,8 @@ use crate::arena::{ArenaActors, FighterKind};
 /// What a kind of enemy's ragdolls are made from.
 pub(crate) struct Mold {
     pub(crate) profile: RagdollProfile,
+    /// How far their joints go, by the body of the kind's mesh.
+    pub(crate) limits: BodyLimits,
     /// A pose of the kind's skeleton.
     pub(crate) pose: CharacterPose,
 }
@@ -77,7 +79,7 @@ struct Fall {
 /// Makes falls of the kind at `kind` from `mold` until `pool` has `count` of them or one can't be made.
 fn fill(pool: &mut Vec<Fall>, kind: usize, mold: &Mold, count: usize) -> Result<(), String> {
     for _ in pool.iter().filter(|fall| fall.kind == kind).count()..count {
-        let driver = RagdollDriver::new(&mold.profile, &mold.pose)?;
+        let driver = RagdollDriver::new(&mold.profile, &mold.pose)?.held_to(mold.limits.clone())?;
         pool.push(Fall { kind, fighter: None, driver, powered: None });
     }
     Ok(())
@@ -185,6 +187,17 @@ impl Falls {
         falls
             .map(|fall| (fall.driver.ragdoll().joint_count(), fall.driver.ragdoll().bodies().len()))
             .collect()
+    }
+
+    /// How far forward the back of each of the kind at `kind`'s falls bends, by the body that holds it, if one does.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn bends_of_kind(&self, kind: usize) -> Vec<Option<f32>> {
+        use sapphire_body::{JointLimit, SegmentId};
+        let bend = |fall: &Fall| match fall.driver.ragdoll().body()?.segment(SegmentId::Abdomen).limit {
+            JointLimit::SwingTwist { swing: [_, forward, ..], .. } => Some(forward),
+            _ => None,
+        };
+        self.pool.iter().filter(|fall| fall.kind == kind).map(bend).collect()
     }
 
     /// A zone trip: every fall goes back.

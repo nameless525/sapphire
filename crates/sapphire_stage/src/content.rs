@@ -106,7 +106,7 @@ use sapphire_assets::motion::Motion;
 use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::pack;
 use sapphire_assets::probes::{ArchivedProbeGrid, ProbeGrid};
-use sapphire_assets::ragdoll::{ArchivedCookedRagdoll, CookedRagdoll};
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::reflections::ReflectionProbes;
 use sapphire_assets::rig::{ArchivedCharacterRig, CharacterRig};
 use sapphire_assets::score::Score;
@@ -158,6 +158,7 @@ use crate::material_overrides::MaterialOverrides;
 #[cfg(feature = "samples")]
 use crate::outlines;
 use crate::playable::{PlayableLook, WornPart};
+use crate::ragdolls::{MeshBody, RagdollDriver};
 use crate::rims::{self, RimRigMeshes};
 use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
@@ -1778,6 +1779,8 @@ struct HeldPlayable {
     skeleton: Option<Handle<Skeleton>>,
     /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one: what its drops read.
     ragdoll: Option<Handle<CookedRagdoll>>,
+    /// Its mesh's cooked body (M7 I2), if the cook made one: what holds its drops' joints.
+    body: MeshBody,
     versions: (u32, u32, u32),
     /// Its springs' clearance fit, kept while the character draws as another kind ([`Content::keep_fit`]).
     fit: Option<KeptFit>,
@@ -4879,6 +4882,8 @@ impl Content {
             .map_err(|error| {
                 AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
             })?;
+        let body = MeshBody::load(look.mesh, self, renderer, gpu)
+            .map_err(|error| AppInitError::msg(format!("the character's body didn't load: {error}")))?;
         let skeleton_version = skeleton.as_ref().map_or(0, |skeleton| self.server.generation(skeleton));
         let mesh_version = mesh
             .as_ref()
@@ -4904,6 +4909,7 @@ impl Content {
             rig,
             skeleton,
             ragdoll,
+            body,
             versions,
             fit: None,
             motion,
@@ -5955,10 +5961,17 @@ impl Content {
         self.server.get(self.held_playable(kind)?.skeleton.as_ref()?)
     }
 
-    /// The cooked ragdoll profile of the playable kind `kind`'s skeleton (M6 A13), which
-    /// [`Self::load_playable`] loaded, if the cook made one.
-    pub(crate) fn ragdoll_of(&self, kind: AssetId) -> Option<&ArchivedCookedRagdoll> {
-        self.server.get(self.held_playable(kind)?.ragdoll.as_ref()?)
+    /// A ragdoll of the playable kind `kind`, which [`Self::load_playable`] loaded: by its skeleton's
+    /// cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile.
+    pub(crate) fn ragdoll_of(
+        &self,
+        kind: AssetId,
+        pose: &sapphire_anim::CharacterPose,
+    ) -> Result<Option<RagdollDriver>, String> {
+        let Some(held) = self.held_playable(kind) else { return Ok(None) };
+        let cooked = held.ragdoll.as_ref().and_then(|ragdoll| self.server.get(ragdoll));
+        let (Some(cooked), Some(skeleton)) = (cooked, &held.skeleton) else { return Ok(None) };
+        RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose)
     }
 
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
@@ -6859,6 +6872,10 @@ pub(crate) mod new_renderer_tests {
         assert_eq!(content.server.state(&content.character), LoadState::Ready, "what's held stays");
     }
 }
+
+#[cfg(all(test, feature = "dev"))]
+#[path = "../../sapphire_body/tests/plain/mod.rs"]
+mod plain;
 
 #[cfg(all(test, feature = "dev"))]
 pub(crate) mod tests {
@@ -9851,7 +9868,7 @@ pub(crate) mod tests {
             turn: Quat::IDENTITY,
         };
         let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
-        let fall = crate::ragdolls::RagdollDriver::new(&profile, driver.pose_to_fit()).expect("valid");
+        let fall = RagdollDriver::new(&profile, driver.pose_to_fit()).expect("valid");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
         stage.scene.fall_on_defeat(fall);
         stage.frame();
@@ -9956,6 +9973,85 @@ pub(crate) mod tests {
             assert_eq!(frame.palette_bytes, (joints + 1) * per_joint, "the new palette: {frame:?}");
         }
     }
+
+    /// The stage makes a playable's ragdoll one way, and it's held to the playable's own body.
+    #[test]
+    fn a_playables_ragdoll_is_held_to_its_body() {
+        use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+        use sapphire_body::{Physique, SegmentId};
+
+        let (skeleton_id, mesh) = (AssetId::from_bytes([0x74; 16]), AssetId::from_bytes([0x75; 16]));
+        let (body, parents) = plain::body(skeleton_id);
+        let rest = JointTransform { translation: [0.0, 0.1, 0.0], ..JointTransform::IDENTITY };
+        let joints: Vec<_> =
+            parents.iter().map(|&parent| Joint { name: String::new(), parent, rest }).collect();
+        let skeleton = Skeleton::new(&joints).to_cooked().expect("cooked");
+        let pose = sapphire_anim::CharacterPose::new(
+            Skeleton::read(&skeleton).expect("a skeleton"),
+            &[],
+            &[],
+            Vec::new(),
+        );
+        // Its pelvis and its abdomen, which bends as far as this says until its body says otherwise.
+        let part = |joint| RagdollBody {
+            joint,
+            shape: BodyShape::Box { half_extents: Vec3::splat(0.05) },
+            mass: 5.0,
+            offset: Vec3::ZERO,
+            turn: Quat::IDENTITY,
+        };
+        let profile = sapphire_anim::RagdollProfile {
+            bodies: vec![part(1), part(2)],
+            joints: vec![RagdollJoint {
+                parent: 0,
+                child: 1,
+                anchor_in_parent: Vec3::Y * 0.1,
+                anchor_in_child: Vec3::ZERO,
+                axis_in_parent: Vec3::Y,
+                axis_in_child: Vec3::Y,
+                reference_in_parent: Vec3::Z,
+                reference_in_child: Vec3::Z,
+                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
+            }],
+        };
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        let (ragdoll, physique) = (CookedRagdoll::id(skeleton_id), Physique::id(mesh));
+        assets.extend([
+            packed(skeleton_id, AssetKind::Skeleton, &skeleton),
+            packed(ragdoll, AssetKind::Ragdoll, &profile.to_cooked().to_cooked().expect("cooked")),
+            packed(physique, AssetKind::Physique, &body.to_cooked().expect("cooked")),
+        ]);
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert(PACK, write_pack(assets).expect("a pack"));
+        let live_packs = Arc::new(LivePacks::new(source));
+        let mut server = AssetServer::new(live_packs.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now(PACK).expect("mounted");
+        /// `id`, resident.
+        fn held<T: Asset>(server: &mut AssetServer, id: AssetId) -> Handle<T> {
+            let handle = server.load_with(id, LoadPriority::Critical).expect("in the pack");
+            server.finish(&handle, |_| Ok(())).expect("resident");
+            handle
+        }
+        let character = server.load_with(MESH, LoadPriority::Critical).expect("character");
+        let playable = HeldPlayable {
+            look: look(),
+            mesh: None,
+            rig: held(&mut server, RIG),
+            skeleton: Some(held(&mut server, skeleton_id)),
+            ragdoll: Some(held(&mut server, ragdoll)),
+            body: MeshBody::of(held(&mut server, physique)),
+            versions: (0, 0, 0),
+            fit: None,
+            motion: None,
+            worn: None,
+        };
+        let mut content = Content::over_server(server, MESH, character, SKY, live_packs);
+        content.playables.push(playable);
+        let driver = content.ragdoll_of(KIND, &pose).expect("its own body").expect("a ragdoll");
+        let held = driver.ragdoll().body().expect("its mesh has a body");
+        assert_eq!(held.segment(SegmentId::Abdomen), &body.segments[SegmentId::Abdomen.index()]);
+    }
+
     mod owner_exposure {
         use super::*;
         use crate::bodies::{Finished, List, RenderPose};
@@ -10019,6 +10115,7 @@ pub(crate) mod tests {
                     rig,
                     skeleton: Some(skeleton),
                     ragdoll: None,
+                    body: MeshBody::default(),
                     versions: (0, 0, 0),
                     fit: None,
                     motion: None,

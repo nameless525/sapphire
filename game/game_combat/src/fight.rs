@@ -48,7 +48,7 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
 use sapphire_stage::cutin::CutInShot;
-use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
+use sapphire_stage::ragdolls::{BodyLimits, MeshBody, RagdollSlots, ragdoll_cap};
 use sapphire_time::{
     SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, ScaledClock, Stopwatch, TICK_HZ, TimeScale,
 };
@@ -365,10 +365,13 @@ struct KindAssets {
     /// The skeleton its model's skin names, and that skeleton's ID.
     skeleton: Option<Handle<Skeleton>>,
     skeleton_id: Option<AssetId>,
-    /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one, and the version its falls were
-    /// last made from: a kind with none plays its authored defeat.
+    /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one: a kind with none plays its authored
+    /// defeat.
     ragdoll: Option<Handle<CookedRagdoll>>,
-    ragdoll_version: u32,
+    /// Its model's body, whose limits hold its falls' joints.
+    body: MeshBody,
+    /// The versions of those two that its falls were last made from.
+    fall_versions: (u32, u32),
     /// Its meshes on the renderer.
     meshes: EnemyMeshes,
     /// The versions of its mesh and skeleton last seen ([`FightShow::take_kind_changed`]).
@@ -763,18 +766,25 @@ impl FightShow {
         };
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
-        enemy::falls(skin, skeleton, cooked)
-            .map(|made| made.map(|(profile, pose)| falls::Mold { profile, pose }))
+        let limits = kind
+            .skeleton
+            .as_ref()
+            .map_or_else(|| Ok(BodyLimits::default()), |skeleton| kind.body.limits(skeleton, content));
+        limits
+            .and_then(|limits| Ok((limits, enemy::falls(skin, skeleton, cooked)?)))
+            .map(|(limits, made)| made.map(|(profile, pose)| falls::Mold { profile, limits, pose }))
             .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 
-    /// Whether the ragdoll profile of the kind at `place` has a new version since its falls were last made
-    /// (M6 A13): its falls are made again from it. Allocates nothing.
+    /// Whether the ragdoll profile or the body of the kind at `place` has a new version since its falls were last
+    /// made (M6 A13): they are made again from it. Allocates nothing.
     fn take_ragdoll_changed(&mut self, place: usize, content: &Content) -> bool {
         let Some(kind) = self.assets.kinds.get_mut(place) else { return false };
-        let Some(ragdoll) = &kind.ragdoll else { return false };
-        let version = content.version_of(ragdoll);
-        std::mem::replace(&mut kind.ragdoll_version, version) != version
+        if kind.ragdoll.is_none() {
+            return false;
+        }
+        let versions = fall_versions_of(&kind.ragdoll, &kind.body, content);
+        std::mem::replace(&mut kind.fall_versions, versions) != versions
     }
 
     /// Asks every enemy standing that neither holds a fall nor lies as one fell to fall as a ragdoll at the
@@ -2566,6 +2576,15 @@ impl FightShow {
     }
 }
 
+/// The versions of what a kind's falls are made from: its ragdoll profile's and its body's.
+fn fall_versions_of(
+    ragdoll: &Option<Handle<CookedRagdoll>>,
+    body: &MeshBody,
+    content: &Content,
+) -> (u32, u32) {
+    (ragdoll.as_ref().map_or(0, |ragdoll| content.version_of(ragdoll)), body.version(content))
+}
+
 /// Loads the kind of enemy `id` until its document is resident, and the meshes its look names are on
 /// `renderer`, with their materials and the maps they name, and its skeleton is resident. `before` are the
 /// kinds loaded before it, whose graph it plays if one has its graph and its skeleton.
@@ -2594,7 +2613,8 @@ fn load_kind(
         .map(|id| content.hold(id, renderer, gpu))
         .transpose()
         .map_err(failed)?;
-    let ragdoll_version = ragdoll.as_ref().map_or(0, |ragdoll| content.version_of(ragdoll));
+    let body = MeshBody::load(look.mesh, content, renderer, gpu).map_err(failed)?;
+    let fall_versions = fall_versions_of(&ragdoll, &body, content);
     let on_renderer = |id| content.mesh_on_renderer(id).expect("a ready mesh was uploaded here");
     let meshes = EnemyMeshes {
         warrior: on_renderer(look.mesh),
@@ -2612,7 +2632,8 @@ fn load_kind(
         skeleton,
         skeleton_id,
         ragdoll,
-        ragdoll_version,
+        body,
+        fall_versions,
         meshes,
         versions: (0, 0),
         graph_slot,

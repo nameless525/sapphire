@@ -27,9 +27,9 @@
 
                 LeftUpperArm: (x: -7, y: -7.1, z: -57.6),
                 LeftLowerArm: (x: 7.7, y: -81.2, z: -9),
-                RightUpperArm: (x: 3.3, y: 10.8, z: 60.5),
-                RightLowerArm: (x: -19, y: 76.9, z: 6.2),
-                RightHand: (x: -33.1, y: -7.9, z: 5.1),
+                RightUpperArm: (x: 3.29968, y: 10.8, z: 60.5),
+                RightLowerArm: (x: -18.98772, y: 76.89996, z: 6.2013),
+                RightHand: (x: -33.11101, y: -7.89903, z: 5.10153),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),
@@ -82,9 +82,9 @@
                 LeftLowerArm: (x: 8.3, y: -81.7, z: -9.6),
                 LeftHand: (x: 0.4, y: -0.3, z: -0.3),
                 RightShoulder: (z: 0.1),
-                RightUpperArm: (x: 0.7, y: 14, z: 59.2),
-                RightLowerArm: (x: -20.7, y: 77.8, z: 6.7),
-                RightHand: (x: -39.9, y: -6.2, z: 5.3),
+                RightUpperArm: (x: -1.96149, y: 14.58392, z: 61.54638),
+                RightLowerArm: (x: -20.70226, y: 75.99955, z: 5.79554),
+                RightHand: (x: -37.05296, y: -7.50849, z: 6.79233),
             }, morphs: {"__hem_fold_left": 0.18, "__hem_fold_right": 0.22}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -107,9 +107,9 @@
                 LeftLowerArm: (x: 8.2, y: -81.6, z: -9.5),
                 LeftHand: (x: 1, y: -0.7, z: -0.7),
                 RightShoulder: (y: -0.1, z: 0.1),
-                RightUpperArm: (x: -0.9, y: 16.4, z: 58.3),
-                RightLowerArm: (x: -21.7, y: 79, z: 7.5),
-                RightHand: (x: -49.2, y: -3.1, z: 3.7),
+                RightUpperArm: (x: -6.40486, y: 17.91414, z: 63.40673),
+                RightLowerArm: (x: -26.24562, y: 75.09534, z: 5.45967),
+                RightHand: (x: -38.91519, y: -6.78747, z: 7.14702),
             }, morphs: {"__hem_fold_left": 0.11, "__hem_fold_right": 0.51}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -133,9 +133,9 @@
                 LeftLowerArm: (x: 7.9, y: -81.3, z: -9.2),
                 LeftHand: (x: 2.2, y: -1.5, z: -1.4),
                 RightShoulder: (x: -0.1, y: -0.3, z: 0.1),
-                RightUpperArm: (x: -1.2, y: 16, z: 57.4),
-                RightLowerArm: (x: -20.6, y: 81.2, z: 9.4),
-                RightHand: (x: -61.1, y: 0.6, z: -1),
+                RightUpperArm: (x: -10.95032, y: 19.53141, z: 66.14707),
+                RightLowerArm: (x: -34.06459, y: 73.18976, z: 4.84576),
+                RightHand: (x: -38.80421, y: -5.9108, z: 6.03965),
             }, morphs: {"__hem_fold_left": 0.04, "__hem_fold_right": 0.78}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -159,9 +159,9 @@
                 LeftLowerArm: (x: 7.5, y: -81, z: -8.8),
                 LeftHand: (x: 3.7, y: -2.6, z: -2.4),
                 RightShoulder: (x: -0.2, y: -0.6, z: 0.2),
-                RightUpperArm: (y: 12.5, z: 55.7),
-                RightLowerArm: (x: -16.1, y: 83.6, z: 12.9),
-                RightHand: (x: -77.1, y: 2.6, z: -10.8),
+                RightUpperArm: (x: -15.7877, y: 19.23606, z: 68.81759),
+                RightLowerArm: (x: -43.13008, y: 69.98029, z: 4.05072),
+                RightHand: (x: -38.61829, y: -4.61696, z: 3.02834),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.9}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -185,9 +185,9 @@
                 LeftLowerArm: (x: 7.8, y: -81.2, z: -9),
                 LeftHand: (x: 5.4, y: -3.6, z: -3.5),
                 RightShoulder: (x: -0.3, y: -0.9, z: 0.2),
-                RightUpperArm: (x: 2.3, y: 6.6, z: 53.3),
-                RightLowerArm: (x: -7.4, y: 85.4, z: 18.4),
-                RightHand: (x: -96.4, y: -2.6, z: -22.7),
+                RightUpperArm: (x: -21.82061, y: 17.85964, z: 70.69451),
+                RightLowerArm: (x: -53.10298, y: 64.66786, z: 3.14625),
+                RightHand: (x: -38.45209, y: -3.38474, z: -1.72488),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.7}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -210,9 +210,9 @@
                 LeftLowerArm: (x: 8.2, y: -81.6, z: -9.5),
                 LeftHand: (x: 7.1, y: -4.6, z: -4.6),
                 RightShoulder: (x: -0.5, y: -1.2, z: 0.2),
-                RightUpperArm: (x: 2.6, y: 1.3, z: 51.7),
-                RightLowerArm: (x: -0.1, y: 85.8, z: 19.9),
-                RightHand: (x: -116.4, y: -16.1, z: -29.3),
+                RightUpperArm: (x: -32.69822, y: 19.63073, z: 72.56535),
+                RightLowerArm: (x: -60.6028, y: 56.35618, z: 2.25993),
+                RightHand: (x: -38.39038, y: -2.4325, z: -5.57187),
             }, morphs: {"__hem_fold_left": 0.05, "__hem_fold_right": 0.4}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -235,9 +235,9 @@
                 LeftLowerArm: (x: 5.7, y: -78.7, z: -7),
                 LeftHand: (x: 9.3, y: -6, z: -6.1),
                 RightShoulder: (x: -0.6, y: -1.4),
-                RightUpperArm: (x: 2, y: -3, z: 52.1),
-                RightLowerArm: (x: 7.1, y: 86.2, z: 21.7),
-                RightHand: (x: -133.2, y: -26.5, z: -25.5),
+                RightUpperArm: (x: -49.22187, y: 24.60952, z: 75.65904),
+                RightLowerArm: (x: -58.17494, y: 47.95333, z: 1.67824),
+                RightHand: (x: -38.40673, y: -4.98441, z: -2.26243),
             }, morphs: {"__hem_fold_left": 0.12, "__hem_fold_right": 0.21}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -261,9 +261,9 @@
                 LeftLowerArm: (x: 6.3, y: -79.6, z: -7.6),
                 LeftHand: (x: 10.4, y: -6.6, z: -6.9),
                 RightShoulder: (x: -0.6, y: -1.8, z: -0.8),
-                RightUpperArm: (x: 0.1, y: -6.9, z: 53.9),
-                RightLowerArm: (x: 8, y: 85.6, z: 18.7),
-                RightHand: (x: -147, y: -28.7, z: -17.4),
+                RightUpperArm: (x: -66.30107, y: 29.1486, z: 74.70078),
+                RightLowerArm: (x: -53.35478, y: 38.65846, z: 1.22226),
+                RightHand: (x: -38.75604, y: -8.42298, z: 3.49789),
             }, morphs: {"__hem_fold_left": 0.23, "__hem_fold_right": 0.11}),
 
             // Roll off the left ball and receive travel on the right heel.
@@ -287,9 +287,9 @@
                 LeftLowerArm: (x: 9.4, y: -82.6, z: -10.8),
                 LeftHand: (x: 10.5, y: -6.5, z: -7),
                 RightShoulder: (x: -0.7, y: -1.8, z: -2.2),
-                RightUpperArm: (x: -1.3, y: -8.5, z: 55.7),
-                RightLowerArm: (x: 9.1, y: 84.4, z: 14.4),
-                RightHand: (x: -165.2, y: -35.2, z: -8.7),
+                RightUpperArm: (x: -71.13143, y: 29.83508, z: 70.97667),
+                RightLowerArm: (x: -62.26796, y: 30.17172, z: 0.91569),
+                RightHand: (x: -38.52833, y: -3.65214, z: 0.88814),
             }, morphs: {"__hem_fold_left": 0.38, "__hem_fold_right": 0.04}),
 
             // The right rocker carries straight into the run.
@@ -313,9 +313,9 @@
                 LeftLowerArm: (x: 46.3, y: -88.1, z: -47.7),
                 LeftHand: (x: 10.1, y: -5.7, z: -6.4),
                 RightShoulder: (x: -0.8, y: -1.7, z: -3.5),
-                RightUpperArm: (x: -2.7, y: -9.2, z: 57.6),
-                RightLowerArm: (x: 11.5, y: 83.1, z: 11.6),
-                RightHand: (x: 179.5, y: -39.5, z: -9),
+                RightUpperArm: (x: -80.49757, y: 31.5, z: 66.5),
+                RightLowerArm: (x: -63.5721, y: 19.79998, z: 0.5991),
+                RightHand: (x: -38.43045, y: -2.30202, z: -3.79872),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),

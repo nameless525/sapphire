@@ -36,6 +36,8 @@ mod packages_workflow;
 mod pe;
 mod privacy;
 mod privacy_manifest;
+#[cfg(test)]
+mod rounding;
 pub mod shipped;
 mod steam;
 mod steampipe;

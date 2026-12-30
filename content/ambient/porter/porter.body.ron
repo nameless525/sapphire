@@ -1,0 +1,11 @@
+(
+    type: "sapphire::assets::PhysiqueOverride",
+    version: 1,
+    data: (
+        skin: (
+            // The pack and its straps, the coat's hem and the collar.
+            regions: [4, 5],
+            within: {Pelvis: 0.16, Neck: 0.07, LeftThigh: 0.09},
+        ),
+    ),
+)

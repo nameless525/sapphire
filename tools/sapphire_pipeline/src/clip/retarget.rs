@@ -84,6 +84,12 @@
 //! lowest foot 5.0 cm to the legs' 3.8, and the second lifts it 11.0 to their 9.5, though it's
 //! the closest on a still clip (`Idle_A` 0.2 cm under to their 1.0).
 //!
+//! # Hinges
+//!
+//! Rigs rest with their knees and elbows bent by different amounts, so a limb one straightens would come
+//! out past straight on another. After the turns and before grounding, [`hinge`](super::hinge) keeps each
+//! from it, and [`retarget_reporting`] says where it did.
+//!
 //! # Grounding
 //!
 //! Rotations at the source's angles on legs of other proportions don't land a foot where the
@@ -111,6 +117,7 @@ use sapphire_assets::skeleton::{NO_PARENT, Skeleton};
 use sapphire_math::det;
 use serde::{Deserialize, Serialize};
 
+use super::hinge::{Hinge, HingeReport, Limb, below};
 use super::{JointName, SampledClip, SampledRoot, joint_named, rest_model, rest_rotation};
 use crate::cache::Stage;
 use crate::keypose::Turn;
@@ -121,7 +128,10 @@ use crate::keypose::Turn;
 /// 2: in scalars, for one set of bytes on every architecture (M2 N1).
 /// 3: a bone named by a name two joints share is an error, where it took the first.
 /// 4: planted feet hold still on the target ([`foot_lock`](super::foot_lock), M6 A4).
-pub const COOKER: Stage = Stage { name: "sclip retarget", version: (4 << 16) | super::COOKER.version };
+/// 8: a leg the source straightens comes out straight ([`hinge`](super::hinge)), and folds forward as a
+/// foot is held (5 to 7 were tried and never shipped).
+/// 9: and so does an arm.
+pub const COOKER: Stage = Stage { name: "sclip retarget", version: (9 << 16) | super::COOKER.version };
 
 /// One entry of a sidecar's `retarget`: which clips of the source to carry onto which rig.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -439,6 +449,16 @@ pub fn retarget(
     target: Rig<'_>,
     options: &RetargetOptions,
 ) -> Result<SampledClip, RetargetError> {
+    retarget_reporting(sampled, source, target, options).map(|(clip, _)| clip)
+}
+
+/// [`retarget`], and what it did to each hinge it didn't leave to the turns, or couldn't judge.
+pub fn retarget_reporting(
+    sampled: &SampledClip,
+    source: Rig<'_>,
+    target: Rig<'_>,
+    options: &RetargetOptions,
+) -> Result<(SampledClip, Vec<HingeReport>), RetargetError> {
     let scale = scale_of(source, target, options)?;
     let source_joints = source.skeleton.parents.len();
     let target_joints = target.skeleton.parents.len();
@@ -493,6 +513,17 @@ pub fn retarget(
             }
         }
     }
+
+    let (mut hinges, mut reports) = Hinge::of(source, target, &options.gain);
+    // What moves with each hinge's limb.
+    let limbs: Vec<Vec<usize>> = hinges
+        .iter()
+        .map(|hinge| {
+            let upper = hinge.target.upper;
+            let moves = |&joint: &usize| joint == upper || below(target.skeleton, joint, upper);
+            (0..target_joints).filter(|&joint| needed[joint]).filter(moves).collect()
+        })
+        .collect();
 
     let by_joint = |tracks: &[(u16, Vec<Vec3>)]| {
         let mut found: Vec<Option<usize>> = vec![None; source_joints];
@@ -597,6 +628,39 @@ pub fn retarget(
             target_model[joint] = parent.map_or(affine, |parent| target_model[parent] * affine);
         }
 
+        for (hinge, limb) in hinges.iter_mut().zip(&limbs) {
+            let from = (|joint: usize| source_model[joint].translation, &source_rotation[..]);
+            let to = (|joint: usize| target_model[joint].translation, &target_rotation[..]);
+            let Some(mend) = hinge.mend(tick, from, to) else { continue };
+            let Limb { upper, lower, end, .. } = hinge.target;
+            let above = |joint| {
+                parent_of(target.skeleton, joint).map_or(Quat::IDENTITY, |parent| target_rotation[parent])
+            };
+            let leg = det::quat_mul(mend.swing, mend.bend);
+            // Each joint's parent, turned with the limb, and its own turn: the end keeps the one it had.
+            let turned = [
+                (upper, above(upper), det::quat_mul(mend.swing, target_rotation[upper])),
+                (lower, det::quat_mul(mend.swing, above(lower)), det::quat_mul(leg, target_rotation[lower])),
+                (end, det::quat_mul(leg, above(end)), target_rotation[end]),
+            ];
+            for (joint, above, model) in turned {
+                let local = det::quat_normalize(det::quat_mul(det::quat_conjugate(above), model));
+                let samples = rotations.get_mut(&(joint as u16)).expect("both rigs map a hinge's joints");
+                samples[tick] = local;
+            }
+            for &joint in limb {
+                let rest = &target.skeleton.rest[joint];
+                let local = rotations.get(&(joint as u16)).map_or(local_rest[joint], |samples| samples[tick]);
+                let affine = Affine3::from_scale_rotation_translation(
+                    Vec3::from(rest.scale),
+                    local,
+                    Vec3::from(rest.translation),
+                );
+                let parent = parent_of(target.skeleton, joint);
+                target_model[joint] = parent.map_or(affine, |parent| target_model[parent] * affine);
+            }
+        }
+
         // Everything below the hips only follows them, so moving them by the shortfall lands the
         // lowest foot where it should be.
         if options.ground && !target_soles.is_empty() && !source_soles.is_empty() {
@@ -613,7 +677,8 @@ pub fn retarget(
         }
     }
 
-    Ok(SampledClip {
+    reports.extend(hinges.iter().filter_map(Hinge::report));
+    let clip = SampledClip {
         name: sampled.name.clone(),
         rate: sampled.rate,
         ticks: sampled.ticks,
@@ -629,7 +694,8 @@ pub fn retarget(
             }),
             _ => None,
         },
-    })
+    };
+    Ok((clip, reports))
 }
 
 #[cfg(test)]

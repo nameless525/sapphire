@@ -54,18 +54,28 @@ pub const RECIPE: Recipe = Recipe {
 /// Where the override document of the source at `source` is: beside it, by the part of its file name before
 /// the first dot (`warrior.ragdoll.ron` for `warrior.glb`).
 pub fn document_path(source: &Path) -> PathBuf {
-    let name = source.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stem = name.split('.').next().unwrap_or_default();
-    source.with_file_name(format!("{stem}.{RAGDOLL_DOCUMENT_EXTENSION}"))
+    beside(source, RAGDOLL_DOCUMENT_EXTENSION)
 }
 
-/// The override document's text beside `source`, if there is one.
-pub fn read_document(source: &Path, files: &Sources) -> io::Result<Option<String>> {
-    match files.text(&document_path(source)) {
+/// The file beside `source` named by the part of its file name before the first dot, and `extension`.
+pub(crate) fn beside(source: &Path, extension: &str) -> PathBuf {
+    let name = source.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let stem = name.split('.').next().unwrap_or_default();
+    source.with_file_name(format!("{stem}.{extension}"))
+}
+
+/// The text at `path`, if there is a file.
+pub(crate) fn read_if_there(path: &Path, files: &Sources) -> io::Result<Option<String>> {
+    match files.text(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The override document's text beside `source`, if there is one.
+pub fn read_document(source: &Path, files: &Sources) -> io::Result<Option<String>> {
+    read_if_there(&document_path(source), files)
 }
 
 /// Why a ragdoll profile didn't cook.

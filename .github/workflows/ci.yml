@@ -417,6 +417,8 @@ jobs:
   # Captures still run in separate sandbox processes, with all deadlines and diagnostics.
   # This graph targets repeated compiler/cooker work; measure its artifact barrier separately
   # from render time before claiming a critical-path speedup.
+  # What one job leaves for another is kept a week, here and in every workflow: a Mac can take over a day to come
+  # free, and what has expired by then fails the job that reads it, however often it's run again.
   golden-build-linux:
     name: Prepare golden inputs (vulkan-lavapipe)
     runs-on: ubuntu-24.04
@@ -477,7 +479,7 @@ jobs:
           path: ${{ runner.temp }}/golden-bundle.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   golden-build-windows:
     name: Prepare golden inputs (dx12-warp)
@@ -539,7 +541,7 @@ jobs:
           path: ${{ runner.temp }}/golden-bundle.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # Reuse the cooked district and WARP after packaging. These tests rebuild the sandbox with dev. They come
       # after the upload, so a failure here still lets the shards and the cook comparison run.
       - name: Live move, cue and terrain edits on WARP
@@ -972,7 +974,7 @@ jobs:
           path: target/bench/ci/with-content/desktop/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Upload the mobile cook
         id: mobile_cook
         if: ${{ always() && matrix.shard == 2 && (steps.golden.outcome == 'success' || hashFiles('target/content/mobile/release.smanifest') != '') }}
@@ -982,7 +984,7 @@ jobs:
           path: target/content/mobile/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # The GPU tests, `#[ignore]`d in the Test job because it has no GPU: the renderer's invariants
   # that the goldens' final frames don't show, such as the pipelines a shader edit rebuilds,
@@ -1052,7 +1054,7 @@ jobs:
           path: ${{ runner.temp }}/gpu-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # The plain (not ignored) library tests of these four packages with `dev`, which no other job runs: the
       # shards run only ignored tests and `test-fast` builds without `dev`, so two packages once broke them unseen.
       # Among them the sandbox app's size, since the app is moved through `Result`s on a phone's 1 MiB start
@@ -1129,11 +1131,12 @@ jobs:
             apps/sapphire_sandbox crates/sapphire_stage game/game_combat game/game_ui
 
   # The one check to read: a cancelled or skipped shard is not a pass. It keeps the single job's name, so
-  # nothing that reads the check changes.
+  # nothing that reads the check changes. A run that was cancelled as a whole doesn't wait for it: with `always()` such a
+  # run lived on until a machine was free for this job, hours at times, and held up the pull request's next run.
   gpu-tests-summary:
     name: GPU tests (vulkan-lavapipe)
     needs: [gpu-tests-build, gpu-tests]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1236,7 +1239,7 @@ jobs:
           path: ${{ runner.temp }}/rest/app-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Upload app test inputs for the walk, replay and flash lanes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1244,7 +1247,7 @@ jobs:
           path: ${{ runner.temp }}/shared/app-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   app-tests:
     name: App tests (vulkan-lavapipe, ${{ matrix.lane }})
@@ -1945,7 +1948,7 @@ jobs:
           path: target/content/mobile/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # The game's APK from the same project, with its own identity and its own Gradle outputs. The
       # engine's crates and the cook are built by now, so this adds the game's crates and a Gradle run.
       - name: Bundle the game's APK

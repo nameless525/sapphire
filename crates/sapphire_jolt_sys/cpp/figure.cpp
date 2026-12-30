@@ -627,6 +627,18 @@ public:
         mSystem.RestoreState(nothing);
     }
 
+    // As SetGround, but only a contact with another piece than before is forgotten.
+    void ChangeGround(const SjPiece *pieces, uint count)
+    {
+        if (mGround.IsMadeOf(pieces, count))
+            return;
+        bool is_other[SJ_MAX_PIECES];
+        for (uint i = 0; i < SJ_MAX_PIECES; ++i)
+            is_other[i] = i >= count || !mGround.Has(i, pieces[i]);
+        mGround.Set(pieces, count);
+        SapphireStateVisitor::sForget(mSystem, mGroundBody->GetID(), [&](const SubShapeID &part) { return is_other[Ground::sPlace(part)]; });
+    }
+
     void Step(WorldView &world, const SjFigureStep &step, SjPartState *states, SjTell tell, void *context, SjFigureReport &out)
     {
         PhysicsSettings settings = mSystem.GetPhysicsSettings();
@@ -1032,17 +1044,17 @@ SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) n
     });
 }
 
-SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count) noexcept
+SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count, uint32_t keeps) noexcept
 {
     if (pieces == nullptr && count != 0)
         return SJ_NULL_POINTER;
-    if (count > SJ_MAX_PIECES)
+    if (count > SJ_MAX_PIECES || keeps > 1)
         return SJ_INVALID_VALUE;
     for (uint i = 0; i < count; ++i)
         if (!Ground::IsValid(pieces[i]))
             return SJ_INVALID_VALUE;
     return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
-        in.SetGround(pieces, count);
+        keeps != 0 ? in.ChangeGround(pieces, count) : in.SetGround(pieces, count);
         return SJ_OK;
     });
 }

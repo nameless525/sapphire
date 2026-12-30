@@ -142,7 +142,7 @@ impl World {
 
     pub fn ground(&self, pieces: &[Piece]) -> Status {
         // SAFETY: as many pieces as the count says.
-        unsafe { sj_figure_ground(self.0, pieces.as_ptr(), pieces.len() as u32) }
+        unsafe { sj_figure_ground(self.0, pieces.as_ptr(), pieces.len() as u32, 0) }
     }
 
     pub fn move_figure(&self, step: &FigureStep, states: &mut [PartState]) -> (Status, FigureReport) {

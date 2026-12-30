@@ -367,6 +367,8 @@ fn nothing_is_allocated_after_with_room() {
                 }
                 if number % 15 == 0 {
                     figure.set_ground(grounds[(turn + number / 15) % 2].iter().copied()).unwrap();
+                } else if number % 15 == 5 {
+                    figure.change_ground(grounds[(turn + number / 15 + 1) % 2].iter().copied()).unwrap();
                 }
                 let led: &[Led] = if number % 40 < 20 { &led } else { &[] };
                 figure.step(&step(led), &mut states, Some(&mut pushes)).unwrap();

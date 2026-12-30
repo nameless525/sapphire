@@ -846,7 +846,7 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
     let one_more = body(SHAPE_BOX, BOX, MOTION_STATIC, at(0.0, 0.0, 0.0));
     assert_eq!(solids.world.add(&one_more), Err(Status::WORLD_FULL));
     // SAFETY: an empty ground may be null.
-    assert_eq!(unsafe { sj_figure_ground(solids.world.0, ptr::null(), 0) }, Status::NO_FIGURE);
+    assert_eq!(unsafe { sj_figure_ground(solids.world.0, ptr::null(), 0, 0) }, Status::NO_FIGURE);
 
     let good = falling(SHAPE_BOX, BOX, at(0.0, 0.5, 0.0));
     let walker = character(at(5.0, 0.9, 0.0));

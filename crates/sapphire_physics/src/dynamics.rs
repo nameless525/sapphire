@@ -340,7 +340,14 @@ impl Figure {
 
     /// The ground, in place of what it was: at most [`MAX_GROUND_PIECES`].
     pub fn set_ground(&mut self, pieces: impl Iterator<Item = GroundPiece>) -> Result<(), FigureError> {
-        self.native.set_ground(pieces)
+        self.native.set_ground(pieces, false)
+    }
+
+    /// As [`Self::set_ground`], but nobody forgets how they push each other, or a piece that's the same as the one in its place
+    /// before. For ground that changes under people who hold on to each other, as when a prop rolls past: made to forget at
+    /// each tick, a heap of them trembles.
+    pub fn change_ground(&mut self, pieces: impl Iterator<Item = GroundPiece>) -> Result<(), FigureError> {
+        self.native.set_ground(pieces, true)
     }
 
     /// Moves it on. `states` holds the velocity each part begins with, and gets how each part stands and moves after. An

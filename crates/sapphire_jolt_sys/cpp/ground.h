@@ -63,7 +63,15 @@ public:
 
     // Whether these are the pieces it has.
     bool IsMadeOf(const SjPiece *pieces, JPH::uint count) const { return count == mCount && (count == 0 || std::memcmp(pieces, mGiven, count * sizeof(SjPiece)) == 0); }
+    // Whether it has this piece in this place.
+    bool Has(JPH::uint place, const SjPiece &piece) const { return place < mCount && std::memcmp(&piece, &mGiven[place], sizeof(SjPiece)) == 0; }
     void Set(const SjPiece *pieces, JPH::uint count);
+    // Which place a contact's part of it is.
+    static JPH::uint sPlace(const JPH::SubShapeID &part)
+    {
+        JPH::SubShapeID rest;
+        return part.PopID(cBits, rest);
+    }
 
     bool MustBeStatic() const override { return true; }
     // As large as it could ever be, so that no tree has to hear of a change.

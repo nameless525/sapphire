@@ -475,6 +475,59 @@ fn the_same_ground_again_is_no_new_ground() {
     }
 }
 
+/// A heavy stack, solved in few passes, stands by what it knows from the step before. A ball that rolls past takes that
+/// from it only if the ground is set anew.
+#[test]
+fn ground_that_changes_elsewhere_is_forgotten_by_nobody() {
+    let mut stack = Crowd::new(0, 0);
+    for number in 0..4 {
+        let mass = 1.0 + 2.0 * number as f32;
+        let shape = Shape::Box { half_extents: Vec3::splat(0.1) };
+        stack.parts.push(Some(Part { shape, mass, inertia: Vec3::splat(mass * 0.0067) }));
+        let position = Vec3::Y * (0.099 + 0.199 * number as f32);
+        stack.states.push(PartState { position, ..PartState::default() });
+        stack.rest.push(PartState { position: Vec3::X * number as f32, ..PartState::default() });
+    }
+    // How far the top sinks in 2 s.
+    let sinks = |new_ground: fn(&mut Figure, [GroundPiece; 2])| {
+        let mut figure = made(WIDE, &stack);
+        let mut states = stack.states.clone();
+        for number in 0..240 {
+            let center = Vec3::new(2.0, 0.2, 0.01 * number as f32);
+            new_ground(&mut figure, [FLOOR, GroundPiece::Sphere { center, radius: 0.2 }]);
+            figure.step(&FigureStep { velocity_passes: 8, ..step(&[]) }, &mut states, None).unwrap();
+        }
+        stack.states[3].position.distance(states[3].position)
+    };
+    let kept = sinks(|figure, pieces| figure.change_ground(pieces.into_iter()).unwrap());
+    let still = sinks(|figure, _| figure.change_ground([FLOOR].into_iter()).unwrap());
+    let forgotten = sinks(|figure, pieces| figure.set_ground(pieces.into_iter()).unwrap());
+    assert!(kept < 1.1 * still && forgotten > 0.5, "{kept} m, {still} m on ground that stays, {forgotten} m");
+}
+
+/// What's in a piece's place now has never been touched, whatever was there before.
+#[test]
+fn another_piece_in_a_place_is_new_to_all() {
+    let mut crowd = loose(1, |_| Vec3::Y * 0.1);
+    crowd.states[0].spin = Vec3::Z * -20.0;
+    let slope = GroundPiece::Plane { normal: Vec3::new(0.3, 0.95, 0.0).normalize(), offset: 0.0 };
+    let rolls = |new_ground: fn(&mut Figure, GroundPiece)| {
+        let mut figure = made(WIDE, &crowd);
+        let mut states = crowd.states.clone();
+        let mut all = Vec::new();
+        for number in 0..60 {
+            if number % 20 == 10 {
+                new_ground(&mut figure, if number == 30 { FLOOR } else { slope });
+            }
+            figure.step(&step(&[]), &mut states, None).unwrap();
+            all.push(states[0]);
+        }
+        all
+    };
+    let kept = rolls(|figure, piece| figure.change_ground([piece].into_iter()).unwrap());
+    assert!(kept == rolls(|figure, piece| figure.set_ground([piece].into_iter()).unwrap()));
+}
+
 #[test]
 fn a_change_that_makes_no_sense_changes_nothing() {
     let crowd = heap(2, &[0, 1]);

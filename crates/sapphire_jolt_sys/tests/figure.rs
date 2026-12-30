@@ -852,7 +852,8 @@ fn a_null_pointer_is_refused() {
         let no_joints = Figure { joints: null(), ..desc };
         assert_eq!(sj_figure_start(world.0, &no_joints, states.as_ptr()), Status::NULL_POINTER);
         assert_eq!(sj_figure_joint(world.0, 0, null()), Status::NULL_POINTER);
-        assert_eq!(sj_figure_ground(world.0, null(), 1), Status::NULL_POINTER);
+        assert_eq!(sj_figure_ground(world.0, null(), 1, 0), Status::NULL_POINTER);
+        assert_eq!(sj_figure_ground(world.0, null(), 0, 2), Status::INVALID_VALUE);
         assert_eq!(
             sj_figure_step(world.0, null(), states.as_mut_ptr(), None, null_mut(), &mut report),
             Status::NULL_POINTER
@@ -870,6 +871,6 @@ fn a_null_pointer_is_refused() {
             sj_figure_step(world.0, &STEP, states.as_mut_ptr(), None, null_mut(), null_mut()),
             Status::NULL_POINTER
         );
-        assert_eq!(sj_figure_ground(world.0 + 1, null(), 0), Status::BAD_WORLD);
+        assert_eq!(sj_figure_ground(world.0 + 1, null(), 0, 0), Status::BAD_WORLD);
     }
 }

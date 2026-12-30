@@ -229,8 +229,10 @@ unsafe extern "C" {
     /// Holds one of its joints to `joint`, the same two parts by the same kind of limit, from the next step on. The parts
     /// stay as they are, and so does all the solver has kept for the other joints. A start makes every joint anew.
     pub fn sj_figure_joint(world: u64, index: u32, joint: *const Joint) -> Status;
-    /// The ground, in place of what it was. At most [`MAX_PIECES`].
-    pub fn sj_figure_ground(world: u64, pieces: *const Piece, count: u32) -> Status;
+    /// The ground, in place of what it was. At most [`MAX_PIECES`]. Nothing happens if it's the same. Else the parts forget how
+    /// they pushed in the last step, each other too, or if `keeps` is 1, only how they pushed a piece that isn't the same as
+    /// the one in its place before.
+    pub fn sj_figure_ground(world: u64, pieces: *const Piece, count: u32, keeps: u32) -> Status;
     /// Moves the figure on. `states` holds each part's velocity to begin with, though a led part's isn't read, and gets
     /// how each part stands and moves after it. An empty place's stays as it was. [`Status::STEP_OVERFLOW`] as in
     /// [`sj_world_step`](crate::sj_world_step), with everything written.

@@ -45,8 +45,38 @@ public:
     static void sLookAgain(PhysicsSystem &system)
     {
         for (auto &pair : system.mContactManager.mCache[system.mContactManager.mCacheWriteIdx ^ 1].mCachedBodyPairs)
-            Vec3::sReplicate(cLargeFloat).StoreFloat3(&pair.GetValue().mDeltaPosition);
+            LookAgain(pair);
     }
+
+    // Forgets how hard `body`, the lower of any pair, pushed with each part of its shape that `is_other` says is another now,
+    // and has the next step look at all its pairs again.
+    template <class IsOther>
+    static void sForget(PhysicsSystem &system, BodyID body, IsOther is_other)
+    {
+        using Manager = ContactConstraintManager;
+        Manager::ManifoldCache &last = system.mContactManager.mCache[system.mContactManager.mCacheWriteIdx ^ 1];
+        for (Manager::BPKeyValue &pair : last.mCachedBodyPairs)
+        {
+            if (pair.GetKey().mBodyA != body)
+                continue;
+            for (uint32 handle = pair.GetValue().mFirstCachedManifold; handle != Manager::ManifoldMap::cInvalidHandle;)
+            {
+                const Manager::MKeyValue *met = last.FromHandle(handle);
+                Manager::CachedManifold &manifold = const_cast<Manager::CachedManifold &>(met->GetValue());
+                const SubShapeIDPair &between = met->GetKey();
+                if (is_other(between.GetBody1ID() == body ? between.GetSubShapeID1() : between.GetSubShapeID2()))
+                {
+                    manifold.mNumContactPoints = 0;
+                    manifold.mFrictionLambda[0] = manifold.mFrictionLambda[1] = manifold.mAngularFrictionLambda = 0.0f;
+                }
+                handle = manifold.mNextWithSameBodyPair;
+            }
+            LookAgain(pair);
+        }
+    }
+
+private:
+    static void LookAgain(ContactConstraintManager::BPKeyValue &pair) { Vec3::sReplicate(cLargeFloat).StoreFloat3(&pair.GetValue().mDeltaPosition); }
 };
 
 } // namespace JPH

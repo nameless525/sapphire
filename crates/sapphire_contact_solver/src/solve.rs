@@ -3,22 +3,23 @@
 use std::cmp::Ordering;
 
 use sapphire_body::Frame;
-use sapphire_contact::ContactKind;
+use sapphire_contact::{ContactFlags, ContactKind};
+use sapphire_math::Vec3;
 
 use crate::curvature::stiffened;
 use crate::figure::{Eases, Figure, Moves, SEGMENTS};
 use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
 use crate::matrix::Matrix;
-use crate::problem::{Place, Problem, Site};
+use crate::problem::{Problem, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
 use crate::rows::{MEMBERS, Rows};
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
-    LET_GO, MOST_ROUNDS, RELAXATION, ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, SETTLED_WAY,
-    STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
+    FARTHEST, LET_GO, MOST_ROUNDS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_WITHOUT_GAIN, SETTLED_ARM,
+    SETTLED_STEP, SETTLED_WAY, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
 };
 
 /// How a solve ended.
@@ -270,33 +271,60 @@ fn stands_still<R: Real>(omega: R, went: R, before: R) -> bool {
 
 /// What's asked must be something the crate can answer: whole numbers of the right things.
 fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
-    let finite = |place: &Place| [place.point, place.normal, place.tangent].iter().all(|v| v.is_finite());
     for member in problem.members {
         if member.target.len() != SEGMENTS {
             return Err(Unsolved::Mismatched);
         }
-        if !member.target.iter().all(|frame| frame.translation.is_finite() && frame.rotation.is_finite()) {
-            return Err(Unsolved::NotFinite);
+        for frame in member.target {
+            check_point(frame.translation)?;
+            check_unit(&frame.rotation.to_array())?;
         }
     }
     for goal in problem.goals {
         if goal.kind == ContactKind::KeepOut {
             return Err(Unsolved::KeepOut);
         }
-        for site in &goal.ends {
+        // What a facing reads besides the normals: of the first end the tangent, of the second only for a whole frame.
+        let frame = goal.flags.contains(ContactFlags::ALIGN_FRAME);
+        let square = [frame || goal.flags.contains(ContactFlags::ALIGN_NORMAL), frame];
+        for (site, square) in goal.ends.iter().zip(square) {
             let (Site::On { place, .. } | Site::At(place)) = site;
             if matches!(site, Site::On { member, .. } if usize::from(*member) >= problem.members.len()) {
                 return Err(Unsolved::Mismatched);
             }
-            if !finite(place) {
-                return Err(Unsolved::NotFinite);
+            check_point(place.point)?;
+            for way in [place.normal, place.tangent] {
+                check_unit(&way.to_array())?;
+            }
+            if square && place.normal.dot(place.tangent).abs() > OFF_SQUARE {
+                return Err(Unsolved::Malformed);
             }
         }
-        if !goal.gap.is_finite() {
-            return Err(Unsolved::NotFinite);
-        }
+        check_point(Vec3::splat(goal.gap))?;
     }
     Ok(())
+}
+
+fn check_point(point: Vec3) -> Result<(), Unsolved> {
+    if !point.is_finite() {
+        Err(Unsolved::NotFinite)
+    } else if point.abs().max_element() > FARTHEST {
+        Err(Unsolved::Malformed)
+    } else {
+        Ok(())
+    }
+}
+
+/// Checks the numbers of a rotation or of a direction.
+fn check_unit(numbers: &[f32]) -> Result<(), Unsolved> {
+    let squared = numbers.iter().fold(0.0, |sum, n| sum + n * n);
+    if !numbers.iter().all(|n| n.is_finite()) {
+        Err(Unsolved::NotFinite)
+    } else if (squared - 1.0).abs() > OFF_UNIT {
+        Err(Unsolved::Malformed)
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

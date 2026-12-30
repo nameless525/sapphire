@@ -11,8 +11,8 @@ use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
     Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, Unsolved, solve,
 };
-use sapphire_math::Vec3;
 use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::{Quat, Vec3};
 
 mod common;
 use common::*;
@@ -378,7 +378,7 @@ fn a_straight_limb_bends() {
                     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
                     let target = &mut scene.targets[0];
                     for segment in limb {
-                        target[segment.index()].rotation = sapphire_math::Quat::IDENTITY;
+                        target[segment.index()].rotation = Quat::IDENTITY;
                     }
                     turn(target, limb[0], Vec3::X, -raised);
                     // An elbow bends about -x and a knee about x.
@@ -603,6 +603,36 @@ fn a_bad_problem_moves_nothing() {
         let Site::At(place) = &mut scene.goals[0].ends[1] else { unreachable!() };
         place.normal.x = f32::NAN;
     });
+    // Numbers that are finite and still no turn, no direction and no place.
+    refuse(Unsolved::Malformed, &|scene| scene.targets[1][8].rotation = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0));
+    refuse(Unsolved::Malformed, &|scene| scene.targets[0][0].rotation = Quat::from_xyzw(0.0, 0.0, 0.0, 2.0));
+    refuse(Unsolved::Malformed, &|scene| scene.targets[0][0].translation.x = 1e30);
+    refuse(Unsolved::Malformed, &|scene| scene.goals[1].gap = -1e20);
+    let edit = |scene: &mut Scene, end: usize, edit: &dyn Fn(&mut Place)| {
+        let hands = scene.goals.last_mut().expect("the hands");
+        let (Site::On { place, .. } | Site::At(place)) = &mut hands.ends[end];
+        edit(place);
+    };
+    for end in [0, 1] {
+        refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.normal = Vec3::ZERO));
+        refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.tangent *= 1e-3));
+        refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.point.z = 2e4));
+        refuse(Unsolved::Malformed, &|scene| {
+            scene.goals.last_mut().expect("the hands").flags = ContactFlags::ALIGN_FRAME;
+            edit(scene, end, &|place| place.tangent = place.normal);
+        });
+    }
+    // Of two palms that only face each other, nobody reads how the second lies.
+    let mut fine = scene.clone();
+    edit(&mut fine, 1, &|place| place.tangent = place.normal);
+    assert!(
+        fine.problem(8, |problem| solve(
+            problem,
+            &mut Scratch::new(Room::SIX),
+            &mut Solution::new(Room::SIX)
+        ))
+        .is_ok()
+    );
     refuse(Unsolved::KeepOut, &|scene| scene.goals[2].kind = ContactKind::KeepOut);
     refuse(Unsolved::Mismatched, &|scene| {
         let Site::On { member, .. } = &mut scene.goals[0].ends[0] else { unreachable!() };

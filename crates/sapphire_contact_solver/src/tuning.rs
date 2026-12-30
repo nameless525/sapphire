@@ -107,4 +107,13 @@ pub(crate) const STRAIGHT_ASKED: f32 = 0.01;
 /// The most a straight limb is bent to begin with, in radians: 20°.
 pub(crate) const STRAIGHT_BEND: f32 = 20.0 * DEGREE;
 
+/// How far the squared length of a rotation or a direction may be from 1. What a caller has turned by a few rotations
+/// is off by far less, and a direction that nobody filled in by all of it.
+pub(crate) const OFF_UNIT: f32 = 0.01;
+/// How far from square a place's normal and tangent may be, as the cosine, where a facing goes by both.
+pub(crate) const OFF_SQUARE: f32 = 0.05;
+/// The farthest that anything may be from the group's origin along an axis, in metres. At 10 km `f32` has a millimetre
+/// left, which is far past settling, and what's farther was never a place in a group.
+pub(crate) const FARTHEST: f32 = 1e4;
+
 const DEGREE: f32 = std::f32::consts::PI / 180.0;

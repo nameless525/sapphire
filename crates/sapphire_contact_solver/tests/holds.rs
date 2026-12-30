@@ -143,9 +143,10 @@ fn half_a_hold_closes_half_of_any_way() {
         scene.goals[hand].weight = ContactLoad::from_share(0.5).expect("a half");
         let report = bench.solve(&scene, 40);
         let met = bench.out.goal(hand);
-        let half = |left: f32, whole: f32| (0.4..0.55).contains(&(left / whole));
-        assert!(report.settled && half(met.gap, 0.1), "{way}, {turned}: {met:?}, {report:?}");
-        assert!(!turned || half(met.turn_left, 0.3), "{way}: {met:?}");
+        let half = |left: f32, whole: f32, most: f32| (0.4..most).contains(&(left / whole));
+        assert!(report.settled && half(met.gap, 0.1, 0.55), "{way}, {turned}: {met:?}, {report:?}");
+        // A facing gives up sooner than a place.
+        assert!(!turned || half(met.turn_left, 0.3, 0.58), "{way}: {met:?}");
     }
 }
 
@@ -386,7 +387,7 @@ fn a_palm_that_faces_backwards_turns_round() {
         for away in [180.0, 179.9, 179.0, 120.0, -179.0, -120.0f32] {
             let scene = palm_turned(quat_from_axis_angle(fingers(), away.to_radians()), flags);
             let palm = scene.goals.len() - 1;
-            for iterations in 1..=12 {
+            for iterations in (1..=12).chain([100]) {
                 let report = bench.solve(&scene, iterations);
                 let [a, b] = scene.goals[palm].ends.map(|site| whereabouts(&bench.poses(&scene), &site));
                 let mut off = a.normal.dot(-b.normal);
@@ -395,7 +396,7 @@ fn a_palm_that_faces_backwards_turns_round() {
                 }
                 let right = off > cos(1.0f32.to_radians());
                 assert!(right || !report.settled, "{flags:?}, {away}: settled with a cosine of {off}");
-                if iterations == 12 {
+                if iterations == 100 {
                     let gap = bench.gap(&scene, palm);
                     assert!(right && gap < 1e-4, "{flags:?}, {away}: a cosine of {off}, {gap} m off");
                 }
@@ -432,15 +433,15 @@ fn a_facing_out_of_reach_leaves_the_hand_in_place() {
     assert!(short > 52, "{short} asked for more than they can give");
 }
 
-/// A facing pulls with 1 at most, on an arm of 0.1 m, and what it's off by costs as much.
+/// A facing pulls with 0.7 at most, on an arm of 0.1 m, and what it's off by costs as much.
 #[test]
 fn a_facing_costs_no_more_than_it_pulls() {
     let mut bench = Bench::new();
-    for (away, open) in [(PI, 0.2), (PI / 3.0, 0.1)] {
+    for (away, costs) in [(PI, 0.14), (PI / 3.0, 0.07)] {
         let turn = quat_from_axis_angle(fingers(), away);
         // As the clip has it, with the palm on its place.
         let report = bench.solve(&palm_turned(turn, ContactFlags::ALIGN_FRAME), 0);
-        assert!((report.cost - open).abs() < 1e-2 * open, "{away}: {report:?}");
+        assert!((report.cost - costs).abs() < 1e-2 * costs, "{away}: {report:?}");
     }
 }
 

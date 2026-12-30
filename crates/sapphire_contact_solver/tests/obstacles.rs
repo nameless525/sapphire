@@ -3,8 +3,8 @@
 use sapphire_body::{Body, Frame, ProxyId, SegmentId};
 use sapphire_contact::ContactKind;
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
-    solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
+    Unsolved, solve,
 };
 use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_from_rotation_arc, quat_rotate};
 use sapphire_math::{Quat, Vec3};

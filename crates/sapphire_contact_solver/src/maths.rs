@@ -20,6 +20,11 @@ impl<R: Real> Vector<R> {
         Vec3::from_array(self.0.map(R::get))
     }
 
+    /// The same in another number.
+    pub fn to<S: Real>(self) -> Vector<S> {
+        Vector(self.0.map(|part| S::of(part.get())))
+    }
+
     /// The unit vector along axis `k`.
     pub fn unit(k: usize) -> Self {
         let mut v = Self::default();

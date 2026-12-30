@@ -87,6 +87,30 @@ impl<R: Real> Half<R> {
     }
 }
 
+/// How far a joint has turned since the target.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Turned<R> {
+    Held,
+    /// The turn that goes before the target's own.
+    Ball(Rotation<R>),
+    /// How far it's bent, and turned.
+    Hinge([Half<R>; 2]),
+}
+
+impl<R: Real> Turned<R> {
+    /// The same in another number.
+    pub fn to<S: Real>(self) -> Turned<S> {
+        let of = |part: R| S::of(part.get());
+        match self {
+            Self::Held => Turned::Held,
+            Self::Ball(turn) => Turned::Ball(Rotation { v: turn.v.to(), w: of(turn.w) }),
+            Self::Hinge(halves) => {
+                Turned::Hinge(halves.map(|half| Half { cos: of(half.cos), sin: of(half.sin) }))
+            }
+        }
+    }
+}
+
 /// A number for each way a member can move: the root's move, and a joint's small turn. A ball's turn is a vector along
 /// the group's axes. A hinge's is its bend and its turn, and a zero.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +126,11 @@ impl<R: Real> Default for Moves<R> {
 }
 
 impl<R: Real> Moves<R> {
+    /// The same in another number.
+    pub fn to<S: Real>(&self) -> Moves<S> {
+        Moves { root: self.root.to(), turns: self.turns.map(Vector::to) }
+    }
+
     pub fn add(&mut self, other: &Self) {
         self.root = self.root + other.root;
         for (turn, more) in self.turns.iter_mut().zip(other.turns) {
@@ -116,6 +145,13 @@ impl<R: Real> Moves<R> {
 pub(crate) struct Eases<R> {
     pub root: R,
     pub turns: [R; SEGMENTS],
+}
+
+impl<R: Real> Eases<R> {
+    /// It, with each number's `share` left.
+    pub fn shared(&self, share: &Self) -> Self {
+        Self { root: self.root * share.root, turns: std::array::from_fn(|s| self.turns[s] * share.turns[s]) }
+    }
 }
 
 /// How many hinges a body has: two elbows and two knees.
@@ -359,6 +395,36 @@ impl<R: Real> Figure<R> {
         });
         for (now, then) in hinges.zip(pose.hinges) {
             now.into_iter().zip(then).for_each(|(now, then)| *now = then);
+        }
+        self.place();
+    }
+
+    /// How far the pose has segment `s`'s joint from its target.
+    pub fn turned(&self, s: usize) -> Turned<R> {
+        match self.joints[s] {
+            Joint::Held => Turned::Held,
+            Joint::Ball => Turned::Ball(self.since_target(s)),
+            Joint::Hinge { bent, turned, .. } => Turned::Hinge([bent, turned]),
+        }
+    }
+
+    /// Lays what an earlier solve added on this target, as far as its joints and its root still move, and places the
+    /// segments.
+    pub fn go_on(&mut self, root: Vector<R>, turns: &[Turned<R>; SEGMENTS]) {
+        if self.root_moves() {
+            self.root = self.from_parent[0] + root;
+        }
+        for (s, earlier) in turns.iter().enumerate() {
+            match (&mut self.joints[s], earlier) {
+                (Joint::Ball, Turned::Ball(turn)) => {
+                    self.local[s] = turn.after(self.target[s]).normalized();
+                }
+                (Joint::Hinge { bent, turned, .. }, Turned::Hinge(halves)) => {
+                    [*bent, *turned] = *halves;
+                    self.set_hinge(s);
+                }
+                _ => {}
+            }
         }
         self.place();
     }

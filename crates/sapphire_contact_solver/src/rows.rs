@@ -393,7 +393,7 @@ const ROUND_ROWS: usize = 2;
 #[derive(Clone, Debug)]
 pub(crate) struct Aim<R> {
     /// Its place in the problem's list.
-    pub goal: usize,
+    pub goal: u16,
     ends: [Spot<R>; 2],
     gap: R,
     slides: Option<Slides<R>>,
@@ -428,7 +428,7 @@ impl<R: Real> Aim<R> {
             Facing::Any
         };
         Self {
-            goal: at,
+            goal: at as u16,
             ends: [Spot::new(&goal.ends[0], figures), Spot::new(&goal.ends[1], figures)],
             gap: R::of(goal.gap),
             slides: Slides::new(goal, figures),
@@ -705,7 +705,7 @@ impl<R: Real> Rows<R> {
             [Some(a), Some(b)] if a.member() != b.member() => MEMBERS,
             [a, b] => a.or(b).map_or(MEMBERS, On::member),
         };
-        self.aims.sort_unstable_by_key(|aim| (member_of(aim), goals[aim.goal].key));
+        self.aims.sort_unstable_by_key(|aim| (member_of(aim), goals[usize::from(aim.goal)].key));
 
         self.list.clear();
         self.pushed.clear();
@@ -844,7 +844,6 @@ impl<R: Real> Rows<R> {
         pairs: &mut Pairs<R>,
         free: &mut [[Spread<R>; SEGMENTS]],
     ) -> usize {
-        self.keep_pulls();
         let of_goals = self.of_goals();
         self.list.truncate(of_goals);
         self.apart = of_goals..of_goals;
@@ -1024,8 +1023,8 @@ impl<R: Real> Rows<R> {
         )
     }
 
-    /// Keeps what each limit pulled with, by its joint: the next list has others.
-    fn keep_pulls(&mut self) {
+    /// Keeps what each limit and pair pulled with: the next list has others.
+    pub fn keep_pulls(&mut self) {
         for (m, held) in self.held.iter_mut().enumerate() {
             *held = [[R::ZERO; SIDES]; SEGMENTS];
             for row in &self.list[self.limits[m].clone()] {
@@ -1045,6 +1044,38 @@ impl<R: Real> Rows<R> {
             }
         }
         // They come in that order but for the last few, which a step would have crossed.
+        self.pushed.sort_unstable_by_key(|&(order, _)| order);
+    }
+
+    /// The sides on which each of a member's joints pressed against its limit in the last step, a bit each.
+    pub fn pressed(&self, member: usize) -> [u8; SEGMENTS] {
+        self.held[member].map(|sides| {
+            (0..SIDES).filter(|&side| sides[side] > R::ZERO).fold(0, |bits, side| bits | 1 << side)
+        })
+    }
+
+    /// The pairs that pushed in the last step, at which place and how hard.
+    pub fn pushed(&self) -> impl Iterator<Item = ([Name; 2], u8, R)> + '_ {
+        self.pushed.iter().map(|&(order, pull)| {
+            let [_, a, b, place] = order.to_be_bytes();
+            ([a, b], place, pull)
+        })
+    }
+
+    /// Goes on from what an earlier solve ended with: `pressed` is what [`Self::pressed`] gave for each member.
+    pub fn go_on(
+        &mut self,
+        pressed: impl Iterator<Item = (usize, [u8; SEGMENTS])>,
+        pushed: impl Iterator<Item = ([Name; 2], u8, R)>,
+    ) {
+        for (member, joints) in pressed {
+            // Whether it presses is all that anybody asks of it before it's worked out again.
+            self.held[member] = joints
+                .map(|bits| std::array::from_fn(|side| if bits >> side & 1 != 0 { R::ONE } else { R::ZERO }));
+        }
+        // They may be from a larger room.
+        let pushed = pushed.take(self.most[0]);
+        self.pushed.extend(pushed.map(|(pair, place, pull)| (order(pair, place), pull)));
         self.pushed.sort_unstable_by_key(|&(order, _)| order);
     }
 

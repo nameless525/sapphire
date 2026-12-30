@@ -9,8 +9,8 @@ use std::thread;
 use sapphire_body::{Body, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
-    solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
+    Unsolved, solve,
 };
 use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Quat, Vec3};
@@ -414,7 +414,8 @@ fn offsets_are_what_the_pose_adds_to_its_target() {
     }
 }
 
-/// Arms and legs within 5° of straight that are asked 15 cm back along themselves, all of one body or one limb alone.
+/// Arms and legs within 5° of straight that are asked 15 cm back along themselves, all of one body or one limb alone. They're
+/// asked from the start, or only once a solve goes on from another.
 #[test]
 fn a_straight_limb_bends() {
     let mut bench = Bench::new();
@@ -454,16 +455,23 @@ fn a_straight_limb_bends() {
                     }
                     let wanted = Site::At(Place { point: asked, ..place });
                     let asked = scene.add(goal(ContactKind::Grip, [acting, wanted]));
-                    bench.solve(&scene, 8);
-                    let gap = bench.gap(&scene, asked);
-                    (met, count) = (met + usize::from(gap < 5e-3), count + 1);
-                    worst = worst.max(gap);
+                    for later in [false, true] {
+                        if later {
+                            scene.goals[asked].weight = ContactLoad::ZERO;
+                            bench.tick(&mut scene, 8);
+                            scene.goals[asked].weight = ContactLoad::FULL;
+                        }
+                        bench.solve(&scene, 8);
+                        let gap = bench.gap(&scene, asked);
+                        (met, count) = (met + usize::from(gap < 5e-3), count + 1);
+                        worst = worst.max(gap);
+                    }
                 }
             }
         }
     }
     eprintln!("{met} of {count} within 5 mm, the worst {:.2} mm off", worst * 1e3);
-    assert_eq!(count, 120);
+    assert_eq!(count, 240);
     assert_eq!(met, count, "{met} of {count} within 5 mm, the worst {worst} m off");
 }
 
@@ -702,7 +710,7 @@ fn a_bad_problem_moves_nothing() {
     });
 
     let target = &scene.targets[0][..18];
-    let members = [Member { body: &scene.body, target, free: Free::ALL }];
+    let members = [Member { body: &scene.body, target, free: Free::ALL, start: None }];
     let problem = Problem { members: &members, goals: &[], obstacles: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }

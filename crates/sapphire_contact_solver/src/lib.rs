@@ -47,7 +47,7 @@
 //!         weight: ContactLoad::FULL,
 //!         key: 1,
 //!     };
-//!     let members = [Member { body, target: clip, free: Free::ALL }];
+//!     let members = [Member { body, target: clip, free: Free::ALL, start: None }];
 //!     let problem = Problem { members: &members, goals: &[goal], obstacles: &[], keep_out: true, iterations: 8 };
 //!
 //!     // A caller that solves each tick keeps these two.
@@ -62,6 +62,12 @@
 //!
 //! A goal that can't be met is no error: the pose goes as near as it may, and [`Met::gap`] says how near. Only a
 //! question that can't be read is refused ([`Unsolved`]), and then the last answer stays.
+//!
+//! **From tick to tick** a group's clips move by a few millimetres, and the last answer is nearly the next. So a caller
+//! takes each member's [`Start`] out of the scratch after a solve ([`Scratch::start`]) and hands it in with the next
+//! ([`Member::start`]). That takes fewer iterations, and where a hold has several answers it stays with the one it had. A
+//! start is laid on whatever the clip does now, wherever the group's origin is, and whoever else is there. A member
+//! without one begins at the clip, among others who go on.
 //!
 //! # How it works
 //!
@@ -92,8 +98,6 @@
 //!
 //! # Not built yet (M7 I4's next steps)
 //!
-//! - **Every solve begins at the clips.** A group's tick will go on from the last one's pose, which takes fewer
-//!   iterations.
 //! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight
 //!   partial sums.
 //!
@@ -121,6 +125,7 @@ mod rows;
 mod slide;
 mod solve;
 mod spread;
+mod start;
 mod straight;
 mod sweeps;
 mod tuning;
@@ -133,6 +138,7 @@ mod operations;
 
 pub use problem::{Free, Goal, Member, Obstacle, Place, Problem, Site, Solid};
 pub use report::{Met, Report, Room, Scratch, Solution, Unsolved};
+pub use start::Start;
 
 /// Solves `problem` and writes the poses to `out`. It allocates nothing.
 ///

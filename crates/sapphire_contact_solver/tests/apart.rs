@@ -5,8 +5,8 @@ use std::f32::consts::PI;
 use sapphire_body::{ProxyId, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
-    solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
+    Unsolved, solve,
 };
 use sapphire_math::Vec3;
 

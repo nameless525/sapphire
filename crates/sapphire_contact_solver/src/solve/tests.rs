@@ -64,12 +64,12 @@ fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
 
 /// `work` after `iterations` more, whether it had settled or not. Gives how far the last step went, in metres.
 fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
-    let (mut omega, mut ended) = (1.0, Ended::default());
+    let mut ended = Ended::default();
     work.spare = usize::MAX;
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
-        (omega, _) = work.go(omega, 0, &mut ended).expect("a step");
+        work.go(0, &mut ended).expect("a step");
         assert!(!ended.gave_up, "{ended:?}");
     }
     work.length(SETTLED_ARM.into())
@@ -362,12 +362,13 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
         moves
     };
     let [least, most] = RELAXATION.map(f64::from);
-    work.last = first.clone();
+    let last = |step: &[Moves<f64>], taken| step.iter().map(|moves| Some((*moves, taken))).collect();
+    work.last = last(&first, 1.0);
     for (next, wanted) in
         [(3.0, most), (1.2, most), (0.8, most), (-0.5, 1.0 / 1.5), (-1.0, 0.5), (-9.0, least)]
     {
         work.step = scaled(next);
-        let taken = work.relaxation(1.0);
+        let taken = work.relaxation();
         assert!((taken - wanted).abs() < 1e-6, "{next} times the last: {taken}, not {wanted}");
     }
 
@@ -376,10 +377,10 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     let long = 2.0 * f64::from(STEP_MOVE) / work.length((STEP_MOVE / STEP_TURN).into());
     work.step = scaled(long);
     let taken = work.take_step(1.0);
-    work.last = work.step.clone();
+    work.last = last(&work.step, taken);
     assert!((taken - 0.5).abs() < 1e-6, "{taken}");
     work.step = scaled(-long);
-    let back = work.relaxation(taken);
+    let back = work.relaxation();
     assert!((back - 0.25).abs() < 1e-6, "{back}");
 }
 

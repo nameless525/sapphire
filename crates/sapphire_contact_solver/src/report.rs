@@ -11,6 +11,7 @@ use crate::maths::Vector;
 use crate::real::Real;
 use crate::rows::Aim;
 use crate::solve::{Ended, Work};
+use crate::start::Start;
 
 /// How much a [`Scratch`] and a [`Solution`] have room for.
 ///
@@ -51,7 +52,8 @@ impl Room {
         Self { members: 6, goals: 72, rows: 180, numbers: 3_500, obstacles: 16, pairs: 1_000 };
 }
 
-/// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads.
+/// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads: what that goes on from is
+/// the caller's to take out and keep ([`Self::start`]).
 #[derive(Clone, Debug)]
 pub struct Scratch {
     pub(crate) work: Work<f32>,
@@ -61,6 +63,17 @@ impl Scratch {
     #[must_use]
     pub fn new(room: Room) -> Self {
         Self { work: Work::new(room) }
+    }
+
+    /// Where member `member` of the last solve goes on from in the next: see [`Member::start`](crate::Member::start). One
+    /// from a solve that gave up is fit for it too.
+    ///
+    /// # Panics
+    ///
+    /// If it had no such member, or the last problem was refused.
+    #[must_use]
+    pub fn start(&self, member: usize) -> Start {
+        self.work.start(member)
     }
 }
 
@@ -140,7 +153,7 @@ impl Solution {
         }
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);
-            self.goals[aim.goal] = Met {
+            self.goals[usize::from(aim.goal)] = Met {
                 gap: miss.way.length().get(),
                 slid: miss.slid.get(),
                 turn_left: miss.turn.get(),
@@ -199,7 +212,7 @@ pub struct Report {
     pub left_out: u16,
     /// Whether it ended because it couldn't find which limits and pairs press, or had a step that was none. Only people who
     /// stand deep in each other or on one spot come to that. What it hands out is as finite as any other pose and not one
-    /// to show, and the same solve again would end there too.
+    /// to show. The same solve again would end there too, and one that goes on from its [`Start`]s often gets further.
     pub gave_up: bool,
 }
 
@@ -239,8 +252,8 @@ pub enum Unsolved {
     Malformed,
     /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
     NoRoom,
-    /// A target isn't a body's 19 segments, or a goal is on a member that isn't there, or a keep-out isn't between two
-    /// segments on members that have capsules and share no joint.
+    /// A target isn't a body's 19 segments, or a [`Start`] is another body's, or a goal is on a member that isn't there, or
+    /// a keep-out isn't between two segments on members that have capsules and share no joint.
     Mismatched,
 }
 
@@ -251,7 +264,7 @@ impl fmt::Display for Unsolved {
             Self::Malformed => "a target or a goal has a turn, a direction or a place that can't be one",
             Self::NoRoom => "there are more members or contacts than room",
             Self::Mismatched => {
-                "a target isn't a body's 19 segments, or a goal is on a member that isn't there"
+                "a target isn't a body's 19 segments, or a start is another body's, or a goal is on a member that isn't there"
             }
         })
     }

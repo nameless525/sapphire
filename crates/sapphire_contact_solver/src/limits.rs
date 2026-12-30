@@ -364,7 +364,7 @@ mod tests {
                 let axis = if id.is_hinged() { Vec3::X } else { dice.vector().normalize_or(Vec3::Y) };
                 turn(&mut target, id, axis, dice.next());
             }
-            let member = Member { body: &body, target: &target, free: Free::ALL };
+            let member = Member { body: &body, target: &target, free: Free::ALL, start: None };
             let mut figure = Figure::<f32>::new(&member, &target);
             let mut moves = Moves::default();
             for turn in &mut moves.turns[1..] {

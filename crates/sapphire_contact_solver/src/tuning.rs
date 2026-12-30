@@ -112,6 +112,10 @@ pub(crate) const LET_GO: f32 = 1e-3;
 pub(crate) const TAKE_UP: f32 = 5e-5;
 /// From a cold start it's taken up at once when it has less room than this, in metres or radians.
 pub(crate) const TOUCHING: f32 = 1e-6;
+/// How many pairs that push a member's start remembers. The softest that there's no room for begin anew.
+pub(crate) const MOST_PUSHES: usize = 24;
+/// How many obstacles that push it remembers.
+pub(crate) const MOST_OBSTACLES: usize = 4;
 /// How often a whole solve may solve its rows again with others in force: this often, and so much more an iteration. Eight
 /// iterations have 128, and took at most 95 of them on shipped bodies and 89 in 3,000 groups that people could stand in.
 pub(crate) const SPARE_ROUNDS: usize = 64;

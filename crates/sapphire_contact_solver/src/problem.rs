@@ -4,6 +4,8 @@ use sapphire_body::{Body, Frame, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::Vec3;
 
+use crate::start::Start;
+
 /// A point with its outward normal and a direction along the surface, in metres. The two directions are unit vectors
 /// at right angles.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,6 +111,9 @@ pub struct Member<'a> {
     /// pelvis's in the group's frame.
     pub target: &'a [Frame],
     pub free: Free,
+    /// Where the last solve left it, for this one to go on from. None where there was none, and where there's nothing to go
+    /// on from: when it has just been moved, or its clip was cut. It's then looked for from the target.
+    pub start: Option<&'a Start>,
 }
 
 /// Something in the world that bodies keep out of. Nothing pushes it.
@@ -146,7 +151,7 @@ pub struct Problem<'a> {
     /// body's own capsules may be as deep in each other as its target has them. Off only to look for a better start.
     pub keep_out: bool,
     /// The most iterations. Eight are enough for one or two members in a tick and four from three members on, 12 for a
-    /// repair, and up to 200 for a cold start that has the time. With none the targets come back as they are, and how far
-    /// off each goal is there.
+    /// repair, and up to 200 for a cold start that has the time. With none everybody stays where the solve begins, and
+    /// it says how far off each goal is there.
     pub iterations: u8,
 }

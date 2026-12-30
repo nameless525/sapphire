@@ -6,7 +6,7 @@
 use std::alloc::System;
 
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 
@@ -36,6 +36,55 @@ fn a_solve_allocates_nothing() {
             }
         }
     }
+}
+
+#[test]
+fn a_tick_that_goes_on_allocates_nothing() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut bench = Bench::new();
+    for (name, iterations, scene) in cases() {
+        let mut now = scene.clone();
+        for tick in 0..4 {
+            now = Scene { starts: now.starts, ..playing(&scene, tick) };
+            let mut starts = now.starts.clone();
+            starts.resize(now.targets.len(), None);
+            now.problem(iterations, |problem| {
+                let (report, made) = alloc::count_in_scope(|| {
+                    let report = solve(problem, &mut bench.scratch, &mut bench.out);
+                    for (member, start) in starts.iter_mut().enumerate() {
+                        *start = Some(bench.scratch.start(member));
+                    }
+                    report
+                });
+                assert_eq!(made.allocations, 0, "{name}: {report:?}");
+            });
+            now.starts = starts;
+        }
+    }
+    let start = size_of::<Start>();
+    eprintln!("a start: {start} bytes");
+    assert!(start <= 1024, "a start is {start} bytes");
+}
+
+/// A group that shrinks may move to a smaller room, with starts that were made in the larger.
+#[test]
+fn a_start_from_a_larger_room_allocates_nothing() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut scene = heap(&mut Dice(3), 3, 0.2, 0.3);
+    Bench::new().tick(&mut scene, 4);
+    scene.goals.clear();
+    let small = Room { members: 3, goals: 1, rows: 4, numbers: 100, obstacles: 1, pairs: 300 };
+    let (mut scratch, mut out) = (Scratch::new(small), Solution::new(small));
+    scene.problem(4, |problem| {
+        let (report, made) = alloc::count_in_scope(|| solve(problem, &mut scratch, &mut out));
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(made.allocations, 0, "{report:?}");
+    });
 }
 
 /// As full as a room gets: each contact more that still fits, up to the first that doesn't.

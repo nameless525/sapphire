@@ -35,7 +35,7 @@ pub(crate) type Name = u8;
 const OBSTACLES: usize = MEMBERS * CAPSULES;
 const _: () = assert!(OBSTACLES + obstacles::MOST <= Name::MAX as usize + 1);
 
-const fn name(member: usize, capsule: usize) -> Name {
+pub(crate) const fn name(member: usize, capsule: usize) -> Name {
     (member * CAPSULES + capsule) as Name
 }
 
@@ -288,6 +288,16 @@ impl<R: Real> Pairs<R> {
                     if clear { gives } else { gives.min(Between::new(pair, lines).nearest().gap) };
             }
         }
+    }
+
+    /// The key of an obstacle, by its place in a [`Name`], and the other way round.
+    pub fn obstacle_key(&self, at: usize) -> u64 {
+        self.obstacles[at].key()
+    }
+
+    pub fn obstacle_with(&self, key: u64) -> Option<Name> {
+        let at = self.obstacles.binary_search_by_key(&key, Standing::key).ok()?;
+        Some((OBSTACLES + at) as Name)
     }
 
     /// Lists what's near, with everybody where the solve begins.

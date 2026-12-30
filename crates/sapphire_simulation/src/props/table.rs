@@ -148,7 +148,9 @@ struct Holder {
 pub(crate) struct Props {
     /// By slot. One that fell out of the world keeps its own, since a restart puts it back.
     holders: Vec<Option<Holder>>,
-    /// Those in the world, by slot. Presentation's: no checksum has them, and nothing simulated reads them.
+    /// Those in the world, by slot. No checksum has them, since they follow from the bodies. But what a step tells of its
+    /// props is worked out from where they were and how fast ([`impacts::feel`](super::impacts::feel)), and that's in the
+    /// checksum, so they're noted by the simulation's own numbers and not to suit a frame.
     there: Vec<Prop>,
 }
 

@@ -8,7 +8,8 @@
 //! gave, so a landing can come out softer for it, and none is made up.
 //!
 //! **What it touched** is asked of the scenery, the other props and the characters, for the strongest alone:
-//! [`MOST`] a step land. The rest are lost, since no one hears nine crates at once. Two props that meet are one landing.
+//! the [`MOST`] hardest touches of a step, whether they turn out to be landings, kicks or two props that meet, which are two
+//! touches and told as one landing. The rest are lost, since no one hears nine crates at once.
 //! A character that sends a prop off, by walking into it or by a push, has knocked it, as a blow does. One it falls on is
 //! only something it landed on.
 //!
@@ -27,7 +28,7 @@ use crate::actors::ActorId;
 use crate::controller::CharacterWorld;
 use crate::cues::{About, CueEvent, CueFrom, CueQueue, PROP_HIT, PROP_LANDED, PropHitCue, PropLandedCue};
 
-/// The most blows and the most landings that a step tells of.
+/// How many blows a step tells of, the hardest of them, and how many of its touches it looks into.
 pub const MOST: usize = 8;
 
 /// How much a touch changes a prop's velocity, in m/s, for it to be told of: a fall of 5 cm. What lies still, or leans on

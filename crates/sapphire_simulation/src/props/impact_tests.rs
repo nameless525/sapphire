@@ -91,6 +91,22 @@ fn a_swing_is_a_blow_by_who_swung() {
     assert!((blow.point.z - 1.1).abs() < 0.1, "on its near side: {blow:?}");
 }
 
+/// A swing that sends nobody back moves no prop, and nothing is told of it.
+#[test]
+fn a_swing_without_a_knockback_is_no_blow() {
+    let (mut sim, actor) = swordsman(hits_with(Knockback { distance: 0.0, ticks: 0 }), Vec3::ZERO);
+    let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
+    sim.add_prop(&PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.6), 60.0)).unwrap();
+    wait(&mut sim, 60);
+    let mut presses = [Buttons::LIGHT].into_iter();
+    let mut met = 0;
+    let all = heard(&mut sim, 40, |sim| {
+        met += sim.world().resource::<crate::HitQuery>().prop_hits().len();
+        input(actor, 0.0, 0.0, presses.next().unwrap_or(Buttons::NONE))
+    });
+    assert_eq!((met, all.len()), (1, 0), "{all:?}");
+}
+
 /// A light one that's walked into, and a heavy one light enough to be off at once, are knocked by who did it. What they
 /// run into then, they land on. One of 60 kg is only pushed, and that's what its sliding is for.
 #[test]

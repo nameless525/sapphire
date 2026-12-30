@@ -1,13 +1,15 @@
 //! Shipped people in contact (M7 I4): six bodies as they cook, two by two, in the pose their idle clip begins with, and
 //! the contact solver run until it settles. Its poses are held to those that the solver's prototype came to on the same
-//! bodies, in `contact_poses.txt` beside this, and what each answer costs to what it did.
+//! bodies, in `contact_poses.txt` beside this, and what each answer costs to what it did. Where the prototype went
+//! another way, that file says why, and has the crate's own.
 //!
 //! **When a body or a clip changes,** so do these poses. Then `every_case_ends_where_it_did` fails, and names each case
 //! with how far off it is. If nothing but the body or the clip is why (the solver's own files are as they were), run
 //! this file's ignored test, which writes `contact_poses.txt` from the solver as it is, and say in the change that it
 //! did. The prototype isn't kept, so from then on the file holds the solver to itself, and `STOPS_SHORT` is empty.
 //!
-//! Nothing keeps bodies apart yet, so the cases are ones that hardly need it.
+//! Each case is solved with bodies free to be in each other, and again with them kept apart. Three more are solved only
+//! kept apart: an embrace, a palm on one's own chest, and palms on a table.
 
 #![expect(clippy::print_stderr, reason = "how far off each case is, is the figure owed")]
 
@@ -22,10 +24,10 @@ use sapphire_assets::physique::body_on;
 use sapphire_body::{AnchorId, Body, Frame, Physique, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
 };
 use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin_cos};
-use sapphire_math::{Transform, Vec3};
+use sapphire_math::{Quat, Transform, Vec3};
 use sapphire_pipeline::cook::{Cook, CookReport};
 
 #[path = "support/characters.rs"]
@@ -44,8 +46,9 @@ const COST_NEAR: f32 = 1e-3;
 /// The cases that end farther off, and the most each may, in millimetres. The file has where the prototype stood when
 /// nothing moved any more, and the crate stops once it reckons less than a millimetre is left (`SETTLED_WAY` in its
 /// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding: the three
-/// that vary most have the most of 400 tries whose targets lay a hair apart. Run on in `f64` until nothing moves, all 24
-/// end within 0.01 mm. One that comes within [`NEAR`] leaves this list.
+/// that vary most, and all that are kept apart, have the most of 400 tries whose targets lay a hair apart. Run on in
+/// `f64` until nothing moves, every case that the file has from the prototype ends within 0.01 mm. One that comes
+/// within [`NEAR`] leaves this list.
 const STOPS_SHORT: &[(&str, f32)] = &[
     ("hero wren: a handshake out of reach", 0.21),
     ("hero wren: five hold one", 0.22),
@@ -60,6 +63,16 @@ const STOPS_SHORT: &[(&str, f32)] = &[
     ("lady porter: a ring of six", 0.28),
     ("lady porter: five hold one", 0.24),
     ("lady porter: seven hold one", 0.33),
+    ("hero wren: a handshake out of reach, kept apart", 0.22),
+    ("hero wren: leaning back to back, kept apart", 0.24),
+    ("hero wren: five hold one, kept apart", 1.6),
+    ("character dockhand: a handshake out of reach, kept apart", 0.6),
+    ("character dockhand: one alone on low ground, kept apart", 0.18),
+    ("lady porter: a handshake, kept apart", 0.2),
+    ("lady porter: a handshake out of reach, kept apart", 0.31),
+    ("lady porter: leaning back to back, kept apart", 0.21),
+    ("lady porter: one alone on low ground, kept apart", 0.2),
+    ("lady porter: seven hold one, kept apart", 0.33),
 ];
 
 /// Who meets whom: a body and the clip it stands in, twice.
@@ -125,6 +138,9 @@ struct Case<'a> {
     who: Vec<&'a Someone>,
     targets: Vec<Pose>,
     goals: Vec<Goal>,
+    obstacles: Vec<Obstacle>,
+    /// Whether bodies are kept apart.
+    apart: bool,
 }
 
 impl<'a> Case<'a> {
@@ -138,7 +154,14 @@ impl<'a> Case<'a> {
             pose[0].rotation = quat_normalize(quat_mul(turn, pose[0].rotation));
             pose
         });
-        let mut case = Self { name, targets: targets.collect(), who, goals: Vec::new() };
+        let mut case = Self {
+            name,
+            targets: targets.collect(),
+            who,
+            goals: Vec::new(),
+            obstacles: Vec::new(),
+            apart: false,
+        };
         for member in 0..at.len() {
             case.plant(member, [0.0; 2]);
         }
@@ -154,6 +177,12 @@ impl<'a> Case<'a> {
     fn add(&mut self, ends: [Site; 2], kind: ContactKind) {
         let (flags, weight, key) = (ContactFlags::NONE, ContactLoad::FULL, self.goals.len() as u64);
         self.goals.push(Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key });
+    }
+
+    /// Lays a palm there, where it may slide by 5 cm.
+    fn lay(&mut self, a: (usize, &str), there: Site) {
+        self.add([self.on(a.0, a.1), there], ContactKind::Touch);
+        self.goals.last_mut().unwrap().slide = 0.05;
     }
 
     fn grip(&mut self, a: (usize, &str), b: (usize, &str)) {
@@ -185,8 +214,8 @@ impl<'a> Case<'a> {
             &Problem {
                 members: &members,
                 goals: &self.goals,
-                obstacles: &[],
-                keep_out: false,
+                obstacles: &self.obstacles,
+                keep_out: self.apart,
                 iterations: 200,
             },
             scratch,
@@ -205,7 +234,8 @@ fn circle(count: usize, radius: f32) -> impl Iterator<Item = (f32, f32, f32)> {
     })
 }
 
-fn cases(pair: [&Someone; 2]) -> Vec<Case<'_>> {
+/// What a pair does twice over.
+fn both_ways(pair: [&Someone; 2]) -> Vec<Case<'_>> {
     let facing = |apart: f32| [(0.0, 0.0, 0.0), (0.0, apart, PI)];
     let handshake = |name, apart, weight| {
         let mut case = Case::new(name, pair, &facing(apart));
@@ -267,6 +297,37 @@ fn cases(pair: [&Someone; 2]) -> Vec<Case<'_>> {
     cases
 }
 
+/// What a pair does only kept apart.
+fn kept_apart(pair: [&Someone; 2]) -> Vec<Case<'_>> {
+    let mut embrace = Case::new("an embrace", pair, &[(0.0, 0.0, 0.0), (0.0, 0.32, PI)]);
+    for (palm, waist) in [("palm_l", "waist_r"), ("palm_r", "waist_l")] {
+        embrace.lay((0, palm), embrace.on(1, waist));
+    }
+    for (palm, shoulder) in [("palm_l", "shoulder_top_r"), ("palm_r", "shoulder_top_l")] {
+        embrace.lay((1, palm), embrace.on(0, shoulder));
+    }
+
+    let alone = |name| Case::new(name, pair, &[(0.0, 0.0, 0.0)]);
+    let mut chest = alone("a palm on their own chest");
+    chest.lay((0, "palm_r"), chest.on(0, "sternum"));
+    chest.goals.last_mut().unwrap().flags = ContactFlags::ALIGN_NORMAL;
+
+    let mut table = alone("palms on a table");
+    let hip = table.targets[0][0].translation;
+    let (top, edge) = (hip.y - 0.035, hip.z + 0.2);
+    let half = Vec3::new(0.6, 0.02, 0.3);
+    let at = Frame { translation: Vec3::new(0.0, top - half.y, edge + half.z), rotation: Quat::IDENTITY };
+    table.obstacles.push(Obstacle { shape: Solid::Box { half }, at, key: 0 });
+    let x_of = |hand: SegmentId| Body::in_model(&table.targets[0])[hand.index()].translation.x;
+    let left = if x_of(SegmentId::LeftHand) > x_of(SegmentId::RightHand) { 0.18 } else { -0.18 };
+    for (palm, x) in [("palm_l", left), ("palm_r", -left)] {
+        let point = Vec3::new(x, top, edge + 0.13);
+        table.lay((0, palm), Site::At(Place { point, normal: Vec3::Y, tangent: Vec3::Z }));
+        table.goals.last_mut().unwrap().flags = ContactFlags::ALIGN_NORMAL;
+    }
+    vec![embrace, chest, table]
+}
+
 /// The places of a member that the file has: six segments' joints, and a place 0.1 m from each along its x.
 fn places(pose: &Pose) -> Vec<Vec3> {
     use SegmentId as S;
@@ -308,11 +369,20 @@ fn solved() -> Vec<(String, Report, Vec<Vec<Vec3>>)> {
     let (mut scratch, mut out) = (Scratch::new(Room::EIGHT), Solution::new(Room::EIGHT));
     let mut solved = Vec::new();
     for pair in everybody().as_chunks::<2>().0 {
-        for case in cases(pair.each_ref()) {
+        let pair = pair.each_ref();
+        let apart =
+            both_ways(pair).into_iter().chain(kept_apart(pair)).map(|case| Case { apart: true, ..case });
+        for case in both_ways(pair).into_iter().chain(apart) {
             let report = case.solve(&mut scratch, &mut out);
             let poses = (0..case.who.len()).map(|member| places(out.pose(member).try_into().unwrap()));
             solved.push((
-                format!("{} {}: {}", pair[0].name, pair[1].name, case.name),
+                format!(
+                    "{} {}: {}{}",
+                    pair[0].name,
+                    pair[1].name,
+                    case.name,
+                    if case.apart { ", kept apart" } else { "" }
+                ),
                 report,
                 poses.collect(),
             ));
@@ -344,7 +414,7 @@ fn every_case_ends_where_it_did() {
         );
         let listed = STOPS_SHORT.iter().find(|(short, _)| short == name).map(|&(_, most)| most);
         let near = off <= listed.unwrap_or(NEAR) && dearer.abs() < COST_NEAR;
-        if !near || !report.settled || report.past_limit > 1e-4 {
+        if !near || !report.settled || report.past_limit > 1e-4 || report.deepest > 1e-3 {
             wrong.push(format!("{name}: {off:.3} mm off, {dearer:+.1e} dearer, {report:?}"));
         } else if listed.is_some() && off <= NEAR {
             wrong.push(format!("{name}: {off:.3} mm off, so it leaves STOPS_SHORT"));

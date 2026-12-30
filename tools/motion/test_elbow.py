@@ -14,7 +14,7 @@ from elbow import (
     ACROBAT, ARMS, FOREARM_RADIUS, HAND_SHARE, TURNED, Tick, forearms_part, on_the_way, settle,
     turn_about, written,
 )
-from pose import ORDER, QI, Move, forearm_twist, length, qaxis, qdot, qinv, qrot, sub
+from pose import ORDER, QI, Move, forearm_twist, length, qaxis, qdot, qinv, qrot, sub, turn
 
 SIDES = ('Left', 'Right')
 WALK_CUT = 28
@@ -27,6 +27,15 @@ def whole(pose, side):
 
 def widest(move, side):
     return max(abs(whole(move.sample(t)[0], side)) for t in range(move.ticks + 1))
+
+
+def widest_written(path, side):
+    """The widest whole turn at a key of a committed document."""
+    def about(key, bone):
+        angles = dict(re.findall(r'(\w): ([-\d.]+)', re.search(rf'\b{side}{bone}: \((.*?)\)', key)[1]))
+        return turn_about(turn(*(float(angles.get(axis, 0)) for axis in 'xyz')), ARMS[side].along)
+    keys = [key for key in path.read_text(encoding='utf-8').split('(tick: ')[1:] if f'{side}Hand: (' in key]
+    return max(abs(about(key, 'LowerArm') + about(key, 'Hand')) for key in keys)
 
 
 def elbow_speed(move, side):
@@ -45,7 +54,6 @@ class ElbowTests(unittest.TestCase):
     def setUpClass(cls):
         """Clips of hers with a sword in them, as posed and as settled. One attack stands for the rest, which wait."""
         with contextlib.redirect_stdout(io.StringIO()):
-            cls.attacks = [build() for build in moves.MOVES]
             posed = [moves.dash_attack()] + [move for move, _ in locomotion.built()]
             posed += [build() for build in hero_reactions.BUILDERS.values()]
         cls.pairs = [(move, settle(move)) for move in posed]
@@ -136,8 +144,11 @@ class ElbowTests(unittest.TestCase):
         # The simulation's weapon paths come from these seven. Settled, a path moves by its rounding, under a micron,
         # and three recorded fights end otherwise. `moves.py` settles them with the change that records the replays
         # again (`docs/m7/designs/m7-plan.md#replay-compatibility`), and this test goes then.
-        waiting = [move.name for move in self.attacks if widest(move, 'Right') > TURNED + ACROBAT]
-        self.assertEqual(waiting, ['light_1', 'light_2', 'light_3', 'dash_attack', 'dodge', 'skill', 'ultimate'])
+        names = ['light_1', 'light_2', 'light_3', 'dash_attack', 'dodge', 'skill', 'ultimate']
+        self.assertEqual(names, [move.__name__ for move in moves.MOVES])
+        waiting = [name for name in names
+                   if widest_written(Path(moves.FOLDER) / f'{name}.keypose.ron', 'Right') > TURNED + ACROBAT]
+        self.assertEqual(waiting, names)
 
     def test_an_arm_in_range_is_left_as_it_was_written(self):
         move = locomotion.guard()

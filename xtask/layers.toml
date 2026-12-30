@@ -155,6 +155,11 @@ sapphire_controls = { kind = "runtime", layer = 5 }
 # screen effects and rumble. It needs gameplay, the camera and the world alike, so it sits above
 # them, and it reads a step's cues and feeds nothing back, so it stays out of [simulation].
 sapphire_cues = { kind = "runtime", layer = 5 }
+# Groups of characters in contact (M7 I5, ADR 0006): who is in one, its clock, and what an answer of the solver means.
+# Above both solvers, which never see each other, and it alone knows them. Plain data in and out: the stage hands it
+# segments and draws what comes back, so it links no ECS, skeleton or renderer. Presentation, so not in [simulation],
+# which may not reach it.
+sapphire_interaction = { kind = "runtime", layer = 5 }
 # A stage (M3 S1): a GPU, cooked content and a scene, stepped and drawn. Above all of the engine's
 # systems, since it's what runs them for a frame, and below the game and every app, so they and the
 # editor's viewport can share it. Beside controls and cues with no edge to them: what plays on a stage is a
@@ -311,7 +316,8 @@ edges = [
 # may be in their dependency trees through normal dependencies, so a replay builds quickly and runs
 # with no window and no GPU. Each also has a clippy.toml banning what breaks determinism: the same
 # file in every one, holding every workspace ban too, since a crate's file replaces the workspace's.
-# A crate that isn't listed and keeps the same bans, as sapphire_contact_solver does, is held to that file too.
+# A crate that isn't listed and keeps the same bans, as sapphire_contact_solver and sapphire_interaction do, is held to
+# that file too.
 #
 # `wgpu-types` isn't listed: bevy_reflect's `std` feature names it as a weak optional dependency
 # (`wgpu-types?/std`), and `cargo metadata`'s graph keeps those though nothing builds it. `cargo tree
@@ -331,6 +337,7 @@ forbidden = [
     "sapphire_audio",
     "sapphire_contact_solver",
     "sapphire_input",
+    "sapphire_interaction",
     "sapphire_platform",
     "sapphire_ragdoll",
     "sapphire_render",
@@ -376,11 +383,12 @@ crates = ["sapphire_contact_solver", "sapphire_ragdoll"]
 #
 # `sapphire_body` and `sapphire_contact` have one for another reason: whatever solves a body or a contact reads them,
 # and must link no asset server, no skeleton's format and no other solver by them (ADR 0006). So has the solver of
-# contacts, which takes nothing but what those two say.
+# contacts, which takes nothing but what those two say. And so has the crate that asks it for a group.
 [names]
 sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 sapphire_contact = ["sapphire_body", "sapphire_math"]
 sapphire_contact_solver = ["sapphire_body", "sapphire_contact", "sapphire_math"]
+sapphire_interaction = ["sapphire_body", "sapphire_contact", "sapphire_contact_solver", "sapphire_math"]
 sapphire_assets = [
     "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",

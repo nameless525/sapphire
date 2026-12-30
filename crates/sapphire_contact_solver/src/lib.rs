@@ -16,7 +16,7 @@
 //! - **Which contacts there are,** their weights and their ramps (`sapphire_contact`), and what a body is
 //!   (`sapphire_body`). A [`Goal`] carries what it takes from a contact.
 //! - **What an answer means.** Whether a gap is close enough, whether to let go or look for a better pose, and how fast
-//!   what is drawn may follow: the group's (`sapphire_interaction`, M7 I5, to come). It reads the contact's tolerance,
+//!   what is drawn may follow: the group's (`sapphire_interaction`). It reads the contact's tolerance,
 //!   [`REQUIRED`](sapphire_contact::ContactFlags::REQUIRED) and
 //!   [`LOAD_BEARING`](sapphire_contact::ContactFlags::LOAD_BEARING), which this ignores.
 //! - **Time.** A solve has no velocity, no mass and no tick. A push is `sapphire_response`'s, to come.

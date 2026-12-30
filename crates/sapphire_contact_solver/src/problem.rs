@@ -106,8 +106,8 @@ pub struct Member<'a> {
 pub struct Problem<'a> {
     pub members: &'a [Member<'a>],
     pub goals: &'a [Goal],
-    /// The most iterations. Eight are enough for one or two members in a tick and four from three members on, 12 for a
-    /// repair, and up to 200 for a cold start that has the time. With none
-    /// the targets come back as they are, and how far off each goal is there.
+    /// The most iterations. Eight are enough for a frame's solve, 12 for a repair, and up to 200 for a cold start that has
+    /// the time. With four, a hand that has a way to go can stop short of what it could reach. With none the targets
+    /// come back as they are, and how far off each goal is there.
     pub iterations: u8,
 }

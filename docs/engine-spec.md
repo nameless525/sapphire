@@ -1087,7 +1087,7 @@ The GPU's factor grows down the tiers, from about 0.3 on the desktops to 0.34 to
  Apps                   apps/: sapphire_sandbox (engine test bed) · game/: game_app (the game)
  L6  Game               game_combat · game_ui · game_flow
  L5  Stage and controls sapphire_stage (a GPU, cooked content and a scene, for an app, a game or the editor's viewport)
-                        sapphire_controls · sapphire_cues
+                        sapphire_controls · sapphire_cues · sapphire_interaction
  L4  Framework          sapphire_ragdoll · sapphire_world · sapphire_simulation · sapphire_gameplay · sapphire_camera · sapphire_sequencer · sapphire_script · sapphire_save
                         sapphire_patch · sapphire_online (later)
  L3  Subsystems         sapphire_render · sapphire_tod · sapphire_anim · sapphire_physics · sapphire_audio · sapphire_vfx
@@ -1320,6 +1320,7 @@ pub struct FramePacket {
 | `sapphire_camera` | L4 | The camera director: rigs, sphere-cast collision, springs on its own clock, shakes | — | M2 |
 | `sapphire_controls` | L5 | Combat's bindings, the mapping from each frame's input to each tick's, and the pause | `sapphire_input`, `sapphire_gameplay` | M2 |
 | `sapphire_cues` | L5 | What a gameplay cue fires: effects, sound, shake, screen effects and rumble, from one table in one frame | `sapphire_gameplay`, `sapphire_audio`, `sapphire_vfx`, `sapphire_camera`, `sapphire_world` | M2 |
+| `sapphire_interaction` | L5 | Groups of characters in contact: who is in one, its clock, what is wanted of it, what is let go and what is drawn (§5.33) | None | M7 |
 | `sapphire_sequencer` | L4 | Plays a timeline's presentation as plain values for cutscenes and skill cinematics (dialogue moved to `sapphire_dialogue` in M3 Q2) | — | M3 |
 | `sapphire_script` | L4 | Luau VM, sandbox, generated bindings | `mlua` (`luau`) | M3 |
 | `sapphire_bytecode` | L2 | A script as cooked data: its `.sscript` format, the scan that refuses what a replay can't survive, and with its `compile` feature the pinned compiler. The cooker and the asset server read it with no VM. | `mlua` (`luau`), behind `compile` | M3 |
@@ -6987,7 +6988,7 @@ The `resolve` module's "A perfect dodge", `moves`'s "A counter window" and `test
 
 ### 5.31 `sapphire_contact` (L2)
 
-- **Owns:** contacts between posed characters, props and the world as plain data, and the rules for which of them hold: the record (`Contact`), a group's contacts in force (`ContactSet`), their weights (`ContactLoad`) and the group's clock (`GroupClock`). It solves, poses and simulates nothing, and knows no ECS. Animation, physics and the stage share it, so none of them reaches through another for these types. It's in `[simulation]`, since physics is. The posing solver (§5.32) is its only user so far: the group's own crate (`sapphire_interaction`, ADR 0006) and the scene phase are later packages of M7 ([m7-plan.md](m7/designs/m7-plan.md), I4, I5 and Q2).
+- **Owns:** contacts between posed characters, props and the world as plain data, and the rules for which of them hold: the record (`Contact`), a group's contacts in force (`ContactSet`), their weights (`ContactLoad`) and the group's clock (`GroupClock`). It solves, poses and simulates nothing, and knows no ECS. Animation, physics and the stage share it, so none of them reaches through another for these types. It's in `[simulation]`, since physics is. The posing solver (§5.32) and the group's crate (§5.33) use it. The scene phase is a later package of M7 ([m7-plan.md](m7/designs/m7-plan.md), Q2).
 - **As built (M7 I3):**
   - **A contact** joins two ends (a body's anchor, a prop's patch or anchor, the world along a probe) as a `Support`, `Grip`, `Touch` or `KeepOut`. `Contact::new` checks a `ContactSpec` and puts its ends in one order. The acting end and the two support modes swap with them, so a contact is the same value whichever end came first. A support and a grip act by a body's anchor; only a support carries weight and only a grip breaks.
   - **Hands and feet.** An `EffectorMap` (`sapphire_body`), made once per body, says which part each anchor moves: a palm, the back of the hand and its fingertips are one hand, a heel, ball and instep one foot, and a body's own anchors (72 to 103) name theirs. A contact occupies its part, not its anchor.
@@ -7002,10 +7003,23 @@ The `resolve` module's "A perfect dodge", `moves`'s "A counter window" and `test
 
 ### 5.32 `sapphire_contact_solver` (L3)
 
-- **Owns:** the poses of a group's members in contact, from the pose each one's clip gives and what should meet what (`solve`, `Problem`, `Solution`, `Report`). It knows no ECS, time, mass or ground, and doesn't decide which contacts there are or whether an answer is good enough. It names `sapphire_body`, `sapphire_contact` and `sapphire_math` alone, and is one of `[solvers]`: none reaches another (ADR 0006). What it gives is only drawn, so the simulation may not reach it. **Nothing uses it yet.** The group's crate (`sapphire_interaction`, M7 I5) will.
+- **Owns:** the poses of a group's members in contact, from the pose each one's clip gives and what should meet what (`solve`, `Problem`, `Solution`, `Report`). It knows no ECS, time, mass or ground, and doesn't decide which contacts there are or whether an answer is good enough. It names `sapphire_body`, `sapphire_contact` and `sapphire_math` alone, and is one of `[solvers]`: none reaches another (ADR 0006). What it gives is only drawn, so the simulation may not reach it. The group's crate (§5.33) alone asks it.
 - **As built (M7 I4, its first part):** contacts of kinds `Support`, `Grip` and `Touch` with their facing and weight, joint limits, the root's limits, straight arms, the exit and the report. The crate's page says how it works; `src/tuning.rs` has every number that was chosen, with its reason.
 - **Can't yet:** keep bodies apart, let a touch slide, or go on from the last tick's pose. It runs one number at a time, and its time isn't measured.
 - **Tests:** made-up people in the crate (each row's slope against finite differences, balance once settled, 120 straight limbs, a mirrored scene, the same bytes on any number of threads, no allocation), and `src/operations.rs`, which runs the same code with a number that counts and holds each case to a ceiling. `contact_poses.rs`, in the pipeline's tests, holds 24 cases of six shipped bodies to where the solver's prototype settled, and to what each answer costs. When a body or a clip changes, its ignored test writes `contact_poses.txt` again from the crate.
+
+### 5.33 `sapphire_interaction` (L5)
+
+- **Owns:** groups of characters in contact: who is in which (`Groups`), a group's time, what's wanted of it (a list a source), what a solver's answer means, and what's drawn of each member (`Group::drawn`) and kept by whoever leaves (`Kept`). It names `sapphire_body`, `sapphire_contact`, `sapphire_contact_solver` and `sapphire_math` alone. Which contacts are in force and how firm, the group's `ContactSet` says (§5.31), and the group copies none of it but the rows of the tick before, to blend weights. **Nothing uses it yet:** the stage's `bodies` will (M7 I5's second part).
+- **As built (M7 I5, its first part):**
+  - **Contacts tick, and the pose is solved once a frame,** for the moment drawn. `Group::solve` places everybody near the group's own origin, runs the ticks owed, solves, judges the answer and says what's drawn. Without a new pose nothing runs, and what's drawn stays to the bit.
+  - **A ramp is as long as its way:** the hands go 25 mm a tick at most, never faster than asked, over nine ticks or more, and what's farther than 2 m counts as 2 m. Two hands that both go have half of it each.
+  - **What's judged** is one table (`src/judge.rs`): a hold at full weight that's 20 mm open for 15 ticks is let go; a bad solve for 15 ticks lets all holds go, and ends the group if nothing could be read in all that time; whoever is new waits 6, 6, 12, 24, then 48 ticks between tries, all of them together first and then one at a time, by turns.
+  - **Leaving:** `part` lets go first, at the pace of the hands. `tear` takes somebody out at once, and leaves a ghost, where they were last drawn, that partners let go of over nine ticks. Neither can be named by a wish from then on.
+  - **Eight iterations a solve,** whatever the number of members. With four, holds that a body can reach stay so far open that they're let go: none of a line of three with a hand on the next one's shoulder was ever met.
+- **Decision: an event isn't a promise of a frame rate.** What hangs on the pose is judged once a frame and counted in ticks, so at 15 frames a second a hold can be let go up to six ticks later than at 60. The simulation reads none of it. An end told as `GaveWay` can come back under its key, and no other can.
+- **Can't yet:** start a solve anywhere but at the clips, ease a jump from one answer to another, keep bodies apart, or let a touch slide (its third part). It takes no contact on the world, a prop or a keep-out, and says so by name.
+- **Tests:** `tests/groups.rs` has a named test for each rule, on made-up people. `src/tests.rs` makes 60 runs of 400 calls in an order nobody would think of, and checks after each that nobody is in two places, no wish or contact names whoever is gone, no ghost stays past nine ticks and every contact's end is told once. `tests/allocations.rs` counts none in 300 frames.
 
 ---
 

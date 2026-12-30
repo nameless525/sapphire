@@ -181,18 +181,32 @@ fn what_is_counted_goes_on_at_rest() {
     };
     assert_eq!(run(true).len(), 1);
     assert_eq!(run(true), run(false));
+    // And so is whoever is out of everybody's reach at once.
+    let (mut stage, group, members, _) = holding(0.75);
+    stage.actors[1].root.translation.x += 300.0;
+    solved_by_time_alone(&mut stage, 14);
+    let left = What::Left(members[1], who(1), Some(Torn::TooFar));
+    assert!(!stage.happened(left) && stage.groups.seat(who(1)).is_some_and(|(of, _)| of == group));
+    solved_by_time_alone(&mut stage, 4);
+    assert!(stage.happened(left));
 }
 
 #[test]
 fn whoever_is_gone_is_in_nobodys_way_at_rest() {
-    let (mut stage, _, _) = Stage::pair(0.2);
-    stage.frames(5);
     let off = |stage: &Stage| apart(&stage.actors[0].drawn, &stage.actors[0].clip);
-    assert!(off(&stage) > 0.005, "{} m", off(&stage));
-    assert!(solved_by_time_alone(&mut stage, 5) <= 1);
-    stage.groups.tear(who(1), Torn::Gone);
-    assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
-    assert!(off(&stage) < 0.0005, "{} m", off(&stage));
+    for is_told_to_go in [false, true] {
+        let (mut stage, _, _) = Stage::pair(0.2);
+        stage.frames(5);
+        assert!(off(&stage) > 0.005, "{} m", off(&stage));
+        assert!(solved_by_time_alone(&mut stage, 5) <= 1);
+        if is_told_to_go {
+            stage.groups.part(who(1))
+        } else {
+            stage.groups.tear(who(1), Torn::Gone)
+        }
+        assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
+        assert!(off(&stage) < 0.0005, "{} m", off(&stage));
+    }
 }
 
 #[test]

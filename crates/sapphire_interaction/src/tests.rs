@@ -344,6 +344,26 @@ fn aside_but_for(stage: &mut Stage, one: usize, by: f32) {
 }
 
 #[test]
+fn what_is_bad_is_borne_no_longer_when_nobody_moves() {
+    for is_still in [false, true] {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let hands = handshake(members);
+        stage.want(group, &[hands]);
+        stage.frames(40);
+        // Nobody has an answer from here on.
+        stage.work = Work::with_room(Room { members: 1, ..Room::EIGHT });
+        let first = stage.groups.groups()[0].clock.tick();
+        stage.frame(TICK);
+        stage.actors.iter_mut().for_each(|actor| actor.is_still = is_still);
+        let ended = What::Ended(key(group, &hands), Why::Deep);
+        stage.frames(60);
+        let ticks: Vec<_> = stage.when(ended).iter().map(|tick| tick - first).collect();
+        assert_eq!(ticks.len(), 1, "still: {is_still}");
+        assert!((16 + 9..16 + 30).contains(&ticks[0]), "still: {is_still}, {ticks:?}");
+    }
+}
+
+#[test]
 fn who_waits_is_tried_when_nobody_moves_too() {
     let (mut stage, ..) = one_too_many();
     stage.frame(TICK);
@@ -405,7 +425,8 @@ fn feathers(who: MemberKey, count: u16) -> impl Iterator<Item = Request> {
 #[test]
 fn a_full_group_that_stands_fits_its_work() {
     // As many as may be, each on both feet, and far more contacts than a solve has room for.
-    for (size, fit) in [(GroupSize::Four, 14), (GroupSize::Six, 16)] {
+    for (size, rows, fit) in [(GroupSize::Four, 73, 14), (GroupSize::Six, 83, 16)] {
+        assert_eq!(size.budget().most, rows, "{size:?}");
         let members = size.members();
         let place = |n: usize| (0.75 * (n / 2) as f32, 0.75 * (n % 2) as f32, PI * (n % 2) as f32);
         let mut stage = Stage::new(&(0..members).map(place).collect::<Vec<_>>());
@@ -465,7 +486,10 @@ fn what_gives_way_for_room_is_told_once_and_comes_back() {
     let [last, one_more] = [13, 14].map(|place| key(group, &feathers[place]));
     let no_room = |wish| What::Refused(wish, Source::Authored, Refusal::NoRoom(Cap::Budget));
     let gave_way = What::Ended(last, Why::GaveWay);
+    stage.frame(TICK);
     stage.want(group, &feathers);
+    // Several ticks in the first frame say no more than one.
+    stage.frame(3 * TICK);
     stage.frames(20);
     for time in 1..=2 {
         let mut all = feathers.clone();

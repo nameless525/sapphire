@@ -701,6 +701,11 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             }
             scene.set_powered_reactions(!options.powered_reactions_off);
             set_motion_tier(scene, quality.active().id, options);
+            if script == sapphire_stage::anim_graph::GraphScript::Handshake {
+                scene
+                    .stand_partner(content, playable.kind, options.springs != Some(false))
+                    .map_err(AppInitError::msg)?;
+            }
         }
         if let Some(model) = options.model {
             let held = sapphire_stage::lookdev::model::hold(content, renderer, gpu, model)?;

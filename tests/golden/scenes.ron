@@ -1980,6 +1980,23 @@
                        "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 28.8, warp: 79.5),
             ),
+            // Two characters shake hands (M7 I5, `--graph handshake`), seen from the side. Held: palm on palm,
+            // though each sways by its own idle. Let go: both arms are back in the idle six ticks after the
+            // hands have come apart, having held from tick 122 to 140.
+            (
+                name: "lookdev-handshake-held",
+                ticks: 80,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake", "--view", "90,4",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "40",
+                       "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
+            ),
+            (
+                name: "lookdev-handshake-let-go",
+                ticks: 164,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake", "--view", "90,4",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "60",
+                       "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
+            ),
             // The frame after a strike cancels into a dodge: its first frame back on the new move's clip
             // and most of the way there, with the arm's swing carried into it rather than faded in.
             (

@@ -765,7 +765,9 @@ fn a_recooked_grounds_layers_reach_the_arena() {
 fn a_skeleton_reloaded_before_warming_reaches_the_first_arrival() {
     let mut stage = Stage::new();
     stage.play_fighters();
-    let joints = stage.enemy_joints();
+    let stocked =
+        |stage: &Stage| stage.show.stocks[0].driver.as_ref().expect("driver").pose_to_fit().joint_count();
+    let joints = stocked(&stage);
     let walk = find_scenario(&SCENARIOS, "lantern-walk").expect("listed");
     let (sim, cast) = walk.start(walk.config).expect("starts");
     stage.show.follow_simulation(&mut stage.scene, &sim, &cast);
@@ -779,9 +781,7 @@ fn a_skeleton_reloaded_before_warming_reaches_the_first_arrival() {
     }
     stage.recook(0.0, 1);
     stage.frames_until(|stage| {
-        let stock = &stage.show.stocks[0];
-        stock.driver.as_ref().expect("driver").pose_to_fit().joint_count() == joints + 1
-            && stock.held.pose.palette().len() == joints + 1
+        stocked(stage) == joints + 1 && stage.show.stocks[0].held.pose.palette().len() == joints + 1
     });
     stage.start_fight();
     assert_eq!(stage.enemy_joints(), joints + 1);

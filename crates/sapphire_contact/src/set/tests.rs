@@ -79,7 +79,9 @@ fn grip(number: u16, who: MemberKey, hand: u8, what: ContactEnd) -> ContactSpec 
 }
 
 fn ask(spec: ContactSpec, motion: Motion) -> Request {
-    Request { contact: Contact::new(spec).expect("a contact"), motion, let_go_ticks: DEFAULT_RAMP_TICKS }
+    let ticks = DEFAULT_RAMP_TICKS;
+    let contact = Contact::new(spec).expect("a contact");
+    Request { contact, motion, let_go_ticks: ticks, make_way_ticks: ticks }
 }
 
 fn follow(spec: ContactSpec) -> Request {
@@ -398,6 +400,54 @@ fn a_hand_is_let_go_as_soon_as_what_takes_it_comes() {
     // A weight that follows a curve of its own may come at once.
     let newcomer = Request { motion: Motion::Follow, ..Handover::newcomer(2, 0) };
     assert_eq!(Handover::new().until_let_go(&[newcomer], &[]), 9);
+}
+
+#[test]
+fn a_hand_with_far_to_go_is_hurried_no_further_than_it_can() {
+    // How few ticks it needs, how many the newcomer takes, and how many it's asked to let go over: what comes of it.
+    let cases = [
+        (20, 0, 40, 20),
+        (20, 12, 40, 20),
+        (20, 30, 40, 30),
+        // It makes nothing longer.
+        (200, 0, 40, 40),
+        (20, 0, 12, 12),
+        // Nor is less than nine asked of anybody.
+        (0, 0, 40, 9),
+        (8, 3, 40, 9),
+    ];
+    for (needs, comes, lets_go, lasts) in cases {
+        for motion in [Motion::Ramp { ticks: comes }, Motion::Follow] {
+            if motion == Motion::Follow && comes > 0 {
+                continue;
+            }
+            // Still asked for and outranked, or asked for no longer: then what was asked last counts.
+            for still in [true, false] {
+                let mut hand = Handover::new();
+                hand.old = Request { make_way_ticks: needs, let_go_ticks: lets_go, ..hand.old };
+                let old = hand.old;
+                hand.tick(&[], &[old]);
+                let authored = if still { &[old][..] } else { &[] };
+                let newcomer = Request { motion, ..Handover::newcomer(2, 0) };
+                for _ in 1..lasts {
+                    hand.tick(&[newcomer], authored);
+                    assert!(hand.weight(&old).is_some());
+                    assert_eq!(hand.weight(&newcomer), None, "never two at once");
+                }
+                assert_eq!(hand.until_let_go(&[newcomer], authored), 1, "{needs} {comes} {lets_go} {still}");
+                hand.tick(&[newcomer], authored);
+                let first = STEP.min(FULL / u32::from(comes.max(1)));
+                assert_eq!(hand.weight(&newcomer), Some(first), "and then at its own pace");
+            }
+        }
+    }
+    // A release that's told ends when it says.
+    let mut hand = Handover::new();
+    hand.old = Request { make_way_ticks: 40, ..hand.old };
+    let old = hand.old;
+    hand.tick(&[], &[old]);
+    hand.group.set.release(key(*old.contact.spec()), 10).expect("in force");
+    assert_eq!(hand.until_let_go(&[Handover::newcomer(2, 0)], &[]), 10);
 }
 
 #[test]
@@ -1183,8 +1233,10 @@ impl Director {
         }
     }
 
-    fn let_go_ticks(&mut self) -> u16 {
-        self.pick(&[0, 7, DEFAULT_RAMP_TICKS, 20])
+    /// `request`, which lets go and makes way over some ticks or other.
+    fn leaving(&mut self, request: Request) -> Request {
+        let ticks = [0, 7, DEFAULT_RAMP_TICKS, 20];
+        Request { let_go_ticks: self.pick(&ticks), make_way_ticks: self.pick(&[0, 9, 9, 13]), ..request }
     }
 
     fn end(&mut self) -> ContactEnd {
@@ -1229,12 +1281,10 @@ impl Director {
                 std::mem::swap(&mut spec.a, &mut spec.b);
                 spec.effector_end = spec.effector_end.map(|_| Endpoint::B);
             }
-            if let Ok(contact) = Contact::new(spec) {
+            if Contact::new(spec).is_ok() {
                 let source = self.pick(&[Source::Runtime, Source::Authored, Source::Automatic]);
-                return (
-                    source,
-                    Request { contact, motion: self.motion(), let_go_ticks: self.let_go_ticks() },
-                );
+                let request = ask(spec, self.motion());
+                return (source, self.leaving(request));
             }
         }
     }
@@ -1248,7 +1298,8 @@ impl Director {
         let other = *self.pick(&others).contact.spec();
         let weight = if self.one_in(2) { other.weight } else { self.weight() };
         let again = ContactSpec { id: id(number), generation, weight, ..other };
-        let request = Request { let_go_ticks: self.let_go_ticks(), ..ask(again, self.motion()) };
+        let request = ask(again, self.motion());
+        let request = self.leaving(request);
         (self.pick(&[Source::Runtime, Source::Authored]), request)
     }
 
@@ -1414,7 +1465,8 @@ fn hold(
     let mut lists = lists.clone();
     for request in lists.iter_mut().flatten().filter(|request| request.motion == Motion::Release) {
         let spec = ContactSpec { weight: ContactLoad::ZERO, ..*request.contact.spec() };
-        *request = Request { let_go_ticks: request.let_go_ticks, ..ask(spec, Motion::Release) };
+        *request =
+            Request { contact: Contact::new(spec).expect("a contact"), motion: Motion::Release, ..*request };
     }
     let named = |request: &Request| (request.contact.spec().id, request.contact.spec().generation);
     let left_out = both(set, model, clock, &lists);

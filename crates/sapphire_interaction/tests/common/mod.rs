@@ -215,7 +215,7 @@ pub fn grip(number: u16, a: (MemberKey, &str), b: (MemberKey, &str), ticks: u16)
         breaks: None,
     };
     let contact = Contact::new(spec).expect("a contact");
-    Request { contact, motion: Motion::Ramp { ticks }, let_go_ticks: ticks }
+    Request { contact, motion: Motion::Ramp { ticks }, let_go_ticks: ticks, make_way_ticks: 0 }
 }
 
 /// `request`, changed.

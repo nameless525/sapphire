@@ -27,6 +27,7 @@ pub(super) struct ModelRow {
     /// The weights still to come of the ramp it's on, the next one first.
     ramp: Option<Vec<u32>>,
     let_go_ticks: u16,
+    make_way_ticks: u16,
     pub(super) released: Option<u16>,
     /// Whose weight it took over in the last tick.
     pub(super) took_over: Option<Key>,
@@ -136,6 +137,9 @@ impl ModelRow {
 
     fn step(&mut self, request: Option<&Request>, newcomer: Option<u16>) {
         self.let_go_ticks = request.map_or(self.let_go_ticks, |request| request.let_go_ticks);
+        self.make_way_ticks = request.map_or(self.make_way_ticks, |request| request.make_way_ticks);
+        // Nobody is hurried to under nine ticks, nor to fewer than they say they need.
+        let newcomer = newcomer.map(|ticks| ticks.max(9).max(self.make_way_ticks));
         let let_go = Motion::Ramp { ticks: self.released.unwrap_or(self.let_go_ticks) };
         let (goal, motion) = match request {
             Some(request) => (request.contact.spec().weight.units(), request.motion),
@@ -403,8 +407,8 @@ impl Model {
                 contact.spec().id == former.contact.spec().id || self.exclude(&former.contact, contact)
             };
             let comes_over = |ask: &&Ask| match ask.1.motion {
-                Motion::Ramp { ticks } => ticks.max(9),
-                _ => 9,
+                Motion::Ramp { ticks } => ticks,
+                _ => 0,
             };
             let newcomer = new.iter().filter(waits).map(comes_over).min();
             let newcomer = newcomer.filter(|_| heir.is_none_or(|(_, request)| !holds(request)));
@@ -433,6 +437,7 @@ impl Model {
                     goal: 0,
                     ramp: None,
                     let_go_ticks: request.let_go_ticks,
+                    make_way_ticks: request.make_way_ticks,
                     released: None,
                     took_over: None,
                 };

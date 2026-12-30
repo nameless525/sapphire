@@ -212,7 +212,7 @@ mod tests {
                 breaks: None,
             };
             let contact = sapphire_contact::Contact::new(spec).expect("a contact");
-            Request { contact, motion: Motion::Ramp { ticks: 9 }, let_go_ticks: 9 }
+            Request { contact, motion: Motion::Ramp { ticks: 9 }, let_go_ticks: 9, make_way_ticks: 9 }
         };
         let group = sapphire_contact::GroupKey { run: 1, slot: 0, generation: 1 };
         let key = |generation| ContactKey { group, contact: hold(0).contact.spec().id, generation };

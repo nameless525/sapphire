@@ -26,8 +26,9 @@
 //!
 //! - **A contact in force that wasn't accepted lets go,** over the ticks it was asked with
 //!   ([`Request::let_go_ticks`]). Where an accepted contact waits for its number or for what the two can't both
-//!   have, it goes over that one's ramp if it's shorter, but not under [`DEFAULT_RAMP_TICKS`]: a quick grab has the
-//!   hand soon, and a gentle one parts it gently. One whose place is only wanted under a limit keeps its own pace.
+//!   have, it goes over that one's ramp if it's shorter, but not under its own [`Request::make_way_ticks`]: a quick grab
+//!   has the hand soon, and a gentle one parts it gently. The newcomer starts once it's gone. So a hand that has far to go
+//!   gets there later than the newcomer's own ramp says, and is never pulled two ways meanwhile. One whose place is only wanted under a limit keeps its own pace.
 //!   Until its weight is zero it keeps out what it would exclude if it were held, and keeps its number and its
 //!   place under each limit. An accepted contact that needs one of them waits, and those that wait get their
 //!   places in the order they were accepted.
@@ -100,6 +101,10 @@ pub struct Request {
     /// needs. What was asked last counts, and a ramp that has begun keeps its length, unless something quicker waits
     /// for what it has (the module's rules).
     pub let_go_ticks: u16,
+    /// How few ticks it may be hurried to where something quicker waits for what it has: as many as its hands need for
+    /// their way. Under [`DEFAULT_RAMP_TICKS`] counts as that. It's remembered as `let_go_ticks` is, and makes nothing take
+    /// longer than that, or than a release or a ramp that has begun.
+    pub make_way_ticks: u16,
 }
 
 impl Request {
@@ -178,6 +183,8 @@ pub struct Row {
     ramp: Option<Ramp>,
     /// As it was last asked for ([`Request::let_go_ticks`]).
     let_go_ticks: u16,
+    /// The same for [`Request::make_way_ticks`].
+    make_way_ticks: u16,
     /// The ticks it was told to let go over ([`ContactSet::release`]), which no later request takes back.
     released: Option<u16>,
 }
@@ -195,6 +202,7 @@ impl Row {
             goal: ContactLoad::ZERO,
             ramp: None,
             let_go_ticks: DEFAULT_RAMP_TICKS,
+            make_way_ticks: DEFAULT_RAMP_TICKS,
             released: None,
         }
     }
@@ -260,6 +268,7 @@ impl Row {
     fn step(&mut self, request: Option<&Request>, newcomer: Option<u16>) {
         if let Some(request) = request {
             self.let_go_ticks = request.let_go_ticks;
+            self.make_way_ticks = request.make_way_ticks.max(DEFAULT_RAMP_TICKS);
         }
         let (goal, motion) = match (self.released, request) {
             (None, Some(request)) => (request.contact.spec().weight, request.motion),
@@ -282,7 +291,7 @@ impl Row {
                 let mut ramp =
                     self.ramp.filter(|ramp| ramp.to() == goal).unwrap_or(Ramp::new(self.weight, goal, ticks));
                 // Only a row on its way out was released, and only for one does anybody wait.
-                let newcomer = newcomer.map(|ticks| ticks.max(DEFAULT_RAMP_TICKS));
+                let newcomer = newcomer.map(|ticks| ticks.max(self.make_way_ticks));
                 for ticks in self.released.into_iter().chain(newcomer) {
                     ramp = ramp.sooner(Ramp::new(self.weight, goal, ticks));
                 }

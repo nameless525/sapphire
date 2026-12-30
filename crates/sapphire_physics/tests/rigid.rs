@@ -5,7 +5,7 @@ mod common;
 
 use common::Rng;
 use glam::{Quat, Vec3, Vec4};
-use sapphire_math::det::quat_from_rotation_y;
+use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z};
 use sapphire_math::float_state::FloatState;
 use sapphire_physics::rigid::MAX_RIGID_BODIES;
 use sapphire_physics::{
@@ -1000,6 +1000,23 @@ fn a_long_row_of_light_crates_at_a_wall_isnt_thrown() {
     }
 }
 
+/// Crates in a row at a wall, `up` over the ground, and where the row begins.
+fn crates_at_a_wall(rng: &mut Rng, count: u32, up: f32) -> (PhysicsWorld, f32) {
+    let mut world = world(vec![slab(), wall_at(20.0)]);
+    let mut from = 20.0;
+    for id in 0..count {
+        let half = rng.range(0.1, 0.4);
+        from -= 1.1 * half + rng.range(0.0, 0.1);
+        let place = Vec3::new(from, half + up, rng.range(-0.1, 0.1));
+        let mut desc =
+            prop(Shape::Box { half_extents: Vec3::splat(half) }, place, light(), rng.range(2.0, 8.0));
+        desc.pose.rotation = turned(Vec4::new(0.0, rng.range(-0.05, 0.05), 0.0, 1.0));
+        world.add_rigid(RigidId(id), &desc).unwrap();
+        from -= 1.1 * half;
+    }
+    (world, from)
+}
+
 /// Twenty props in a heap at a wall.
 fn heap(rng: &mut Rng) -> PhysicsWorld {
     let mut world = world(vec![slab(), wall_at(20.0)]);
@@ -1020,6 +1037,24 @@ fn heap(rng: &mut Rng) -> PhysicsWorld {
     }
     run(&mut world, 180);
     world
+}
+
+/// Step after step the cylinder drove one of a pile further up, as fast as it goes itself: 1.3 m here.
+#[test]
+fn a_heap_at_a_wall_isnt_thrown() {
+    let mut rng = Rng(5);
+    let mut most = 0.0_f32;
+    for _ in 0..100 {
+        let mut world = heap(&mut rng);
+        let before: Vec<f32> = world.rigid_bodies().iter().map(|body| body.state.position.y as f32).collect();
+        add_player(&mut world, Vec3::X * 15.0);
+        for _ in 0..(5.0 / 8.0 / DT) as u32 + 60 {
+            walk(&mut world, Vec3::X * 8.0);
+            let now = world.rigid_bodies().iter().map(|body| body.state.position.y as f32);
+            most = now.zip(&before).map(|(now, before)| now - before).fold(most, f32::max);
+        }
+    }
+    assert!(most < 0.8, "{most} m up");
 }
 
 /// Heavier ones stop a prop only until the character is over its middle. After that it can't go past, and it was waded
@@ -1044,6 +1079,107 @@ fn a_heap_is_waded_through_quickly() {
         }
     }
     assert!(longest < 8, "{longest} steps on end");
+}
+
+/// What goes up a ramp keeps its speed. Held at 1 m/s where it's shoved onto one, half the balls came less than 50 cm over its
+/// top.
+#[test]
+fn a_ball_flies_off_the_top_of_a_ramp() {
+    let mut rng = Rng(5);
+    let mut highs = Vec::new();
+    for _ in 0..60 {
+        let long = rng.range(0.7, 2.0);
+        let turn = quat_from_rotation_z(40.0_f32.to_radians());
+        let top = 2.0 * long * (turn * Vec3::X).y;
+        let half_extents = Vec3::new(long, 0.5, 5.0);
+        let middle = Vec3::X * 4.0 - turn * Vec3::new(-long, 0.5, 0.0);
+        let mut ramp =
+            fixed(1, StaticShape::Convex(Shape::Box { half_extents }), middle, Group::World.mask());
+        ramp.pose.rotation = turn;
+        let mut world = world(vec![slab(), ramp]);
+        let radius = rng.range(0.1, 0.35);
+        let from = 4.0 - rng.range(0.0, 1.0) - radius;
+        let place = Vec3::new(from, radius, rng.range(-0.05, 0.05));
+        world.add_rigid(RigidId(0), &prop(Shape::Sphere { radius }, place, light(), 3.0)).unwrap();
+        settle(&mut world);
+        add_player(&mut world, Vec3::X * (from - radius - 0.6));
+        let (mut fall, mut high) = (0.0, 0.0_f32);
+        for _ in 0..90 {
+            let before = world.body_pose(PLAYER).unwrap().position.y;
+            fall -= 20.0 * DT;
+            walk(&mut world, Vec3::new(8.0, fall, 0.0));
+            if world.body_pose(PLAYER).unwrap().position.y - before > 0.5 * fall * DT {
+                fall = 0.0;
+            }
+            high = high.max(at(&world, 0).y - top);
+        }
+        highs.push(high);
+    }
+    highs.sort_by(f32::total_cmp);
+    assert!(highs[30] > 0.8, "half of them came no more than {} m over the top", highs[30]);
+}
+
+/// Nor is it by who comes down on it, or by whom it comes down on. A crate went 2.7 m up from under the others that fell.
+#[test]
+fn a_row_at_a_wall_isnt_thrown_by_what_falls() {
+    let mut rng = Rng(5);
+    for (falls, up, limit) in [("the character", 0.0, 0.1), ("the row", 2.2, 0.5)] {
+        let mut most = 0.0_f32;
+        for run in 0..200 {
+            let (mut world, from) = crates_at_a_wall(&mut rng, 5 + run % 8, up);
+            let mut fall = 0.0;
+            if up == 0.0 {
+                settle(&mut world);
+                add_player(&mut world, Vec3::new(rng.range(from, 20.0), 2.6, rng.range(-0.3, 0.3)));
+            } else {
+                add_player(&mut world, Vec3::X * (from - 1.3));
+            }
+            let along = if up == 0.0 { rng.range(-3.0, 3.0) } else { 8.0 };
+            let before: Vec<f32> =
+                world.rigid_bodies().iter().map(|body| body.state.position.y as f32).collect();
+            for _ in 0..90 {
+                fall -= 20.0 * DT;
+                if walk(&mut world, Vec3::new(along, fall, 0.0))
+                    && world.body_pose(PLAYER).unwrap().position.y < 1.0
+                {
+                    fall = 0.0;
+                }
+                let now = world.rigid_bodies().iter().map(|body| body.state.position.y as f32);
+                most = now.zip(&before).map(|(now, before)| now - before).fold(most, f32::max);
+            }
+        }
+        assert!(most < limit, "{falls} fell: {most} m up");
+    }
+}
+
+/// What a blow gives a crate is its own, whatever the character does in the same step.
+#[test]
+fn a_blow_throws_a_crate_that_is_pushed_in_the_same_step() {
+    for hit in [0, 1] {
+        for blow in [Vec3::Y * 6.0, Vec3::new(3.0, 6.0, 0.0), Vec3::new(-3.0, 6.0, 1.0)] {
+            let mut world = on_the_slab();
+            for (id, x, mass) in [(0, 1.0, 5.0), (1, 1.61, 3.0)] {
+                let shape = Shape::Box { half_extents: Vec3::splat(0.3) };
+                world.add_rigid(RigidId(id), &prop(shape, Vec3::new(x, 0.3, 0.0), light(), mass)).unwrap();
+            }
+            settle(&mut world);
+            add_player(&mut world, Vec3::ZERO);
+            for _ in 0..20 {
+                walk(&mut world, Vec3::X * 4.0);
+            }
+            let before = at(&world, hit);
+            let mass = world.rigid_body(RigidId(hit)).unwrap().desc.mass;
+            world.push_rigid(RigidId(hit), blow * mass, before).unwrap();
+            walk(&mut world, Vec3::X * 4.0);
+            let after = world.rigid_body(RigidId(hit)).unwrap().state.velocity;
+            let mut most = 0.0_f32;
+            for _ in 0..60 {
+                walk(&mut world, Vec3::X * 4.0);
+                most = most.max(at(&world, hit).y - before.y);
+            }
+            assert!(after.y > 4.0 && most > 0.9, "{hit}, {blow}: {after}, {most} m up");
+        }
+    }
 }
 
 /// Neither of two characters gives way to the other's crate. It goes aside from between them, where it was pressed right into

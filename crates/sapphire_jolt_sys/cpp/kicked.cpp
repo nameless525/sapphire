@@ -6,6 +6,8 @@
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 
+#include <cfloat>
+
 using namespace JPH;
 
 namespace {
@@ -313,14 +315,25 @@ private:
 };
 
 constexpr float cRounding = 1.0e-5f; // for what the solver rounds
+constexpr float cRise = 1.0f; // m/s, about what a crate needs to tip over the next
+constexpr float cWall = 0.1f; // as a cosine: what's steeper is no way up
 
-// How fast it goes where they touch.
-float Fastest(const Body &by, const ContactManifold &where)
+// How fast it goes where they touch, whichever way and upward.
+struct Pace
 {
-    float most = 0.0f;
-    if (!by.IsStatic())
-        for (uint i = 0; i < where.mRelativeContactPointsOn1.size(); ++i)
-            most = max(most, by.GetPointVelocity(where.GetWorldSpaceContactPointOn1(i)).Length());
+    float any = 0.0f;
+    float up = 0.0f;
+};
+Pace Fastest(const Body &by, const ContactManifold &where)
+{
+    if (by.IsStatic())
+        return {};
+    Pace most { 0.0f, -FLT_MAX };
+    for (uint i = 0; i < where.mRelativeContactPointsOn1.size(); ++i)
+    {
+        Vec3 velocity = by.GetPointVelocity(where.GetWorldSpaceContactPointOn1(i));
+        most = { max(most.any, velocity.Length()), max(most.up, velocity.GetY()) };
+    }
     return most;
 }
 
@@ -332,20 +345,73 @@ void Kick(const PhysicsSystem &system, float step, const Body &body, const Body 
     Deepest::sCollide(body, cylinder, body_at, at, settings, kicked, filter);
 }
 
+void Bounds::Begin(const Body &body)
+{
+    uint number = body.GetID().GetIndex();
+    float up = body.GetLinearVelocity().GetY();
+    mBounds[number] = {};
+    mBounds[number].start = mBounds[number].up = up;
+    mBounds[number].pile = number;
+}
+
 void Bounds::Touch(const Body &body, const Body &by, const ContactManifold &where, float restitution)
 {
     if (!body.IsDynamic())
         return;
-    Bound &bound = mBounds[body.GetID().GetIndex()];
+    uint number = body.GetID().GetIndex();
+    Bound &bound = mBounds[number];
+    Pace pace = Fastest(by, where);
     float own = body.GetLinearVelocity().Length();
-    bound.speed = max(bound.speed, max(own, (1.0f + restitution) * Fastest(by, where) + restitution * own));
-    bound.pushed |= IsKicker(by);
-    if (bound.pushed)
+    bound.speed = max(bound.speed, max(own, (1.0f + restitution) * pace.any + restitution * own));
+    bool kicker = IsKicker(by);
+    bound.kicked |= kicker;
+    if (bound.kicked)
         const_cast<Body &>(body).GetMotionProperties()->SetMaxLinearVelocity(min(cMaxLinear, (1.0f + cRounding) * bound.speed));
+
+    if (by.IsDynamic())
+    {
+        pace.up = mBounds[by.GetID().GetIndex()].start;
+        Join(number, by.GetID().GetIndex());
+    }
+    bound.up = max(bound.up, pace.up + restitution * max(0.0f, pace.up - bound.start));
+    Bound &pile = mBounds[Pile(number)];
+    pile.pushed |= kicker;
+    if (by.IsDynamic() || kicker)
+        return;
+    pile.carried = max(pile.carried, pace.up);
+    float level = std::abs(where.mWorldSpaceNormal.GetY());
+    if (level > cWall)
+        bound.slope = max(bound.slope, std::sqrt(max(0.0f, 1.0f - level * level)));
 }
 
-void Bounds::Lift(Body &body)
+void Bounds::End(Body &body)
 {
-    mBounds[body.GetID().GetIndex()] = {};
+    uint number = body.GetID().GetIndex();
     body.GetMotionProperties()->SetMaxLinearVelocity(cMaxLinear);
+    const Bound &bound = mBounds[number], &pile = mBounds[Pile(number)];
+    if (!pile.pushed)
+        return;
+    float most = max(max(cRise, bound.up), max(pile.carried, bound.slope * bound.speed));
+    Vec3 velocity = body.GetLinearVelocity();
+    if (velocity.GetY() > most)
+        body.SetLinearVelocity(Vec3(velocity.GetX(), most, velocity.GetZ()));
+}
+
+uint Bounds::Pile(uint number)
+{
+    while (mBounds[number].pile != number)
+        number = mBounds[number].pile = mBounds[mBounds[number].pile].pile;
+    return number;
+}
+
+void Bounds::Join(uint one, uint other)
+{
+    one = Pile(one);
+    other = Pile(other);
+    if (one == other)
+        return;
+    Bound &all = mBounds[min(one, other)], &rest = mBounds[max(one, other)];
+    rest.pile = min(one, other);
+    all.pushed |= rest.pushed;
+    all.carried = max(all.carried, rest.carried);
 }

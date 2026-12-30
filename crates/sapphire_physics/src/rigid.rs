@@ -52,8 +52,8 @@
 //!   fine that over 40 of its squares lie under the body side by side.
 //! - A light box kicked at up to 8 m/s rises no more than 5 cm off level ground, against a wall too, and a barrel, which
 //!   tumbles, 15 cm.
-//! - It trips over a kerb. Of 1,000 of a shape kicked over one of 10 cm at 6 m/s, 95 in 100 rose less than 42 cm if they were
-//!   boxes and 55 if they were barrels, and the worst 71 and 86. At 8 m/s the worst rose 1.3 and 1.6 m.
+//! - It trips over a kerb. Of 1,000 of a shape kicked over one of 10 cm at 6 m/s, 95 in 100 rose less than 20 cm if they were
+//!   boxes and 54 if they were barrels, and the worst 31 and 87. At 8 m/s the worst rose 69 cm and 1.5 m.
 //! - A light box kicked against a wall at 8 m/s may rest up to 4 cm in the character's side. The solver leaves 2 cm of any
 //!   touch. The rest isn't accounted for.
 //! - A light one can stay in the character:
@@ -61,19 +61,23 @@
 //!     can stay in it for as long as the character stands at the wall.
 //!   - In a corner sharper than a right angle. At 8 m/s 208 of 400 did at 60° and 263 at 45°, by up to 11 and 35 cm, and
 //!     at 2 m/s 5 and 20, by 6 cm at most.
-//!   - A tile lying at a wall whose foot is level with the floor. At 8 m/s, of 1,000 of 4, 6 and 10 cm thick, 41, 17 and 3
-//!     did, up to 35 cm deep, and hardly any where the wall goes 10 cm into the ground.
+//!   - A tile lying at a wall whose foot is level with the floor. At 8 m/s, of 1,000 of 4, 6 and 10 cm thick, 21, 11 and
+//!     none did, up to 31 cm deep, and hardly any where the wall goes 10 cm into the ground.
 //!   - Between boxes laid flush, at 8 m/s. In a corner of them up to 2 of 400 balls did. In a corridor of them that
-//!     leaves a crate a centimetre or less, up to 3 of 200 were walked through, and it's up to 15 cm in while it's shoved.
+//!     leaves a crate a centimetre or less, up to 2 of 200 were walked through, and it's up to 15 cm in while it's shoved.
 //!   - Of several loose crates in a corner some are still in it when it stops, the more the faster it came. They leave it
-//!     within 2 s, but for a few by 6 cm at most.
+//!     within 2 s, but for 2 of 400 by 14 cm.
 //! - Of light ones in a row or a heap at a wall one is squeezed up. Of 5,040 piles of 2 to 20 at each speed, one rose over
-//!   50 cm in 1 at 2 m/s, 36 at 4 and 434 at 8, and over a metre in none, 2 and 44. The worst rose 55 cm, 1.1 and 2.5 m.
-//! - One that outweighs the next 32 before it together is pushed as if it could go. At a wall it's thrown some metres up.
+//!   50 cm in 1 at 2 m/s, 7 at 4 and 56 at 8, and the worst 55 cm, 68 cm and 1 m. Of as many that a character jumped into
+//!   at 8 m/s, 5 sent one over a metre up, and the worst 1.3 m. What throws one still moves it for a step, by up to 15 cm.
+//! - One that outweighs the next 32 before it together is pushed as if it could go. At a wall it's driven some metres up.
 //! - One that's pushed at others as heavy as it is goes aside, in the open too, or stays where it is while the character
-//!   walks through. Its middle is in the character for a moment then, for 4 steps at most at 2 m/s, and 8 at 8.
+//!   walks through. Its middle is in the character for a moment then, for 4 steps at most at 2 m/s, and 9 at 8.
 //! - A blow that reaches a light one through another at rest gives it less while a character touches it: 1.6 m/s in place of
 //!   2.5, where all three were light.
+//! - While a character touches one of a pile, what comes from further off than the next prop throws none of it up faster than
+//!   1 m/s. A crate on one end of a light plank goes 44 cm up and not 2.3 m when 100 kg falls 1 m onto the other. A blow of
+//!   6 m/s under a stack takes it 30 cm up in place of 1.5 to 2 m.
 //! - A light one at a wall that's clipped by more than about 2 cm is carried along the wall at the walker's pace. One that
 //!   goes aside begins with a jump, of 8 cm as a rule and up to 18 at 8 m/s. A barrel that leans in a corner may sink
 //!   slowly, to be put back 10 cm at once.

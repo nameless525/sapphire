@@ -408,7 +408,8 @@ public:
         OnContactAdded(one, other, where, settings);
     }
 
-    void OnStepped(Body &body) { mBounds.Lift(body); }
+    void OnStep(const Body &body) { mBounds.Begin(body); }
+    void OnStepped(Body &body) { mBounds.End(body); }
 
 private:
     LevelGround mLevel;
@@ -651,7 +652,13 @@ public:
         return count;
     }
 
-    void OnStep(float seconds) override { mAround.step = seconds; }
+    void OnStep(float seconds) override
+    {
+        mAround.step = seconds;
+        for (const Solid &solid : mSolids)
+            if (solid.in && solid.body->IsDynamic())
+                mContacts.OnStep(*solid.body);
+    }
 
     void OnStepped() override
     {

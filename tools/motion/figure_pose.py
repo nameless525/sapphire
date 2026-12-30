@@ -23,6 +23,7 @@ import uuid
 from itertools import product
 from pathlib import Path
 
+from arm_limits import BACK, FOLDED, LITTLE, PALM, THUMB, TURNED
 from pose import (
     QI, add, angle_between, between_frames, cross, dot, forearm_twist, frame, from_basis, length, lerp, mul, norm, qaxis,
     qinv, qmul, qnorm, qrot, reach_chain, reject, slerp, sub, to_euler, turn, weight,
@@ -422,11 +423,6 @@ def arm(pose, side):
     return *wrist(pose, side), angle_between(sub(lower, upper), sub(hand, lower))
 
 
-# How far a person's arm goes, in degrees: the wrist toward the palm and the back of the hand, and toward the
-# thumb and the little finger, which is far less; the forearm turned each way from its middle; the elbow.
-PALM, BACK, THUMB, LITTLE, TURNED, FOLDED = 80.0, 70.0, 20.0, 30.0, 80.0, 150.0
-
-
 def past(bent):
     """How many degrees the worst joint of [`arm`]'s four is past what a person's does, under 0 if none is."""
     flex, lean, turned, fold = bent
@@ -463,6 +459,9 @@ def depth(pose, side, bodies):
 
 
 # ---------------------------------------------------------------- a search for the grips
+#
+# A help for a person writing a figure's keys: which way a hand might hold the shaft at a key, and with which elbow.
+# What they choose goes in the key. `elbow.py` is for a hand whose hold is settled, and finds its elbow alone.
 
 def grips_at(rig, key, side):
     """Every way a hand could hold the weapon at a key: `(strain, twist, slant, elbow, seen)`, for hands turned

@@ -6,7 +6,7 @@ import re
 import unittest
 from pathlib import Path
 
-import arm_limits
+import joint_limits
 import hero_reactions
 import locomotion
 import moves
@@ -182,22 +182,20 @@ class ElbowTests(unittest.TestCase):
 
 
 class TheNumbers(unittest.TestCase):
-    def test_a_persons_arm_is_the_one_the_cook_knows(self):
-        text = LIMITS.read_text(encoding='utf-8')
-        human = text[text.index('fn human('):]
+    def test_a_persons_elbow_and_wrist_are_the_ones_the_cook_knows(self):
+        # A shoulder's and an ankle's are held by what the cook makes of them, in `joint_limits.json`.
+        human = LIMITS.read_text(encoding='utf-8')
+        human = human[human.index('fn human('):]
 
         def of(joint):
             """The numbers `human` has for a joint, in its order."""
             start = human.index(joint)
             return [float(n) for n in re.findall(r'\b\d+\.\d', human[start:human.index('\n        }', start)])]
-        self.assertEqual(of('S::LeftUpperArm | S::RightUpperArm =>'),
-                         [arm_limits.SHOULDER_UP, arm_limits.SHOULDER_DOWN, arm_limits.SHOULDER_SWING])
-        self.assertEqual(of('S::LeftForearm | S::RightForearm =>'), [arm_limits.TURNED, arm_limits.FOLDED])
+        self.assertEqual(of('S::LeftForearm | S::RightForearm =>'), [joint_limits.TURNED, joint_limits.FOLDED])
         hand = of('S::LeftHand | S::RightHand =>')
         self.assertEqual([n for n in hand if n != 0.7 and n != 0.0],
-                         [arm_limits.TURNED, arm_limits.PALM, arm_limits.BACK, arm_limits.THUMB, arm_limits.LITTLE])
-        acrobat, = re.findall(r'pub const ACROBAT: f64 = degrees\(([\d.]+)\);', text)
-        self.assertEqual(float(acrobat), arm_limits.ACROBAT)
+                         [joint_limits.TURNED, joint_limits.PALM, joint_limits.BACK, joint_limits.THUMB,
+                          joint_limits.LITTLE])
 
     def test_a_hand_takes_what_the_guards_does(self):
         pose = locomotion.guard().keys[0]['pose']

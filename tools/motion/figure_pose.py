@@ -23,7 +23,10 @@ import uuid
 from itertools import product
 from pathlib import Path
 
-from arm_limits import BACK, FOLDED, LITTLE, PALM, THUMB, TURNED
+from joint_limits import (
+    ACROBAT, BACK, FARTHEST, FOLDED, FOOT_ASIDE, LITTLE, PALM, SHOULDER_AHEAD, SHOULDER_DOWN, SHOULDER_SWING,
+    SHOULDER_UP, SOLE_IN, SOLE_OUT, THUMB, TOES_DOWN, TOES_UP, TURNED,
+)
 from pose import (
     QI, add, angle_between, between_frames, cross, dot, forearm_twist, frame, from_basis, length, lerp, mul, norm, qaxis,
     qinv, qmul, qnorm, qrot, reach_chain, reject, slerp, sub, to_euler, turn, weight,
@@ -433,6 +436,69 @@ def strain(bent):
     """[`arm`]'s worst joint, as a share of how far a person's goes."""
     flex, lean, turned, fold = bent
     return max(flex / PALM, -flex / BACK, lean / THUMB, -lean / LITTLE, abs(turned) / TURNED, fold / FOLDED)
+
+
+def ball(rotation, along, middle):
+    """How a joint that turns every way stands, in degrees, as `sapphire_body::Turn` has it: a bone that rests `along`
+    is swung from the `middle` of where it goes in two parts, the first about its side to side (front to back, of one
+    that lies so), and turned about itself."""
+    across = norm(reject(X if abs(middle[0]) < .7 else Z, middle))
+    to_middle = between(along, middle)
+    turned = qmul(qinv(to_middle), rotation)
+    axis, first = along, qrot(qinv(to_middle), across)
+    if turned[3] < 0:
+        turned = tuple(-part for part in turned)
+    about = dot(turned[:3], axis)
+    twist, size = 2 * math.atan2(about, turned[3]), math.hypot(about, turned[3])
+    swing = turned if size < 1e-9 else qmul(turned, (*mul(axis, -about / size), turned[3] / size))
+    sine = length(swing[:3])
+    each = 2 * math.atan2(sine, swing[3]) / sine if sine > 1e-9 else 2.0
+    parts = dot(swing[:3], first) * each, dot(swing[:3], cross(axis, first)) * each, twist
+    return tuple(math.degrees(part) for part in parts)
+
+
+def between(a, b):
+    """The least turn that takes the unit `a` to the unit `b`."""
+    return qnorm((*cross(a, b), 1 + dot(a, b)))
+
+
+def shoulder(pose, side):
+    """How an upper arm stands against the chest, by [`ball`]: swung from out to its side and a little forward."""
+    upper, rest = side + 'UpperArm', pose.rig.rest
+    ahead = math.radians(SHOULDER_AHEAD)
+    middle = (math.copysign(math.cos(ahead), rest[upper][0]), 0.0, math.sin(ahead))
+    return ball(qmul(qinv(pose.rot['Chest']), pose.rot[upper]), norm(sub(rest[side + 'LowerArm'], rest[upper])), middle)
+
+
+def ankle(pose, side):
+    """How a foot stands against its shin, by [`ball`]: its toes down, then aside, then turned about its length."""
+    foot, rest = side + 'Foot', pose.rig.rest
+    along = norm(sub(rest[side + 'Toes'], rest[foot]))
+    return ball(qmul(qinv(pose.rot[side + 'LowerLeg']), pose.rot[foot]), along, along)
+
+
+def outside(stands, swing, twist):
+    """How many degrees a [`ball`] joint is past its furthest, 0 if it isn't. `swing` is the least and the most of each
+    of its two parts, which bound an ellipse, and `twist` of its turn."""
+    first, second, turned = stands
+    share = math.hypot(*(part / (most if part > 0 else least) for part, (least, most) in zip((first, second), swing)))
+    out = math.hypot(first, second) * (1 - 1 / share) if share > 1 else 0.0
+    least, most = twist
+    # A turn past the far side of a half counts from the nearer bound.
+    return max(out, min(max(0.0, least - way, way - most) for way in (turned - 360, turned, turned + 360)))
+
+
+def wrenched(pose, side):
+    """How many degrees an arm's shoulder and a leg's ankle are past the furthest that a clip may take them."""
+    left = side == 'Left'
+    up, down, sole_in, sole_out = (most + ACROBAT for most in (SHOULDER_UP, SHOULDER_DOWN, SOLE_IN, SOLE_OUT))
+    # A shoulder's middle is already forward of straight out, which its swing ahead is counted from.
+    swing = (-FARTHEST, FARTHEST), (-FARTHEST, SHOULDER_SWING + ACROBAT - SHOULDER_AHEAD)
+    return {
+        'shoulder': outside(shoulder(pose, side), swing, (-up, down) if left else (-down, up)),
+        'ankle': outside(ankle(pose, side), ((-TOES_UP - ACROBAT, TOES_DOWN + ACROBAT), (-FOOT_ASIDE, FOOT_ASIDE)),
+                         (-sole_in, sole_out) if left else (-sole_out, sole_in)),
+    }
 
 
 def haste(before, now, side):

@@ -789,6 +789,8 @@ impl Bound {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use sapphire_assets::clip::{Clip, PackedRotation, RotationTrack};
     use sapphire_assets::physique::body_on;
     use sapphire_assets::rig::HumanBone;
@@ -1066,6 +1068,48 @@ mod tests {
                     "{angle}: {found}"
                 );
             }
+        }
+    }
+
+    /// The clips' scripts know a shoulder's and an ankle's limits too. `joint_limits.json`, beside them, has poses and how
+    /// far past the furthest that a clip may go each is: `test_figure_pose.py` holds the scripts to it, and this the cook.
+    #[test]
+    fn the_scripts_read_a_shoulder_and_an_ankle_as_the_cook_does() {
+        #[derive(serde::Deserialize)]
+        struct Table {
+            rest: BTreeMap<String, [f64; 3]>,
+            poses: Vec<Posed>,
+        }
+        /// `joint` turned from how it rests by `turn`, a rotation vector in the model's space, all in degrees.
+        #[derive(serde::Deserialize)]
+        struct Posed {
+            joint: String,
+            what: String,
+            turn: [f64; 3],
+            past: f64,
+        }
+        let table: Table =
+            serde_json::from_str(include_str!("../../../motion/joint_limits.json")).expect("reads");
+        let figure = figure();
+        let joint = |name: &str| {
+            let named = |(bone, _): &&(HumanBone, usize)| format!("{bone:?}") == name;
+            figure.bones.iter().find(named).expect("a bone").1
+        };
+        for (name, at) in &table.rest {
+            let off = figure.rest[joint(name)].position.distance(DVec3::from(*at));
+            assert!(off < 1e-6, "{name} rests {off} m from where the table has it");
+        }
+        let bounds: Vec<Bound> = figure.make(&[], &[]).limits.iter().map(|limit| limit.bound).collect();
+        for Posed { joint: name, what, turn, past } in table.poses {
+            let mut pose: Vec<DQuat> = figure.rest.iter().map(|rest| rest.rotation).collect();
+            let turned = &mut pose[joint(&name)];
+            *turned = DQuat::from_scaled_axis(DVec3::from(turn.map(degrees))) * *turned;
+            let mut widening = Widening::new(bounds.clone());
+            widening.add(&turns(&figure.body, &pose), 0);
+            let id = SegmentId::ALL.iter().find(|id| format!("{id:?}") == name).expect("a segment");
+            let found = widening.past[id.index()].iter().map(|past| past.angle.abs() - past.most.abs());
+            let found = found.fold(0.0, f64::max).to_degrees();
+            assert!((found - past).abs() < 0.01, "{name}, {what}: {found} past, and the table has {past}");
         }
     }
 

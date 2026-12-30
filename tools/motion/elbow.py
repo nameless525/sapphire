@@ -15,7 +15,7 @@ laid across it. Its choice is written in the key. Here the hold is the key's, an
 import copy
 import math
 
-from arm_limits import ACROBAT, BACK, LITTLE, PALM, SHOULDER_DOWN, SHOULDER_SWING, SHOULDER_UP, THUMB, TURNED
+from joint_limits import ACROBAT, BACK, LITTLE, PALM, SHOULDER_DOWN, SHOULDER_SWING, SHOULDER_UP, THUMB, TURNED
 from pose import (
     ORDER, REST, RIG, add, angle_between, between_frames, body_capsules, cross, dot, frame, length,
     limb_vectors, mul, norm, qaxis, qinv, qmul, qnorm, qrot, reject, segment_distance, slerp, sub, to_euler, turn,

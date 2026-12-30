@@ -2,12 +2,15 @@
 weapon as a blend starts."""
 import functools
 import importlib
+import json
 import math
 import re
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 import figure_pose as fp
-from pose import angle_between, slerp
+from pose import QI, angle_between, length, norm, qaxis, slerp, turn
 
 # Every figure `tools/figures/` specifies that is posed here, by its posing module, which shares its
 # name. A figure with no module has no clips made here: the hero rides the heroine's, and its own two
@@ -159,6 +162,46 @@ class FigureClipTests(unittest.TestCase):
                 self.assertLess(deep[worst], listed or OUTSIDE, f'{name} {clip.name} tick {worst}, {side}')
                 if listed:
                     self.assertGreater(deep[worst], listed - 0.01, f'{name} {clip.name}, {side}')
+
+    def test_a_joint_is_read_from_the_middle_of_where_it_goes(self):
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        for side, out in (('Left', 1), ('Right', -1)):
+            pose = fp.Pose(rig)
+            pose.fk()
+            # Straight out, its middle is 15 degrees forward of it, about the upright; a foot stands square to its shin.
+            swing = fp.shoulder(pose, side)
+            self.assertAlmostEqual(math.hypot(*swing[:2]), 15, delta=0.01)
+            self.assertAlmostEqual(swing[2], 0, delta=0.01)
+            for got in fp.ankle(pose, side):
+                self.assertAlmostEqual(got, 0, delta=0.01)
+            self.assertEqual(fp.wrenched(pose, side), {'shoulder': 0, 'ankle': 0})
+            # Its toes down is more than 0, and 80 is 5 past what a clip may; up, 50 is.
+            for pitch, past in ((80, 5), (74, 0), (-50, 5), (-44, 0)):
+                pose.set_world(side + 'Foot', turn(pitch, 0, 0))
+                self.assertAlmostEqual(fp.ankle(pose, side)[0], pitch, delta=0.01)
+                self.assertAlmostEqual(fp.wrenched(pose, side)['ankle'], past, delta=0.01)
+            # A forearm that points up by 120 is 5 past, and down by 100.
+            pose = fp.Pose(rig)
+            pose.fk()
+            along = rig.rest[side + 'LowerArm'][0] - rig.rest[side + 'UpperArm'][0]
+            for up, past in ((120, 5), (110, 0), (-100, 5), (-90, 0)):
+                pose.set_world(side + 'UpperArm', turn(-up, 0, 0))
+                self.assertGreater(along * out, 0)
+                self.assertAlmostEqual(fp.wrenched(pose, side)['shoulder'], past, delta=0.01)
+
+    def test_a_shoulder_and_an_ankle_are_as_far_past_as_the_cook_has_them(self):
+        # `the_scripts_read_a_shoulder_and_an_ankle_as_the_cook_does` in physique/limits.rs holds the cook to the table.
+        table = json.loads(Path(__file__).with_name('joint_limits.json').read_text(encoding='utf-8'))
+        rig = SimpleNamespace(rest={joint: tuple(at) for joint, at in table['rest'].items()})
+        for row in table['poses']:
+            joint, about = row['joint'], row['turn']
+            side = 'Left' if joint.startswith('Left') else 'Right'
+            rot = dict.fromkeys(('Chest', side + 'UpperArm', side + 'LowerLeg', side + 'Foot'), QI)
+            rot[joint] = qaxis(norm(about), length(about))
+            got = fp.wrenched(SimpleNamespace(rig=rig, rot=rot), side)
+            past = {'shoulder': 0, 'ankle': 0, 'shoulder' if joint.endswith('Arm') else 'ankle': row['past']}
+            for part, want in past.items():
+                self.assertAlmostEqual(got[part], want, delta=0.01, msg=f"{joint}, {row['what']}: its {part}")
 
     def test_what_is_listed_is_a_clips(self):
         clips = {name: {clip.name for clip in module.CLIPS} for module, name in FIGURES}

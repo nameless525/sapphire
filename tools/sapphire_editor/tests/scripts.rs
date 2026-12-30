@@ -1366,7 +1366,7 @@ mod ui {
     fn a_prefabs_row_drags_a_ghost_and_lists_where_its_used() {
         const ZONE: &str = r#"(
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [(id: "post", prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", at: (0.0, 0.0, 0.0))],
@@ -1792,7 +1792,7 @@ mod panes {
             .map(|at| format!(r#"(id: "instance-{at}", mesh: "f6dcae8b-5937-4299-ba5e-e2f026fc2762", at: ({at}.0, 0.0, 0.0))"#))
             .collect();
         let text = format!(
-            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), instances: [{}]))"#,
+            r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 16.0), instances: [{}]))"#,
             instances.join(", ")
         );
         let path = dir.write("z/crowded.zone.ron", &text);
@@ -5800,7 +5800,7 @@ mod zone_ids {
 
     pub(super) const POSTS: &str = r#"(
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [
@@ -5884,7 +5884,7 @@ mod zone_ids {
     fn migrate_zone_writes_a_version_one_zones_ids_and_saves() {
         let dir = TestDir::new("zone_ids_migrate");
         let old = POSTS
-            .replace("version: 2", "version: 1")
+            .replace("version: 3", "version: 1")
             .replace(r#"id: "3fa91c07", "#, "")
             .replace(r#"id: "8b2e5d40", "#, "")
             .replace(r#"id: "c41d0a9f", "#, "");
@@ -5896,7 +5896,7 @@ mod zone_ids {
         let migrated = sapphire_document::zone::migrate(&old).expect("migrates").expect("at version 1");
         assert_same(&file(&path), &migrated, "saved as the migration writes it");
         assert!(migrated.contains(r#"(id: "placement-1", prefab"#), "{migrated}");
-        assert!(editor.notice().is_some_and(|notice| notice.text.contains("version 2")));
+        assert!(editor.notice().is_some_and(|notice| notice.text.contains("version 3")));
         run(&mut editor, &dir, "MigrateZone");
         assert!(editor.notice().is_some_and(|notice| notice.text.contains("newest version already")));
         run(&mut editor, &dir, r#"RemoveEntry("placements[0]"), Save"#);
@@ -7630,7 +7630,7 @@ mod foliage {
         grove.cook();
         let zone = grove.root.join("g").join("grove.zone.ron");
         let text = format!(
-            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), foliage: Some("{}"), colliders: Some("0f011a9e-0000-4000-8000-0000000000c2")))"#,
+            r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 32.0), foliage: Some("{}"), colliders: Some("0f011a9e-0000-4000-8000-0000000000c2")))"#,
             foliage_cook::FOLIAGE_ID
         );
         fs::write(&zone, text).expect("the zone");
@@ -7769,7 +7769,7 @@ mod terrain {
         let zone = dir.write(
             "content/h/hills.zone.ron",
             &format!(
-                r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 4.0), terrain: Some("{TERRAIN_ID}")))"#
+                r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 4.0), terrain: Some("{TERRAIN_ID}")))"#
             ),
         );
         let terrain = dir.write("content/h/hills.terrain.ron", &terrain_text());

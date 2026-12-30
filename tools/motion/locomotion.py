@@ -6,10 +6,14 @@ import argparse
 from math import atan2, cos, degrees, hypot, pi, radians, sin, sqrt
 from pathlib import Path
 
+from elbow import forearms_part, settle
 from frames import write_changed
 from hem_fold import apply_ground_hem_folds
 from moves import HANDS, IDLE_ARMS, IDLE_BODY, IDLE_HIPS, LEFT_FIST, LEFT_OPEN, finish, idle_feet, create_sidecar, sidecar, start
-from pose import HEEL_FROM_TOE, REST, TOE_HEIGHT, Foot, Move, add, length, lerp, polar, qaxis, qinv, qmul, qrot, sub, to_euler, turn
+from pose import (
+    HEEL_FROM_TOE, REST, TOE_HEIGHT, Foot, Move, add, length, lerp, mul, polar, qaxis, qinv, qmul, qrot, sub,
+    to_euler, turn, weight,
+)
 from rig import REPO
 
 
@@ -56,6 +60,20 @@ RUN_TICKS = 26
 RUN_LANDING_TICK = 6
 STRAFE_SPEED = 5.52
 BACK_SPEED = 0.95
+
+# Where the sword arm's elbow goes, from the chest. A sword trailing behind her turns the hand far over: with the
+# fist out by the hip and the elbow under it, the arm is one easy line, clear of the ribs and within what a forearm
+# turns.
+JOG_ELBOW, RUN_ELBOW = (.65, -.76, -.20), (.55, -.76, .10)
+
+
+def trailing(wrist, elbow, share=1.0, chest=turn(0, 0, 0)):
+    """The sword arm of a clip that leaves the run or joins it, for `Move.key`: `wrist` from the shoulder and the
+    elbow's way, carried by `share` out to where the run has the fist and the elbow. The arm keeps the run's bend.
+    `chest` is how the chest is turned in the space the two are in."""
+    out = add(wrist, mul(qrot(chest, (-.06, -.06, .06)), share))
+    return dict(rh=arm_aim(*mul(out, min(1.0, .427 / length(out)))), elbow_r=lerp(elbow, qrot(chest, RUN_ELBOW), share),
+                forearms=forearms_part)
 
 # Keep a loose fist in the free hand as running cadence increases. The sword grip is unchanged.
 RUN_HANDS = {**HANDS, **{name: lerp(values, LEFT_FIST[name], 0.50) for name, values in LEFT_OPEN.items()},
@@ -602,8 +620,8 @@ drive. The hilt follows the upper chest; the point finishes the previous arc bef
             rib_keys, lt - (3.2 if walking else 2.1) * later, ticks, (1, 1, 1, -1, -1))
         delayed_tip = qmul(qinv(turn(up, counter, rib_roll)), turn(old_pitch, old_yaw, old_roll))
         r_x, r_y, r_z, blade_az, blade_el = ((-.145, -.350, .094, -43, -35) if walking else
-                                           (-.149, -.255, .167, -105, -38) if not fast else
-                                           (-.154, -.198, .199, -139, -43))
+                                           (-.200, -.300, .217, -105, -38) if not fast else
+                                           (-.214, -.258, .259, -139, -43))
         catch = max(0.0, carry_lag)
         wrist = (r_x - .012 * pass_hip - .015 * max(0, lead),
                  r_y + .023 * carry + .017 * catch,
@@ -611,6 +629,8 @@ drive. The hilt follows the upper chest; the point finishes the previous arc bef
         aim = arm_aim(*qrot(delayed_tip, polar(blade_az + 4.0 * carry_lag,
                                                blade_el + 2.7 * carry_lag)))[:2]
         edge = (.85, -.40, .32) if walking else (-.41, -.39, .84) if fast else (-.11, -.17, .98)
+        elbow = ((-.43 + .11 * catch, -.65 - .10 * catch, -.67) if walking else
+                 RUN_ELBOW if fast else JOG_ELBOW)
         note = {0: "Left heel receives the stride.", half: "Right heel receives the stride.",
                 ticks: "Left heel receives the next loop."}.get(tick, "")
         m.key(tick, note, ease='Linear', hips=(x, y, z), body=body,
@@ -620,7 +640,7 @@ drive. The hilt follows the upper chest; the point finishes the previous arc bef
               knee_R=(-.090 + .018 * sin(phase), 0, 1),
               arms_in_chest=True, lh=arm_aim(*free), rh=arm_aim(*wrist), blade=aim, edge=qrot(delayed_tip, edge),
               elbow_l=(.44 + .045 * rear, -.42 - .09 * reach, -.86),
-              elbow_r=(-.43 + .11 * catch, -.65 - .10 * catch, -.67),
+              elbow_r=elbow, forearms=None if walking else forearms_part,
               lhand=turn(3.0 + 6.0 * pass_hip + 9.0 * reach * reach, -3.0 - 4.5 * lead, -4 - 4 * lead),
               shoulder_l=(0, (3.7 if walking else 5.2) * shoulder_lead, 2.9 * shoulder_lead),
               shoulder_r=(.8 * carry_lag, 2.0 * carry, -1.0 - .62 * rib_roll + 1.3 * catch))
@@ -723,7 +743,8 @@ The runtime places the shoes from the previous solved heel and ball, on the same
               fingers=HANDS if t == 0 else None,
               lh=arm_aim(*left), elbow_l=(.71, -.44, -.51), lhand=turn(6, -5, -8),
               shoulder_l=(0, 0.29 * side * yaw, -2.0), shoulder_r=(0, -0.16 * side * yaw, 1.0),
-              rh=arm_aim(*right), elbow_r=(-.50, -.65, -.57), blade=blade)
+              blade=blade, **trailing(right, (-.50, -.65, -.57), weight('Smooth', 1 - t / 15),
+                                       turn(upper, -.96 * side * yaw, 1.2 * side * roll)))
     finish(m, 20, 'The weight and sword settle into guard.', 0.0)
     return m
 
@@ -768,8 +789,27 @@ The runtime solves the starting rocker and heel-first receiving step on the same
               lh=arm_aim(*wrist_l), elbow_l=(.55, -.39, -.74), lhand=turn(8 + 44 * counter, -6, -8),
               shoulder_l=(0, -15 * side * counter, 2 * side * counter),
               shoulder_r=(0, .15 * side * yaw, 1),
-              rh=arm_aim(*wrist_r), elbow_r=(-.39, -.66, -.64), blade=blade)
+              blade=blade, **trailing(wrist_r, (-.39, -.66, -.64), weight('Smooth', (t - 2) / 10),
+                                       turn(upper, -.96 * side * yaw, 1.2 * side * roll)))
     return m
+
+
+def built():
+    """Every clip here, and its document's id if it is this script's to give."""
+    return [
+        (guard(), None),
+        (gait('walk', False), 'fbec3961-0e19-4289-9f89-6bba045a6f33'),
+        (forward_gait('walk_slow', SLOW_WALK), '410ba204-57f3-4c92-b23a-17eff2666b07'),
+        (gait('jog', True), '83268f6b-36f8-5637-aec5-a326de518b6e'),
+        (gait('run', True), '4315c96c-311a-4762-90f7-90bef1b89ec4'),
+        (back_gait(), '8de71a71-5b97-536a-9aae-3d5a6fcc4450'),
+        (gait('strafe_left', True, 60), '2690ea79-80aa-5daf-9ac5-c04f22cbe329'),
+        (gait('strafe_right', True, -60), '7b639f71-2c36-51ae-9b4d-5bfd4a34f2ea'),
+        (brake_pose('left'), '4696608f-e046-4b30-989d-5c3b4a03d45c'),
+        (brake_pose('right'), '3c2c3d8c-dfe4-49f1-b6eb-2b6b341f7c16'),
+        (launch_pose('left'), '4f0ea3c9-3da7-4c56-953c-676724a9a13e'),
+        (launch_pose('right'), 'da0c530e-a6c3-4895-9bc4-d6a5507bd3b9'),
+    ]
 
 
 def main():
@@ -779,22 +819,7 @@ def main():
                         help='Limit validation and writing to the named clips (default: all).')
     args = parser.parse_args()
     folder = Path(REPO) / 'content/lookdev/character'
-    clips = [
-        (guard(), None),
-        (gait('walk', False), 'fbec3961-0e19-4289-9f89-6bba045a6f33'),
-        (forward_gait('walk_slow', SLOW_WALK), '410ba204-57f3-4c92-b23a-17eff2666b07'),
-        (gait('jog', True), '83268f6b-36f8-5637-aec5-a326de518b6e'),
-        (gait('run', True), '4315c96c-311a-4762-90f7-90bef1b89ec4'),
-        (back_gait(), '8de71a71-5b97-536a-9aae-3d5a6fcc4450'),
-        (gait('strafe_left', True, 60), '2690ea79-80aa-5daf-9ac5-c04f22cbe329'),
-        (gait('strafe_right', True, -60), '7b639f71-2c36-51ae-9b4d-5bfd4a34f2ea'),
-    ]
-    clips += [
-        (brake_pose('left'), '4696608f-e046-4b30-989d-5c3b4a03d45c'),
-        (brake_pose('right'), '3c2c3d8c-dfe4-49f1-b6eb-2b6b341f7c16'),
-        (launch_pose('left'), '4f0ea3c9-3da7-4c56-953c-676724a9a13e'),
-        (launch_pose('right'), 'da0c530e-a6c3-4895-9bc4-d6a5507bd3b9'),
-    ]
+    clips = built()
     unknown = set(args.clips) - {m.name for m, _ in clips}
     if unknown:
         parser.error(f"unknown locomotion clips: {', '.join(sorted(unknown))}")
@@ -808,7 +833,7 @@ def main():
             if new_id is not None:
                 meta = path.with_suffix('.ron.meta')
                 create_sidecar(meta, sidecar(meta, new_id))
-            write_changed(path, m.ron())
+            write_changed(path, settle(m).ron())
 
 
 if __name__ == '__main__':

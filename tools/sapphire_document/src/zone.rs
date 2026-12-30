@@ -1219,23 +1219,27 @@ pub enum MigrateError {
     Text(String),
 }
 
-/// `source`, a zone's text at version 1, at version 2: each placement, instance, light and atmosphere volume
-/// given the ID it reads with (its place, `placement-3`) as its first field, in the file's layout, and the
-/// version raised, every other byte as it was. `None` for a zone already at version 2. What it writes reads as
-/// the very document `source` does, or it's refused.
+/// `source`, a zone's text at an older version, at today's: the version raised, every other byte as it was, and one
+/// at version 1 with each placement, instance, light and atmosphere volume given the ID it reads with (its place,
+/// `placement-3`) as its first field, in the file's layout. `None` for a zone already at today's. What it writes reads
+/// as the very document `source` does, or it's refused.
 pub fn migrate(source: &str) -> Result<Option<String>, MigrateError> {
     let zone = ZoneDocument::from_ron(source)?;
     match version_of(source) {
         Some(ZoneDocument::VERSION) => return Ok(None),
-        Some(1) => {}
-        found => return Err(MigrateError::Text(format!("it says version {found:?}, and only 1 migrates"))),
+        Some(1 | 2) => {}
+        found => {
+            return Err(MigrateError::Text(format!("it says version {found:?}, and only 1 and 2 migrate")));
+        }
     }
+    // Version 2's entries write their IDs, which a version 1 reads past.
+    let lists: &[IdList] = if version_of(source) == Some(1) { &IdList::ALL } else { &[] };
     let problem = |what: &str| MigrateError::Text(what.to_owned());
     let tree = text::scan(source).map_err(|error| problem(error.what))?;
     let version = tree.field("version").ok_or_else(|| problem("it names no version"))?;
     let mut splices = vec![Splice { range: version.span.clone(), text: ZoneDocument::VERSION.to_string() }];
     let body = tree.field("data").ok_or_else(|| problem("it has no data"))?;
-    for list in IdList::ALL {
+    for &list in lists {
         let Some(entries) = body.field(list.field()) else { continue };
         for (index, entry) in entries.items().iter().enumerate() {
             let id = zone

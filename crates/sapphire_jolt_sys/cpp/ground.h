@@ -5,6 +5,7 @@
 
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
@@ -40,7 +41,7 @@ public:
     const JPH::Shape *Get() const { return mShape; }
 
 private:
-    static constexpr size_t cSize = std::max({ sizeof(JPH::BoxShape), sizeof(JPH::SphereShape), sizeof(JPH::CapsuleShape), sizeof(JPH::PlaneShape) });
+    static constexpr size_t cSize = std::max({ sizeof(JPH::BoxShape), sizeof(JPH::SphereShape), sizeof(JPH::CapsuleShape), sizeof(JPH::CylinderShape), sizeof(JPH::PlaneShape) });
     alignas(16) JPH::uint8 mStorage[cSize];
     const JPH::Shape *mShape = nullptr;
 };

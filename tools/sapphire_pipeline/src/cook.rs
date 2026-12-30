@@ -4852,15 +4852,22 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
             colliders.as_deref().expect("a document whose surfaces name a collider names `colliders`");
         zone::claims::surfaces(plan, colliders).map_err(plan_error(path, plan))?;
     }
-    // Grapple rays meet the simulation's solids. Claims and river beds still use authored colliders.
-    if plan.has_anchors() {
+    // Grapple rays and props meet the simulation's solids. Claims and river beds still use authored colliders.
+    if plan.has_anchors() || plan.has_props() {
         let joined = if plan.trunks_id().is_some() || colliders.is_none() {
             simulation_colliders(path, assets)?
         } else {
             None
         };
-        if let Some(set) = joined.as_deref().or(colliders.as_deref()) {
+        let solids = joined.as_deref().or(colliders.as_deref());
+        if let Some(set) = solids {
             zone::claims::anchors(plan, set).map_err(plan_error(path, plan))?;
+        }
+        if plan.has_props() {
+            let kinds =
+                zone::props::kinds(path, plan.document(), assets.files).map_err(plan_error(path, plan))?;
+            let mesh = |id| assets.get(id).map(|planned| &planned.asset);
+            zone::props::check(plan, &kinds, solids, mesh, assets.files).map_err(plan_error(path, plan))?;
         }
     }
     let rivers = plan.cook_rivers(colliders.as_deref()).map_err(plan_error(path, plan))?;
@@ -6588,14 +6595,13 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
     if let Some(hash) = plan.foliage_recipe() {
         dependencies.push(Dependency::File { path: "#foliage plan".to_owned(), hash });
     }
-    // Grapple checks depend on the joined set even in a zone with no navigation.
-    if plan.has_anchors()
-        && let Some(id) = plan.trunks_id()
-    {
+    // Grapple and prop checks depend on the joined set even in a zone with no navigation.
+    let meets_solids = plan.has_anchors() || plan.has_props();
+    if meets_solids && let Some(id) = plan.trunks_id() {
         dependencies.push(cooked_bytes(id, "colliders".to_owned(), "the zone's colliders with its trunks")?);
     }
-    let reads_colliders = (plan.has_rivers() || (plan.has_anchors() && plan.trunks_id().is_none()))
-        && document.colliders.is_some();
+    let reads_colliders =
+        (plan.has_rivers() || (meets_solids && plan.trunks_id().is_none())) && document.colliders.is_some();
     if plan.has_claims() || plan.has_surface_rows() || reads_colliders {
         let id = document.colliders.expect("a document that names a collider names `colliders`");
         dependencies.push(cooked_key(id, "colliders".to_owned(), "a collider document")?);
@@ -6669,6 +6675,15 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
             zone_error(path)(ZoneCookError::invalid(field, format!("{look:?} can't be read: {source}")))
         })?;
         dependencies.push(Dependency::File { path: look.to_owned(), hash });
+    }
+    // Each kind its props name (M7 D3b), which the `.szone` holds whole, and the mesh the kind draws, which its shape is
+    // held to.
+    let kinds = zone::props::kinds(path, document, assets.files).map_err(zone_error(path))?;
+    for ((field, file), kind) in zone::props::kind_fields(document).into_iter().zip(kinds) {
+        let full = zone::document_path(path, &field, file).map_err(zone_error(path))?;
+        dependencies.push(Dependency::File { path: file.to_owned(), hash: file_hash(&full, assets.files)? });
+        reference(field.clone(), "a static mesh", kind.mesh, Planned::is_static_mesh)?;
+        dependencies.push(cooked_key(kind.mesh, field, "a static mesh")?);
     }
     // Its terrain's document, layer table and every tile, which its halves hold (M6 W12a); the table is held to a
     // layer table of the tree's on every cook, since its presentation names it.
@@ -10253,6 +10268,8 @@ mod animation_tests;
 mod held_tests;
 #[cfg(test)]
 mod move_tests;
+#[cfg(test)]
+mod prop_tests;
 #[cfg(test)]
 mod terrain_ground_tests;
 #[cfg(test)]

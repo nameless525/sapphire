@@ -39,7 +39,8 @@ pub enum Group {
     /// the floor under ice is the bed: the water under the ice reads as it did before the ice stood.
     Ice = 6,
     /// Rigid bodies (M7 D3b), such as a crate or a barrel: `sapphire_physics`' `rigid` module. Not
-    /// [`Self::World`], since a prop moves and may be gone: a query that should meet them says so.
+    /// [`Self::World`], since a prop moves and may be gone: a query that should meet them says so. No document names
+    /// it.
     Prop = 7,
 }
 

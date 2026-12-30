@@ -401,8 +401,18 @@ mod tests {
         }
         let shown_after = shown_after.expect("a long hold shows its progress");
         assert!((58..=62).contains(&shown_after), "shown after {shown_after} frames");
-        let model = wipe.layer.model_mut::<WipeModel>(0).expect("its model");
-        assert_eq!(model.progress, 0.25);
+        // Its bar is drawn last, as much of the track as is done, and the same each frame until more is.
+        for (steps_done, points) in [(1, 60.0), (1, 60.0), (3, 180.0), (4, 240.0)] {
+            wipe.follow(Some(WipeAsk::Cover), 1.0 / 60.0);
+            wipe.follow_warm_up(WarmUpProgress { steps_done, ..warming });
+            list.reset();
+            wipe.draw((320, 180), &mut list);
+            // The track is 240 points long and ends 48 from the right. The bar's last quad ends where it does, or
+            // has its cap's margin past that.
+            let end = list.quads.last().expect("its bar");
+            let drawn = (end.origin[0] + end.clip[1] * end.axis_x[0]).min(1232.0) - 992.0;
+            assert!((drawn - points).abs() < 0.01, "{drawn} of 240 points at {steps_done} of 4");
+        }
         wipe.follow(Some(WipeAsk::Clear), 1.0 / 60.0);
         wipe.follow_warm_up(WarmUpProgress::default());
         list.reset();

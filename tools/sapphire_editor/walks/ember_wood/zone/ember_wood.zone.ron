@@ -1,7 +1,7 @@
 // The forest recipe's zone (docs/how-to-add.md "A forest", M6 G8): a small wood on its own terrain.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 32.0),
         colliders: Some("ee375106-a650-44f3-9624-b56f1b8ac5c6"),

@@ -5,6 +5,7 @@
 
 use sapphire_anim::{CombatInput, FaceLayer, GraphInput, graph_foot_contact};
 use sapphire_ecs::prelude::*;
+use sapphire_ground::Ground;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_time::Stopwatch;
@@ -21,15 +22,21 @@ use crate::ragdolls::{PosedAt, RagdollDriver};
 impl GraphDriver {
     /// [`Self::pose_joints`], with the rig's constraints and the model pose after it, for whatever reads the pose
     /// before the frame is finished.
-    pub(crate) fn pose_frame(&mut self, input: &GraphInput, clips: &ClipTable<'_>, place: Mat4) -> bool {
-        let posed = self.pose_joints(input, clips, place);
+    pub(crate) fn pose_frame(
+        &mut self,
+        input: &GraphInput,
+        clips: &ClipTable<'_>,
+        place: Mat4,
+        ground: &Ground,
+    ) -> bool {
+        let posed = self.pose_joints(input, clips, place, ground);
         if posed {
             self.player.finish();
         }
         posed
     }
 
-    /// The frame's joints, with the character standing at `place` as the ground sees it: the graph, then
+    /// The frame's joints, with the character standing at `place` as `ground` sees it: the graph, then
     /// IK over what it made. Says whether the pose moved: if so, it's still to be finished
     /// ([`PoseChange::Joints`]).
     ///
@@ -38,11 +45,18 @@ impl GraphDriver {
     /// under a clip it shows at once (`IkDriver::wants_evaluation`, which resamples). A freeze is a
     /// few frames, nothing changes grip inside one yet, and hands aren't what a hit's freeze shows.
     /// A game that needs it can ask the player to hand over again. Allocates nothing.
-    pub(crate) fn pose_joints(&mut self, input: &GraphInput, clips: &ClipTable<'_>, place: Mat4) -> bool {
+    pub(crate) fn pose_joints(
+        &mut self,
+        input: &GraphInput,
+        clips: &ClipTable<'_>,
+        place: Mat4,
+        ground: &Ground,
+    ) -> bool {
         let mut turning = None;
         let mut receiving = None;
         if let Some(ik) = &mut self.ik {
             ik.take_time(input.ticks);
+            ik.stand_on(ground);
             let feet = if input.locomotion.grounded { ik.feet_weight() } else { 0.0 };
             ik.set_controls(IkControls { feet, ..ik.controls() });
             if let Some(turn) = &mut self.turn {
@@ -92,7 +106,7 @@ impl GraphDriver {
                 ik.set_launch_speed_before(self.player.launch_speed_before());
                 ik.set_release(!input.locomotion.grounded, self.prepared_takeoff);
                 ik.set_moving_takeoff(input.locomotion.moving_jump_preparation);
-                ik.solve_with_contact(self.player.pose_mut(), place, contact, head_look_weight);
+                ik.solve_with_contact(self.player.pose_mut(), place, ground, contact, head_look_weight);
             }
             self.posed = Some(PosedAt { ticks: input.ticks, root: place });
         }
@@ -160,22 +174,22 @@ impl<'a> GraphEvaluation<'a> {
     }
 
     /// Plays `input` before this frame, for a character whose first pose starts part of the way through a stride.
-    pub(crate) fn start_from(&mut self, input: &GraphInput, clips: &ClipTable<'_>) {
-        self.driver.pose_frame(input, clips, self.root);
+    pub(crate) fn start_from(&mut self, input: &GraphInput, clips: &ClipTable<'_>, ground: &Ground) {
+        self.driver.pose_frame(input, clips, self.root, ground);
     }
 
-    /// The character's whole frame: its pose, then what's drawn of it ([`super::super`]). Allocates
+    /// The character's whole frame on `ground`: its pose, then what's drawn of it ([`super::super`]). Allocates
     /// nothing.
-    pub fn run(&mut self, clips: &ClipTable<'_>) {
-        let input = self.pose(clips);
-        self.outcome.finished(finish(self.driver.body(), &mut self.drawn, &self.root, &input));
+    pub fn run(&mut self, clips: &ClipTable<'_>, ground: &Ground) {
+        let input = self.pose(clips, ground);
+        self.outcome.finished(finish(self.driver.body(), &mut self.drawn, &self.root, &input, ground));
     }
 
     /// Evaluates the graph, or steps the ragdoll that holds the pose instead, and says what the frame is
     /// finished with. A drop lost hands the pose back to the graph on the same frame, posed afresh as after a
     /// cut, where its defeat has got to. A powered reaction steps after the graph, toward its pose (M6 A12).
     /// Allocates nothing.
-    pub(in crate::bodies) fn pose(&mut self, clips: &ClipTable<'_>) -> FinishInput {
+    pub(in crate::bodies) fn pose(&mut self, clips: &ClipTable<'_>, ground: &Ground) -> FinishInput {
         let driver = &mut *self.driver;
         driver.grounded = self.input.locomotion.grounded;
         let last = driver.posed;
@@ -198,7 +212,7 @@ impl<'a> GraphEvaluation<'a> {
         {
             driver.suspended_defeat = Some((movement, self.input.ticks - movement.position));
         }
-        self.outcome.evaluated = !held && driver.pose_joints(&self.input, clips, self.root);
+        self.outcome.evaluated = !held && driver.pose_joints(&self.input, clips, self.root, ground);
         let mut pose = if self.outcome.evaluated { PoseChange::Joints } else { PoseChange::None };
         // On a frozen clock a drop waits for it to move.
         let frozen = !self.input.cut && last.is_some_and(|last| last.ticks == self.input.ticks);
@@ -212,7 +226,8 @@ impl<'a> GraphEvaluation<'a> {
             // Where it's drawn: a treadmill's travel is the springs', not the ground's.
             let (joints, ticks) = (driver.player.pose_mut(), self.input.ticks);
             let posed = (self.outcome.evaluated, self.input.combat);
-            let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, &self.root, self.ragdoll_quality);
+            let place = (&self.root, ground);
+            let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, place, self.ragdoll_quality);
             if wrote {
                 pose = PoseChange::Joints;
             }
@@ -224,7 +239,7 @@ impl<'a> GraphEvaluation<'a> {
                         Some(CombatInput { position: self.input.ticks - started, ..movement });
                 }
                 self.input.cut = true;
-                self.outcome.evaluated = driver.pose_joints(&self.input, clips, self.root);
+                self.outcome.evaluated = driver.pose_joints(&self.input, clips, self.root, ground);
                 if self.outcome.evaluated {
                     pose = PoseChange::Joints;
                 }

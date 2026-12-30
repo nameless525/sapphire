@@ -30,6 +30,6 @@ impl Posed {
     /// Finishes whoever's own pose didn't (the [module above](super) says who that will be), then hands the frame
     /// to its readers.
     pub(crate) fn finish(self, _world: &mut World) -> Finished {
-        Finished::new(self.0)
+        Finished::new(self.0.into_lines())
     }
 }

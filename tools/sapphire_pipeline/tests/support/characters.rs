@@ -1,5 +1,6 @@
-//! Every character's mesh and every clip in `content/`, cooked alone in a scratch tree: what the tests of bodies and of
-//! what drives them read.
+//! The shipped characters and all their clips, cooked as they ship but for their materials: what `body_profiles.rs`,
+//! `contact_poses.rs` and `powered_reactions.rs` hold. A body's limits come from every clip on its skeleton, so a tree
+//! with fewer clips cooks other bodies.
 
 #![allow(dead_code, reason = "each test uses its own part")]
 
@@ -12,6 +13,7 @@ use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::physique::document_path;
 use sapphire_serialize::cooked::AlignedVec;
 
+/// A folder of its own under the system's, gone when this is.
 pub struct TestDir(pub PathBuf);
 
 impl TestDir {
@@ -31,10 +33,12 @@ impl Drop for TestDir {
     }
 }
 
+/// The repository's `content/`.
 pub fn content() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("tools/<crate>").join("content")
 }
 
+/// `bytes` where a cooked file may be read from.
 pub fn aligned(bytes: &[u8]) -> AlignedVec {
     let mut aligned = AlignedVec::with_capacity(bytes.len());
     aligned.extend_from_slice(bytes);
@@ -86,7 +90,7 @@ pub fn copy_source(relative: &str, tree: &Path) -> PathBuf {
 }
 
 /// Where the characters are.
-pub const CHARACTERS: [&str; 5] = [
+const CHARACTERS: [&str; 5] = [
     "ambient",
     "combat",
     "lookdev/character",
@@ -111,6 +115,7 @@ pub fn characters() -> TestDir {
     tree
 }
 
+/// Cooks `tree` into `out`, as `cargo xtask content` does.
 pub fn cook_tree(
     tree: &Path,
     out: &Path,

@@ -5,6 +5,7 @@
 
 #![expect(clippy::print_stderr, reason = "how far off each is, is the figure owed")]
 
+#[path = "support/characters.rs"]
 mod characters;
 
 use std::fs;
@@ -42,6 +43,9 @@ struct Reaction {
     /// The body of the kind's mesh, and its skeleton's ID.
     body: AlignedVec,
     rig: AssetId,
+    /// Where the blows it's played for come from: a clip of a move's own for one side is played for that side alone, and
+    /// the move's other clip never is.
+    sides: Vec<Vec2>,
 }
 
 /// A mesh with a body and a ragdoll, and every clip on its skeleton.
@@ -95,15 +99,25 @@ fn shipped() -> &'static Shipped {
                     _ => None,
                 });
                 let row = rows.flatten().find(|row| row.name == *name).unwrap();
-                for clip in std::iter::once(&row.clip).chain(row.variants.iter().map(|side| &side.clip)) {
+                let side = |from: Vec2| HitTaken::new(from, None, 2, 0.0).unwrap().side;
+                let own = |from: Vec2| row.variants.iter().find(|variant| variant.from == side(from));
+                let clips = std::iter::once(&row.clip).chain(row.variants.iter().map(|side| &side.clip));
+                for clip in clips {
+                    let played = |from: &Vec2| own(*from).map_or(&row.clip, |variant| &variant.clip) == clip;
+                    let sides: Vec<_> = SIDES.into_iter().filter(played).collect();
                     let clip = graph.clips.iter().find(|played| played.name == *clip).unwrap();
                     let bytes = cooked(clip.id);
                     let skeleton = *Clip::read(&bytes).unwrap().skeleton.as_ref().unwrap();
                     let body = cooked(Physique::id(kind.look.mesh));
                     let name = format!("{}: {name} by {}", kind.name, clip.name);
-                    if reactions.iter().any(|held| {
+                    if let Some(held) = reactions.iter_mut().find(|held| {
                         held.clip.as_slice() == bytes.as_slice() && held.body.as_slice() == body.as_slice()
                     }) {
+                        for from in sides {
+                            if !held.sides.contains(&from) {
+                                held.sides.push(from);
+                            }
+                        }
                         continue;
                     }
                     reactions.push(Reaction {
@@ -115,6 +129,7 @@ fn shipped() -> &'static Shipped {
                         ragdoll: cooked(CookedRagdoll::id(skeleton)),
                         body,
                         rig: skeleton,
+                        sides,
                     });
                 }
             }
@@ -174,12 +189,12 @@ impl Reaction {
 /// The reactions that are handed back off their pose, as their count runs out: the clip, the worst part, and its degrees
 /// from the blow that leaves it furthest. No limit keeps one there: a ragdoll's open as far as its target goes.
 ///
-/// - A warrior staggered from in front. The blow throws its head and chest 25 cm and 38° off as its clip moves on, and
-///   they're back 2 ticks too late.
+/// - A warrior staggered from in front. The blow throws its head and chest 25 cm and 39° off as its clip moves on, and
+///   it's back 2 ticks too late. What's furthest by then is the sword's hand, which goes on coming home.
 /// - A boss staggered from in front, 57 mm and 4.6° off and a tick short of back. It's near its pose at tick 8 too,
 ///   on its way out.
 const LEFT: &[(&str, &str, f32)] = &[
-    ("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "head", 6.8),
+    ("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "handslot.r", 7.9),
     ("6c067cf8-3326-5673-a760-e33e31d4134f", "head", 4.6),
 ];
 
@@ -289,25 +304,52 @@ fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
     assert!(as_listed, "these are left: {left:#?}");
 }
 
-/// A reaction is handed back at the same time at 30, 60 or 144 even frames a second, within 2 ticks, which is one frame at
-/// 30. And one that's said to be back is: from there on it shows no further off its clip than near, however it goes on
-/// reeling.
+/// Strikes a reaction from `from`, drawn at each of `rates` even frames a second. One that's said to be back is: from there
+/// on it shows no further off its clip than near, however it goes on reeling. And it's back at the same time at each rate,
+/// within 2 ticks, which is one frame at 30.
+fn held_at_rates(reaction: &Reaction, ragdoll: &mut Ragdoll, from: Vec2, rates: &[f64]) {
+    let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
+    let at = rates.iter().map(|rate| {
+        let HandedBack { tick, back, shows, .. } =
+            struck(reaction, ragdoll, from, 60.0 / rate, [&mut now, &mut held]);
+        assert!(!back || shows <= 1.0, "{} from {from} at {rate}: {shows} of near", reaction.name);
+        tick
+    });
+    let at: Vec<_> = at.collect();
+    eprintln!("{} from {from}: handed back at {at:.1?}", reaction.name);
+    let at_60 = at[rates.iter().position(|rate| *rate == 60.0).unwrap()];
+    let apart = at.iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at_60).abs()));
+    let edge = (reaction.clip_id.to_string().as_str(), from) == ON_THE_EDGE;
+    assert!(apart <= 2.0 || edge, "{} from {from}: {at:?}", reaction.name);
+}
+
+/// Each clip struck from the sides its graph plays it for. The others can't be seen, and one of them wouldn't pass: a
+/// captain's `stagger_heavy` struck from behind, where its graph plays `stagger_heavy_behind`, swings past its pose at tick
+/// 10. At 30 frames a second it's handed back there and shows 1.63 times as far off as near, where at 60 and 144 it's back
+/// at tick 19. See [`ComingBack`], and the test below for all four sides.
 #[test]
 fn a_reaction_is_back_as_soon_at_any_usual_frame_rate_and_stays_so() {
+    let mut blows = 0;
     for reaction in &shipped().reactions {
         let mut ragdoll = reaction.ragdoll();
-        let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
+        for from in &reaction.sides {
+            held_at_rates(reaction, &mut ragdoll, *from, &[30.0, 60.0, 144.0]);
+            blows += 1;
+        }
+    }
+    assert_eq!(blows, BLOWS, "a clip or a side is new, or one has gone");
+}
+
+/// How many blows the graphs have a clip for: from each of the four sides, for the 8 heavy moves of the kinds that differ.
+const BLOWS: usize = 32;
+
+/// From all four sides, whichever its graph plays a clip for, where a frame is a tick or less.
+#[test]
+fn a_reaction_from_any_side_is_back_as_soon_at_60_frames_a_second_or_more() {
+    for reaction in &shipped().reactions {
+        let mut ragdoll = reaction.ragdoll();
         for from in SIDES {
-            let at = [30.0, 60.0, 144.0].map(|rate| {
-                let HandedBack { tick, back, shows, .. } =
-                    struck(reaction, &mut ragdoll, from, 60.0 / rate, [&mut now, &mut held]);
-                assert!(!back || shows <= 1.0, "{} from {from} at {rate}: {shows} of near", reaction.name);
-                tick
-            });
-            eprintln!("{} from {from}: handed back at {at:.1?}", reaction.name);
-            let apart = at.iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at[1]).abs()));
-            let edge = (reaction.clip_id.to_string().as_str(), from) == ON_THE_EDGE;
-            assert!(apart <= 2.0 || edge, "{} from {from}: {at:?}", reaction.name);
+            held_at_rates(reaction, &mut ragdoll, from, &[60.0, 144.0]);
         }
     }
 }

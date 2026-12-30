@@ -1228,7 +1228,7 @@ fn crowded_zone(count: usize) -> String {
         .map(|at| format!(r#"(id: "instance-{at}", mesh: "f6dcae8b-5937-4299-ba5e-e2f026fc2762", at: ({at}.0, 0.0, 0.0))"#))
         .collect();
     format!(
-        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), instances: [{}], spawners: [(name: "guard", position: (0.0, 0.0, 8.0), spawns: "warrior")]))"#,
+        r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 16.0), instances: [{}], spawners: [(name: "guard", position: (0.0, 0.0, 8.0), spawns: "warrior")]))"#,
         instances.join(", ")
     )
 }

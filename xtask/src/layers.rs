@@ -29,7 +29,8 @@
 //! - No crate in `[simulation]` reaches a `forbidden` crate through normal dependencies, so a
 //!   replay job builds quickly and runs with no window or GPU (M2 D1). Each has a `clippy.toml`
 //!   banning what breaks determinism: the same file in all of them, and holding every ban in
-//!   the workspace's, since clippy reads the nearest file instead of adding them up.
+//!   the workspace's, since clippy reads the nearest file instead of adding them up. A crate
+//!   outside `[simulation]` that has one, as `sapphire_contact_solver` does, holds the same.
 //! - No crate in `[cooker]` reaches a `forbidden` crate through normal dependencies: the renderer
 //!   and the world would cost a cook after every shader edit (M1 A8's follow-up), and a collision
 //!   library has no business there (M2 D3). Each has a `clippy.toml` banning std's
@@ -41,6 +42,7 @@
 //! - No crate in `[solvers]` reaches another through normal or build dependencies, by any path, an `[allow]` edge
 //!   or not.
 //!   A solver takes plain data and gives plain data, and what needs two of them sits above both (ADR 0006).
+//!   Nor does one reach a crate that `[solvers]` forbids: the ground, which is asked by whoever runs a solver.
 //! - A crate that names 12 or more local crates (normal dependencies, not optional ones) has them all listed in
 //!   `[names]`. Any crate may have a list, and then it names every one that's on it.
 //! - Each type in `[types]` is defined by the crate it names and by no other: what two crates must agree on has one
@@ -227,11 +229,12 @@ struct Cooker {
     forbidden: Vec<String>,
 }
 
-/// `[solvers]`: the crates that solve one thing each and never see each other.
+/// `[solvers]`: the crates that solve one thing each and never see each other, and the crates none of them may see.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Solvers {
     crates: Vec<String>,
+    forbidden: Vec<String>,
 }
 
 impl Config {
@@ -457,6 +460,11 @@ pub enum Violation {
         dependency: String,
         path: Vec<String>,
     },
+    SolverForbidden {
+        krate: String,
+        dependency: String,
+        path: Vec<String>,
+    },
     NamesUnplaced {
         krate: String,
     },
@@ -608,6 +616,12 @@ impl fmt::Display for Violation {
                 f,
                 "the solver `{krate}` reaches the solver `{dependency}`: {}. Solvers never see each other: move \
                  what both need into a data crate below them, or join them in the crate above",
+                path.join(" -> ")
+            ),
+            Self::SolverForbidden { krate, dependency, path } => write!(
+                f,
+                "the solver `{krate}` reaches `{dependency}`, which [solvers] forbids: {}. A solver takes plain data: \
+                 let whoever runs it hand it what it needs from there",
                 path.join(" -> ")
             ),
             Self::NamesUnplaced { krate } => {
@@ -837,28 +851,36 @@ fn bans(text: &str) -> anyhow::Result<Bans> {
     })
 }
 
-/// Reads the workspace's clippy.toml and each simulation crate's and solver's, and checks them. A solver holds the
-/// simulation's bans whether or not the simulation links it: what it gives has to be the same bits for the same calls.
+/// Reads the workspace's clippy.toml, each simulation crate's and solver's and that of any other crate that has one, and
+/// checks them. A solver holds the simulation's bans whether or not the simulation links it: what it gives has to be the
+/// same bits for the same calls.
 fn check_simulation_clippy_files(config: &Config, root: &Path) -> anyhow::Result<Vec<Violation>> {
     let workspace_path = root.join("clippy.toml");
     let workspace = std::fs::read_to_string(&workspace_path)
         .with_context(|| format!("failed to read {}", workspace_path.display()))?;
     let solvers = config.solvers.crates.iter().filter(|name| !config.simulation.crates.contains(name));
-    let crates: Vec<(&str, Option<String>)> = config
-        .simulation
-        .crates
-        .iter()
-        .chain(solvers)
-        .map(|name| {
-            let path = root.join("crates").join(name).join("clippy.toml");
-            (name.as_str(), std::fs::read_to_string(path).ok())
-        })
+    let listed: Vec<&String> = config.simulation.crates.iter().chain(solvers).collect();
+    let folder = root.join("crates");
+    let mut others = Vec::new();
+    for entry in std::fs::read_dir(&folder).with_context(|| format!("failed to read {}", folder.display()))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !listed.contains(&&name) && entry.path().join("clippy.toml").is_file() {
+            others.push(name);
+        }
+    }
+    others.sort();
+    let crates: Vec<(&str, Option<String>)> = listed
+        .into_iter()
+        .chain(&others)
+        .map(|name| (name.as_str(), std::fs::read_to_string(folder.join(name).join("clippy.toml")).ok()))
         .collect();
     check_simulation_clippy(&workspace, &crates)
 }
 
 /// Each crate must have a clippy.toml (`None` if not), holding every ban in the workspace's, and
-/// the same bytes as the first crate's, so a ban can't quietly go missing from one.
+/// the same bytes as the first crate's, so a ban can't quietly go missing from one. A crate that
+/// `[simulation]` doesn't list needs none, but one it has is held to the same: it replaces the workspace's.
 fn check_simulation_clippy(
     workspace: &str,
     crates: &[(&str, Option<String>)],
@@ -887,9 +909,7 @@ fn check_simulation_clippy(
         match first {
             None => first = Some((krate, text)),
             Some((other, its_text)) if its_text != text => {
-                problem(format!(
-                    "differs from `{other}`'s: every crate in [simulation] or [solvers] holds the same file"
-                ));
+                problem(format!("differs from `{other}`'s: every crate that has one holds the same file"));
             }
             Some(_) => {}
         }
@@ -1010,7 +1030,8 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
         }
     }
 
-    for krate in config.solvers.crates.iter().filter(|krate| !config.crates.contains_key(*krate)) {
+    let listed = config.solvers.crates.iter().chain(&config.solvers.forbidden);
+    for krate in listed.filter(|krate| !config.crates.contains_key(*krate)) {
         violations.push(Violation::SolverUnplaced { krate: krate.clone() });
     }
     for krate in config.names.keys().filter(|krate| !config.crates.contains_key(*krate)) {
@@ -1018,6 +1039,7 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
     }
 
     let solvers: BTreeSet<&str> = config.solvers.crates.iter().map(String::as_str).collect();
+    let solvers_forbidden: BTreeSet<&str> = config.solvers.forbidden.iter().map(String::as_str).collect();
     let simulation_forbidden: BTreeSet<&str> =
         config.simulation.forbidden.iter().map(String::as_str).collect();
     let cooker_forbidden: BTreeSet<&str> = config.cooker.forbidden.iter().map(String::as_str).collect();
@@ -1077,6 +1099,11 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
         if solvers.contains(package.name.as_str()) {
             for (dependency, path) in graph.reachable_past(&package.id, &solvers, NodeDep::is_dev_only) {
                 violations.push(Violation::SolverReachable { krate: package.name.clone(), dependency, path });
+            }
+            for (dependency, path) in
+                graph.reachable_past(&package.id, &solvers_forbidden, NodeDep::is_dev_only)
+            {
+                violations.push(Violation::SolverForbidden { krate: package.name.clone(), dependency, path });
             }
         }
         violations.extend(check_names(config, package, &local_names));
@@ -1506,6 +1533,7 @@ mod tests {
             forbidden = ["parry3d", "sapphire_render"]
             [solvers]
             crates = []
+            forbidden = []
             "#,
         )
         .unwrap()
@@ -1623,8 +1651,10 @@ mod tests {
                 check_app_tree(&config, "sapphire_sandbox", &tree("sapphire_sandbox"), false).unwrap();
             }
         }
-        let mistaken =
-            Config::parse("[crates]\n[solvers]\ncrates = []\n[distribution_without]\ngame = []").unwrap();
+        let mistaken = Config::parse(
+            "[crates]\n[solvers]\ncrates = []\nforbidden = []\n[distribution_without]\ngame = []",
+        )
+        .unwrap();
         assert!(check_app_trees(&mistaken).unwrap_err().to_string().contains("`game`"));
     }
 
@@ -1639,7 +1669,7 @@ mod tests {
     #[test]
     fn config_rejects_malformed_placements() {
         // With the one table every file needs, so that each is refused for its own fault.
-        let parse = |text: &str| Config::parse(&format!("{text}\n[solvers]\ncrates = []\n"));
+        let parse = |text: &str| Config::parse(&format!("{text}\n[solvers]\ncrates = []\nforbidden = []\n"));
         assert!(parse("[crates]\na = { kind = \"tool\" }").is_ok());
         let err = parse("[crates]\na = { kind = \"runtime\" }").unwrap_err();
         assert!(err.to_string().contains("runtime crates need a `layer`"), "{err}");
@@ -2076,6 +2106,7 @@ mod tests {
             crates = ["a", "gone"]
             [solvers]
             crates = []
+            forbidden = []
             "#,
         )
         .unwrap();
@@ -2097,6 +2128,7 @@ mod tests {
             forbidden = ["wgpu"]
             [solvers]
             crates = []
+            forbidden = []
             "#,
         )
         .unwrap();
@@ -2149,6 +2181,47 @@ mod tests {
         assert!(check_simulation_clippy(workspace, &[("a", file("not toml ["))]).is_err());
     }
 
+    /// A crate outside `[simulation]` may do without the file. If it has one, it's the same.
+    #[test]
+    fn a_crate_that_copies_the_simulations_clippy_file_is_held_to_it() {
+        let config = Config::parse(
+            r#"
+            [crates]
+            [solvers]
+            crates = []
+            forbidden = []
+            [simulation]
+            crates = ["listed"]
+            runners = []
+            forbidden = []
+            "#,
+        )
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("sapphire_layers_clippy_{}", std::process::id()));
+        let good = include_str!("../../crates/sapphire_gameplay/clippy.toml");
+        for (path, text) in [
+            ("clippy.toml", include_str!("../../clippy.toml")),
+            ("crates/listed/clippy.toml", good),
+            ("crates/copies/clippy.toml", good),
+            ("crates/plain/Cargo.toml", ""),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let sound = check_simulation_clippy_files(&config, &root).unwrap();
+        std::fs::write(root.join("crates/copies/clippy.toml"), good.replace("f32::sin\"", "f32::sun\""))
+            .unwrap();
+        let drifted = check_simulation_clippy_files(&config, &root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(sound, []);
+        assert_eq!(drifted.len(), 1);
+        assert!(
+            drifted[0].to_string().contains("`copies`'s clippy.toml differs from `listed`'s"),
+            "{drifted:?}"
+        );
+    }
+
     /// The shipped files: every simulation crate holds them, and what they must hold is there.
     #[test]
     fn the_shipped_simulation_crates_ban_std_and_glams_math() {
@@ -2166,8 +2239,18 @@ mod tests {
             "f32::exp",
             "f32::powf",
             "f64::sin",
+            "f32::mul_add",
+            "f32::algebraic_add",
             "glam::Quat::from_axis_angle",
             "glam::Quat::slerp",
+            "glam::Quat::mul_vec3",
+            "glam::Vec3A::cross",
+            "glam::Vec4::reflect",
+            "glam::Mat4::inverse",
+            "glam::Mat4::mul_transpose_vec4",
+            "glam::Mat4::to_scale_rotation_translation",
+            "glam::Affine3A::inverse",
+            "glam::Affine3A::to_scale_rotation_translation",
             "glam::Vec3::slerp",
             "glam::Vec3::angle_between",
             "sapphire_math::spring::damp",
@@ -2226,6 +2309,7 @@ mod tests {
             edges = [["sapphire_falling", "sapphire_between"]]
             [solvers]
             crates = ["sapphire_posing", "sapphire_falling", "sapphire_gone"]
+            forbidden = []
             "#,
         )
         .unwrap();
@@ -2280,18 +2364,67 @@ mod tests {
         assert!(said[0].starts_with("`sapphire_anim`'s clippy.toml is missing"), "{said:?}");
     }
 
+    /// What no solver may see is refused by any path too, and nobody else is kept from it.
+    #[test]
+    fn a_solver_reaches_nothing_forbidden() {
+        let config = Config::parse(
+            r#"
+            [crates]
+            sapphire_place = { kind = "runtime", layer = 1 }
+            sapphire_between = { kind = "runtime", layer = 2 }
+            sapphire_falling = { kind = "runtime", layer = 3 }
+            sapphire_group = { kind = "runtime", layer = 4 }
+            [solvers]
+            crates = ["sapphire_falling"]
+            forbidden = ["sapphire_place", "sapphire_gone"]
+            "#,
+        )
+        .unwrap();
+        let members =
+            ["place", "between", "falling", "group"].map(|name| (format!("sapphire_{name}"), &[][..]));
+        let members = members.each_ref().map(|(name, features)| (name.as_str(), *features));
+        let gone = Violation::SolverUnplaced { krate: "sapphire_gone".into() };
+        let clean = [
+            ("sapphire_falling", "sapphire_between", Normal),
+            ("sapphire_group", "sapphire_falling", Normal),
+            ("sapphire_group", "sapphire_place", Normal),
+            ("sapphire_falling", "sapphire_place", Dev),
+        ];
+        assert_eq!(check(&config, &metadata(&members, &clean)).unwrap(), std::slice::from_ref(&gone));
+        for (extra, path) in [
+            (("sapphire_falling", "sapphire_place", Normal), &["sapphire_falling", "sapphire_place"][..]),
+            (
+                ("sapphire_between", "sapphire_place", Normal),
+                &["sapphire_falling", "sapphire_between", "sapphire_place"],
+            ),
+        ] {
+            let violations = check(&config, &metadata(&members, &[&clean[..3], &[extra]].concat())).unwrap();
+            let reached = Violation::SolverForbidden {
+                krate: "sapphire_falling".into(),
+                dependency: "sapphire_place".into(),
+                path: path.iter().map(|name| (*name).to_owned()).collect(),
+            };
+            assert_eq!(violations, [gone.clone(), reached.clone()]);
+            assert!(reached.to_string().contains(&path.join(" -> ")), "{reached}");
+        }
+    }
+
     /// A merge resolved without the table would drop the rule and say nothing.
     #[test]
     fn the_solvers_table_is_required() {
         let text = include_str!("../layers.toml");
         let config = Config::parse(text).unwrap();
         assert!(config.solvers.crates.iter().any(|krate| krate == "sapphire_ragdoll"));
+        assert!(config.solvers.forbidden.iter().any(|krate| krate == "sapphire_ground"));
         let (before, rest) = text.split_once("\n[solvers]\n").unwrap();
         let (_, after) = rest.split_once("\n[names]\n").unwrap();
         let said = Config::parse(&format!("{before}\n[names]\n{after}")).unwrap_err().to_string();
         assert!(said.contains("missing field `solvers`"), "{said}");
         let said = Config::parse(&format!("{before}\n[solvers]\n[names]\n{after}")).unwrap_err().to_string();
         assert!(said.contains("missing field `crates`"), "{said}");
+        let listed = format!("{before}\n[solvers]\ncrates = []\n[names]\n{after}");
+        let said = Config::parse(&listed).unwrap_err().to_string();
+        assert!(said.contains("missing field `forbidden`"), "{said}");
     }
 
     /// Thirteen crates to name, `sapphire_n10` to `n22`, and what's wrong when a crate names the first `count`
@@ -2307,7 +2440,9 @@ mod tests {
         for name in &names {
             text += &format!("{name} = {{ kind = \"runtime\", layer = 0 }}\n");
         }
-        let config = Config::parse(&format!("{text}[solvers]\ncrates = []\n[names]\n{lists}")).unwrap();
+        let config =
+            Config::parse(&format!("{text}[solvers]\ncrates = []\nforbidden = []\n[names]\n{lists}"))
+                .unwrap();
         let members: Vec<(&str, &[&str])> =
             names.iter().map(String::as_str).chain(["sapphire_top"]).map(|name| (name, &[][..])).collect();
         let mut deps: Vec<_> =

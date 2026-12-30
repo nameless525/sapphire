@@ -889,6 +889,36 @@ fn a_zone_s_bad_atmosphere_volume_is_refused_by_its_field() {
     assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
 }
 
+/// A zone's prop (M7 D3b) naming a kind that's missing or doesn't read as one is refused by its field as the cook
+/// refuses it, and a zone whose prop names one that does passes.
+#[test]
+fn a_zone_s_bad_prop_kind_is_refused_by_its_field() {
+    let tree = Tree::new("zone_props");
+    let kind = |mass: &str| {
+        format!(
+            r#"(type: "sapphire::zone::PropKind", version: 1, data: (mesh: "1ff3290e-5fa9-4f61-b891-2ca6d76b285f", shape: Sphere(radius: 0.2), mass: {mass}))"#
+        )
+    };
+    fs::create_dir_all(tree.root().join("props")).unwrap();
+    fs::write(tree.root().join("props/ball.prop.ron"), kind("2.0")).unwrap();
+    fs::write(tree.root().join("props/air.prop.ron"), kind("0.0")).unwrap();
+    for name in ["ball", "air", "gone"] {
+        let text = format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 16.0), props: [(name: "a", kind: "../props/{name}.prop.ron", position: (0.0, 1.0, 0.0))]))"#
+        );
+        let importer = ImportSettings::Zone(zone::ZoneSettings::default());
+        tree.source(&format!("zones/{name}.zone.ron"), text.as_bytes(), importer, None);
+    }
+    let report = tree.check();
+    let found: Vec<(&str, &str)> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::ZoneDocument)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    let [("zones/air.zone.ron", air), ("zones/gone.zone.ron", gone)] = found[..] else { panic!("{report}") };
+    assert!(air.contains("`props[0].kind`") && air.contains("mass"), "{air}");
+    assert!(gone.contains("`props[0].kind`") && gone.contains("can't be read"), "{gone}");
+}
+
 /// A zone's layers (M6 T8b) are read and appended as a cook appends them: one that can't be read, one outside the
 /// content tree, one named twice, one that isn't a layer, one sharing an ID with the zone and one naming colliders the
 /// zone has none of are each refused by the zone's field naming the layer, and a zone whose layers are good passes.

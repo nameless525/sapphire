@@ -175,8 +175,10 @@ impl RagdollReactions {
 ///
 /// The tick it's back at can differ by the frame rate, mostly by one or two, and by how uneven the frames are. A body that
 /// passes its pose within a frame of several ticks can seem to come: called back there, it shows up to about twice as far
-/// off as near while it's handed back. To refuse long frames would be worse, since at 24 frames a second there are no
-/// others. Nothing in the simulation reads the tick.
+/// off as near while it's handed back. An even 30 frames a second are enough: a captain's `stagger_heavy` struck from
+/// behind, which its graph never plays, is handed back at tick 10 as it swings past, and shows 1.63 times as far off as
+/// near. To refuse long frames would be worse, since at 24 frames a second there are no others. Nothing in the simulation
+/// reads the tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ComingBack {
     /// The last frame with time in it: its tick, and how far off each body was, in metres and in radians.

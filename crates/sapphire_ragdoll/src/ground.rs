@@ -98,6 +98,31 @@ impl RagdollShape {
         })
     }
 
+    /// Whether it might reach into the box from `low` to `high`: its own box does, or a plane's solid side.
+    pub(crate) fn may_touch(&self, low: Vec3, high: Vec3) -> bool {
+        let (from, to) = match *self {
+            Self::Plane { normal, offset } => {
+                // The box's lowest corner along the normal is below it.
+                let corner = Vec3::new(
+                    if normal.x > 0.0 { low.x } else { high.x },
+                    if normal.y > 0.0 { low.y } else { high.y },
+                    if normal.z > 0.0 { low.z } else { high.z },
+                );
+                return normal.dot(corner) <= offset;
+            }
+            Self::Sphere { center, radius } => (center - radius, center + radius),
+            Self::Capsule { a, b, radius } => (a.min(b) - radius, a.max(b) + radius),
+            Self::Box { center, rotation, half_extents } => {
+                // Each world axis's reach is the half extents along the box's turned axes.
+                let along = |axis: Vec3| quat_rotate(rotation, axis * half_extents).abs();
+                let reach = along(Vec3::X) + along(Vec3::Y) + along(Vec3::Z);
+                (center - reach, center + reach)
+            }
+            Self::Triangle { a, b, c } => (a.min(b).min(c), a.max(b).max(c)),
+        };
+        from.cmple(high).all() && low.cmple(to).all()
+    }
+
     /// How far `point` is outside the shape: less than 0 inside it, or behind a triangle it lies over.
     fn distance(&self, point: Vec3) -> f32 {
         match *self {

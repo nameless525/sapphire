@@ -2,7 +2,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use sapphire_math::{Affine3A, Quat, Transform, Vec3};
+use sapphire_math::{Affine3A, Quat, Transform, Vec3, det};
 use sapphire_pose_formats::rig::{ConstraintKind, HumanBone};
 use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
 
@@ -49,22 +49,27 @@ fn joint(parent: Option<usize>, translation: [f32; 3], rotation: Quat) -> Joint 
 fn skeleton() -> Skeleton {
     let odd = Quat::from_xyzw(0.5, 0.5, 0.5, 0.5);
     let flat = Quat::IDENTITY;
+    // `det`'s trigonometry, so that the joints are the same bits on every machine.
+    let tilted = |angle: f32| {
+        let (sin, cos) = det::sin_cos(angle * 0.5);
+        Quat::from_xyzw(sin, 0.0, 0.0, cos)
+    };
     let joints = vec![
         joint(None, [0.0, 0.0, 0.0], flat),
-        joint(Some(0), [0.0, 0.9, 0.0], Quat::from_rotation_x(0.1)),
+        joint(Some(0), [0.0, 0.9, 0.0], tilted(0.1)),
         joint(Some(HIPS), [0.0, 0.1, 0.0], flat),
-        joint(Some(SPINE), [0.0, 0.15, 0.0], Quat::from_rotation_x(-0.1)),
+        joint(Some(SPINE), [0.0, 0.15, 0.0], tilted(-0.1)),
         joint(Some(CHEST), [0.0, 0.25, 0.0], flat),
         joint(Some(NECK), [0.0, 0.1, 0.0], odd),
         joint(Some(HEAD), [0.05, 0.03, 0.02], odd.inverse()),
         joint(Some(HEAD), [0.05, 0.03, -0.02], odd.inverse()),
         // The legs: 0.4 and 0.4, hips 0.1 either side, with the knee a little forward. Each foot's own
         // height keeps the ankle ANKLE over the floor at rest.
-        joint(Some(HIPS), [0.1, 0.0, 0.0], Quat::from_rotation_x(-0.1)),
+        joint(Some(HIPS), [0.1, 0.0, 0.0], tilted(-0.1)),
         joint(Some(LEFT_UPPER_LEG), [0.0, -0.39, 0.03], flat),
         joint(Some(LEFT_LOWER_LEG), [0.0, -0.39, -0.03], flat),
         joint(Some(LEFT_FOOT), [0.0, -0.06, 0.12], flat),
-        joint(Some(HIPS), [-0.1, 0.0, 0.0], Quat::from_rotation_x(-0.1)),
+        joint(Some(HIPS), [-0.1, 0.0, 0.0], tilted(-0.1)),
         joint(Some(RIGHT_UPPER_LEG), [0.0, -0.39, 0.03], flat),
         joint(Some(RIGHT_LOWER_LEG), [0.0, -0.39, -0.03], flat),
         joint(Some(RIGHT_FOOT), [0.0, -0.06, 0.12], flat),
@@ -1943,4 +1948,102 @@ fn hands_on_a_moves_hold_ease_onto_their_points_and_off() {
         ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, None, TICK);
     }
     assert!(ik.hands_on.is_idle(), "let go: {:?}", ik.hands_on.weights());
+}
+
+/// What the fixed step's body solves through a session, in one number for every machine. No replay
+/// attaches a body, so this is what holds the solve to the same bits on AArch64 as on x86-64. It
+/// moves only with the solve: a change that moves it on purpose says why and pins it again.
+const SOLVED: u64 = 0x3bfb_d434_aab2_628a;
+
+/// Every part of the solve that takes a matrix's inverse, on the fixed step's maths: bodies turned,
+/// scaled and moved run over a slope, look at a target, hold a weapon in both hands, brake to a stop
+/// and launch again, three times over. Most matrices' inverses are the same bits fused and unfused, so what's inverted
+/// is new each tick, and there are sixteen runs.
+#[test]
+fn a_fixed_body_solves_to_the_same_bits_on_every_machine() {
+    let normal = Vec3::new(-0.17, 0.97, 0.06);
+    let start = Vec3::new(4.0, 2.0, -3.0);
+    let ground = |probe: Vec3| Some(on_plane(probe, start, normal));
+    let mut digest = 0xcbf2_9ce4_8422_2325u64;
+    for run in 0..16u8 {
+        let (pose, _) = character();
+        let mut pose = pose.into_fixed();
+        let rig = IkRig::new(&pose, &bones(), Vec3::new(0.05, 0.03, 0.0), Some(eyes(&pose)), 0.0);
+        let mut ik = CharacterIk::new(rig, FootSettings::default(), LookSettings::default());
+        let mut at = start;
+        for tick in 0..240u8 {
+            let (contact, speed) = match tick % 80 {
+                0..34 => (FootContact::RollingStance, 4.5),
+                since @ 34..56 => {
+                    let elapsed = f32::from(since - 34);
+                    let speed = 4.5 * (1.0 - elapsed / 12.0).max(0.0);
+                    (FootContact::Brake { support: 0, elapsed, remaining: 0.45, speed: 4.5 }, speed)
+                }
+                since => {
+                    let elapsed = f32::from(since - 56);
+                    let speed = (elapsed / 10.0).min(1.0) * 4.5;
+                    let gait = 0.02 * elapsed;
+                    (FootContact::Launch { support: 1, elapsed, speed, gait, toe_off: 0.5 }, speed)
+                }
+            };
+            let turned = f32::from(run) * 0.4 + f32::from(tick) * 0.007;
+            // Leaning, since an upright place's inverse is the same bits either way but for its height.
+            let lean = det::quat_from_axis_angle(Vec3::new(0.6, 0.0, 0.8), 0.05);
+            let facing = det::quat_mul(det::quat_from_rotation_y(turned), lean);
+            at = on_plane(at + det::quat_rotate(facing, Vec3::Z) * (speed * TICK), start, normal).point;
+            let world = Affine3A::from_scale_rotation_translation(Vec3::splat(0.83), facing, at);
+
+            pose.reset();
+            let phase = f32::from(tick) * 0.21 + f32::from(run) * 0.3;
+            let sway = 0.1 * det::sin(phase);
+            pose.locals_mut()[0].rotation = det::quat_from_axis_angle(Vec3::new(0.6, 0.64, 0.48), sway);
+            let swing = if speed > 0.0 { 0.45 } else { 0.05 };
+            for (leg, opposite) in [(LEFT_UPPER_LEG, 0.0), (RIGHT_UPPER_LEG, PI)] {
+                let turn = det::quat_from_axis_angle(Vec3::X, swing * det::sin(phase + opposite));
+                let local = &mut pose.locals_mut()[leg];
+                local.rotation = det::quat_mul(local.rotation, turn);
+            }
+            let grip = Grip {
+                on_weapon: Transform {
+                    translation: Vec3::new(0.0, -0.23, 0.3),
+                    rotation: det::quat_from_axis_angle(Vec3::X, 0.4),
+                    scale: Vec3::ONE,
+                },
+                in_hand: Transform {
+                    rotation: det::quat_from_axis_angle(Vec3::new(0.48, 0.6, 0.64), 0.3 + sway),
+                    ..palm()
+                },
+                pole: None,
+                weight: 1.0,
+            };
+            ik.set_foot_contact(contact);
+            ik.prepare(&mut pose);
+            let probes = ik.foot_probes(&mut pose, &world).expect("it has feet");
+            let foot = |probe: &FootProbe| FootGround {
+                ankle: ground(probe.ankle),
+                ball: probe.ball.and_then(ground),
+            };
+            let request = IkInput {
+                dt: TICK,
+                world_from_model: world,
+                feet: FeetInput { weight: 1.0, ground: [foot(&probes[0]), foot(&probes[1])] },
+                look: LookInput {
+                    target: Some(world.transform_point3(Vec3::new(0.7, 1.5, 2.0))),
+                    weight: 1.0,
+                },
+                weapon: Some(HeldWeapon {
+                    place: WeaponPlace::Joint { joint: SOCKET as u16, offset: Affine3A::IDENTITY },
+                    main: Hand::Right,
+                    main_grip: None,
+                    off_grip: Some(grip),
+                }),
+            };
+            ik.solve(&mut pose, &request);
+            pose.finish();
+            for byte in bits(&pose).into_iter().flat_map(u32::to_le_bytes) {
+                digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    assert_eq!(digest, SOLVED, "{digest:#018x}");
 }

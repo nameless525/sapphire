@@ -7,7 +7,7 @@
 #![expect(clippy::print_stderr, reason = "each case's ticks back is the figure the row owes")]
 
 use sapphire_body_pose::{CharacterPose, HitTaken, Transform};
-use sapphire_math::det::{quat_from_axis_angle, quat_mul, sin};
+use sapphire_math::det::{mat4_inverse, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{
@@ -132,7 +132,7 @@ fn struck(from: Vec2, frames: f32, quality: RagdollQuality, at: Vec3) -> (Option
     ragdoll.strike(blow.velocity, blow.spin);
     let ground = no_ground();
     // Where the root body sits in the target's space: it rides the target's hips there.
-    let seat = placed.inverse().transform_point3(ragdoll.bodies().next().expect("a root").0);
+    let seat = mat4_inverse(&placed).transform_point3(ragdoll.bodies().next().expect("a root").0);
     let (near, turned) = (reactions.near, reactions.near_degrees.to_radians());
     let count = reactions.from_blow.count as f32;
     let (mut back, mut root, mut off) = (None, 0.0_f32, Vec::new());

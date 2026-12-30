@@ -8,9 +8,8 @@
 //! - **A ray** runs from the listener toward a point a metre over the emitter (an actor's emitter stands
 //!   at its feet, `sapphire_cues::actor_emitter`), or to a zone's ambience emitter's own point, which stands where
 //!   it sounds from (M6 U7, [`super::ambience::sounds_from`]), and stops half a metre before it, so the ground under it and
-//!   whatever it stands against don't count. It meets the collision world's static [`Group::World`] colliders
-//!   only, never a character or a hurtbox, and is cast through [`PhysicsWorld::cast_ray_tallied`], so the
-//!   simulation's per-step tally ([`PhysicsWorld::take_stats`]) never sees it. A hit closes the emitter wholly;
+//!   whatever it stands against don't count. It meets the scene's ground ([`Purpose::Sound`]), never a
+//!   character or a hurtbox, and no count of the simulation's sees it. A hit closes the emitter wholly;
 //!   the mixer's attack and release make that a glide.
 //! - **The player's own:** the played character's emitter is never closed by a room alone, since the listener is
 //!   the camera, which can stand in another room than the character at a doorway for a moment: it takes a ray
@@ -34,8 +33,8 @@ use sapphire_audio::{
     AudioBackend, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, LineRequest, OcclusionStats, Rooms,
     SpeechRequest,
 };
+use sapphire_ground::{Ground, Purpose, RayTally};
 use sapphire_math::Vec3;
-use sapphire_physics::{Group, GroupMask, PhysicsWorld, QueryFilter, RayTally};
 use sapphire_render::quality::TierId;
 
 use super::ambience::sounds_from;
@@ -71,9 +70,6 @@ pub(crate) const SHORT_OF: f32 = 0.5;
 /// The most emitters measured at once: the mixer's own count of emitters it tracks.
 pub(crate) const MAX_MEASURED: usize = sapphire_audio::MAX_EMITTERS;
 
-/// What a ray may meet: scenery alone, every body left out.
-const SCENERY: QueryFilter = QueryFilter::new(Group::World.mask()).excluding_groups(GroupMask::ALL);
-
 /// One emitter as occlusion knows it.
 #[derive(Clone, Copy, Debug)]
 struct Measured {
@@ -85,7 +81,7 @@ struct Measured {
     waited: u32,
     /// No ray since it was kept, or since a room last closed it: it goes before every emitter with one.
     fresh: bool,
-    /// It needs a ray this frame: audible, in the listener's space, with a world to cast in.
+    /// It needs a ray this frame: audible, in the listener's space, with a ground to cast against.
     needs_ray: bool,
     /// In this frame's list.
     present: bool,
@@ -107,8 +103,8 @@ pub(crate) struct Occlusion {
 
 /// What a frame measures occlusion against.
 pub(crate) struct Measure<'a> {
-    /// The collision world, if the frame has one: none closes nothing by a ray.
-    pub world: Option<&'a PhysicsWorld>,
+    /// None closes nothing by a ray.
+    pub ground: Option<&'a Ground>,
     pub listener: Vec3,
     pub rooms: Rooms<'a>,
     /// The played character's emitter, which no room closes alone: the listener is the camera.
@@ -152,7 +148,7 @@ impl Occlusion {
                 measured.occlusion = 1.0;
                 measured.fresh = true;
                 self.stats.closed_by_room += 1;
-            } else if at.world.is_none() {
+            } else if at.ground.is_none() {
                 measured.occlusion = 0.0;
                 measured.fresh = true;
             } else {
@@ -163,7 +159,7 @@ impl Occlusion {
 
         let mut tally = RayTally::default();
         let mut resolved = 0;
-        if let Some(world) = at.world {
+        if let Some(ground) = at.ground {
             while tally.rays < at.budget {
                 // Fresh first, then the longest since its last ray, ties by ID: the list's order.
                 let Some(next) = self
@@ -175,7 +171,7 @@ impl Occlusion {
                     break;
                 };
                 next.occlusion = if blocked(
-                    world,
+                    ground,
                     at.listener,
                     next.position + Vec3::Y * sounds_from(next.id),
                     &mut tally,
@@ -246,14 +242,14 @@ impl Occlusion {
 }
 
 /// Whether scenery stands between `listener` and an emitter sounding from `sounds_at`, by one tallied ray.
-fn blocked(world: &PhysicsWorld, listener: Vec3, sounds_at: Vec3, tally: &mut RayTally) -> bool {
+fn blocked(ground: &Ground, listener: Vec3, sounds_at: Vec3, tally: &mut RayTally) -> bool {
     let along = sounds_at - listener;
     let reach = along.length() - SHORT_OF;
     if reach.is_nan() || reach <= 0.0 {
         // At the emitter, or nowhere, nothing can stand between.
         return false;
     }
-    world.cast_ray_tallied(listener, along, reach, &SCENERY, tally).is_some()
+    ground.ray(Purpose::Sound, listener, along, reach, tally).is_some()
 }
 
 /// Whether a voice on `emitter` plays, real or virtual, or this frame asks for a sound on it: what occlusion
@@ -282,7 +278,7 @@ mod tests {
         AudioFrame, CueRng, Listener, MockBackend, MockCall, Room, RoomShape, VoiceCaps, VoiceParams,
     };
     use sapphire_core::Name;
-    use sapphire_physics::{ColliderId, Pose, Shape, StaticCollider, StaticShape};
+    use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 
     use super::*;
     use crate::audio::{CHARACTER, CueSounds, Held, Loaded, OfflineAudio, SceneSound, occlude};
@@ -302,7 +298,7 @@ mod tests {
     }
 
     /// The ground, and a wall 4 m tall and 4 m wide halfway to [`BEHIND`] if `block`.
-    fn world(block: bool) -> PhysicsWorld {
+    fn world(block: bool) -> Ground {
         let collider = |id: u32, half_extents: Vec3, at: Vec3| StaticCollider {
             id: ColliderId(id),
             shape: StaticShape::Convex(Shape::Box { half_extents }),
@@ -313,7 +309,7 @@ mod tests {
         if block {
             colliders.push(collider(1, Vec3::new(2.0, 2.0, 0.25), Vec3::new(0.0, 2.0, -5.0)));
         }
-        PhysicsWorld::new(colliders, 0).unwrap()
+        Ground::on(&PhysicsWorld::new(colliders, 0).unwrap())
     }
 
     fn scene(tier: TierId) -> SceneSound {
@@ -367,12 +363,12 @@ mod tests {
     fn frame(
         system: &mut AudioSystem<MockBackend>,
         occlusion: &mut Occlusion,
-        world: &PhysicsWorld,
+        world: &Ground,
         enemy: Vec3,
         cues: &[CueRequest],
     ) -> Vec<VoiceParams> {
         let scene = scene(TierId::DesktopHigh);
-        let fight = CueSounds { requests: cues, scenery: Some(world), ..CueSounds::NONE };
+        let fight = CueSounds { requests: cues, ground: Some(world), ..CueSounds::NONE };
         let mut emitters = [Emitter::new(ENEMY, enemy, false)];
         occlude(occlusion, system, &scene, &fight, cues, &mut emitters);
         let audio = AudioFrame { emitters: &emitters, cues, ..AudioFrame::new(DT, scene.listener) };
@@ -459,7 +455,7 @@ mod tests {
             let turn = emitters.len().div_ceil(budget as usize) as u32;
             let mut occlusion = Occlusion::new();
             let at =
-                Measure { world: Some(&world), listener: LISTENER, rooms: Rooms::NONE, budget, own: None };
+                Measure { ground: Some(&world), listener: LISTENER, rooms: Rooms::NONE, budget, own: None };
             let mut last_measured = [0u32; 21];
             for frame in 1..=60u32 {
                 // One emitter is heard only from frame 30 on.
@@ -509,7 +505,7 @@ mod tests {
         let rooms = Rooms { rooms: &shelter, origin: Vec3::ZERO };
         let mut emitters = [Emitter::new(ENEMY, BEHIND, false), Emitter::new(EmitterId(10), IN_VIEW, false)];
         let mut occlusion = Occlusion::new();
-        let at = Measure { world: Some(&open), listener: LISTENER, rooms, budget: 8, own: None };
+        let at = Measure { ground: Some(&open), listener: LISTENER, rooms, budget: 8, own: None };
         occlusion.measure(&at, &mut emitters, |_| true);
         assert_eq!([emitters[0].occlusion, emitters[1].occlusion], [1.0, 0.0]);
         let stats = occlusion.stats();
@@ -520,7 +516,7 @@ mod tests {
         occlusion.measure(&inside, &mut emitters, |_| true);
         assert_eq!([emitters[0].occlusion, emitters[1].occlusion], [0.0, 1.0]);
 
-        let nowhere = Measure { world: None, rooms: Rooms::NONE, ..at };
+        let nowhere = Measure { ground: None, rooms: Rooms::NONE, ..at };
         occlusion.measure(&nowhere, &mut emitters, |_| true);
         assert_eq!([emitters[0].occlusion, emitters[1].occlusion], [0.0, 0.0]);
     }
@@ -541,7 +537,7 @@ mod tests {
             let turn = emitters.len().div_ceil(budget as usize) as u32;
             let mut occlusion = Occlusion::new();
             let at =
-                Measure { world: Some(&world), listener: LISTENER, rooms: Rooms::NONE, budget, own: None };
+                Measure { ground: Some(&world), listener: LISTENER, rooms: Rooms::NONE, budget, own: None };
             let mut last_ray = 0;
             for frame in 1..=120u32 {
                 // Half the one-shots sound on odd frames and half on even: the budget's worth heard again each.
@@ -588,7 +584,7 @@ mod tests {
             Emitter::new(ENEMY, BEHIND, false),
         ];
         let mut occlusion = Occlusion::new();
-        let at = Measure { world: Some(&open), listener: LISTENER, rooms, budget: 1, own: None };
+        let at = Measure { ground: Some(&open), listener: LISTENER, rooms, budget: 1, own: None };
         for _ in 0..6 {
             occlusion.measure(&at, &mut emitters, |_| true);
         }
@@ -604,7 +600,8 @@ mod tests {
         let mut occlusion = Occlusion::new();
         let near = LISTENER - Vec3::Y * sounds_from(CHARACTER) + Vec3::X * 0.1;
         let mut emitters = [Emitter::new(CHARACTER, near, false), Emitter::new(ENEMY, BEHIND, false)];
-        let at = Measure { world: Some(&wall), listener: LISTENER, rooms: Rooms::NONE, budget: 1, own: None };
+        let at =
+            Measure { ground: Some(&wall), listener: LISTENER, rooms: Rooms::NONE, budget: 1, own: None };
         occlusion.measure(&at, &mut emitters, |_| true);
         assert_eq!([emitters[0].occlusion, emitters[1].occlusion], [0.0, 1.0]);
         assert_eq!(occlusion.stats().rays_last_frame, 1);
@@ -627,7 +624,7 @@ mod tests {
         );
         let mut emitters = [Emitter::new(CHARACTER, doorway, false), Emitter::new(ENEMY, doorway, false)];
         let mut occlusion = Occlusion::new();
-        let at = Measure { world: Some(&open), listener, rooms, budget: 8, own: Some(CHARACTER) };
+        let at = Measure { ground: Some(&open), listener, rooms, budget: 8, own: Some(CHARACTER) };
         occlusion.measure(&at, &mut emitters, |_| true);
         assert_eq!([emitters[0].occlusion, emitters[1].occlusion], [0.0, 1.0]);
         let stats = occlusion.stats();
@@ -647,7 +644,7 @@ mod tests {
         let mut emitters = ids.map(|id| Emitter::new(id, doorway, false));
         let cues = ids.map(|id| CueRequest::new(HIT, CueTarget::On(id)));
         for own in ids {
-            let fight = CueSounds { controlled: Some(own), scenery: Some(&open), ..CueSounds::NONE };
+            let fight = CueSounds { controlled: Some(own), ground: Some(&open), ..CueSounds::NONE };
             occlude(&mut occlusion, &system, &scene, &fight, &cues, &mut emitters);
             for emitter in emitters {
                 assert_eq!(emitter.occlusion, if emitter.id == own { 0.0 } else { 1.0 });
@@ -667,8 +664,8 @@ mod tests {
         system.set_voice_caps(VoiceCaps { real: 1, virtual_voices: 8 });
         let mut occlusion = Occlusion::new();
         let scene = scene(TierId::DesktopHigh);
-        let mut run = |system: &mut AudioSystem<MockBackend>, world: &PhysicsWorld, cues: &[CueRequest]| {
-            let fight = CueSounds { requests: cues, scenery: Some(world), ..CueSounds::NONE };
+        let mut run = |system: &mut AudioSystem<MockBackend>, world: &Ground, cues: &[CueRequest]| {
+            let fight = CueSounds { requests: cues, ground: Some(world), ..CueSounds::NONE };
             let mut emitters = [Emitter::new(ENEMY, BEHIND, false), Emitter::new(OTHER, IN_VIEW, false)];
             occlude(&mut occlusion, system, &scene, &fight, cues, &mut emitters);
             let audio = AudioFrame { emitters: &emitters, cues, ..AudioFrame::new(DT, scene.listener) };
@@ -691,14 +688,14 @@ mod tests {
         assert!(system.stats().voices_revived > 0, "and came back real: {:?}", system.stats());
     }
 
-    /// The wiring, through [`OfflineAudio::update`], the stage's own offline path: the fight's scenery and cues
+    /// The wiring, through [`OfflineAudio::update`], the stage's own offline path: the ground and the fight's cues
     /// reach the measuring, a hit's emitter behind the wall is heard closed, and with no scenery it's open.
     #[test]
     fn the_offline_path_measures_what_the_fight_hands_it() {
         let walled = world(true);
         let hit = [CueRequest::new(HIT, CueTarget::On(ENEMY))];
         let emitters = [Emitter::new(ENEMY, BEHIND, false)];
-        for (scenery, heard, rays) in [(Some(&walled), 1.0, 1), (None, 0.0, 0)] {
+        for (ground, heard, rays) in [(Some(&walled), 1.0, 1), (None, 0.0, 0)] {
             let loaded = Loaded {
                 cues: vec![(HIT, looped(0.0), vec![(HIT, Held::Whole(flat_sound()))])],
                 score: None,
@@ -710,7 +707,7 @@ mod tests {
                 ambience: Vec::new(),
             };
             let mut offline = OfflineAudio::with_loaded(loaded, None).unwrap();
-            let fight = CueSounds { requests: &hit, emitters: &emitters, scenery, ..CueSounds::NONE };
+            let fight = CueSounds { requests: &hit, emitters: &emitters, ground, ..CueSounds::NONE };
             offline.update(DT, scene(TierId::DesktopHigh), fight);
             assert_eq!(offline.system.heard_occlusion(ENEMY), Some(heard));
             let stats = offline.stats().occlusion;
@@ -725,7 +722,7 @@ mod tests {
         let mut all = emitters(40);
         let mut occlusion = Occlusion::new();
         let at =
-            Measure { world: Some(&world), listener: LISTENER, rooms: Rooms::NONE, budget: 8, own: None };
+            Measure { ground: Some(&world), listener: LISTENER, rooms: Rooms::NONE, budget: 8, own: None };
         occlusion.measure(&at, &mut all, |_| true);
         let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
             for frame in 0..120_u32 {
@@ -756,15 +753,16 @@ mod tests {
                 steps.push((sim.stats().physics, sim.checksum()));
                 if occluding {
                     // The duel's world is its floor alone, so each emitter stands 3 m under its actor: every
-                    // ray then meets the floor and runs its narrow test against the simulation's own world.
+                    // ray then meets the floor and runs its narrow test against the simulation's own statics.
                     let mut emitters: Vec<Emitter> = sim
                         .actors()
                         .map(|actor| {
                             Emitter::new(EmitterId(actor.id.raw()), actor.position - 3.0 * Vec3::Y, false)
                         })
                         .collect();
+                    let ground = Ground::on(sim.physics());
                     let at = Measure {
-                        world: Some(sim.physics()),
+                        ground: Some(&ground),
                         listener: Vec3::new(0.0, 3.0, 8.0),
                         rooms: Rooms::NONE,
                         budget: 8,
@@ -803,6 +801,7 @@ mod tests {
         const FRAMES: usize = 240;
         let cooked = district::colliders().cook().unwrap().to_cooked().unwrap();
         let world = PhysicsWorld::from_cooked(ColliderSet::read(&cooked).unwrap(), 0).unwrap();
+        let world = Ground::on(&world);
         let streets = [-district::CELL_SIZE, 0.0, district::CELL_SIZE];
         let mut emitters: Vec<Emitter> = (0..24u32)
             .map(|n| {
@@ -817,7 +816,8 @@ mod tests {
                 let mut occlusion = Occlusion::new();
                 for frame in 0..FRAMES {
                     let listener = Vec3::new(0.0, 1.6, frame as f32 * 0.5 - 60.0);
-                    let at = Measure { world: Some(&world), listener, rooms: Rooms::NONE, budget, own: None };
+                    let at =
+                        Measure { ground: Some(&world), listener, rooms: Rooms::NONE, budget, own: None };
                     let timer = Stopwatch::start();
                     occlusion.measure(&at, &mut emitters, |_| true);
                     frames.push(timer.elapsed());

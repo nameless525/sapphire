@@ -51,6 +51,9 @@
 //!   print each may leave, which a footstep's cue switches on and V7's footprints read, in [`ZonePresentation`] alone.
 //! - **Grapple anchors** ([`anchors`], M6 A18): points a fighter in the air grapples to, each with a reach and
 //!   an optional cone it's grappled from, in [`ZoneSimulation`], the digest taking them only where a zone has some.
+//! - **Props** ([`props`], M7 D3b): `.prop.ron`, [`PropKind`], and the crates and barrels of each kind a zone places: what
+//!   the solver needs of each in [`ZoneSimulation`], the digest taking them only where a zone has some, and its mesh
+//!   and sound in [`ZonePresentation`].
 //! - **Sounds** ([`sounds`], M6 U7): a zone's ambience, looped emitters at points, looped beds over a
 //!   [`ZoneShape`] and scatterers of seeded one-shots, each by a cue and an optional window of hours, in
 //!   [`ZonePresentation`] alone.
@@ -99,7 +102,8 @@
 //! # Determinism
 //!
 //! What the simulation reads is parsed from decimal text and copied, with nothing computed from it but
-//! hashes and a water body's bounds (comparisons, a halving and a subtraction, each correctly rounded),
+//! hashes, a water body's bounds (comparisons, a halving and a subtraction, each correctly rounded) and a
+//! prop's turn ([`orientation`](document::orientation), on `sapphire_math::det`),
 //! so it cooks to the same values on every OS and architecture, and the digest hashes values,
 //! not an archive's layout. Presentation's bounds are computed from geometry, whose cook goes through
 //! each platform's C math library, so they stay out of the digest and may differ by a few bits.
@@ -124,6 +128,7 @@ pub mod layers;
 pub mod look;
 pub mod prefab;
 pub mod probe_grid;
+pub mod props;
 pub mod reflections;
 pub mod rooms;
 pub mod shape;
@@ -186,6 +191,10 @@ pub use look::{
 };
 pub use prefab::Assembly;
 pub use probe_grid::ProbeGridDocument;
+pub use props::{
+    ArchivedCookedProp, ArchivedCookedPropLook, CookedProp, CookedPropLook, MAX_PROPS, PropKind, PropShape,
+    ZoneProp,
+};
 pub use reflections::{ParallaxBox, ReflectionProbe};
 pub use rooms::{ArchivedCookedRoom, CookedRoom, ZoneRoom};
 pub use shape::{ArchivedZoneShape, ZoneShape};
@@ -200,7 +209,7 @@ pub use sounds::{
 };
 pub use surfaces::{
     ArchivedCookedSurfaces, ArchivedPrint, ArchivedRefill, ColliderSurface, CookedColliderSurface,
-    CookedLayerSurface, CookedSurfaceKind, CookedSurfaces, Ground, LayerSurface, MAX_PRINT_LIFETIME,
+    CookedLayerSurface, CookedSurfaceKind, CookedSurfaces, GroundKind, LayerSurface, MAX_PRINT_LIFETIME,
     MAX_SURFACE_KINDS, PRINT_SHAPES, Print, Refill, SurfaceKind, SurfaceMap, ZoneSurfaces,
 };
 pub use terrain::{

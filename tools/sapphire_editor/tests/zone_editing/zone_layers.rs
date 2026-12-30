@@ -24,7 +24,7 @@ use sapphire_zone::{ZoneDocument, ZoneLayer};
 const ZONE: &str = r#"// A zone of the layers' tests: a post of its own, and two layers.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [

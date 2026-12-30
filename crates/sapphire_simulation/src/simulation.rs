@@ -11,10 +11,11 @@ use sapphire_core::alloc::AllocScope;
 use sapphire_dialogue::{DialogueError, DialogueSimulation};
 use sapphire_ecs::prelude::*;
 use sapphire_math::Pcg32;
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::{EnemyError, EnemyMind, MoveSet, MoveSetError};
 use sapphire_nav::Path;
 use sapphire_navmesh::NavMeshError;
-use sapphire_physics::PhysicsWorld;
+use sapphire_physics::{PhysicsWorld, WorldError};
 use sapphire_serialize::AssetId;
 use sapphire_time::{SimDuration, Stopwatch};
 use sapphire_timeline::{TimelineError, TimelineSimulation};
@@ -45,6 +46,7 @@ use crate::moves::{
 use crate::navigation::{SimNavigation, WalkPath};
 use crate::party::{self, Party, PartyError, PartySlot, PartyTuning};
 use crate::patrol::{PatrolError, PatrolId, Patrols};
+use crate::props::{self, Prop, PropDesc, PropError, PropId, PropMaker, Props};
 use crate::resolve::{self, AppliedHits, Fighter, ResolveStats, SlowMotion};
 use crate::script::{self, HookFrame, ScriptWorld};
 use crate::stats::{BUDGET_DESKTOP_LOW, PHYSICS_BUDGET_DESKTOP_LOW, SimStats};
@@ -140,9 +142,10 @@ pub enum CombatSet {
     Cinematics,
     /// Each move advances on its local clock.
     Moves,
-    /// Root motion and the controller, then hurtboxes: `movement::apply_root_motion` writes each
-    /// character's drive, `controller::move_characters` moves its capsule, and M2 G3's hurtboxes come
-    /// third in that chain, because they read where the controller left the actor.
+    /// Root motion, props and the controller, then hurtboxes: `movement::apply_root_motion` writes each
+    /// character's drive, `props::step_props` moves the world's props (M7 D3b), `controller::move_characters` moves its
+    /// capsule against them, and M2 G3's hurtboxes come last in that chain, because they read where the controller left
+    /// the actor.
     Movement,
     /// Hit queries, queuing hit events.
     Hits,
@@ -220,6 +223,7 @@ impl Simulation {
         let empty = PhysicsWorld::new(Vec::new(), actors::body_capacity(config.max_actors))
             .expect("a world with no colliders has nothing to refuse");
         world.insert_resource(CharacterWorld::new(empty));
+        world.insert_resource(PropMaker::new(config.max_actors));
         actors::create_pool(world, config.max_actors);
 
         world.schedule_scope(FixedCombat, |_, schedule| {
@@ -267,6 +271,7 @@ impl Simulation {
                 (
                     resolve::push_knockback,
                     movement::apply_root_motion,
+                    props::step_props,
                     controller::move_characters,
                     hits::place_hurtboxes,
                 )
@@ -276,11 +281,13 @@ impl Simulation {
             .add_systems(FixedCombat, hits::sweep_hits.in_set(CombatSet::Hits))
             .add_systems(
                 FixedCombat,
-                (resolve::apply_hits, resolve::fire_perfect_dodges).chain().in_set(CombatSet::Resolve),
+                (resolve::apply_hits, resolve::knock_props, resolve::fire_perfect_dodges)
+                    .chain()
+                    .in_set(CombatSet::Resolve),
             )
             .add_systems(FixedCombat, resolve::apply_time.in_set(CombatSet::TimeScale))
             .add_systems(FixedCombat, resolve::publish_hit_cues.in_set(CombatSet::Cues))
-            .add_systems(FixedPost, actors::resolve_actor_requests);
+            .add_systems(FixedPost, (actors::resolve_actor_requests, props::note_props).chain());
         ecs.startup();
 
         let resolve = SystemState::new(ecs.world_mut());
@@ -481,6 +488,85 @@ impl Simulation {
         self.ecs.world_mut().resource_mut::<R>()
     }
 
+    /// Adds a prop to the zone the simulation is in, at rest, between steps, and says which it is: see the `props`
+    /// module's docs. What sleeps near it wakes. It's part of the zone from then on: a fight that starts over puts it back
+    /// too, one added in the middle of the fight as well, until [`Self::remove_prop`].
+    ///
+    /// # Errors
+    ///
+    /// If the zone has [`MAX_PROPS`](sapphire_zone::props::MAX_PROPS) already, one that fell out of the world among them,
+    /// or `prop` is out of [`PropDesc`]'s ranges.
+    pub fn add_prop(&mut self, prop: &PropDesc) -> Result<PropId, PropError> {
+        self.add_prop_to(self.current_zone(), prop)
+    }
+
+    /// [`Self::add_prop`], to a zone on the shelf, which holds it until it's entered. In the zone the simulation is in,
+    /// it's the same.
+    ///
+    /// # Panics
+    ///
+    /// If this simulation never gave `zone`, or [`Self::remove_zone`] took it.
+    pub fn add_prop_in(&mut self, zone: ZoneId, prop: &PropDesc) -> Result<PropId, PropError> {
+        self.add_prop_to(Some(zone), prop)
+    }
+
+    fn add_prop_to(&mut self, zone: Option<ZoneId>, prop: &PropDesc) -> Result<PropId, PropError> {
+        self.ecs.world_mut().resource_scope(|world, mut maker: Mut<'_, PropMaker>| {
+            if zone != world.resource::<ZoneShelf>().current() {
+                let mut shelf = world.resource_mut::<ZoneShelf>();
+                let waiting = shelf.waiting(zone).expect("the zone is on the shelf");
+                return maker.add(zone, waiting, None, prop);
+            }
+            let mut characters = world.resource_mut::<CharacterWorld>();
+            let id = maker.add(zone, characters.physics_and_props(), None, prop)?;
+            characters.meet_props();
+            Ok(id)
+        })
+    }
+
+    /// Takes a prop out of its zone for good, whichever zone that is, between steps, and says whether it was part of it.
+    /// What rested on it falls. A fight that starts over puts back every prop where it was added, but not one taken out
+    /// this way. Its ID finds nothing from here on.
+    pub fn remove_prop(&mut self, id: PropId) -> bool {
+        let world = self.ecs.world_mut();
+        world.resource_mut::<HitQuery>().forget_prop(id);
+        if id.zone() != world.resource::<ZoneShelf>().current() {
+            let mut shelf = world.resource_mut::<ZoneShelf>();
+            return shelf.waiting(id.zone()).is_some_and(|(physics, props)| props.remove(physics, id));
+        }
+        let mut characters = world.resource_mut::<CharacterWorld>();
+        let (physics, props) = characters.physics_and_props();
+        let removed = props.remove(physics, id);
+        characters.meet_props();
+        removed
+    }
+
+    /// The props of the zone the simulation is in, each as the last two steps left it, for whoever draws or hears them.
+    /// They're always in the same order, and one that fell out of the world isn't among them. Of several steps in one
+    /// frame the last two count, and with none it's as it was.
+    #[must_use]
+    pub fn props(&self) -> &[Prop] {
+        self.ecs.world().resource::<CharacterWorld>().props().there()
+    }
+
+    /// A prop of any zone, as that zone was left. None once it has fallen out of the world, or been taken out of it, or
+    /// its zone has been taken off the shelf.
+    #[must_use]
+    pub fn prop(&self, id: PropId) -> Option<&Prop> {
+        let world = self.ecs.world();
+        let shelf = world.resource::<ZoneShelf>();
+        if id.zone() == shelf.current() {
+            return world.resource::<CharacterWorld>().props().get(id);
+        }
+        shelf.waiting_props(id.zone())?.get(id)
+    }
+
+    /// The prop that the document of the zone the simulation is in calls `name`.
+    #[must_use]
+    pub fn prop_named(&self, name: Name) -> Option<PropId> {
+        self.ecs.world().resource::<CharacterWorld>().props().named(name)
+    }
+
     /// Loads a set of moves, between steps. IDs count up from the first set added: a replay adds the
     /// same sets in the same order.
     pub fn add_move_set(&mut self, set: MoveSet) -> MoveSetId {
@@ -512,6 +598,7 @@ impl Simulation {
     /// gravity, and its new jump speed waits for its next jump. A new capsule stands on the same feet.
     /// Only a gravity too light for what someone's carrying cuts it ([`ResolvedProfile::carried`]).
     pub fn replace_move_set(&mut self, id: MoveSetId, set: MoveSet) -> Option<u32> {
+        let _floats = DefaultFloats::hold();
         let world = self.ecs.world_mut();
         let moved_by = world.resource::<MoveLibrary>().movement(id).copied();
         let in_use: Vec<u32> = world
@@ -779,18 +866,36 @@ impl Simulation {
     ///
     /// # Errors
     ///
-    /// If what it names isn't there or isn't good, in which case it keeps what it had.
+    /// If what it names isn't there or isn't good, or it brings ground or props where there are props already, in which
+    /// case it keeps what it had.
     pub fn set_zone<'a>(
         &mut self,
         zone: &ArchivedZone,
         cast: ZoneCast<'_>,
         mut read: impl FnMut(AssetId) -> Option<&'a [u8]>,
     ) -> Result<(), ZoneStartError> {
+        let _floats = DefaultFloats::hold();
         let held = SimZone::new(zone, cast, self.move_library(), &mut read)?;
-        if let Some(physics) = SimZone::physics_of(zone, self.body_capacity(), &mut read)? {
-            self.set_physics_world(physics)?;
+        let ground = SimZone::physics_of(zone, self.body_capacity(), &mut read)?;
+        let brings = props::of_zone(zone);
+        let already = self.ecs.world().resource::<CharacterWorld>().props().held();
+        if already > 0 && (ground.is_some() || brings.len() > 0) {
+            return Err(PhysicsWorldError::PropsExist(already).into());
         }
+        let (at, needed) = (self.current_zone(), self.body_capacity());
         let world = self.ecs.world_mut();
+        world.resource_scope(|world, mut maker: Mut<'_, PropMaker>| {
+            let mut characters = world.resource_mut::<CharacterWorld>();
+            if let Some(mut physics) = ground {
+                let mut props = Props::default();
+                maker.add_all(at, (&mut physics, &mut props), brings)?;
+                characters.replace_physics(physics, props, needed)?;
+            } else {
+                maker.add_all(at, characters.physics_and_props(), brings)?;
+                characters.meet_props();
+            }
+            Ok::<(), ZoneStartError>(())
+        })?;
         world.insert_resource(held);
         world.insert_resource(HeldCast::of(cast));
         Ok(())
@@ -809,8 +914,8 @@ impl Simulation {
     }
 
     /// Puts a zone on the shelf, between steps, for [`Self::enter_zone`], and says which row it took. Rows
-    /// count up from the first added: a replay adds the same ones in the same order. It builds the zone's
-    /// triggers, encounters and checkpoints here, for the cast [`Self::set_zone`] or
+    /// count up from the first added: a replay adds the same ones in the same order. It makes the zone's props
+    /// and builds its triggers, encounters and checkpoints here, for the cast [`Self::set_zone`] or
     /// [`Self::set_zone_cast`] last gave, so an entry only swaps them in. Its digest goes in
     /// [`Self::tables_hash`].
     ///
@@ -818,13 +923,19 @@ impl Simulation {
     ///
     /// If its encounters spawn moves the cast doesn't name, in which case the shelf is as it was.
     pub fn add_zone(&mut self, mut zone: ZoneGround) -> Result<ZoneId, ZoneStartError> {
+        let _floats = DefaultFloats::hold();
         let world = self.ecs.world_mut();
-        let library = world.resource::<MoveLibrary>();
-        match world.get_resource::<HeldCast>() {
-            Some(cast) => cast.lend(|cast| zone.build_zone(cast, library))?,
-            None => zone.build_zone(ZoneCast { moves: &[], controller: None }, library)?,
-        }
-        Ok(world.resource_mut::<ZoneShelf>().add(zone))
+        world.resource_scope(|world, mut maker: Mut<'_, PropMaker>| {
+            let library = world.resource::<MoveLibrary>();
+            let id = world.resource::<ZoneShelf>().next();
+            match world.get_resource::<HeldCast>() {
+                Some(cast) => cast.lend(|cast| zone.build_zone(cast, library, id, &mut maker))?,
+                None => {
+                    zone.build_zone(ZoneCast { moves: &[], controller: None }, library, id, &mut maker)?
+                }
+            }
+            Ok(world.resource_mut::<ZoneShelf>().add(zone))
+        })
     }
 
     /// Takes a zone off the shelf, unless it's the one this is in, and says whether it did: a game that goes
@@ -862,6 +973,7 @@ impl Simulation {
     ///
     /// If it can't, in which case nothing has changed.
     pub fn enter_zone(&mut self, entry: ZoneEntry, traveller: ActorId) -> Result<(), ZoneEntryError> {
+        let _floats = DefaultFloats::hold();
         let (position, yaw) = zone::check_entry(self.ecs.world(), entry, traveller)?;
         let mut listed = std::mem::take(&mut self.travel);
         listed.clear();
@@ -931,6 +1043,7 @@ impl Simulation {
     ///
     /// For an actor that isn't alive or a place that isn't finite, in which case nothing moves.
     pub fn teleport(&mut self, actor: ActorId, place: Place) -> Result<(), TeleportError> {
+        let _floats = DefaultFloats::hold();
         if !place.is_finite() {
             return Err(TeleportError::NotFinite);
         }
@@ -1003,11 +1116,22 @@ impl Simulation {
         self.ecs.world().resource::<MoveLibrary>()
     }
 
-    /// Gives characters a world to move in, between steps and before any has spawned: a new
+    /// Gives characters a world to move in, between steps and before any has spawned or a prop has gone in: a new
     /// simulation's is empty. It needs room for [`Self::body_capacity`] bodies.
     pub fn set_physics_world(&mut self, physics: PhysicsWorld) -> Result<(), PhysicsWorldError> {
+        if physics.rigid_limits().is_some() {
+            return Err(PhysicsWorldError::HasRigidBodies);
+        }
+        let props = self.ecs.world().resource::<CharacterWorld>().props().held();
+        if props > 0 {
+            return Err(PhysicsWorldError::PropsExist(props));
+        }
+        self.replace_physics(physics, Props::default())
+    }
+
+    fn replace_physics(&mut self, physics: PhysicsWorld, props: Props) -> Result<(), PhysicsWorldError> {
         let needed = self.body_capacity();
-        self.ecs.world_mut().resource_mut::<CharacterWorld>().replace_physics(physics, needed)
+        self.ecs.world_mut().resource_mut::<CharacterWorld>().replace_physics(physics, props, needed)
     }
 
     /// How many bodies a world must have room for here: a capsule and every hurtbox for each actor in
@@ -1025,7 +1149,7 @@ impl Simulation {
 
     /// Takes a brush's edit of the terrain the characters stand on, between steps (M6 W14b: a `dev` build's live
     /// link): each cell's collider in the world they move in takes its new heights and holes
-    /// ([`zone::replace_terrain_cells`]), the next step meeting them; a cell with no collider here is passed over.
+    /// ([`zone::terrain_edits`]), the next step meeting them; a cell with no collider here is passed over.
     /// It moves the statics' digest, so [`Self::tables_hash`] and every checksum after it: a recording ends its
     /// file at it and no replay matches it; one that finds no collider moves nothing. Zones on the shelf and the
     /// navmesh's ground keep the cook's heights. Every actor on the field that stood on an edited cell's old
@@ -1035,10 +1159,8 @@ impl Simulation {
     /// on its edited ground. These edits last through same-zone entries and expire when leaving
     /// for another zone, just like the stage's live tiles.
     /// Returns how many colliders it replaced.
-    pub fn edit_terrain(
-        &mut self,
-        cells: &[zone::TerrainCellEdit],
-    ) -> Result<u32, sapphire_physics::WorldError> {
+    pub fn edit_terrain(&mut self, cells: &[zone::TerrainCellEdit]) -> Result<u32, WorldError> {
+        let _floats = DefaultFloats::hold();
         zone::edit_terrain(self.ecs.world_mut(), cells)
     }
 
@@ -1083,6 +1205,7 @@ impl Simulation {
     /// Spawns an actor between steps, at once. Inside a step, systems queue spawns on
     /// [`ActorRequests`]. The same spawns in the same order give the same IDs.
     pub fn spawn(&mut self, spawn: ActorSpawn) -> Result<ActorId, SpawnError> {
+        let _floats = DefaultFloats::hold();
         let id = self.ecs.world_mut().resource_mut::<ActorRequests>().spawn(spawn)?;
         self.resolve_requests();
         Ok(id)
@@ -1111,8 +1234,16 @@ impl Simulation {
     /// Runs one fixed step on `actions`: the only way time moves. Allocates nothing on this thread
     /// (rule R6), tested from the first tick. Then runs [`BetweenSteps`], if anything's in it, outside the
     /// step's time and count.
+    ///
+    /// All of it runs with the processor's floating-point state at its default, whatever a library left it
+    /// at on this thread, and leaves the thread's own as it was ([`SimStats::float_state_resets`]).
     pub fn step(&mut self, actions: &TickActions) {
         profiling::scope!("Simulation::step");
+        let floats = DefaultFloats::hold();
+        if let Some(found) = floats.found() {
+            self.stats.float_state_resets += 1;
+            self.stats.float_state_found = Some(found);
+        }
         let stopwatch = Stopwatch::start();
         let allocations = AllocScope::begin();
 
@@ -1180,6 +1311,9 @@ impl Simulation {
         stats.controllers_over_budget_steps += u64::from(characters.last_time > physics_budget);
         stats.controllers_refused = characters.refused;
         stats.physics = characters.physics().take_stats();
+        stats.props_awake = stats.physics.rigid_awake;
+        stats.props_lost = characters.props_lost;
+        stats.prop_steps_overflowed += u64::from(stats.physics.rigid_steps_overflowed);
         let resolved = world.resource::<ResolveStats>();
         stats.hits_applied = resolved.hits_applied;
         stats.hits_absorbed = resolved.hits_absorbed;

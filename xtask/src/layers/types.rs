@@ -144,7 +144,7 @@ fn of(id: &HandId) -> u8 { <HandId as Numbered>::number(id) as u8 }
 
     #[test]
     fn a_second_definition_is_refused_and_so_is_a_home_without_one() {
-        let text = "[crates]\n[solvers]\ncrates = []\n[types]\nAnchorId = \"body\"\nSegmentId = \"body\"\n";
+        let text = "[crates]\n[solvers]\ncrates = []\nforbidden = []\n[types]\nAnchorId = \"body\"\nSegmentId = \"body\"\n";
         let config = Config::parse(text).unwrap();
         let found = |pairs: &[(&str, &str)]| {
             pairs.iter().map(|&(name, krate)| (name.to_owned(), krate.to_owned())).collect::<BTreeSet<_>>()

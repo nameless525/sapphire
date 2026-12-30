@@ -1,0 +1,12 @@
+// A barrel, which rolls once it's on its side: a zone lays it there, since its shape has round ends to stand on.
+(
+    type: "sapphire::zone::PropKind",
+    version: 1,
+    data: (
+        mesh: "61a106de-269b-4a44-af66-dce4b39ec813",
+        shape: Capsule(half_height: 0.18, radius: 0.3),
+        mass: 40.0,
+        restitution: 0.1,
+        surface: Some("wood"),
+    ),
+)

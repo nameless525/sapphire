@@ -8,7 +8,7 @@ use crate::clock::GroupClock;
 use crate::contact::{BreakRule, ContactSpec, Endpoint, ProbeDir, SupportMode};
 use crate::keys::{PatchId, PropAnchorId};
 
-const GROUP: GroupKey = GroupKey { run: 9, slot: 2, generation: 5 };
+pub(super) const GROUP: GroupKey = GroupKey { run: 9, slot: 2, generation: 5 };
 const FULL: u32 = ContactLoad::FULL.units();
 const STEP: u32 = ContactLoad::STEP;
 
@@ -79,7 +79,9 @@ fn grip(number: u16, who: MemberKey, hand: u8, what: ContactEnd) -> ContactSpec 
 }
 
 fn ask(spec: ContactSpec, motion: Motion) -> Request {
-    Request { contact: Contact::new(spec).expect("a contact"), motion }
+    let ticks = DEFAULT_RAMP_TICKS;
+    let contact = Contact::new(spec).expect("a contact");
+    Request { contact, motion, let_go_ticks: ticks, make_way_ticks: ticks }
 }
 
 fn follow(spec: ContactSpec) -> Request {
@@ -282,7 +284,7 @@ fn a_smooth_release_over_six_ticks_spills_into_a_seventh_however_the_ticks_are_c
 }
 
 #[test]
-fn the_first_release_stands() {
+fn no_request_takes_a_release_back() {
     let who = member(0);
     let held = step_on(1, who, LEFT_HEEL);
     let mut group = Group::new();
@@ -294,7 +296,7 @@ fn the_first_release_stands() {
     for tick in 1..=9 {
         assert_eq!(group.tick(&[follow(held)]), [(1, LeftOut::Over)], "no request takes it back");
         assert_eq!(group.weights(), [(1, FULL - tick * FULL / 9)]);
-        let again = group.set.release(key(held), 1);
+        let again = group.set.release(key(held), 20);
         assert_eq!(again, if tick < 9 { Ok(()) } else { Err(KeyError::Stale) });
     }
     assert_eq!(group.tick(&[follow(held)]), [(1, LeftOut::Over)]);
@@ -302,6 +304,205 @@ fn the_first_release_stands() {
     // The next generation of the same number has the foot.
     group.tick(&[follow(ContactSpec { generation: 2, ..held })]);
     assert_eq!(group.weights(), [(1, STEP)]);
+}
+
+#[test]
+fn the_release_that_ends_sooner_stands() {
+    let held = step_on(1, member(0), LEFT_HEEL);
+    // Asked for no longer, or released, and three ticks later released over `ticks`.
+    for released in [false, true] {
+        for (ticks, left) in [(9, 9), (2, 6), (60, 57)] {
+            let mut group = Group::new();
+            for _ in 0..6 {
+                group.tick(&[Request { let_go_ticks: 60, ..follow(held) }]);
+            }
+            if released {
+                group.set.release(key(held), 60).expect("in force");
+            }
+            for _ in 0..3 {
+                group.tick(&[]);
+            }
+            let from = FULL - 3 * FULL / 60;
+            assert_eq!(group.weight(held), Some(from));
+            group.set.release(key(held), ticks).expect("in force");
+            for tick in 1..left {
+                group.tick(&[]);
+                let expected =
+                    if left == 57 { FULL - (3 + tick) * FULL / 60 } else { from - tick * from / left };
+                assert_eq!(group.weight(held), Some(expected), "{released} {ticks} {tick}");
+            }
+            group.tick(&[]);
+            assert_eq!(group.weights(), [(1, 0)]);
+        }
+    }
+}
+
+/// A hand that holds one thing and takes 40 ticks to let go of it, and what it's to hold instead.
+struct Handover {
+    group: Group,
+    old: Request,
+}
+
+impl Handover {
+    fn new() -> Self {
+        let old = grip(1, member(0), LEFT_PALM, handle(prop(0), 0));
+        let old = Request { let_go_ticks: 40, ..follow(old) };
+        let mut group = Group::new();
+        for _ in 0..6 {
+            group.tick(&[old]);
+        }
+        Self { group, old }
+    }
+
+    /// The hand on something else, asked for by the game, which goes first.
+    fn newcomer(number: u16, ticks: u16) -> Request {
+        ask(grip(number, member(0), LEFT_PALM, handle(prop(1), 0)), Motion::Ramp { ticks })
+    }
+
+    fn tick(&mut self, runtime: &[Request], authored: &[Request]) {
+        self.group.try_tick(&Batch { runtime, authored, automatic: &[] }).expect("taken");
+    }
+
+    fn weight(&self, request: &Request) -> Option<u32> {
+        self.group.weight(*request.contact.spec())
+    }
+
+    /// How many ticks the old one lasts, and the weights of both the tick after it went.
+    fn until_let_go(&mut self, runtime: &[Request], authored: &[Request]) -> usize {
+        for tick in 1..=60 {
+            self.tick(runtime, authored);
+            if self.weight(&self.old).is_none() {
+                return tick;
+            }
+        }
+        panic!("it never lets go")
+    }
+}
+
+#[test]
+fn a_hand_is_let_go_as_soon_as_what_takes_it_comes() {
+    for (ticks, lasts) in [(0, 9), (3, 9), (9, 9), (20, 20), (40, 40), (90, 40)] {
+        let quick = Handover::newcomer(2, ticks);
+        let mandatory = ContactSpec { flags: ContactFlags::REQUIRED, ..*quick.contact.spec() };
+        for newcomer in [quick, ask(mandatory, quick.motion)] {
+            // Still asked for and outranked, or asked for no longer.
+            for still in [true, false] {
+                let mut hand = Handover::new();
+                let old = hand.old;
+                let authored = if still { &[old][..] } else { &[] };
+                assert_eq!(hand.until_let_go(&[newcomer], authored), lasts, "over {ticks}, {still}");
+                assert_eq!(hand.weight(&newcomer), None);
+                hand.tick(&[newcomer], authored);
+                assert_eq!(hand.weight(&newcomer), Some((FULL / u32::from(ticks.max(6))).min(STEP)));
+            }
+        }
+    }
+    // A weight that follows a curve of its own may come at once.
+    let newcomer = Request { motion: Motion::Follow, ..Handover::newcomer(2, 0) };
+    assert_eq!(Handover::new().until_let_go(&[newcomer], &[]), 9);
+}
+
+#[test]
+fn a_hand_with_far_to_go_is_hurried_no_further_than_it_can() {
+    // How few ticks it needs, how many the newcomer takes, and how many it's asked to let go over: what comes of it.
+    let cases = [
+        (20, 0, 40, 20),
+        (20, 12, 40, 20),
+        (20, 30, 40, 30),
+        // It makes nothing longer.
+        (200, 0, 40, 40),
+        (20, 0, 12, 12),
+        // Nor is less than nine asked of anybody.
+        (0, 0, 40, 9),
+        (8, 3, 40, 9),
+    ];
+    for (needs, comes, lets_go, lasts) in cases {
+        for motion in [Motion::Ramp { ticks: comes }, Motion::Follow] {
+            if motion == Motion::Follow && comes > 0 {
+                continue;
+            }
+            // Still asked for and outranked, or asked for no longer: then what was asked last counts.
+            for still in [true, false] {
+                let mut hand = Handover::new();
+                hand.old = Request { make_way_ticks: needs, let_go_ticks: lets_go, ..hand.old };
+                let old = hand.old;
+                hand.tick(&[], &[old]);
+                let authored = if still { &[old][..] } else { &[] };
+                let newcomer = Request { motion, ..Handover::newcomer(2, 0) };
+                for _ in 1..lasts {
+                    hand.tick(&[newcomer], authored);
+                    assert!(hand.weight(&old).is_some());
+                    assert_eq!(hand.weight(&newcomer), None, "never two at once");
+                }
+                assert_eq!(hand.until_let_go(&[newcomer], authored), 1, "{needs} {comes} {lets_go} {still}");
+                hand.tick(&[newcomer], authored);
+                let first = STEP.min(FULL / u32::from(comes.max(1)));
+                assert_eq!(hand.weight(&newcomer), Some(first), "and then at its own pace");
+            }
+        }
+    }
+    // A release that's told ends when it says.
+    let mut hand = Handover::new();
+    hand.old = Request { make_way_ticks: 40, ..hand.old };
+    let old = hand.old;
+    hand.tick(&[], &[old]);
+    hand.group.set.release(key(*old.contact.spec()), 10).expect("in force");
+    assert_eq!(hand.until_let_go(&[Handover::newcomer(2, 0)], &[]), 10);
+}
+
+#[test]
+fn a_quick_newcomer_hurries_a_hand_that_is_on_its_way_out() {
+    let mut hand = Handover::new();
+    for _ in 0..10 {
+        hand.tick(&[], &[]);
+    }
+    assert_eq!(hand.weight(&hand.old), Some(FULL - FULL / 4));
+    assert_eq!(hand.until_let_go(&[Handover::newcomer(2, 12)], &[]), 12);
+}
+
+#[test]
+fn a_newcomer_that_is_withdrawn_lets_the_hand_turn_round() {
+    let mut hand = Handover::new();
+    let old = hand.old;
+    for _ in 0..3 {
+        hand.tick(&[Handover::newcomer(2, 9)], &[old]);
+    }
+    let left = FULL - 3 * FULL / 9;
+    assert_eq!(hand.weight(&old), Some(left));
+    // Asked for all along, it's held again from the next tick, under its own key.
+    hand.tick(&[], &[old]);
+    assert_eq!(hand.weight(&old), Some(left + STEP));
+    assert!(!hand.group.set.rows()[0].is_leaving());
+}
+
+#[test]
+fn a_hand_whose_newcomer_is_withdrawn_goes_on_as_fast_if_nobody_asks_for_it() {
+    let mut hand = Handover::new();
+    for _ in 0..3 {
+        hand.tick(&[Handover::newcomer(2, 9)], &[]);
+    }
+    assert_eq!(hand.until_let_go(&[], &[]), 6);
+}
+
+#[test]
+fn of_two_newcomers_the_one_that_gets_the_hand_says_how_soon() {
+    // Two things for one hand: the game's goes first, and the scene's waits for nothing that's to be let go.
+    for (first, second) in [(12, 25), (25, 12)] {
+        let mut hand = Handover::new();
+        let elsewhere = grip(3, member(0), LEFT_PALM, anchor(member(1), PELVIS));
+        let elsewhere = ask(elsewhere, Motion::Ramp { ticks: second });
+        let newcomer = Handover::newcomer(2, first);
+        assert_eq!(hand.until_let_go(&[newcomer], &[elsewhere]), usize::from(first));
+    }
+    // Two that get along, and both wait for the old one: the grip for the hand, and the touch for what it's on.
+    for (grips, touches) in [(12, 25), (25, 12)] {
+        let mut hand = Handover::new();
+        let touch = spec(3, ContactKind::Touch, anchor(member(0), LEFT_PALM), handle(prop(0), 0));
+        let both = [Handover::newcomer(2, grips), ask(touch, Motion::Ramp { ticks: touches })];
+        assert_eq!(hand.until_let_go(&both, &[]), 12);
+        hand.tick(&both, &[]);
+        assert!(both.iter().all(|request| hand.weight(request).is_some()));
+    }
 }
 
 #[test]
@@ -321,6 +522,26 @@ fn a_contact_nobody_asks_for_lets_go_and_may_be_asked_back() {
     group.tick(&[ask(held, Motion::Ramp { ticks: 2 })]);
     assert_eq!(group.weights(), [(1, FULL)]);
     assert!(!group.set.rows()[0].is_leaving());
+}
+
+#[test]
+fn a_contact_lets_go_as_slowly_as_it_was_last_asked_to() {
+    let who = member(0);
+    let held = grip(1, who, LEFT_PALM, handle(prop(0), 0));
+    let slowly = |spec, let_go_ticks| Request { let_go_ticks, ..follow(spec) };
+    let elsewhere = grip(1, who, LEFT_PALM, handle(prop(1), 0));
+    // Nobody asks for it, and it's asked for as something else.
+    for next in [vec![], vec![slowly(elsewhere, 3)]] {
+        let mut group = Group::new();
+        for _ in 0..5 {
+            group.tick(&[slowly(held, 40)]);
+        }
+        group.tick(&[slowly(held, 30)]);
+        for tick in 1..30 {
+            group.tick(&next);
+            assert_eq!(group.weight(held), Some(FULL - tick * FULL / 30));
+        }
+    }
 }
 
 #[test]
@@ -452,10 +673,22 @@ fn mandatory_contacts_that_contradict_each_other_refuse_the_batch() {
     let cup = required(grip(1, who, LEFT_PALM, handle(prop(0), 0)));
     let plate = grip(2, who, LEFT_FINGERTIPS, handle(prop(1), 0));
     let by = LeftOut::Outranked { by: id(1) };
-    let clash = Err(BatchError::Mandatory { contact: id(2), why: by });
+    let clash = Err(BatchError::Mandatory { contact: key(plate), why: by });
     // One hand, two things.
     assert_eq!(first_answer(&[required(plate), cup]), clash);
     assert_eq!(first_answer(&[plate, cup]), Ok(vec![(2, by)]));
+    // Which use of the number it was, and what becomes of it once it need not be had.
+    let later = ContactSpec { generation: 3, ..required(plate) };
+    let refused = BatchError::Mandatory { contact: key(later), why: by };
+    assert_eq!(first_answer(&[required(plate), later, cup]), Err(refused));
+    let carries = step_on(3, who, LEFT_HEEL);
+    for spec in [later, required(carries)] {
+        let flags = ContactFlags::NONE;
+        assert_eq!(follow(spec).as_optional(), follow(ContactSpec { flags, ..spec }));
+        let faces = ContactFlags::ALIGN_NORMAL;
+        let facing = follow(ContactSpec { flags: spec.flags | faces, ..spec });
+        assert_eq!(facing.as_optional(), follow(ContactSpec { flags: faces, ..spec }));
+    }
     // One pair, two kinds.
     let again = ContactSpec { id: id(2), ..cup };
     assert_eq!(first_answer(&[cup, ContactSpec { kind: ContactKind::Touch, ..again }]), clash);
@@ -542,7 +775,8 @@ fn one_hand_holds_one_part_of_a_partner() {
     let palm = required(grip(1, who, LEFT_PALM, partner));
     let fingertips = |on| required(grip(2, who, LEFT_FINGERTIPS, anchor(member(1), on)));
     assert_eq!(first_answer(&[palm, fingertips(33)]), Ok(vec![]));
-    let far = Err(BatchError::Mandatory { contact: id(2), why: LeftOut::Outranked { by: id(1) } });
+    let far =
+        Err(BatchError::Mandatory { contact: key(fingertips(33)), why: LeftOut::Outranked { by: id(1) } });
     assert_eq!(first_answer(&[palm, fingertips(LEFT_HEEL)]), far);
     // The partner's hand is one part, and so is a prop.
     let on_hand = required(grip(1, who, LEFT_PALM, anchor(member(1), RIGHT_PALM)));
@@ -612,7 +846,7 @@ fn a_contact_that_changed_lets_go() {
     let custom = grip(2, member(0), 80, handle(prop(0), 0));
     let why = LeftOut::NoEffector;
     assert_eq!(first_answer(&[custom]), Ok(vec![(2, why)]), "an anchor the body gives no part");
-    assert_eq!(first_answer(&[required(custom)]), Err(BatchError::Mandatory { contact: id(2), why }));
+    assert_eq!(first_answer(&[required(custom)]), Err(BatchError::Mandatory { contact: key(custom), why }));
 }
 
 #[test]
@@ -646,7 +880,7 @@ fn what_is_over_a_limit_is_left_out_or_refuses_all() {
     let no_room = LeftOut::NoRoom(Cap::MemberSupports(0));
     assert_eq!(first_answer(&supports), Ok(vec![(22, no_room)]), "a tie goes to the lower number");
     let all: Vec<ContactSpec> = supports.iter().map(|&spec| required(spec)).collect();
-    assert_eq!(first_answer(&all), Err(BatchError::Mandatory { contact: id(22), why: no_room }));
+    assert_eq!(first_answer(&all), Err(BatchError::Mandatory { contact: key(all[12]), why: no_room }));
 
     let many = vec![follow(supports[0]); ContactSet::MAX_ROWS + 1];
     let refused = Group::new().try_tick(&Batch { automatic: &many, ..Batch::default() });
@@ -999,6 +1233,12 @@ impl Director {
         }
     }
 
+    /// `request`, which lets go and makes way over some ticks or other.
+    fn leaving(&mut self, request: Request) -> Request {
+        let ticks = [0, 7, DEFAULT_RAMP_TICKS, 20];
+        Request { let_go_ticks: self.pick(&ticks), make_way_ticks: self.pick(&[0, 9, 9, 13]), ..request }
+    }
+
     fn end(&mut self) -> ContactEnd {
         let reach = self.pick(&[0.5, 1.0]);
         match self.random.below(6) {
@@ -1041,9 +1281,10 @@ impl Director {
                 std::mem::swap(&mut spec.a, &mut spec.b);
                 spec.effector_end = spec.effector_end.map(|_| Endpoint::B);
             }
-            if let Ok(contact) = Contact::new(spec) {
+            if Contact::new(spec).is_ok() {
                 let source = self.pick(&[Source::Runtime, Source::Authored, Source::Automatic]);
-                return (source, Request { contact, motion: self.motion() });
+                let request = ask(spec, self.motion());
+                return (source, self.leaving(request));
             }
         }
     }
@@ -1058,6 +1299,7 @@ impl Director {
         let weight = if self.one_in(2) { other.weight } else { self.weight() };
         let again = ContactSpec { id: id(number), generation, weight, ..other };
         let request = ask(again, self.motion());
+        let request = self.leaving(request);
         (self.pick(&[Source::Runtime, Source::Authored]), request)
     }
 
@@ -1219,11 +1461,12 @@ fn hold(
     lists: &[Vec<Request>; 3],
 ) {
     /// Longer than any ramp the director asks for, or a contact lets go over.
-    const LONG: usize = 14;
+    const LONG: usize = 22;
     let mut lists = lists.clone();
     for request in lists.iter_mut().flatten().filter(|request| request.motion == Motion::Release) {
         let spec = ContactSpec { weight: ContactLoad::ZERO, ..*request.contact.spec() };
-        *request = ask(spec, Motion::Release);
+        *request =
+            Request { contact: Contact::new(spec).expect("a contact"), motion: Motion::Release, ..*request };
     }
     let named = |request: &Request| (request.contact.spec().id, request.contact.spec().generation);
     let left_out = both(set, model, clock, &lists);
@@ -1306,7 +1549,7 @@ fn by_key(director: &mut Director, set: &mut ContactSet, model: &mut Model, key:
         set.end(key)
     } else {
         if !over {
-            row.released.get_or_insert(ticks);
+            row.released = Some(row.released.unwrap_or(ticks).min(ticks));
         }
         set.release(key, ticks)
     };
@@ -1406,7 +1649,7 @@ fn compare(
                     why => panic!("no reason to refuse: {why:?}"),
                 });
                 // A batch that contradicts itself is refused until whoever wrote it changes it.
-                let number = contact.number();
+                let number = contact.contact.number();
                 let generation = director.wanted[&number].1.contact.spec().generation + 1;
                 let made = director.make_up(number, generation);
                 director.wanted.insert(number, made);

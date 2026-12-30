@@ -76,7 +76,7 @@ pub use clip::ClipPlayer;
 pub use drawn::{Drawn, RenderPose};
 pub use graph::GraphDriver;
 pub use list::{List, Listed, Posing, SpringTurn};
-pub(crate) use midway::Midway;
+pub(crate) use midway::{Midway, assert_settled};
 pub(crate) use pose::{ClipEvaluation, Posed, StandFrame};
 pub use pose::{FixedBodyRenderer, GraphEvaluation};
 pub use read::{Finished, Outcome};

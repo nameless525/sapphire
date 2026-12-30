@@ -66,7 +66,7 @@ pub use solve::{AimGoal, SolvePose, TwoBone, TwoBoneGoal, aim, two_bone};
 use std::sync::Arc;
 
 use sapphire_math::ease::smoothstep;
-use sapphire_math::{Affine3A, Vec3};
+use sapphire_math::{Affine3A, Vec3, det};
 
 use crate::character::{CharacterPose, JointLayout};
 use crate::pose_math::PoseMath;
@@ -353,8 +353,10 @@ impl CharacterIk {
             feet.solve(&mut solving, &self.reads, &wanted, &input.world_from_model, input.dt);
         }
         if let Some(look) = &mut self.look {
-            let target =
-                input.look.target.map(|target| input.world_from_model.inverse().transform_point3(target));
+            let target = input
+                .look
+                .target
+                .map(|target| det::affine3a_inverse(&input.world_from_model).transform_point3(target));
             look.solve_with_head_weight(
                 &mut solving,
                 morphs,

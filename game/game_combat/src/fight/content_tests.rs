@@ -560,13 +560,12 @@ impl Stage {
         let cooked = sapphire_gameplay::arena::cooked_colliders().expect("it cooks");
         let set = ColliderSet::read(&cooked).expect("it reads");
         let ground = ArenaGround::new(set).expect("the stage stands on it");
-        let world = ground.share();
         let shot = ArenaShot::Follow;
         let look = LookDev { town, fog_cards: None, pose, figure };
         let mut scene = Scene::with_character(mesh, bounds, false);
         self.show.spawn_arena(&mut scene, Arena { enemy, held, shot, look, ground });
         let player = lookdev::graph_driver(&self.content, playable::KIND).expect("the player's driver");
-        let enemy = self.show.enemy_driver(&self.content, world).expect("the enemy's driver");
+        let enemy = self.show.enemy_driver(&self.content).expect("the enemy's driver");
         self.show.play_fighters(&mut scene, player, enemy);
         self.scene = scene;
     }
@@ -624,7 +623,7 @@ impl Stage {
 
     /// The enemy kind's falls stocked, as a fight's kinds are once its fighters play.
     fn stock_enemy_falls(&mut self) {
-        self.show.falls.hold(FALLS, None);
+        self.show.falls.hold(FALLS);
         self.show.stock_falls(0, &self.content, None);
     }
 
@@ -749,7 +748,7 @@ fn a_recooked_grounds_layers_reach_the_arena() {
         let changes = ContentChanges { ground, ..ContentChanges::default() };
         stage.show.follow_content(&mut stage.scene, &mut stage.content, changes);
         let arena = stage.show.arena_mut().expect("an arena");
-        assert_eq!(arena.ground_mut().layers().is_some(), ground);
+        assert_eq!(arena.place_mut().layers.is_some(), ground);
     }
 }
 

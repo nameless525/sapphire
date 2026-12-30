@@ -418,7 +418,7 @@ impl Ragdoll {
                 position_passes: quality.position_passes,
                 led: hold.as_slice(),
             };
-            let done = match self.figure.step(&request, &mut self.limbs.states) {
+            let done = match self.figure.step(&request, &mut self.limbs.states, None) {
                 Ok(done) => done,
                 // Its numbers are all held to what a step takes, so nothing reaches this.
                 Err(error) => {
@@ -965,7 +965,7 @@ mod tests {
         };
         let mut height = |figure: &mut Figure| {
             for _ in 0..60 {
-                figure.step(&step, &mut states).expect("a step");
+                figure.step(&step, &mut states, None).expect("a step");
             }
             states[0].position.y
         };
@@ -1010,7 +1010,7 @@ mod tests {
             led: &[],
         };
         let mut figure = Figure::new(&desc, &states).expect("a chain");
-        let bytes = figure.step(&step, &mut states).expect("a step").memory;
+        let bytes = figure.step(&step, &mut states, None).expect("a step").memory;
         // 95,072 on a Mac. The solver's own types may be of other sizes elsewhere.
         assert!((90_000..100_000).contains(&bytes), "{bytes} bytes for a step");
     }

@@ -1,5 +1,7 @@
 //! A figure's world in Jolt, owned.
 
+use std::ffi::c_void;
+
 use glam::{Quat, Vec3};
 use sapphire_jolt_sys as sys;
 use sapphire_jolt_sys::Status;
@@ -7,7 +9,7 @@ use sapphire_jolt_sys::Status;
 use super::convex;
 use crate::dynamics::{
     FigureDesc, FigureError, FigureRoom, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, Led,
-    MAX_GROUND_PIECES, MAX_JOINTS, MAX_PARTS, Part, PartSet, PartState,
+    MAX_GROUND_PIECES, MAX_JOINTS, MAX_PARTS, Met, Part, PartSet, PartState, Push,
 };
 
 const _: () = assert!(
@@ -103,6 +105,20 @@ fn led(from: &Led) -> sys::Led {
     let place = sys::Place { position: from.position.to_array(), rotation: from.rotation.to_array() };
     // One past any part is as wrong as this is.
     sys::Led { part: u32::try_from(from.part).unwrap_or(u32::MAX), place }
+}
+
+/// Adds a push to the `Vec<Push>` that `context` is.
+extern "C" fn keep(context: *mut c_void, push: *const sys::Push) {
+    // SAFETY: a step hands back the context it was given, a list nobody else holds meanwhile, and a push that's valid for the
+    // call.
+    let (pushes, push) = unsafe { (&mut *context.cast::<Vec<Push>>(), &*push) };
+    pushes.push(Push {
+        part: push.part as usize,
+        met: if push.met == sys::NONE { Met::Ground } else { Met::Part(push.met as usize) },
+        push: Vec3::from_array(push.push),
+        impulse: push.impulse,
+        at: Vec3::from_array(push.at),
+    });
 }
 
 impl Given {
@@ -325,7 +341,11 @@ impl NativeFigure {
         &mut self,
         step: &FigureStep<'_>,
         parts: &mut [PartState],
+        mut pushes: Option<&mut Vec<Push>>,
     ) -> Result<FigureWork, FigureError> {
+        if let Some(pushes) = &mut pushes {
+            pushes.clear();
+        }
         if parts.len() != self.places || step.led.len() > self.places {
             return Err(FigureError::Invalid);
         }
@@ -343,12 +363,22 @@ impl NativeFigure {
         };
         let mut report = sys::FigureReport::default();
         let states = &mut self.given.states;
-        // SAFETY: `states` holds one for each place, `request` points to as many led parts as it says, and all are valid for
-        // the call.
-        match unsafe { sys::sj_figure_step(self.world, &request, states.as_mut_ptr(), &mut report) } {
+        let (tell, context): (Option<sys::Tell>, _) = match &mut pushes {
+            Some(pushes) => (Some(keep), std::ptr::from_mut::<Vec<Push>>(pushes).cast()),
+            None => (None, std::ptr::null_mut()),
+        };
+        // SAFETY: `states` holds one for each place, `request` points to as many led parts as it says, `context` is what `keep`
+        // takes, and all are valid for the call.
+        let done = unsafe {
+            sys::sj_figure_step(self.world, &request, states.as_mut_ptr(), tell, context, &mut report)
+        };
+        match done {
             // It ran, and says what it left out.
             Status::STEP_OVERFLOW => {}
             status => checked(status)?,
+        }
+        if let Some(pushes) = pushes {
+            pushes.sort_unstable_by_key(|push| (push.part, push.met));
         }
         for (to, from) in parts.iter_mut().zip(&*states) {
             *to = PartState {

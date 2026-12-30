@@ -321,7 +321,7 @@ fn a_figure_allocates_nothing_once_it_is_made() {
                 }
                 let held = Led { part: 0, position: Vec3::Y, rotation: glam::Quat::IDENTITY };
                 let hold = (turn % 2 == 0 && step < 60).then_some(held);
-                figure.step(&chain::step(hold.as_slice()), &mut states).unwrap();
+                figure.step(&chain::step(hold.as_slice()), &mut states, None).unwrap();
             }
         }
     });
@@ -350,6 +350,7 @@ fn nothing_is_allocated_after_with_room() {
     let grounds = [vec![FLOOR], chain::sheet(8)];
     let room = FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, pairs: 1024, contacts: 1024 };
     let mut states = two.states.clone();
+    let mut pushes = Vec::with_capacity(room.pairs);
     let mut figure = Figure::with_room(room, &two.desc(), &two.rest).unwrap();
     let counts = counted(|| {
         for turn in 0..20 {
@@ -368,7 +369,7 @@ fn nothing_is_allocated_after_with_room() {
                     figure.set_ground(grounds[(turn + number / 15) % 2].iter().copied()).unwrap();
                 }
                 let led: &[Led] = if number % 40 < 20 { &led } else { &[] };
-                figure.step(&step(led), &mut states).unwrap();
+                figure.step(&step(led), &mut states, Some(&mut pushes)).unwrap();
             }
         }
     });

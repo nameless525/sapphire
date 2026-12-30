@@ -16,7 +16,7 @@ fn fall(figure: &mut Figure, chain: &Chain, states: &mut [PartState], steps: u32
     figure.start(&chain.desc(), states).unwrap();
     let mut work = FigureWork::default();
     for _ in 0..steps {
-        work = figure.step(&step(&[]), states).unwrap();
+        work = figure.step(&step(&[]), states, None).unwrap();
         assert!(!work.overflowed && work.memory_used <= work.memory, "{work:?}");
         for state in &mut *states {
             state.velocity *= 0.99;
@@ -76,7 +76,7 @@ fn parts_meet_but_not_what_they_overlap_as_they_are_made() {
         states[1].position.x = 0.5;
         figure.start(&chain.desc(), &states).unwrap();
         for _ in 0..120 {
-            figure.step(&FigureStep { gravity: Vec3::ZERO, ..step(&[]) }, &mut states).unwrap();
+            figure.step(&FigureStep { gravity: Vec3::ZERO, ..step(&[]) }, &mut states, None).unwrap();
         }
         assert_eq!(states[1].velocity.x > 0.1, meets, "{apart} apart as made: {states:?}");
     }
@@ -97,7 +97,7 @@ fn a_figure_of_one_part_has_room_for_what_it_runs_into() {
     figure.start(&desc, &states).unwrap();
     let mut met = 0;
     for _ in 0..30 {
-        let work = figure.step(&step(&[]), &mut states).unwrap();
+        let work = figure.step(&step(&[]), &mut states, None).unwrap();
         assert!(!work.overflowed, "{work:?}");
         met += work.contacts;
     }
@@ -109,7 +109,7 @@ fn a_figure_not_started_yet_stands_as_it_was_made() {
     let chain = Chain::new(1.0);
     let mut states = chain.states.clone();
     let mut figure = Figure::new(&chain.desc(), &states).unwrap();
-    figure.step(&step(&[]), &mut states).unwrap();
+    figure.step(&step(&[]), &mut states, None).unwrap();
     for (state, made) in states.iter().zip(&chain.states) {
         assert!(state.position.distance(made.position) < 0.05, "{state:?}, made at {made:?}");
     }
@@ -129,13 +129,13 @@ fn new_ground_starts_with_no_friction_from_the_old() {
         figure.start(&chain.desc(), &[resting]).unwrap();
         for _ in 0..shoves {
             // Shoved each step, so that the floor's friction pushes back.
-            figure.step(&step(&[]), &mut [PartState { velocity: Vec3::X, ..resting }]).unwrap();
+            figure.step(&step(&[]), &mut [PartState { velocity: Vec3::X, ..resting }], None).unwrap();
         }
         figure.start(&chain.desc(), &[resting]).unwrap();
         let mut states = [resting];
         for _ in 0..shoves {
             states[0].velocity = Vec3::X;
-            figure.step(&step(&[]), &mut states).unwrap();
+            figure.step(&step(&[]), &mut states, None).unwrap();
         }
         let ground = GroundPiece::Box {
             center: Vec3::NEG_Y,
@@ -146,7 +146,7 @@ fn new_ground_starts_with_no_friction_from_the_old() {
         states[0].velocity = Vec3::ZERO;
         states[0].spin = Vec3::ZERO;
         figure
-            .step(&FigureStep { velocity_passes: 2, position_passes: 0, ..step(&[]) }, &mut states)
+            .step(&FigureStep { velocity_passes: 2, position_passes: 0, ..step(&[]) }, &mut states, None)
             .unwrap();
         states[0].velocity.x
     };
@@ -178,7 +178,7 @@ fn only_a_joint_whose_limits_change_is_made_anew() {
                 let differ = if number == 61 || number == 65 { hold.len() as u32 } else { 0 };
                 assert_eq!(figure.set_joints(&joints), Ok(differ), "at {number}");
             }
-            figure.step(&step(&[]), &mut states).unwrap();
+            figure.step(&step(&[]), &mut states, None).unwrap();
         }
         states.clone()
     };
@@ -219,11 +219,11 @@ fn a_figure_that_makes_no_sense_is_refused() {
     assert_eq!(figure.set_ground(vec![FLOOR; 129].into_iter()), Err(FigureError::Invalid));
     let slanted = GroundPiece::Plane { normal: Vec3::ONE, offset: 0.0 };
     assert_eq!(figure.set_ground([slanted].into_iter()), Err(FigureError::Invalid));
-    assert_eq!(figure.step(&step(&[]), &mut states[1..]), Err(FigureError::Invalid));
+    assert_eq!(figure.step(&step(&[]), &mut states[1..], None), Err(FigureError::Invalid));
     assert_eq!(
-        figure.step(&FigureStep { seconds: 0.0, ..step(&[]) }, &mut states),
+        figure.step(&FigureStep { seconds: 0.0, ..step(&[]) }, &mut states, None),
         Err(FigureError::Invalid)
     );
     assert_eq!(states, chain.states, "a refused step moves nothing");
-    figure.step(&step(&[]), &mut states).unwrap();
+    figure.step(&step(&[]), &mut states, None).unwrap();
 }

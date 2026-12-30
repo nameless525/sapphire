@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::ptr::{null, null_mut};
+
 use common::figure::{
     LINKS, STEP, fall, figure, floor, joints, leading, lying, made, parts, piece, sheet, slab, world,
 };
@@ -588,7 +590,8 @@ fn a_hinge_stops_at_both_of_its_limits() {
         for _ in 0..240 {
             states[1].angular = [0.0, 0.0, 4.0 * way];
             // SAFETY: a state for each of the two parts, one part led, and a report.
-            let status = unsafe { sj_figure_step(world.0, &step, states.as_mut_ptr(), &mut report) };
+            let status =
+                unsafe { sj_figure_step(world.0, &step, states.as_mut_ptr(), None, null_mut(), &mut report) };
             assert_eq!(status, Status::OK);
         }
         // Both lay turned -90° about Z.
@@ -672,7 +675,8 @@ fn a_fall_with_no_room_for_its_contacts_forgets_what_came_before() {
         let (mut all, mut over, mut report) = (Vec::new(), 0, FigureReport::default());
         for _ in 0..steps {
             // SAFETY: a state for each part, and a report.
-            let status = unsafe { sj_figure_step(world.0, &STEP, states.as_mut_ptr(), &mut report) };
+            let status =
+                unsafe { sj_figure_step(world.0, &STEP, states.as_mut_ptr(), None, null_mut(), &mut report) };
             assert!(status == Status::OK || status == Status::STEP_OVERFLOW, "{status:?}");
             over += usize::from(status == Status::STEP_OVERFLOW);
             all.extend(bits(&states));
@@ -833,7 +837,6 @@ fn a_figure_shares_its_world_with_no_other_body() {
 
 #[test]
 fn a_null_pointer_is_refused() {
-    use std::ptr::{null, null_mut};
     let world = made(&[]);
     let (parts, joints, mut states) = (parts(), joints(), lying(0.0));
     let desc = figure(&parts, &joints);
@@ -850,14 +853,23 @@ fn a_null_pointer_is_refused() {
         assert_eq!(sj_figure_start(world.0, &no_joints, states.as_ptr()), Status::NULL_POINTER);
         assert_eq!(sj_figure_joint(world.0, 0, null()), Status::NULL_POINTER);
         assert_eq!(sj_figure_ground(world.0, null(), 1), Status::NULL_POINTER);
-        assert_eq!(sj_figure_step(world.0, null(), states.as_mut_ptr(), &mut report), Status::NULL_POINTER);
-        let nobody_led = FigureStep { led_count: 1, ..STEP };
         assert_eq!(
-            sj_figure_step(world.0, &nobody_led, states.as_mut_ptr(), &mut report),
+            sj_figure_step(world.0, null(), states.as_mut_ptr(), None, null_mut(), &mut report),
             Status::NULL_POINTER
         );
-        assert_eq!(sj_figure_step(world.0, &STEP, null_mut(), &mut report), Status::NULL_POINTER);
-        assert_eq!(sj_figure_step(world.0, &STEP, states.as_mut_ptr(), null_mut()), Status::NULL_POINTER);
+        let nobody_led = FigureStep { led_count: 1, ..STEP };
+        assert_eq!(
+            sj_figure_step(world.0, &nobody_led, states.as_mut_ptr(), None, null_mut(), &mut report),
+            Status::NULL_POINTER
+        );
+        assert_eq!(
+            sj_figure_step(world.0, &STEP, null_mut(), None, null_mut(), &mut report),
+            Status::NULL_POINTER
+        );
+        assert_eq!(
+            sj_figure_step(world.0, &STEP, states.as_mut_ptr(), None, null_mut(), null_mut()),
+            Status::NULL_POINTER
+        );
         assert_eq!(sj_figure_ground(world.0 + 1, null(), 0), Status::BAD_WORLD);
     }
 }

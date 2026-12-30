@@ -4,6 +4,8 @@
 //! [`sj_figure_create`]; nothing after it touches the heap. Its parts and joints have places, some of which may stand
 //! empty, and everything tells a part or a joint by its place.
 
+use std::ffi::c_void;
+
 use crate::{Place, Status};
 
 /// The most parts a figure has.
@@ -144,6 +146,25 @@ pub struct FigureStep {
     pub reserved: u32,
 }
 
+/// How hard one part was pushed by another of a higher number, or by the ground, over a step. On the other it's the
+/// opposite, at the same place.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Push {
+    pub part: u32,
+    /// A part, or [`NONE`] for the ground.
+    pub met: u32,
+    /// The sum on `part`, N s, without friction.
+    pub push: [f32; 3],
+    /// The sum of the sizes, N s.
+    pub impulse: f32,
+    /// The middle of it, each point as heavy as its push.
+    pub at: [f32; 3],
+}
+
+/// Is told of each [`Push`] of a step, once for a pair, in no order. It may not call back in.
+pub type Tell = extern "C" fn(context: *mut c_void, push: *const Push);
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FigureReport {
@@ -166,6 +187,7 @@ const _: () = {
     assert!(size_of::<PartState>() == 52);
     assert!(size_of::<Piece>() == 44);
     assert!(size_of::<Led>() == 32);
+    assert!(size_of::<Push>() == 36);
     assert!(size_of::<FigureStep>() == 40);
     assert!(size_of::<FigureReport>() == 48);
     assert!(PART_WORDS * 32 == MAX_PARTS);
@@ -212,10 +234,15 @@ unsafe extern "C" {
     /// Moves the figure on. `states` holds each part's velocity to begin with, though a led part's isn't read, and gets
     /// how each part stands and moves after it. An empty place's stays as it was. [`Status::STEP_OVERFLOW`] as in
     /// [`sj_world_step`](crate::sj_world_step), with everything written.
+    ///
+    /// `tell`, if there is one, hears of every push in this step, and of none if it overflowed. Not in them: friction, the
+    /// joints, what puts places right after the speeds, a swept hit in the step it was swept in, and a led part on the ground.
     pub fn sj_figure_step(
         world: u64,
         step: *const FigureStep,
         states: *mut PartState,
+        tell: Option<Tell>,
+        context: *mut c_void,
         out: *mut FigureReport,
     ) -> Status;
 }

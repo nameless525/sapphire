@@ -114,6 +114,20 @@ typedef struct SjFigureStep
     uint32_t reserved;
 } SjFigureStep;
 
+// How hard one part was pushed by another of a higher number, or by the ground, over a step. On the other it's the opposite,
+// at the same place.
+typedef struct SjPush
+{
+    uint32_t part;
+    uint32_t met;  // a part, or SJ_NONE for the ground
+    float push[3]; // the sum on `part`, N s, without friction
+    float impulse; // the sum of the sizes, N s
+    float at[3];   // the middle of it, each point as heavy as its push
+} SjPush;
+
+// Is told of each, once for a pair, in no order. It may not call back in.
+typedef void (*SjTell)(void *context, const SjPush *push);
+
 typedef struct SjFigureReport
 {
     uint32_t touching[SJ_PART_WORDS]; // the parts that touch the ground, a bit each
@@ -151,7 +165,9 @@ SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) n
 SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count) noexcept;
 // Moves the figure on. `states` holds each part's velocity to begin with, though a led part's isn't read, and gets how
 // each part stands and moves after it. An empty place's stays as it was. SJ_STEP_OVERFLOW as in sj_world_step, with everything written.
-SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *states, SjFigureReport *out) noexcept;
+// `tell`, if there is one, hears of every push in this step. It hears of none if the step overflowed. Not in them: friction,
+// the joints, what puts places right after the speeds, a swept hit in the step it was swept in, and a led part on the ground.
+SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *states, SjTell tell, void *context, SjFigureReport *out) noexcept;
 
 #ifdef __cplusplus
 }

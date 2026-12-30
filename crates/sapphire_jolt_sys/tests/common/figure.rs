@@ -149,7 +149,9 @@ impl World {
         assert_eq!(states.len(), LINKS);
         let mut report = FigureReport::default();
         // SAFETY: a state for each part of the chain, and a report.
-        let status = unsafe { sj_figure_step(self.0, step, states.as_mut_ptr(), &mut report) };
+        let status = unsafe {
+            sj_figure_step(self.0, step, states.as_mut_ptr(), None, std::ptr::null_mut(), &mut report)
+        };
         (status, report)
     }
 }

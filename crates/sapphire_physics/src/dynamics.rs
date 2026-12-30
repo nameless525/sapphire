@@ -199,6 +199,30 @@ pub struct FigureStep<'a> {
     pub led: &'a [Led],
 }
 
+/// What a part touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Met {
+    Part(usize),
+    Ground,
+}
+
+/// How hard a part and another of a higher number pushed each other over a step, or a part and the ground. On the other it's
+/// `-push`, at the same place.
+///
+/// Friction isn't in it, nor a joint's pull, nor what puts places right once the speeds are solved. A hit that only a fast
+/// part's sweep found counts from the next step on. A led part and the ground don't push each other at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Push {
+    pub part: usize,
+    pub met: Met,
+    /// The sum on `part`, N s.
+    pub push: Vec3,
+    /// The sum of the sizes, N s. It's also what a part wedged from two sides by one other feels, where `push` is nothing.
+    pub impulse: f32,
+    /// The middle of it, each point as heavy as its push, with everybody where they stood before the step.
+    pub at: Vec3,
+}
+
 /// Some of a [`Figure`]'s parts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PartSet(pub(crate) [u32; MAX_PARTS / 32]);
@@ -321,12 +345,17 @@ impl Figure {
 
     /// Moves it on. `states` holds the velocity each part begins with, and gets how each part stands and moves after. An
     /// empty place's stays as it was.
+    ///
+    /// `pushes` is emptied and filled with what pushed in this step, by part and then by what it met. It's empty after a step
+    /// that overflowed: Jolt may have kept an old push for a contact it had no room to solve. It grows to one for each pair
+    /// that touches, so one with room for [`FigureRoom::pairs`] never allocates.
     pub fn step(
         &mut self,
         step: &FigureStep<'_>,
         states: &mut [PartState],
+        pushes: Option<&mut Vec<Push>>,
     ) -> Result<FigureWork, FigureError> {
-        self.native.step(step, states)
+        self.native.step(step, states, pushes)
     }
 }
 

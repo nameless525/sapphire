@@ -93,7 +93,7 @@ impl Arm {
             position_passes: 3,
             led: &[Led { part: 0, position: Vec3::ZERO, rotation: Quat::IDENTITY }],
         };
-        assert_eq!(self.figure.step(&step, &mut self.states).unwrap().touching, PartSet::default());
+        assert_eq!(self.figure.step(&step, &mut self.states, None).unwrap().touching, PartSet::default());
     }
 
     /// How far it bends, strays and turns, in degrees.

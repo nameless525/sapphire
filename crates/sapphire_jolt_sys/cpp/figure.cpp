@@ -13,6 +13,7 @@
 
 #include "ground.h"
 #include "solver.h"
+#include "visitor.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -40,6 +41,7 @@ static_assert(sizeof(SjFigure) == 48);
 static_assert(sizeof(SjPartState) == 52);
 static_assert(sizeof(SjPiece) == 44);
 static_assert(sizeof(SjLed) == 32);
+static_assert(sizeof(SjPush) == 36);
 static_assert(sizeof(SjFigureStep) == 40);
 static_assert(sizeof(SjFigureReport) == 48);
 static_assert(SJ_PART_WORDS * 32 == SJ_MAX_PARTS);
@@ -625,7 +627,7 @@ public:
         mSystem.RestoreState(nothing);
     }
 
-    void Step(WorldView &world, const SjFigureStep &step, SjPartState *states, SjFigureReport &out)
+    void Step(WorldView &world, const SjFigureStep &step, SjPartState *states, SjTell tell, void *context, SjFigureReport &out)
     {
         PhysicsSettings settings = mSystem.GetPhysicsSettings();
         settings.mNumVelocitySteps = step.velocity_passes;
@@ -655,10 +657,20 @@ public:
                 body.SetAngularVelocityClamped(Load(states[i].angular));
             }
         }
+        // Jolt keeps a point in the spaces of the two bodies, as they stood before the step.
+        Stood stood[SJ_MAX_PARTS];
+        if (tell != nullptr)
+            for (uint i = 0; i < mPartPlaces; ++i)
+                stood[i] = { mParts[i].body->GetPosition(), mParts[i].body->GetRotation() };
         std::memset(mTouching, 0, sizeof(mTouching));
         mContacts = 0;
         SjStepReport stepped;
         world.Step(step.seconds, stepped);
+        // One with no room for a contact may have kept an old impulse of it.
+        if (stepped.overflow != 0)
+            SapphireStateVisitor::sLookAgain(mSystem);
+        else if (tell != nullptr)
+            Tell(stood, tell, context);
         std::memcpy(out.touching, mTouching, sizeof(mTouching));
         out.contacts = mContacts;
         out.overflow = stepped.overflow;
@@ -701,6 +713,42 @@ private:
     {
         bodies.RemoveBody(body->GetID());
         bodies.DestroyBody(body->GetID());
+    }
+
+    struct Stood
+    {
+        RVec3 position;
+        Quat rotation;
+    };
+
+    void Tell(const Stood *stood, SjTell tell, void *context)
+    {
+        const BodyLockInterface &bodies = mSystem.GetBodyLockInterfaceNoLock();
+        SapphireStateVisitor::sPairs(mSystem, [&](BodyID id_a, BodyID id_b, auto points) {
+            const Body &a = *bodies.TryGetBody(id_a), &b = *bodies.TryGetBody(id_b);
+            bool on_ground = &a == mGroundBody;
+            uint number_a = a.GetCollisionGroup().GetSubGroupID(), number_b = b.GetCollisionGroup().GetSubGroupID();
+            const Stood ground { RVec3::sZero(), Quat::sIdentity() };
+            const Stood &stood_a = on_ground ? ground : stood[number_a], &stood_b = stood[number_b];
+            // Bodies are made by number, the ground's first. So `a` is the lower, but for the ground.
+            const Stood &own = on_ground ? stood_b : stood_a;
+            Vec3 to_a(stood_a.position - own.position), to_b(stood_b.position - own.position);
+            // In `f64`, in Jolt's own order: one thread solves, so that's always the same.
+            DVec3 push = DVec3::sZero(), at = DVec3::sZero();
+            double impulse = 0.0;
+            points([&](Vec3Arg normal, Vec3Arg on_a, Vec3Arg on_b, float each) {
+                push += DVec3(stood_b.rotation * normal) * double(each);
+                at += DVec3(0.5f * (to_a + stood_a.rotation * on_a + to_b + stood_b.rotation * on_b)) * double(each);
+                impulse += double(each);
+            });
+            // Jolt lists every surface within 2 cm.
+            if (!(impulse > 0.0))
+                return;
+            SjPush out { on_ground ? number_b : number_a, on_ground ? SJ_NONE : number_b, {}, float(impulse), {} };
+            Vec3(on_ground ? push : -push).StoreFloat3(reinterpret_cast<Float3 *>(out.push));
+            Vec3(own.position + at / impulse).StoreFloat3(reinterpret_cast<Float3 *>(out.at));
+            tell(context, &out);
+        });
     }
 
     void Touch(const Body &a, const Body &b, const ContactManifold &manifold)
@@ -999,7 +1047,7 @@ SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count)
     });
 }
 
-SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *states, SjFigureReport *out) noexcept
+SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *states, SjTell tell, void *context, SjFigureReport *out) noexcept
 {
     if (step == nullptr || (step->led == nullptr && step->led_count != 0) || states == nullptr || out == nullptr)
         return SJ_NULL_POINTER;
@@ -1021,7 +1069,7 @@ SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *s
         }
         if (next != step->led_count) // twice, out of order or past the last
             return SJ_INVALID_VALUE;
-        in.Step(view, *step, states, *out);
+        in.Step(view, *step, states, tell, context, *out);
         return out->overflow == 0 ? SJ_OK : SJ_STEP_OVERFLOW;
     });
 }

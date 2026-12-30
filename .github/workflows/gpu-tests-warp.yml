@@ -155,11 +155,12 @@ jobs:
           python .github/scripts/gpu_test_shards.py --shard ${{ matrix.shard }} --shards 8 \
             apps/sapphire_sandbox crates/sapphire_stage game/game_combat game/game_ui
 
-  # The one check to read: a cancelled or skipped shard is not a pass.
+  # The one check to read: a cancelled or skipped shard is not a pass. A run that was cancelled as a whole doesn't wait
+  # for it (see `gpu-tests-summary` in ci.yml).
   gpu-tests-summary:
     name: GPU tests (dx12-warp)
     needs: [gpu-tests-build, gpu-tests]
-    if: always() && github.event_name != 'schedule'
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

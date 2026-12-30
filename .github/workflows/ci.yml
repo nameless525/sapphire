@@ -1129,11 +1129,12 @@ jobs:
             apps/sapphire_sandbox crates/sapphire_stage game/game_combat game/game_ui
 
   # The one check to read: a cancelled or skipped shard is not a pass. It keeps the single job's name, so
-  # nothing that reads the check changes.
+  # nothing that reads the check changes. A run that was cancelled as a whole doesn't wait for it: with `always()` such a
+  # run lived on until a machine was free for this job, hours at times, and held up the pull request's next run.
   gpu-tests-summary:
     name: GPU tests (vulkan-lavapipe)
     needs: [gpu-tests-build, gpu-tests]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

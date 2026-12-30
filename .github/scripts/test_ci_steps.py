@@ -318,7 +318,8 @@ class CiStepsTests(unittest.TestCase):
             self.assertRegex(steps[uploads[-1]], r"(?m)^        id: upload$", name)
             for reader, guard in readers.items():
                 self.assertIsNotNone(guard, f"{reader} is skipped when {name} fails after its upload")
-                if guard[1] != "always()":
+                # With nothing more, a job runs whatever its needs came to, and has to read their results itself.
+                if guard[1] != "${{ !cancelled() }}" or f"needs.{name}.result" not in jobs[reader]:
                     self.assertIn("!cancelled()", guard[1], reader)
                     self.assertIn(f"needs.{name}.outputs.uploaded == 'true'", guard[1], reader)
         self.assertEqual(producers, {"golden-build-windows", "gpu-tests-build", "mobile-build-android"})

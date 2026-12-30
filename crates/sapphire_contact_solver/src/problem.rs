@@ -32,6 +32,11 @@ pub enum Site {
 /// tangent. The place comes first. A facing pulls with a third of a grip at most, so one that the joints can't give, or
 /// only by turning far from the target, stays open, and the end stays where it is held.
 ///
+/// A [`ContactKind::KeepOut`] asks for no place. It says how near any capsule of one segment may come to any of the
+/// other: [`Self::gap`] in place of what the two would keep by themselves, as far as its weight goes. Above zero they
+/// stay that far apart, below it one may be that deep in the other. Its places, its flags and its room say nothing, and
+/// both ends are on members. All other pairs keep out of each other without a goal ([`Problem::keep_out`]).
+///
 /// [`ContactFlags::REQUIRED`] and [`ContactFlags::LOAD_BEARING`] say what the caller makes of an answer. The solver
 /// ignores them.
 #[derive(Clone, Copy, Debug, PartialEq)]

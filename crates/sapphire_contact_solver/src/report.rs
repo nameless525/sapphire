@@ -56,7 +56,7 @@ impl Scratch {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Met {
     /// How far its first end is from where it should be, in metres: from its place, or for one that may slide from the
-    /// surface or from the edge of its room, whichever is more.
+    /// surface or from the edge of its room, whichever is more. Of a keep-out: how much nearer than asked its two are.
     pub gap: f32,
     /// How far it has slid from the place it was asked at, in metres. Nothing for one that's pinned.
     pub slid: f32,
@@ -122,7 +122,10 @@ impl Solution {
         self.offsets.clear();
         self.root_wants.clear();
         self.goals.clear();
-        self.goals.resize(work.rows.aims.len(), Met::default());
+        self.goals.resize(work.rows.aims.len() + work.pairs.kept.len(), Met::default());
+        for kept in &work.pairs.kept {
+            self.goals[kept.goal].gap = kept.missed(figures).get();
+        }
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);
             self.goals[aim.goal] = Met {
@@ -170,8 +173,8 @@ pub struct Report {
     /// answers to one problem, and nothing else, and only while every goal has its full weight: one that's under way is
     /// in it by about what it costs.
     pub cost: f32,
-    /// How deep one capsule is in another at most, in metres, past what their flesh gives and what the clips have of one
-    /// body. A pair that a contact joins isn't in it.
+    /// How deep one capsule is in another at most, in metres, past what their flesh gives, what the clips have of one
+    /// body and what a [`KeepOut`](sapphire_contact::ContactKind::KeepOut) asks. A pair that a contact joins isn't in it.
     pub deepest: f32,
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
@@ -221,10 +224,9 @@ pub enum Unsolved {
     Malformed,
     /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
     NoRoom,
-    /// A target isn't a body's 19 segments, or a goal is on a member that isn't there.
+    /// A target isn't a body's 19 segments, or a goal is on a member that isn't there, or a keep-out isn't between two
+    /// segments on members that have capsules and share no joint.
     Mismatched,
-    /// A goal is a [`ContactKind::KeepOut`](sapphire_contact::ContactKind::KeepOut), which can't be solved yet.
-    KeepOut,
 }
 
 impl fmt::Display for Unsolved {
@@ -236,7 +238,6 @@ impl fmt::Display for Unsolved {
             Self::Mismatched => {
                 "a target isn't a body's 19 segments, or a goal is on a member that isn't there"
             }
-            Self::KeepOut => "a goal is a keep-out, which can't be solved yet",
         })
     }
 }

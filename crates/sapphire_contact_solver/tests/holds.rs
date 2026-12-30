@@ -676,7 +676,7 @@ fn a_bad_problem_moves_nothing() {
         ))
         .is_ok()
     );
-    refuse(Unsolved::KeepOut, &|scene| scene.goals[2].kind = ContactKind::KeepOut);
+    refuse(Unsolved::Mismatched, &|scene| scene.goals[2].kind = ContactKind::KeepOut);
     refuse(Unsolved::Mismatched, &|scene| {
         let Site::On { member, .. } = &mut scene.goals[0].ends[0] else { unreachable!() };
         *member = 2;

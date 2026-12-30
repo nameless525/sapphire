@@ -20,7 +20,7 @@ pub(crate) struct Hold {
     pub pull: f32,
 }
 
-/// How firmly each kind does. A keep-out isn't held at a place, and [`solve`](crate::solve()) refuses one.
+/// How firmly each kind does. A keep-out isn't held at a place, and has no rows of its own.
 pub(crate) fn hold(kind: ContactKind) -> Hold {
     match kind {
         ContactKind::Support => Hold { softness: 1e-5, pull: 30.0 },

@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use sapphire_contact::ContactFlags;
+use sapphire_contact::{ContactFlags, ContactKind};
 
 use crate::capsule::RIDDEN;
 use crate::figure::{Figure, PATH, SEGMENTS};
@@ -677,7 +677,9 @@ impl<R: Real> Rows<R> {
     /// Takes the goals of a problem, and lists their rows, still empty.
     pub fn take(&mut self, goals: &[Goal], figures: &[Figure<R>]) -> Result<(), Unsolved> {
         self.aims.clear();
-        self.aims.extend(goals.iter().enumerate().map(|(at, goal)| Aim::new(at, goal, figures)));
+        // A keep-out has no rows of its own: it says how near the pairs of its two segments may come.
+        let asked = goals.iter().enumerate().filter(|(_, goal)| goal.kind != ContactKind::KeepOut);
+        self.aims.extend(asked.map(|(at, goal)| Aim::new(at, goal, figures)));
         let member_of = |aim: &Aim<R>| match aim.movers() {
             [Some(a), Some(b)] if a.member() != b.member() => MEMBERS,
             [a, b] => a.or(b).map_or(MEMBERS, On::member),

@@ -90,8 +90,7 @@
 //!
 //! # Not built yet (M7 I4's next steps)
 //!
-//! - **Bodies don't keep out of a wall or a table,** and a goal of kind
-//!   [`KeepOut`](sapphire_contact::ContactKind::KeepOut) is refused.
+//! - **Bodies don't keep out of a wall or a table.**
 //! - **Every solve begins at the clips.** A group's tick will go on from the last one's pose, which takes fewer
 //!   iterations.
 //! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight

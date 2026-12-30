@@ -3,9 +3,9 @@
 use std::f32::consts::PI;
 
 use sapphire_body::{ProxyId, SegmentId};
-use sapphire_contact::ContactKind;
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve,
+    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, Unsolved, solve,
 };
 use sapphire_math::Vec3;
 
@@ -139,4 +139,89 @@ fn a_clip_may_touch_itself() {
     let report = bench.solve(&scene, 8);
     assert!(report.settled && report.iterations < 2 && report.deepest < 1e-6, "{report:?}");
     assert!(apart(&scene.targets[0], &bench.pose(0)) < 1e-5);
+}
+
+/// A keep-out's two segments end as far apart as it asks and no farther, or as deep in each other as it lets them, and
+/// half way there at half weight. Everybody else keeps off as before.
+#[test]
+fn a_keep_out_sets_how_near_two_come() {
+    let mut bench = Bench::new();
+    let hand = hand_slides("breastbone", 0.05, ContactFlags::NONE);
+    let [forearm, chest] = [ProxyId::RightForearm, ProxyId::LowerChest];
+    let off = |scene: &Scene, bench: &Bench| {
+        let own = capsules(scene, &bench.pose(0));
+        let of = |id| own.iter().find(|own| own.0 == id).expect("a capsule").1;
+        // The chest has two.
+        gap(&of(forearm), &of(chest)).min(gap(&of(forearm), &of(ProxyId::UpperChest)))
+    };
+    bench.solve(&hand, 200);
+    let free = off(&hand, &bench);
+    assert!((0.05..0.1).contains(&free), "the arm comes near by itself: {free}");
+    for asked in [0.25, 0.15, 0.05] {
+        for weight in [1.0, 0.5, 0.0] {
+            let mut scene = hand.clone();
+            let mut keep =
+                goal(ContactKind::KeepOut, [on(0, 1.0, "elbow", Right), on(0, 1.0, "waist", Left)]);
+            for (site, id) in keep.ends.iter_mut().zip([forearm, chest]) {
+                let Site::On { segment, .. } = site else { unreachable!() };
+                *segment = id.segment();
+            }
+            let keep =
+                scene.add(Goal { gap: asked, weight: ContactLoad::from_share(weight).unwrap(), ..keep });
+            let report = bench.solve(&scene, 200);
+            let (found, met) = (off(&scene, &bench), bench.out.goal(keep));
+            assert!(report.settled && report.deepest < 1e-4, "{asked}, {weight}: {report:?}");
+            let wanted = free.max(asked * weight);
+            assert!((found - wanted).abs() < 1e-3, "{asked}, {weight}: {found}, not {wanted}");
+            assert!(
+                (met.gap - (asked - found).max(0.0)).abs() < 1e-4 && met.pull == 0.0,
+                "{asked}, {weight}: {met:?}"
+            );
+        }
+    }
+
+    // And nearer than they'd come by themselves, where all that would be in the way may.
+    let mut two = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.15, PI)]);
+    two.goals.clear();
+    let [one, other] = [0, 1].map(|member| capsules(&two, &two.targets[member]));
+    let mut asked = Vec::new();
+    for ((a, x), (b, y)) in one.iter().flat_map(|a| other.iter().map(move |b| (a, b))) {
+        let pair = [a.segment(), b.segment()];
+        if gap(x, y) < 0.05 && !asked.contains(&pair) {
+            asked.push(pair);
+            let Site::On { place, .. } = on(0, 1.0, "waist", Left) else { unreachable!() };
+            let ends = [0, 1].map(|member| Site::On { member: member as u8, segment: pair[member], place });
+            two.add(Goal { gap: -0.02, ..goal(ContactKind::KeepOut, ends) });
+        }
+    }
+    let report = bench.solve(&two, 200);
+    let poses = bench.poses(&two);
+    two.goals.clear();
+    let deep = deepest(&two, &poses);
+    assert!(report.settled && (0.019..0.0205).contains(&deep), "{deep}: {report:?}");
+}
+
+/// What two segments could never keep is refused.
+#[test]
+fn a_keep_out_is_for_two_that_can_be_apart() {
+    use SegmentId as S;
+    let Site::On { place, .. } = on(0, 1.0, "waist", Left) else { unreachable!() };
+    let of = |member, segment| Site::On { member, segment, place };
+    let ask = |ends: [Site; 2]| {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.8, PI)]);
+        scene.add(goal(ContactKind::KeepOut, ends));
+        let mut bench = Bench::new();
+        scene.problem(8, |problem| solve(problem, &mut bench.scratch, &mut bench.out)).map(|_| ())
+    };
+    for ends in [
+        [of(0, S::Head), Site::At(place)],
+        [of(0, S::Head), of(0, S::Head)],
+        [of(0, S::LeftForearm), of(0, S::LeftHand)],
+        [of(0, S::LeftClavicle), of(1, S::Head)],
+        [of(0, S::Head), of(2, S::Head)],
+    ] {
+        assert_eq!(ask(ends), Err(Unsolved::Mismatched), "{ends:?}");
+    }
+    assert_eq!(ask([of(0, S::Head), of(1, S::Head)]), Ok(()));
+    assert_eq!(ask([of(0, S::LeftHand), of(0, S::Head)]), Ok(()));
 }

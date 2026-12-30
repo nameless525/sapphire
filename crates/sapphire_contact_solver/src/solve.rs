@@ -11,7 +11,7 @@ use crate::figure::{Eases, Figure, Moves, Pose, SEGMENTS};
 use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
 use crate::matrix::Matrix;
-use crate::pairs::Pairs;
+use crate::pairs::{Pairs, has_capsule, joined_by_a_joint};
 use crate::problem::{Problem, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
@@ -335,7 +335,16 @@ fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
     }
     for goal in problem.goals {
         if goal.kind == ContactKind::KeepOut {
-            return Err(Unsolved::KeepOut);
+            // It's for two segments that have a capsule and could be apart.
+            let on = goal.ends.map(|site| match site {
+                Site::On { member, segment, .. } => Some((member, segment.index())),
+                Site::At(_) => None,
+            });
+            match on {
+                [Some((m, a)), Some((n, b))]
+                    if has_capsule(a) && has_capsule(b) && !(m == n && joined_by_a_joint(a, b)) => {}
+                _ => return Err(Unsolved::Mismatched),
+            }
         }
         // What a facing reads besides the normals: of the first end the tangent, of the second only for a whole frame.
         let frame = goal.flags.contains(ContactFlags::ALIGN_FRAME);

@@ -28,9 +28,11 @@ pub struct Room {
 }
 
 impl Room {
-    /// For the largest group, with all the contacts that a [`ContactSet`] lets one have.
+    /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: its rows
+    /// run out first. With every heel and ball planted there are enough for 44 more goals whose normals should meet, and
+    /// the limits of joints share those.
     pub const EIGHT: Self = Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 320, numbers: 9_000 };
-    /// For up to six.
+    /// For up to six: with every heel and ball planted, 25 more goals whose normals should meet.
     pub const SIX: Self = Self { members: 6, goals: 72, rows: 200, numbers: 4_300 };
 }
 

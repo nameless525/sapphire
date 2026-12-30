@@ -74,13 +74,13 @@
 //!    last step pulled.
 //! 3. **The matrix** (`spread`, `matrix`, `factor`). How far a pull along one row moves another's number comes from one
 //!    6×6 matrix where the two rows' ways through a body part. Planted legs are folded in first, and what's left is a
-//!    few rows a member, solved for all of them at once. Limits that would pull are let go and those that break are
-//!    taken up, until none is wrong (`solve`).
+//!    few rows a member, solved for all of them at once. A goal that ramps in has its weight here. Limits that would pull
+//!    are let go and those that break are taken up, until none is wrong (`solve`).
 //! 4. **The step** (`sweeps`, `figure`). The pulls go through each body once, from the tips in, and give every joint's
 //!    turn. How much of it is taken depends on how it agrees with the last.
 //!
-//! It stops when every row is met and the pose stands still, or when it has had its iterations. Every number that was
-//! chosen is in `tuning`, with its unit and its reason. Everything is written over a number type (`real`), so that a test
+//! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
+//! has had its iterations. Every number that was chosen is in `tuning`, with its unit and its reason. Everything is written over a number type (`real`), so that a test
 //! can count what a solve costs with the code that runs.
 //!
 //! **To add a kind of row,** see the page of `rows`.

@@ -357,8 +357,8 @@ sapphire_jolt_sys = ["sapphire_physics"]
 
 # Crates that each solve one thing, and never see each other (ADR 0006): none may reach another through normal
 # or build dependencies, directly or through others, whatever [allow] says. A solver takes plain data and gives
-# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does. The
-# table itself has to be here.
+# plain data, and what needs two of them sits above both. Each has the simulation crates' clippy.toml, so the same
+# calls give the same bits. A new solver joins the list when its crate does. The table itself has to be here.
 [solvers]
 crates = ["sapphire_ragdoll"]
 

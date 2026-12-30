@@ -125,7 +125,8 @@ pub(crate) fn blow_in_world(push: Vec3, side: Side, world_from_model: &Mat4, twi
 
 #[cfg(test)]
 mod tests {
-    use sapphire_math::{Quat, Vec2};
+    use sapphire_math::Vec2;
+    use sapphire_math::det::quat_from_rotation_y;
 
     use super::*;
 
@@ -149,7 +150,7 @@ mod tests {
     fn a_throw_follows_the_blow_into_the_world() {
         let fall = DeathFall::shipped();
         let facing_x =
-            Mat4::from_rotation_translation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::ONE);
+            Mat4::from_rotation_translation(quat_from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::ONE);
         let front = HitTaken::new(Vec2::new(0.0, 1.0), None, 2, 0.0).expect("a hit");
         let throw = fall.throw(Some(&front), &facing_x);
         // Facing +X, so pushed toward −X.

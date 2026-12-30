@@ -76,7 +76,7 @@ use sapphire_physics::dynamics::{
     MOST_SLACK, Part, PartState,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
-use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint};
+use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
 
 pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
@@ -293,7 +293,7 @@ impl Ragdoll {
         }
         let mut taken = 0_u32;
         self.rig.aim(target, world_from_model, |index, place| {
-            if place.0.abs().max_element() <= FARTHEST && (place.1.length_squared() - 1.0).abs() <= 5e-4 {
+            if place.0.abs().max_element() <= FARTHEST && is_unit(place.1, 5e-4) {
                 self.targets[index] = place;
                 taken |= 1 << index;
             }

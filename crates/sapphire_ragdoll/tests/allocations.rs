@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sapphire_body_pose::CharacterPose;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
+use sapphire_math::det::{quat_from_rotation_x, quat_from_rotation_z};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::dynamics::solver_allocations;
 use sapphire_pose_formats::skeleton::Skeleton;
@@ -140,9 +141,9 @@ fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
             if frame % 240 == 100 {
                 ragdoll.throw(Vec3::new(0.5, 0.0, -1.0), Vec3::X * -1.5);
             }
-            target[1].rotation = Quat::from_rotation_x(0.01 * (frame % 30) as f32);
+            target[1].rotation = quat_from_rotation_x(0.01 * (frame % 30) as f32);
             // Past what its body's arm goes, and back.
-            target[14].rotation = Quat::from_rotation_z(0.03 * (frame % 40) as f32);
+            target[14].rotation = quat_from_rotation_z(0.03 * (frame % 40) as f32);
             if ragdoll.is_powered() {
                 ragdoll.drive_toward(&target, &place);
             }

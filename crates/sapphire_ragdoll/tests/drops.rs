@@ -594,6 +594,10 @@ fn a_shape_too_large_is_left_out_alone() {
 /// what there is to see of it. Near a half turn of swing a twist says little by itself, since a wide one hardly moves
 /// the limb. Of an elbow or a knee, the furthest that its bend, its stray and its turn are past theirs. `parent` and
 /// `child` are their segments' turns.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a test measures with std's trigonometry, apart from what it tests"
+)]
 fn past_limit(limit: &JointLimit, parent: Quat, child: Quat) -> f32 {
     let (axis, beside, rest, (most, low, high)) = match *limit {
         JointLimit::SwingTwist {

@@ -2,8 +2,8 @@
 //! isn't, and cost nothing in between.
 
 use sapphire_body_pose::{CharacterPose, Transform};
-use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, sin};
-use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_from_rotation_z, quat_mul, sin};
+use sapphire_math::{Mat4, Vec3};
 use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{
     Ragdoll, RagdollGround, RagdollMakeError, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
@@ -230,6 +230,6 @@ fn a_body_on_another_skeleton_is_refused() {
     taller[SHIN].translation.y -= 0.02;
     assert!(refused(&taller), "the same joints, one of them 2 cm lower");
     let mut askew = rest;
-    askew[ARM].rotation = Quat::from_rotation_z(0.05);
+    askew[ARM].rotation = quat_from_rotation_z(0.05);
     assert!(refused(&askew), "the same joints, one of them turned");
 }

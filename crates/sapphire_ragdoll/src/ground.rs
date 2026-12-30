@@ -3,7 +3,7 @@
 
 use sapphire_math::det::{min, quat_conjugate, quat_rotate};
 use sapphire_math::{Quat, Vec3};
-use sapphire_pose_formats::ragdoll::{BodyShape, unit};
+use sapphire_pose_formats::ragdoll::{BodyShape, is_unit, unit};
 
 /// The most shapes a [`RagdollGround`] holds: what lies near one ragdoll. A terrain's squares round a
 /// ragdoll lying with its arms out across the grid, with a metre's room, come to about 72 triangles
@@ -77,7 +77,7 @@ impl RagdollShape {
             Self::Box { center, rotation, half_extents } => {
                 finite(center)
                     && rotation.is_finite()
-                    && (rotation.length_squared() - 1.0).abs() < 1e-3
+                    && is_unit(rotation, 1e-3)
                     && finite(half_extents)
                     && half_extents.min_element() > 0.0
             }

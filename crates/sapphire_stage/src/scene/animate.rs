@@ -79,10 +79,12 @@ impl Scene {
         let mut everyone = List::new(lines, Arc::clone(&self.ground));
         let midway = Midway::start();
         list(self, with, &mut everyone);
-        let mut listed = Posing::new(everyone);
+        let mut listed = Posing::new(everyone, self.joined.lend(), self.ecs.world_mut());
         pose(self, with, &mut listed);
         let posed = Posed::everyone(listed);
-        let frame = posed.finish(self.ecs.world_mut());
+        let jobs = self.anim_jobs;
+        let (frame, joins) = posed.finish(self.ecs.world_mut(), jobs);
+        self.joined.take_back(joins);
         drop(midway);
         read(self, with, &frame);
         self.finished = Some(frame);

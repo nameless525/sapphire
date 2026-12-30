@@ -346,6 +346,11 @@ impl IkDriver {
         self.feet_weight
     }
 
+    /// Its feet as last solved, for how much each sole stands: `None` for a rig without legs.
+    pub(crate) fn feet(&self) -> Option<&sapphire_anim::FootPlacement> {
+        self.ik.feet()
+    }
+
     /// The inputs it runs on.
     pub(crate) fn controls(&self) -> IkControls {
         self.controls

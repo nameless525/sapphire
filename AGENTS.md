@@ -107,7 +107,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L4 | `sapphire_patch` | Patch download and install by hash |
 | L5 | `sapphire_controls` | Combat's bindings: input actions to the simulation's `TickActions`, remapping |
 | L5 | `sapphire_cues` | Gameplay cues to effects, sound, shake, screen effects, rumble |
-| L5 | `sapphire_interaction` | Groups of characters in contact: who is in one, its clock, what is let go and what is drawn (nothing uses it yet) |
+| L5 | `sapphire_interaction` | Groups of characters in contact: who is in one, its clock, what is let go and what is drawn |
 | L5 | `sapphire_stage` | A GPU, cooked content and a scene, stepped and drawn; shared by apps, the game and the editor |
 | L6 | `game_combat` | A fight's app side: arena, camera, enemies, cues, live tuning |
 | L6 | `game_ui` | The game's HUD, menus, settings and dialogue panel |

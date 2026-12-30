@@ -1458,6 +1458,7 @@ impl Scene {
         {
             server.unmount(&previous.pack)?;
         }
+        self.end_groups();
         if let Some(previous) = self.zone.take() {
             self.leave_ambient();
             let effects = &mut self.world_effects;
@@ -2325,6 +2326,7 @@ impl Scene {
         content: &mut Content,
         kept: &[String],
     ) -> Option<Result<UnmountReport, MountError>> {
+        self.end_groups();
         self.end_zone_walk();
         let ZoneStage { streamer, pack, .. } = self.zone.take()?;
         self.leave_ambient();

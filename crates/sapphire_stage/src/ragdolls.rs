@@ -417,16 +417,22 @@ impl MeshBody {
         self.0.as_ref().map_or(0, |body| content.version_of(body))
     }
 
-    /// Its limits on the mesh's skeleton, or none if the cook made no body. A body made for another version of the
-    /// skeleton is an error. Allocates: a kind's ragdolls share one.
+    /// Its limits on the mesh's skeleton, as [`Self::body`] has the body: none if there's none. A kind's ragdolls share
+    /// one.
     pub fn limits(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<BodyLimits, String> {
+        self.body(skeleton, content).map(BodyLimits)
+    }
+
+    /// The body on the mesh's skeleton, for a [group](crate::Scene::join) that its character joins, or none if the cook
+    /// made none. A body made for another version of the skeleton is an error. Allocates.
+    pub fn body(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<Option<Arc<Body>>, String> {
         let (Some(body), Some(joints)) =
             (self.0.as_ref().and_then(|body| content.read(body)), content.read(skeleton))
         else {
-            return Ok(BodyLimits::default());
+            return Ok(None);
         };
         body_on(body.to_native(), skeleton.id(), joints)
-            .map(|body| BodyLimits(body.map(Arc::new)))
+            .map(|body| body.map(Arc::new))
             .map_err(|error| format!("the character's body: {error}"))
     }
 }

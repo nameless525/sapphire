@@ -1447,6 +1447,22 @@ fn closing_a_zone_clears_its_prints() {
     assert!(!scene.may_print(), "nor declared");
 }
 
+/// Whether `groups` have the group `key`.
+fn is_in(groups: Option<&mut sapphire_interaction::Groups>, key: sapphire_contact::GroupKey) -> bool {
+    groups.expect("no frame has them").groups().iter().any(|group| group.key() == key)
+}
+
+/// Whoever is joined together in a zone isn't in the next.
+#[test]
+fn a_zone_trip_empties_the_groups() {
+    let mut content = content_over_room(&RoomLook::default());
+    let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+    let group = scene.groups_mut().expect("no frame has them").create_group().expect("room");
+    assert!(is_in(scene.groups_mut(), group));
+    assert!(scene.close_zone(&mut content).is_none(), "nothing was open to give back");
+    assert!(!is_in(scene.groups_mut(), group));
+}
+
 /// A little of everything, near enough to see all at once.
 const SMALL: SyntheticZone =
     SyntheticZone { side: 4, cell_size: 32.0, instances: 2, lights: 1, quads: 2, texture: 0 };
@@ -1508,6 +1524,7 @@ fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
     walk.settle();
     let drawing = walk.drawing();
     for _ in 0..4 {
+        let group = walk.scene.groups_mut().expect("no frame has them").create_group().expect("room");
         let next = ZoneStage::open(
             &mut walk.content,
             SyntheticZone::id(),
@@ -1519,6 +1536,7 @@ fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
         )
         .expect("replacement loaded");
         walk.scene.open_zone(next, &mut walk.content).expect("replacement installed");
+        assert!(!is_in(walk.scene.groups_mut(), group));
         walk.settle();
         assert_eq!(walk.drawing(), drawing);
         assert!(walk.content.streaming_parts().0.is_mounted(PACK));

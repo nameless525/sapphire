@@ -733,6 +733,8 @@ pub struct Scene {
     /// which has the list.
     lines: Vec<Listed>,
     finished: Option<Finished>,
+    /// The characters who are joined together, and with whom.
+    joined: joined::Joined,
     /// The stage's own characters' share of a frame.
     own: own::OwnPass,
     /// The zone's ambient characters (M5 C10), boxed: a scene moves on the main thread.
@@ -1109,6 +1111,7 @@ impl Scene {
             anim_stats: AnimStats::default(),
             lines: Vec::new(),
             finished: None,
+            joined: joined::Joined::default(),
             own: own::OwnPass::default(),
             ambient: Box::default(),
             spring_quality: SpringQuality::DESKTOP_HIGH,
@@ -2330,6 +2333,7 @@ impl Scene {
     /// as it stands, with its turntable gone, since root motion writes its transform now. The clip
     /// runs on its clock: hitstop and pause freeze its pose.
     pub fn play_clip(&mut self, player: ClipPlayer) {
+        self.leave_partner();
         self.graph_show = None;
         self.character_plays_graph = false;
         self.character_waits = false;
@@ -2505,6 +2509,7 @@ impl Scene {
     /// simulation says ([`crate::anim_graph`]): from its transform as it stands, with its turntable gone,
     /// since its actor places it now.
     pub fn play_graph(&mut self, driver: GraphDriver, show: GraphShow) {
+        self.leave_partner();
         let figure = self.figure;
         let character = self.character;
         let world = self.ecs.world_mut();
@@ -2629,6 +2634,9 @@ impl Scene {
                 return;
             }
         };
+        if character_changed {
+            self.leave_partner();
+        }
         let in_use = self.clips_in_use(Some(self.character));
         if let Err(error) = content.hold_graph_clips(&[(GraphKey::playable(kind), &in_use)]) {
             tracing::warn!(target: LOG_TARGET, %error, "the character's graph lost a clip");
@@ -3226,6 +3234,7 @@ impl Scene {
     /// stands and what it does each frame, and which evaluates it. The character takes in new versions of
     /// itself and of its graph from then on, as it does with [`Self::play_graph`].
     pub fn pose_character_by_graph(&mut self, driver: GraphDriver) {
+        self.leave_partner();
         let figure = self.figure;
         let mut character = self.ecs.world_mut().entity_mut(self.character);
         character.remove::<ClipPlayer>();
@@ -3903,6 +3912,7 @@ impl Scene {
     /// freshly stood stage's. A zone's look taken or its close clears the prints and lays its plan on its own.
     /// Allocates nothing: the sandbox's restarts reach it inside a fixed step (rule R6).
     pub fn start_run_over(&mut self) {
+        self.end_groups();
         self.footprints.clear();
         self.ground_starts_over = true;
         self.wakes.start_over();
@@ -5058,7 +5068,11 @@ pub use footprints::{Footfall, FootprintStats};
 mod layout;
 // Everyone's poses, in order, and the stage's own characters' part of it.
 mod animate;
+mod joined;
 mod own;
+mod partner;
+#[cfg(test)]
+pub(crate) use partner::handshake;
 // The characters' breath in the cold (M6 Y7).
 mod breath;
 mod under_water;

@@ -13,7 +13,7 @@
 # - It doesn't know this table.
 # - Not known why: 0.2 mm in one embrace, and 2 mm in one pair leaning, in which the prototype didn't settle.
 #
-# When a body or a clip changes, `contact_poses.rs` says how to write this again from the crate.
+# When the solver changes on purpose, `contact_poses.rs` says how to write this again from the crate.
 case hero wren: a handshake
 cost 0.014466716
 2440 87837 -2700 12188 87659 -477 5499 137564 856 15293 136800 -1012 30194 97507 15930 22068 92600 12785 -4570 108214 35978 -12717 107460 41729 17736 9296 10528 7792 9480 11573 -7617 7951 -19112 -17363 8032 -21350

@@ -11,12 +11,13 @@ use sapphire_math::Vec3;
 use sapphire_physics::{PhysicsWorld, Pose, RigidBody, RigidDesc, RigidId, RigidLimits, WorldError};
 use sapphire_zone::props::MAX_PROPS;
 
-use super::PropDesc;
+use super::{PropDesc, is_heavy};
 use crate::controller::CharacterWorld;
 use crate::zone::ZoneId;
 
 /// A prop of a simulation, which made it as the prop went in. It finds that prop, in the zone the prop is in, for as long
-/// as the prop is part of that zone: through a restart, and while the zone waits on the shelf. No other prop ever has it.
+/// as the prop is part of that zone: through a restart, and while the zone waits on the shelf. No other prop of that
+/// simulation ever has it. Another [`Simulation`](crate::Simulation) counts from 0 again, so its IDs say nothing here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PropId {
     zone: Option<ZoneId>,
@@ -60,6 +61,8 @@ pub struct Prop {
     pub id: PropId,
     /// What its zone's document calls it, which is how presentation finds its mesh. None for one a caller added.
     pub name: Option<Name>,
+    /// [`PropDesc::light`]: characters walk through it.
+    pub light: bool,
     /// Where it was a step before [`Self::now`], to draw it on the way from there. None for one that has only just come to
     /// be where it is, which is drawn there: one added, put back by a restart, or whose zone was entered, until its next
     /// step.
@@ -80,6 +83,7 @@ impl Prop {
         Self {
             id,
             name,
+            light: !is_heavy(body.desc.groups),
             before: None,
             now: place(body),
             velocity: body.state.velocity,

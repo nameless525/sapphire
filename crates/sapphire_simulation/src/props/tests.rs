@@ -575,7 +575,7 @@ fn a_yard_in(room: RigidLimits) -> (Simulation, ActorId) {
     (sim, actor)
 }
 
-/// Twice, and in another simulation whose props went in by another order.
+/// Twice over, in two simulations.
 #[test]
 fn the_same_run_gives_the_same_checksums() {
     let (mut sim, actor) = a_yard();
@@ -1110,6 +1110,7 @@ fn a_zones_props_go_in_with_it() {
         let told = if light { (3.0, 0.7, 0.4) } else { (60.0, 0.7, 0.0) };
         assert_eq!((desc.mass, desc.friction, desc.restitution), told, "{name}");
         assert_eq!(desc.groups.memberships.intersects(STANDS), !light, "{name}");
+        assert_eq!(prop.light, light, "{name}");
     }
     assert_eq!(sim.prop_named(Name::new("other")), None);
     let most = fastest(&mut sim, 60, |_| TickActions::NEUTRAL);

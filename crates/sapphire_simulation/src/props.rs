@@ -180,6 +180,11 @@ pub(crate) fn is_standing(groups: CollisionGroups) -> bool {
     groups.memberships.intersects(Group::Character.mask())
 }
 
+/// Whether these are the groups of a heavy prop, and not of a light one.
+pub(crate) fn is_heavy(groups: CollisionGroups) -> bool {
+    groups.memberships.intersects(STANDS)
+}
+
 /// The prop a hit is on, if it's one.
 pub(crate) fn prop_of(target: HitTarget) -> Option<RigidId> {
     match target {

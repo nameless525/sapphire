@@ -9,7 +9,7 @@ use sapphire_math::det::quat_from_axis_angle;
 use super::*;
 use crate::common::{
     Dice, Scene, apart, cases, fingers, foot_under_way, hand_on_a_shin, hand_turned, handshake, mirrored,
-    palm_turned,
+    palm_turned, turn,
 };
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit};
@@ -87,6 +87,23 @@ fn cases_and_more() -> Vec<(&'static str, Scene)> {
         ("a foot half way", foot_under_way(1, 0.5, Vec3::new(0.0, 0.05, 0.1))),
     ];
     cases().into_iter().map(|(case, _, scene)| (case, scene)).chain(facings).collect()
+}
+
+/// An elbow that its clip bends past its range has no room left from the start, and its limit is in force at once. One
+/// that is near its limit has to come there first.
+#[test]
+fn a_touched_limit_is_in_force_from_the_start() {
+    let elbow = On::new(0, SegmentId::RightForearm.index());
+    // Somebody who stands has it bent by 0.35 already, and it goes to 2.5.
+    for (more, room, touched) in [(2.6, 0.0, true), (2.05, 0.1, false)] {
+        let mut scene = handshake(0.75, 1.0);
+        turn(&mut scene.targets[0], SegmentId::RightForearm, Vec3::X, -more);
+        let work = after(&scene, 0);
+        let mut rows = work.rows.list.iter();
+        let own = rows.find(|row| matches!(row.push, Push::Joints { on, .. } if on == elbow));
+        let own = own.expect("it's near its limit");
+        assert!((own.error - room).abs() < 1e-5 && own.on == touched, "{own:?}");
+    }
 }
 
 /// Every row's number changes with a small move of every joint by what its push says.

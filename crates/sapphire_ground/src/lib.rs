@@ -39,9 +39,9 @@
 //! weren't placed. Past the room it's whoever is put last, however near or heavy.
 //!
 //! **What a question costs.** Each first tests its bounds against the props' own, which lie in one flat array, and asks
-//! for the scenery alone if they miss. So at 128 props it costs at most 128 tests of a box against a box. A ray costs
+//! for the scenery alone if they miss. So it costs at most one test of a box against a box for each slot. A ray costs
 //! one more test for each prop whose bounds it meets, and a sweep, a push or an overlap that meets any goes through the
-//! bodies again, for up to 128 more tests of a box, and a test of the shape itself for each that it meets. A purpose
+//! bodies again, for up to as many more tests of a box, and a test of the shape itself for each that it meets. A purpose
 //! that takes no props tests none.
 //!
 //! # Not for the simulation

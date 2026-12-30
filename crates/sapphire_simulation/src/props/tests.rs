@@ -703,7 +703,7 @@ fn a_fighter_out_of_the_fight_pushes_nothing() {
 #[test]
 fn the_marks_are_their_own() {
     let factions = (0..Faction::COUNT as u32).fold(GroupMask::NONE, |all, mark| all | GroupMask::mark(mark));
-    assert!(!STANDS.intersects(factions | FALLEN | GroupMask::mark(GroupMask::MARKS - 1)));
+    assert!(!BEARS.intersects(factions | FALLEN | GroupMask::mark(GroupMask::MARKS - 1)));
     assert!(!FALLEN.intersects(factions | GroupMask::mark(GroupMask::MARKS - 1)));
 }
 
@@ -1109,7 +1109,7 @@ fn a_zones_props_go_in_with_it() {
         let light = name == "ball";
         let told = if light { (3.0, 0.7, 0.4) } else { (60.0, 0.7, 0.0) };
         assert_eq!((desc.mass, desc.friction, desc.restitution), told, "{name}");
-        assert_eq!(desc.groups.memberships.intersects(STANDS), !light, "{name}");
+        assert_eq!(desc.groups.memberships.intersects(BEARS), !light, "{name}");
         assert_eq!(prop.light, light, "{name}");
     }
     assert_eq!(sim.prop_named(Name::new("other")), None);

@@ -44,6 +44,14 @@ pub enum Group {
     Prop = 7,
 }
 
+/// A rigid body that bears whoever steps on it, so a heavy prop and never a light one. Every such body is in this beside
+/// [`Group::Prop`], the simulation's and presentation's alike. It's the mark after a fight's factions.
+pub const BEARS: GroupMask = GroupMask::mark(16);
+
+/// What a foot finds under it, for the simulation, which poses some bodies itself, and for presentation, which poses the
+/// rest: scenery, and the props that bear someone. Two answers would put one pair of feet on a crate and another in it.
+pub const UNDERFOOT: GroupMask = Group::World.mask().union(BEARS);
+
 /// How many slots presentation's ground has for props (`sapphire_ground`), a bit each in what someone saw of it. Each is
 /// a shape: whole props in a world are another number, `sapphire_zone::props::MAX_PROPS`, and there's a slot at least for
 /// each of those. It's here because the cook may not reach the ground.

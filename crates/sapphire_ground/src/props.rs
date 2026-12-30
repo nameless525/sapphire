@@ -6,13 +6,13 @@ use sapphire_colliders::GROUND_SLOTS;
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_angle_between;
 use sapphire_physics::{
-    BodyDesc, BodyId, CollisionGroups, Group, GroupMask, PhysicsWorld, Pose, Shape, WorldError,
+    BEARS, BodyDesc, BodyId, CollisionGroups, Group, GroupMask, PhysicsWorld, Pose, Shape, WorldError,
 };
 
 use crate::{Ground, Purpose, next_revision};
 
-/// A light prop's mark. This world's bodies are props alone, so no one else's mark is in it.
-pub(crate) const LIGHT: GroupMask = GroupMask::mark(0);
+// A bit a slot in every mask here: one more would take the first one's.
+const _: () = assert!(GROUND_SLOTS <= u128::BITS as usize);
 
 /// How far outside a question's bounds a prop's may lie and still be asked for, in metres, and in shares of how far out
 /// they lie, where an `f32` rounds coarser: physics lets a shape touch a hair outside its own.
@@ -285,12 +285,12 @@ impl Placing<'_> {
             (held.shape, held.weight) == (prop.shape, prop.weight) && lies_still(&held.pose, &prop.pose)
         });
         if as_it_was.is_none() {
-            let light = if prop.weight == Weight::Light { LIGHT } else { GroupMask::NONE };
+            let bears = if prop.weight == Weight::Heavy { BEARS } else { GroupMask::NONE };
             let body = BodyDesc {
                 id: BodyId(slot),
                 shape: prop.shape,
                 pose: prop.pose,
-                groups: CollisionGroups::new(Group::Prop.mask() | light, GroupMask::NONE),
+                groups: CollisionGroups::new(Group::Prop.mask() | bears, GroupMask::NONE),
             };
             world.set_body(body).map_err(|_| PropRefused::Invalid)?;
             props.bounds[slot as usize] = bounds;

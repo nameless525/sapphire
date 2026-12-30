@@ -1,8 +1,8 @@
 //! What each question is for, and so what it meets.
 
-use sapphire_physics::{Group, GroupMask, QueryFilter};
+use sapphire_physics::{BEARS, Group, GroupMask, QueryFilter, UNDERFOOT};
 
-use crate::props::{LIGHT, Weights};
+use crate::props::Weights;
 
 /// What someone asks the ground for. Each says what it meets in one place, the `match` in `Purpose::takes`, so a new
 /// one doesn't compile until it has said so.
@@ -23,6 +23,12 @@ pub enum Purpose {
     /// What a floating thing runs aground on.
     Raft,
 }
+
+// A foot that's drawn stands on what one that the simulation poses does.
+const _: () = {
+    let foot = Purpose::Foot.takes();
+    assert!(foot.groups().bits() == UNDERFOOT.bits() && foot.but.bits() == GroupMask::NONE.bits());
+};
 
 /// What a purpose meets.
 pub(crate) struct Takes {
@@ -63,12 +69,15 @@ impl Takes {
 
     /// The scenery, and the props it takes.
     pub(crate) const fn both(&self) -> QueryFilter {
-        let filter = QueryFilter::new(self.scenery.union(Group::Prop.mask())).excluding_colliders(self.but);
-        match self.props {
-            Weights::None => self.scenery(),
-            Weights::Heavy => filter.excluding_groups(LIGHT),
-            Weights::All => filter,
-        }
+        QueryFilter::new(self.groups()).excluding_colliders(self.but)
+    }
+
+    const fn groups(&self) -> GroupMask {
+        self.scenery.union(match self.props {
+            Weights::None => GroupMask::NONE,
+            Weights::Heavy => BEARS,
+            Weights::All => Group::Prop.mask(),
+        })
     }
 
     /// Whether it meets a collider in these groups.

@@ -62,8 +62,8 @@ use sapphire_math::{Quat, Vec3, det};
 use sapphire_moves::Knockback;
 use sapphire_physics::rigid::{GRAVITY, MAX_RIGID_BODIES, STATIC_FRICTION};
 use sapphire_physics::{
-    BodyId, CollisionGroups, Group, GroupMask, HitTarget, Pose, RigidBody, RigidDesc, RigidId, RigidLimits,
-    Shape,
+    BEARS, BodyId, CollisionGroups, Group, GroupMask, HitTarget, Pose, RigidBody, RigidDesc, RigidId,
+    RigidLimits, Shape,
 };
 use sapphire_time::SimDuration;
 use sapphire_zone::props::{FRICTION, MAX_PROPS};
@@ -91,8 +91,8 @@ const KICK: f32 = 8.0;
 const LEAST_STEP: f32 = 1.0e-4;
 const LONGEST_STEP: f32 = 0.1;
 
-/// A heavy prop: what a ray for the ground stops on, since [`Group::Prop`] has the light ones too. After the factions'.
-pub(crate) const STANDS: GroupMask = GroupMask::mark(crate::Faction::COUNT as u32);
+// A faction's mark on a hurtbox would hold a foot up, and a heavy prop would be an ally.
+const _: () = assert!(BEARS.bits() == GroupMask::mark(crate::Faction::COUNT as u32).bits());
 
 /// A defeated character's capsule among props: in no group a character meets, and yet a heavy prop holds it up.
 pub(crate) const FALLEN: GroupMask = GroupMask::mark(crate::Faction::COUNT as u32 + 1);
@@ -139,7 +139,7 @@ impl PropDesc {
         let groups = if light {
             CollisionGroups::new(Group::Prop.mask(), among)
         } else {
-            CollisionGroups::new(STANDS | Group::Prop, among | Group::Character | FALLEN)
+            CollisionGroups::new(BEARS | Group::Prop, among | Group::Character | FALLEN)
         };
         RigidDesc { shape, pose, groups, mass, friction, restitution, damping, spin_damping }
     }
@@ -182,7 +182,7 @@ pub(crate) fn is_standing(groups: CollisionGroups) -> bool {
 
 /// Whether these are the groups of a heavy prop, and not of a light one.
 pub(crate) fn is_heavy(groups: CollisionGroups) -> bool {
-    groups.memberships.intersects(STANDS)
+    groups.memberships.intersects(BEARS)
 }
 
 /// The prop a hit is on, if it's one.

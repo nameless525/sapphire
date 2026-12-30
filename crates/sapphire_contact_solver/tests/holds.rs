@@ -703,7 +703,7 @@ fn a_bad_problem_moves_nothing() {
     for end in [0, 1] {
         refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.normal = Vec3::ZERO));
         refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.tangent *= 1e-3));
-        refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.point.z = 2e4));
+        refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.point.z = 260.0));
         refuse(Unsolved::Malformed, &|scene| {
             scene.goals.last_mut().expect("the hands").flags = ContactFlags::ALIGN_FRAME;
             edit(scene, end, &|place| place.tangent = place.normal);

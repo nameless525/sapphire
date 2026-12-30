@@ -114,8 +114,8 @@ pub(crate) const STRAIGHT_BEND: f32 = 20.0 * DEGREE;
 pub(crate) const OFF_UNIT: f32 = 0.01;
 /// How far from square a place's normal and tangent may be, as the cosine, where a facing goes by both.
 pub(crate) const OFF_SQUARE: f32 = 0.05;
-/// The farthest that anything may be from the group's origin along an axis, in metres. At 10 km `f32` has a millimetre
-/// left, which is far past settling, and what's farther was never a place in a group.
-pub(crate) const FARTHEST: f32 = 1e4;
+/// The farthest that anything may be from the group's origin along an axis, in metres. Out to there `f32` has a
+/// sixtieth of a millimetre left, and cases settle as they do at the origin. At 1 km 14 of 24 do, at 10 one.
+pub(crate) const FARTHEST: f32 = 256.0;
 
 const DEGREE: f32 = std::f32::consts::PI / 180.0;

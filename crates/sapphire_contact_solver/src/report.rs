@@ -203,7 +203,7 @@ pub enum Unsolved {
     /// A target or a goal has a number that isn't one.
     NotFinite,
     /// A target's rotation isn't a unit turn, or a goal's normal or tangent no unit vector, or the two aren't at right
-    /// angles where its facing goes by both, or something is more than 10 km from the group's origin.
+    /// angles where its facing goes by both, or something is more than 256 m from the group's origin along an axis.
     Malformed,
     /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
     NoRoom,

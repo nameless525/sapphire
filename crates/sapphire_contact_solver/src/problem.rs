@@ -99,8 +99,9 @@ pub struct Member<'a> {
     pub free: Free,
 }
 
-/// One tick of one group, whole. Everything is in metres in the group's own frame, which the caller keeps near the
-/// members: past some hundred metres `f32` has no room left for [`Report::settled`](crate::Report::settled)'s 0.05 mm.
+/// One tick of one group, whole. Everything is in metres in a frame of the group's own, whose origin stays near its
+/// members wherever they are in the world. At 256 m `f32` has hardly room left for
+/// [`Report::settled`](crate::Report::settled)'s 0.05 mm, and what's farther is refused.
 #[derive(Clone, Copy, Debug)]
 pub struct Problem<'a> {
     pub members: &'a [Member<'a>],

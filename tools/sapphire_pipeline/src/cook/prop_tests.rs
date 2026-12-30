@@ -137,12 +137,13 @@ fn a_prop_that_starts_inside_something_or_over_nothing_is_refused() {
     let tree = prop_tree("zone-props-place");
     write_colliders(&tree, 5.0, "");
     let zone = write_zone(&tree, &on_the_floor(&[]));
-    // Against the block's side, on its top, on another prop, and stood on an edge.
+    // Against the block's side, on its top, on another prop, stood on an edge, and half a centimetre into another.
     let good = [
         keg("a", "(3.5, 0.5, 5.0)"),
         keg("b", "(5.0, 1.5, 5.0)"),
         ball("c", "(5.0, 2.2, 5.0)"),
         keg("d", "(-3.0, 0.72, 0.0), rotation: Some((45.0, 0.0, 0.0))"),
+        keg("e", "(2.505, 0.5, 5.0)"),
     ];
     tree.write_at(&zone, zone_text(&on_the_floor(&good)).as_bytes());
     tree.cook();
@@ -159,6 +160,7 @@ fn a_prop_that_starts_inside_something_or_over_nothing_is_refused() {
         &["`props[1].position`", "prop `walled`", "inside collider `block`"],
     );
     refused(keg("two", "(3.4, 0.6, 5.0)"), &["`props[1].position`", "prop `two`", "inside prop `a`"]);
+    refused(keg("near", "(2.515, 0.5, 5.0)"), &["prop `near`", "inside prop `a`"]);
     refused(
         keg("high", "(0.0, 1.6, 0.0)"),
         &["`props[1].position`", "prop `high`", "nothing within 1 m under it"],
@@ -197,7 +199,7 @@ fn a_kind_that_doesnt_read_or_fit_its_mesh_is_refused_by_the_prop_that_names_it(
     // It isn't a mesh of its own: its sidecar cooks none.
     refused(&kind(BLOCK, "Box(half_extents: (1.0, 1.0, 1.0))", ""), &["`props[1].kind`", "static mesh"]);
     let tall = kind(KEG, "Box(half_extents: (0.5, 0.6, 0.5))", "");
-    refused(&tall, &["`props[1].kind`", "keg.prop.ron", "0.60 m", "0.50 m", "−Y"]);
+    refused(&tall, &["`props[1].kind`", "keg.prop.ron", "0.600 m", "0.500 m", "−Y"]);
 
     fs::remove_file(tree.content().join("props/keg.prop.ron")).unwrap();
     refusal(&tree, &props, &["`props[1].kind`", "keg.prop.ron", "can't be read"]);
@@ -207,7 +209,7 @@ fn a_kind_that_doesnt_read_or_fit_its_mesh_is_refused_by_the_prop_that_names_it(
     tree.cook();
     draw(&tree, "keg", KEG, 1.2);
     let text = chain(&tree.try_cook(false).expect_err("a mesh grown alone"));
-    assert!(text.contains("`props[1].kind`") && text.contains("0.60 m"), "`{text}`");
+    assert!(text.contains("`props[1].kind`") && text.contains("0.600 m"), "`{text}`");
 }
 
 /// Frozen water bears a prop, as it bears a body, and water that isn't doesn't.

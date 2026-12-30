@@ -1,9 +1,9 @@
 //! A zone's props held to its geometry (M7 D3b), which its document can't see.
 //!
 //! **Each kind's shape fits its mesh.** The solver knows the shape and a player sees the mesh, so the box around one
-//! is the box around the other to within [`FIT`], on every side. That's nearer than a wall's collider is held to
-//! what stands for it ([`claims`](super::claims)): a prop lies on its shape, so a shape that's too large floats and
-//! one that's too small sinks, in plain sight. The rounding of a barrel's ends is inside that box and isn't looked at.
+//! is the box around the other to within [`FIT`], or [`FIT_SHARE`] of a small one, on every side. That's nearer than a
+//! wall's collider is held to what stands for it ([`claims`](super::claims)): a prop lies on its shape, so a shape
+//! that's too large floats and one that's too small sinks, in plain sight. The rounding of a barrel's ends is inside that box and isn't looked at.
 //!
 //! **Each prop starts clear and near what it rests on.** One that starts inside something is thrown out of it by the
 //! solver's first step, and one with nothing under it falls out of the world, both unseen until someone plays the
@@ -27,7 +27,7 @@ use sapphire_colliders::{ColliderSet, CookedShape, Group};
 use sapphire_math::det;
 use sapphire_zone::terrain::{CookedTerrainField, SQUARE_TRIANGLES, metres};
 use sapphire_zone::water::ice::{outline_triangles, river_ice};
-use sapphire_zone::{PropKind, PropShape, WaterShape, WaterSurface, ZoneDocument};
+use sapphire_zone::{PropKind, PropShape, WaterShape, WaterSurface, ZoneDocument, ZoneProp};
 
 use super::{Prefab, ZoneCookError, ZonePlan, read_document};
 use crate::meta::SourceAsset;
@@ -35,6 +35,9 @@ use crate::sources::Sources;
 
 /// How far a side of a kind's shape may stand from its mesh's, in metres.
 pub const FIT: f32 = 0.03;
+
+/// The most that may be of how far the side is from the middle, which is less for one nearer than 30 cm.
+pub const FIT_SHARE: f32 = 0.1;
 
 /// How far inside something a prop may start, in metres.
 pub const SINK: f64 = 0.01;
@@ -94,14 +97,15 @@ pub fn check<'a>(
     }
 
     let named = document.prop_kinds();
-    let props: Vec<Solid> = document
-        .props
-        .iter()
-        .map(|prop| {
+    let solids = |sunk: f64| -> Vec<Solid> {
+        let solid = |prop: &ZoneProp| {
             let kind = named.iter().position(|&kind| kind == prop.kind).expect("a prop names it");
-            Solid::prop(kinds[kind].shape, prop.position, prop.orientation())
-        })
-        .collect();
+            Solid::prop(kinds[kind].shape, sunk, prop.position, prop.orientation())
+        };
+        document.props.iter().map(solid).collect()
+    };
+    // Of two that meet, one gives way, so that what's allowed between them is what's allowed between one and a wall.
+    let (props, whole) = (solids(SINK), solids(0.0));
     let falls: Vec<Solid> = props.iter().map(|prop| prop.swept_down(REACH + SINK)).collect();
     let around = falls.iter().fold(Around::NOTHING, |around, fall| around.with(fall.around));
     let set = colliders
@@ -122,11 +126,12 @@ pub fn check<'a>(
         if let Some((part, _)) = scenery.iter().find(|(_, solid)| props[index].touches(solid)) {
             return Err(inside(part));
         }
-        if let Some(other) = (0..index).find(|&other| props[index].touches(&props[other])) {
+        let meets = |other: usize| props[index].touches(&whole[other]) || props[other].touches(&whole[index]);
+        if let Some(other) = (0..index).find(|&other| meets(other)) {
             return Err(inside(&format_args!("prop `{}`", document.props[other].name)));
         }
         let lands = scenery.iter().any(|(_, solid)| falls[index].touches(solid))
-            || (0..props.len()).any(|other| other != index && falls[index].touches(&props[other]));
+            || (0..props.len()).any(|other| other != index && falls[index].touches(&whole[other]));
         if !lands {
             return Err(refused(format!(
                 "has nothing within {REACH} m under it, so it would fall out of the zone"
@@ -149,10 +154,11 @@ fn fits(shape: PropShape, mesh: &[[Vec3; 3]]) -> Result<(), String> {
     };
     for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
         for (side, drawn) in [("−", -low[axis]), ("+", high[axis])] {
-            if (drawn - reach[axis]).abs() > FIT {
+            let fit = FIT.min(reach[axis] * FIT_SHARE);
+            if (drawn - reach[axis]).abs() > fit {
                 return Err(format!(
-                    "is a shape that ends {:.2} m from its middle at {side}{name}, where its mesh ends at {drawn:.2} \
-                     m: they have to agree to {FIT} m, and the mesh's origin is the shape's middle",
+                    "is a shape that ends {:.3} m from its middle at {side}{name}, where its mesh ends at {drawn:.3} \
+                     m: they have to agree to {fit:.3} m, and the mesh's origin is the shape's middle",
                     reach[axis]
                 ));
             }
@@ -336,10 +342,10 @@ impl Solid {
         Self::new(corners.map(Vec3::as_dvec3).to_vec(), 0.0)
     }
 
-    /// A prop smaller by [`SINK`] on every side, or by half where that would leave little of it: what it may not
-    /// have in anything.
-    fn prop(shape: PropShape, position: [f32; 3], rotation: Quat) -> Self {
-        let less = |extent: f32| extent - (SINK as f32).min(extent * 0.5);
+    /// A prop smaller by `sunk` on every side, or by half where that would leave little of it: by [`SINK`], what it may
+    /// not have in anything.
+    fn prop(shape: PropShape, sunk: f64, position: [f32; 3], rotation: Quat) -> Self {
+        let less = |extent: f32| extent - (sunk as f32).min(extent * 0.5);
         match shape {
             PropShape::Box { half_extents } => Self::cuboid(half_extents.map(less), position, rotation),
             PropShape::Sphere { radius } => Self::capsule(0.0, less(radius), position, rotation),
@@ -380,6 +386,10 @@ fn apart_squared(a: &[DVec3], b: &[DVec3]) -> f64 {
         }
         simplex.push(next);
         let (kept, point) = nearest_in(&simplex);
+        if kept.len() == 4 {
+            // The origin is among them, and what's left of its distance is rounding, which may look like a way on.
+            return 0.0;
+        }
         if point.length_squared() >= squared {
             break;
         }
@@ -469,6 +479,87 @@ mod tests {
         assert!((gap - (1.5 - 0.5_f64.sqrt())).abs() < TOLERANCE, "{gap}");
     }
 
+    /// Found by a review: rounding left a fall that goes right through the ground a hair short of it, and the walk went
+    /// on past the four points it has room for.
+    #[test]
+    fn a_fall_through_sloping_ground_far_from_the_origin_meets_it() {
+        let turn = Quat::from_xyzw(0.515_937_75, 0.345_505_45, -0.053_419_914, -0.782_036_1);
+        let half = [0.864_250_84, 0.975_105_5, 0.680_830_84];
+        let fall = Solid::cuboid(half, [-1.106_786_1, -0.239_906_86, 0.434_649_4], turn).swept_down(1.01);
+        let ground = Solid::triangle([
+            Vec3::new(-28.724_518, -24.004_826, -56.519_21),
+            Vec3::new(-56.032_795, 9.681_421, 39.054_25),
+            Vec3::new(17.812_82, -5.858_608_2, -13.940_101),
+        ]);
+        assert!(fall.touches(&ground));
+    }
+
+    /// Boxes and their falls against triangles and boxes, as anyone might place them and up to 2 km from the origin:
+    /// whether two touch is what every axis that could part them says.
+    #[test]
+    fn touching_is_what_no_axis_parts() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut within = |low: f64, high: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            low + (high - low) * ((state >> 11) as f64 / (1_u64 << 53) as f64)
+        };
+        let axes_of =
+            |turn: Quat| [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| det::quat_rotate(turn, axis).as_dvec3());
+        let (mut met, mut apart) = (0, 0);
+        for case in 0..60_000 {
+            let mut point = |size: f64| DVec3::from_array([0; 3].map(|_| within(-size, size)));
+            let place = point([0.0, 20.0, 200.0, 2000.0][case % 4]);
+            let mut turn = || Quat::from_vec4(point(1.0).as_vec3().extend(0.3)).normalize();
+            let (turned, other_turned) = (turn(), turn());
+            let half = (point(0.7).abs() + 0.02).as_vec3().to_array();
+            let mut solid = Solid::cuboid(half, (place + point(1.5)).as_vec3().to_array(), turned);
+            // The ways the edges of the two run, which with their crosses give every axis there is.
+            let mut edges = axes_of(turned).to_vec();
+            if case % 2 == 0 {
+                solid = solid.swept_down(REACH + SINK);
+                edges.push(DVec3::Y);
+            }
+            let other = if case % 7 == 0 {
+                edges.extend(axes_of(other_turned));
+                let half = (point(10.0).abs() + 0.02).as_vec3().to_array();
+                Solid::cuboid(half, (place + point(6.0)).as_vec3().to_array(), other_turned)
+            } else {
+                let size = [0.3, 3.0, 60.0, 500.0][case / 4 % 4];
+                let corners = [0; 3].map(|_| (place + point(size)).as_vec3());
+                let [a, b, c] = corners.map(Vec3::as_dvec3);
+                edges.extend([b - a, c - b, a - c]);
+                Solid::triangle(corners)
+            };
+            let span = |solid: &Solid, axis: DVec3| {
+                let along = solid.core.iter().map(|corner| corner.dot(axis));
+                along.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| (low.min(at), high.max(at)))
+            };
+            let mut gap = f64::NEG_INFINITY;
+            for (index, one) in edges.iter().enumerate() {
+                for other_edge in &edges[..index] {
+                    let axis = one.normalize_or_zero().cross(other_edge.normalize_or_zero());
+                    let Some(axis) = axis.try_normalize().filter(|_| axis.length() > 1.0e-7) else {
+                        continue;
+                    };
+                    let ((low, high), (other_low, other_high)) = (span(&solid, axis), span(&other, axis));
+                    gap = gap.max(other_low - high).max(low - other_high);
+                }
+            }
+            // On the very edge either answer is right.
+            if gap.abs() > 1.0e-5 {
+                assert_eq!(
+                    solid.touches(&other),
+                    gap < 0.0,
+                    "case {case}: {gap} m between {solid:?} and {other:?}"
+                );
+                *(if gap < 0.0 { &mut met } else { &mut apart }) += 1;
+            }
+        }
+        assert!(met > 5_000 && apart > 5_000, "{met} touch and {apart} don't");
+    }
+
     #[test]
     fn round_solids_touch_by_their_radius() {
         let lying = det::quat_from_axis_angle(Vec3::Z, 90_f32.to_radians());
@@ -485,7 +576,7 @@ mod tests {
     #[test]
     fn a_prop_is_clear_until_it_sinks_past_the_allowance() {
         let ground = Solid::cuboid([10.0, 0.5, 10.0], [0.0, -0.5, 0.0], Quat::IDENTITY);
-        let held = |shape, y| Solid::prop(shape, [0.0, y, 0.0], Quat::IDENTITY).touches(&ground);
+        let held = |shape, y| Solid::prop(shape, SINK, [0.0, y, 0.0], Quat::IDENTITY).touches(&ground);
         let shape = PropShape::Box { half_extents: [0.4; 3] };
         assert!(!held(shape, 0.4) && !held(shape, 0.391) && held(shape, 0.389));
         let ball = PropShape::Sphere { radius: 0.2 };
@@ -498,7 +589,7 @@ mod tests {
     #[test]
     fn a_fall_lands_only_on_whats_below() {
         let shape = PropShape::Box { half_extents: [0.4; 3] };
-        let fall = |y: f32| Solid::prop(shape, [0.0, y, 0.0], Quat::IDENTITY).swept_down(REACH + SINK);
+        let fall = |y: f32| Solid::prop(shape, SINK, [0.0, y, 0.0], Quat::IDENTITY).swept_down(REACH + SINK);
         let ground = Solid::cuboid([10.0, 0.5, 10.0], [0.0, -0.5, 0.0], Quat::IDENTITY);
         assert!(fall(0.4).touches(&ground) && fall(1.39).touches(&ground) && !fall(1.41).touches(&ground));
         let wall = Solid::cuboid([0.5, 10.0, 10.0], [0.9, 0.0, 0.0], Quat::IDENTITY);
@@ -525,6 +616,11 @@ mod tests {
             assert!(problem.contains(side), "{problem}");
         }
         assert!(fits(shape, &[]).is_err_and(|problem| problem.contains("nothing")));
+        // Of a cup 5 cm wide 3 cm would be more than half.
+        let cup = drawn([-0.025; 3], [0.025; 3]);
+        assert_eq!(fits(PropShape::Box { half_extents: [0.027; 3] }, &cup), Ok(()));
+        let problem = fits(PropShape::Box { half_extents: [0.029; 3] }, &cup).expect_err("a tenth off");
+        assert!(problem.contains("0.003 m"), "{problem}");
         let barrel = PropShape::Capsule { half_height: 0.2, radius: 0.3 };
         assert_eq!(fits(barrel, &drawn([-0.3, -0.5, -0.3], [0.3, 0.5, 0.3])), Ok(()));
     }

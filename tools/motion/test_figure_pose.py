@@ -74,6 +74,41 @@ INSIDE = {
     },
 }
 OUTSIDE = 0.015
+# Where a clip still takes a shoulder or an ankle past the furthest that a clip may (`figure_pose.wrenched`), by figure
+# and clip: by how many degrees at its worst. A clip that isn't here takes none: nothing is added to this, no figure
+# grows, and a clip put right leaves it. The Lancer's `thrust`, `sweep` and `vault`, and the colossus's `slam`, `sweep`,
+# `stomp`, `charge`, `slam_double`, `leap` and `phase_shift` are attacks. Their weapon stays on its path while they are
+# mended: the path is the moves document's, and a recorded fight reads it.
+WRENCHED = {
+    'lancer': {
+        'thrust': {('Right', 'shoulder'): 38.8, ('Left', 'shoulder'): 12.6},
+        'sweep': {('Left', 'shoulder'): 43.9},
+        'vault': {('Right', 'shoulder'): 74.3, ('Left', 'shoulder'): 2.0, ('Right', 'ankle'): 13.4},
+        'recover': {('Right', 'ankle'): 11.1},
+        'death': {('Right', 'shoulder'): 2.1, ('Left', 'shoulder'): 52.3, ('Right', 'ankle'): 14.8},
+    },
+    'knell_colossus': {
+        'awaken': {('Right', 'ankle'): 9.9},
+        'break': {('Right', 'ankle'): 13.9},
+        'death': {('Right', 'ankle'): 19.4},
+        'turn_left': {('Right', 'ankle'): 0.7},
+        'turn_right': {('Right', 'ankle'): 0.7},
+        'slam': {('Left', 'shoulder'): 9.6, ('Right', 'ankle'): 2.4},
+        'sweep': {('Left', 'shoulder'): 2.5},
+        'stomp': {('Right', 'ankle'): 4.5},
+        'charge': {('Right', 'ankle'): 46.3, ('Left', 'ankle'): 36.7},
+        'slam_double': {('Left', 'shoulder'): 10.5, ('Right', 'ankle'): 3.0},
+        'leap': {('Left', 'shoulder'): 17.4, ('Right', 'ankle'): 8.8},
+        'phase_shift': {('Left', 'shoulder'): 16.2, ('Right', 'ankle'): 13.6},
+    },
+}
+# The clips that follow each other, by figure: the first one's last pose is the second one's first.
+JOINS = {
+    'lancer': (('knockdown', 'recover'), ('stagger_light', 'stagger_light'), ('stagger_light', 'stagger_heavy'),
+               ('stagger_light', 'knockdown'), ('stagger_light', 'death')),
+    'knell_colossus': (('awaken', 'guard'), ('guard', 'guard'), ('guard', 'stagger'), ('guard', 'break'),
+                       ('guard', 'death')),
+}
 # The clips whose weapon's path hits, or falls with the blow, by figure: the path's name, how far along the
 # weapon it runs, how far a frame between two ticks may draw the grip and the aim from it, and how far along the
 # weapon its tip is.
@@ -101,6 +136,29 @@ def every_pose():
             keys = fp.keys_of(rig, clip.keys, clip.name)
             found.append((name, clip, [fp.solve(rig, fp.at_tick(keys, tick))[0] for tick in range(clip.ticks + 1)]))
     return found
+
+
+def wrenched_as_listed(test, where, poses, listed):
+    """Fails unless `poses` take a shoulder or an ankle past what a clip may just where `listed` has it, by as much.
+    Half a degree more or less is a change, and so is one that's no longer past by that."""
+    joints = [(side, joint) for side in ('Right', 'Left') for joint in ('shoulder', 'ankle')]
+    test.assertLessEqual(set(listed), set(joints), where)
+    for side, joint in joints:
+        seen = [fp.wrenched(pose, side)[joint] for pose in poses]
+        worst = max(range(len(seen)), key=lambda tick: seen[tick])
+        at, most = f'{where} tick {worst}, {side} {joint}', listed.get((side, joint))
+        if most is None:
+            test.assertLess(seen[worst], 0.5, at)
+        else:
+            test.assertGreater(seen[worst], 0.5, f'{at} is put right, and still listed')
+            # The list has tenths.
+            test.assertAlmostEqual(seen[worst], most, delta=0.45, msg=at)
+
+
+def parted(a, b):
+    """How far apart two poses of a figure are: the furthest of its joints in metres, and in degrees."""
+    turned = max(2 * math.acos(min(1.0, abs(sum(p * q for p, q in zip(a.rot[bone], b.rot[bone]))))) for bone in a.rot)
+    return max(math.dist(a.pos[bone], b.pos[bone]) for bone in a.pos), math.degrees(turned)
 
 
 class FigureClipTests(unittest.TestCase):
@@ -163,6 +221,18 @@ class FigureClipTests(unittest.TestCase):
                 if listed:
                     self.assertGreater(deep[worst], listed - 0.01, f'{name} {clip.name}, {side}')
 
+    def test_no_shoulder_or_ankle_goes_past_what_a_clip_may_but_the_listed(self):
+        for name, clip, poses in every_pose():
+            wrenched_as_listed(self, f'{name} {clip.name}', poses, WRENCHED[name].get(clip.name, {}))
+
+    def test_a_clip_starts_where_the_one_before_it_ends(self):
+        ends = {(name, clip.name): (poses[0], poses[-1]) for name, clip, poses in every_pose()}
+        for name, pairs in JOINS.items():
+            for before, after in pairs:
+                place, turned = parted(ends[name, before][1], ends[name, after][0])
+                self.assertLess(place, 0.001, f'{name}, {before} to {after}')
+                self.assertLess(turned, 0.2, f'{name}, {before} to {after}')
+
     def test_a_joint_is_read_from_the_middle_of_where_it_goes(self):
         rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
         for side, out in (('Left', 1), ('Right', -1)):
@@ -205,9 +275,14 @@ class FigureClipTests(unittest.TestCase):
 
     def test_what_is_listed_is_a_clips(self):
         clips = {name: {clip.name for clip in module.CLIPS} for module, name in FIGURES}
+        for name, made in clips.items():
+            folder = fp.REPO / 'content/combat' / name
+            self.assertEqual({path.name.removesuffix('.keypose.ron') for path in folder.glob('*.keypose.ron')}, made)
         for lists in (PAST, FASTER, INSIDE):
             for name, arms in lists.items():
                 self.assertLessEqual({clip for clip, _ in arms}, clips[name])
+        for name, listed in WRENCHED.items():
+            self.assertLessEqual(set(listed), clips[name])
 
     def test_a_key_with_a_share_moves_only_the_body_and_the_hands(self):
         import lancer

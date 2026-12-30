@@ -172,6 +172,9 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Rule | Enforced by |
 |---|---|
 | Crates depend only on lower layers and listed same-layer edges; nothing depends on a tool; every crate and feature is placed (R1, R8) | `cargo xtask check-layers` reading `xtask/layers.toml` (Lint job) |
+| Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not ([ADR 0006](docs/adr/0006-how-subsystems-join.md)) | `check-layers`, which prints the path |
+| A crate that names 12 or more workspace crates itself has them listed in `[names]`, each one and no other | `check-layers`; to add one, say why in the change. Any crate may have a list. Give it one at 10 |
+| `scene.rs`, `content.rs` and `renderer.rs` stay under a ceiling of lines (`[lines]`), counted without their tests | `check-layers`; what a feature does goes in a module of its own |
 | The simulation's crates (`[simulation]`) never link SDL, wgpu, render, world, anim, input or platform, so replays run with no window or GPU | `check-layers`; each simulation crate carries the same `clippy.toml` |
 | Determinism in the simulation: no OS math, no `HashMap`/`RandomState`, `sapphire_math::det` for transcendentals, actors in ID order | the simulation crates' `clippy.toml` bans; replays on three OSes |
 | No fused multiply-add in the simulation's linked code but what `xtask/fused.toml` lists: AArch64 has one and x86-64's baseline doesn't. What to do when it's refused is in that file's header | `cargo xtask check-fused --runners` (Replays job, Linux and macOS); `cargo xtask package` for the game |
@@ -180,6 +183,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | The renderer sees only resolved plain values in `FramePacket` (R4) | `check-layers`: the renderer has no edge to gameplay, world or time of day |
 | The pipeline never links render, world, physics or a mixer | `check-layers` `[cooker]`; the cooker's own `clippy.toml` bans `std` transcendentals |
 | Tool-only crates (gltf, image, meshopt...) and dev-only ones (egui, notify) stay out of shipped trees | `check-layers` |
+| Shaders: one exit where pixels differ, no new `override`, no new storage texture on phones, every device's workgroup, varying and bind group limits, `f16` only in half builds, no folded half `fma` | `sapphire_render`'s `shaders::rules` tests; `cargo xtask check-wgsl` and `check-wgsl-const` run them alone; `rules_m6.txt` beside them lists what M6 left and only shrinks |
 | No heap allocation inside the fixed step (R6, gate 4) | `cargo xtask replay` with a counting allocator |
 | Replays reach their per-architecture checksums | CI's Replays job on Linux, Windows (x86-64, one file) and macOS (aarch64) |
 | Golden images within FLIP gates on Metal, lavapipe and WARP | CI's Golden images jobs; `cargo xtask golden` |
@@ -214,7 +218,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Ship a patch | [how-to-add.md "A patch"](docs/how-to-add.md#a-patch) |
 | Change a platform's packaging | `platform/`, `xtask/src/platforms/`, [spec §7.4](docs/engine-spec.md#74-xtask-commands); `packages.yml` runs on PRs touching those |
 | A store's checklist | [docs/store/](docs/store/) (Apple, Google Play, Steam, privacy policy) |
-| Add a crate | Place it in `xtask/layers.toml`; `license.workspace = true`, `[lints] workspace = true`, a `//!` doc; dependencies only in the root `[workspace.dependencies]` |
+| Add a crate | Place it in `xtask/layers.toml`, and in `[solvers]` if it solves one thing from plain data; `license.workspace = true`, `[lints] workspace = true`, a `//!` doc; dependencies only in the root `[workspace.dependencies]` |
 | Run a playtest | [docs/playtest.md](docs/playtest.md) |
 
 ## Gotchas

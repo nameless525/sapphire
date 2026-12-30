@@ -15,7 +15,8 @@
 //! # Does not own
 //!
 //! - Solving, posing and physics: this says that a palm holds a cup at half weight, not where the arm goes.
-//! - What drives a group's clock, and the queue of a game's commands: the stage's.
+//! - What drives a group's clock, and when a tick's contacts are committed: `sapphire_interaction`'s, to come (M7
+//!   I5). The queue of a game's commands is the stage's.
 //! - Body and prop profiles, their cooked files and their names for anchors.
 //! - Automatic keep-outs between the many pairs of nearby bodies: the solver's own cache. A keep-out here is one
 //!   somebody asked for.

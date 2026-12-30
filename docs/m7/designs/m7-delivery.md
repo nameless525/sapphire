@@ -660,9 +660,9 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-i5) · [Full requirements](m7-plan.md#pkg-i5) · [Effort](m7-estimates.md#estimate-i5)
 
-- **Lead** · prepare 15.5–16, implement 16–18. Pin fixture receipts and tick boundaries. Split evaluation, publication and secondary work, instrumenting once-per-display spans.
-- **A02** · 16–17.5. Build the confirmed-prefix reader with crossing-local wind, pin retention, acknowledgments and per-solve timings.
-- **Lead** · integrate 18–18.5, verify 18.5–19.5. Join in the single writer and commit Step 8 together. Compare S10 catch-up with single ticks, 100 frozen frames, two groups and ungrouped bytes. Reconcile cold six-member traces including rejected work. Use the live D3 writer at I11.
+- **Lead** · prepare 15.5–16, implement 16–18. Pin tick boundaries on drawn time. Build members, order and events in sapphire_interaction and its one line in sapphire_stage::bodies, instrumenting once-per-display spans.
+- **A02** · 16–17.5. Build crossing-local wind, the four-tick limit with what it drops, and per-solve timings.
+- **Lead** · integrate 18–18.5, verify 18.5–19.5. Join in the single writer and commit Step 8 together. Compare a frame of several ticks with single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Check S10 with 100 frozen frames, two groups and ungrouped bytes. Reconcile cold six-member traces including rejected work.
 
 ### <a id="split-q5"></a>Q5 · A01
 
@@ -678,7 +678,7 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 - **Lead** · prepare 23.5–24, implement 24–26. Pin the I2 binding, Springs fixture and D2 tap layout. Build 19-segment drives, body modes, recoil and impact routing.
 - **A06** · 24–25.5. Build the 512-entry leaf index, endpoint pins, both sample banks and preflight within the 23,552 B tap.
-- **Lead** · integrate 26–26.5, verify 26.5–27.5. Join both collision steps. Force index collisions, stale generations and endpoint exhaustion before mutation. Verify G6 recovery, single kicks and serial parity through four owed ticks. Repeat live handoffs at I11.
+- **Lead** · integrate 26–26.5, verify 26.5–27.5. Join both collision steps. Force index collisions, stale generations and endpoint exhaustion before mutation. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11.
 
 ### <a id="split-d6"></a>D6 · A03
 
@@ -708,9 +708,9 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-i11) · [Full requirements](m7-plan.md#pkg-i11) · [Effort](m7-estimates.md#estimate-i11)
 
-- **Lead** · prepare 33.5–34, implement 34–35.5. Freeze the integrated inputs and report matrix. Connect D3 to I5 and build the cue, pose, backpressure and rollback harness.
+- **Lead** · prepare 33.5–34, implement 34–35.5. Freeze the integrated inputs and report matrix. Build the cue, pose and rollback harness.
 - **A02** · 34–35.5. Build D4 to D5 mass and map probes, independent geometry checks and per-build span reporting against the same input manifest.
-- **Lead** · integrate 35.5–36, verify 36–39. Repeat shipping controls, live D6 and I18, stale-map rejection, blocked fifth write, rollback and all worker soaks. Require nine stature pairs across three body builds, three desktop hosts and physical iOS and Android. After Exits 1–7 pass for A, attach the signed A.receipt to S39 and Exit 28.
+- **Lead** · integrate 35.5–36, verify 36–39. Repeat shipping controls, live D6 and I18, stale-map rejection, a frame that owes more than four ticks, rollback and all worker soaks. Require nine stature pairs across three body builds, three desktop hosts and physical iOS and Android. After Exits 1–7 pass for A, attach the signed A.receipt to S39 and Exit 28.
 
 ### <a id="split-o5"></a>O5 · B01
 

@@ -3,7 +3,8 @@
 //! Everything it draws is `sapphire_stage`'s and everything it plays `game_flow`'s, `game_combat`'s and
 //! `game_ui`'s: what stands on the stage is `game_flow`'s [`GameShow`], which the sandbox's `--game` stands
 //! too. This app owns the window's frame (`app.rs`), its flags (`options.rs`) and what mobile links. It loads
-//! [player settings](game_ui::menus::PlayerSettings) with [`game_flow::kept::Kept::load_settings`].
+//! [player settings](game_ui::menus::PlayerSettings) with [`game_flow::kept::Kept::load_settings`], from `m7/` in
+//! the player's directory, and never writes the ones M6 left beside it (M7 ED13).
 //! Scene-building flags belong to the sandbox, which stays the bench and the goldens' host.
 //!
 //! The flow is the one the content names (`content/game.documents.ron`'s `flow`); content that names none

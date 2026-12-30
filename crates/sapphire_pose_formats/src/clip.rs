@@ -513,9 +513,12 @@ fn to_unorm16(value: f32, min: f32, step: f32) -> u16 {
     reason = "one rounding, and the same bits everywhere, where two overflow"
 )]
 fn from_unorm16(key: u16, min: f32, step: f32) -> f32 {
-    let key = f32::from(key);
-    let value = min + key * step;
-    if value.is_finite() { value } else { key.mul_add(step, min) }
+    let value = min + f32::from(key) * step;
+    if value.is_finite() {
+        return value;
+    }
+    // The product or the sum can overflow where the value doesn't. In `f64` the product is exact, 16 bits by 24.
+    (f64::from(min) + f64::from(key) * f64::from(step)) as f32
 }
 
 #[inline]
@@ -1070,6 +1073,38 @@ mod tests {
                 assert_eq!(read.vector(&read.translations[0], tick), [sampled; 3]);
             }
         }
+    }
+
+    /// Past `f32`'s reach on the way, a key is still the `f32` nearest its exact value, as with one rounding.
+    #[test]
+    fn a_key_whose_steps_overflow_is_worked_out_exactly() {
+        let wide = f32::from_bits(0x7f16_7699);
+        // Each range's first key to overflow, one between and the last, with their exact values' nearest bits.
+        let ranges = [
+            (-f32::MAX, f32::MAX, [(32768, 0x777f_0000), (49152, 0x7f00_017e), (65535, 0x7f7f_fffd)]),
+            (-wide, wide, [(55752, 0x7ed3_151e), (60644, 0x7f00_012a), (65535, 0x7f16_7698)]),
+            // The product fits, and only the sum doesn't.
+            (f32::from_bits(0x7e00_0006), f32::MAX, [(65535, 0x7f7f_ffff); 3]),
+            (-f32::MAX, 1.0, [(65535, 0x737f_0000); 3]),
+        ];
+        for (min, max, keys) in ranges {
+            let step = range_step(min, max);
+            let overflows = |key: u16| !(min + f32::from(key) * step).is_finite();
+            assert_eq!((0..=u16::MAX).find(|&key| overflows(key)), Some(keys[0].0), "{min:e}..{max:e}");
+            for (key, bits) in keys {
+                assert_eq!(from_unorm16(key, min, step).to_bits(), bits, "{key} of {min:e}..{max:e}");
+            }
+            for key in 0..=u16::MAX {
+                let once = f32::from(key).mul_add(step, min);
+                assert!(!overflows(key) || from_unorm16(key, min, step) == once, "{key} of {min:e}..{max:e}");
+            }
+            assert!(valid_range(min, step));
+        }
+        // Within 2^74 of where rounding goes to infinity, `f64` has rounded up to it already: a clip with such a
+        // range is refused.
+        let step = f32::from_bits(0x6b00_0080);
+        assert_eq!(f32::from(u16::MAX).mul_add(step, f32::MAX), f32::MAX);
+        assert!(!valid_range(f32::MAX, step));
     }
 
     #[test]

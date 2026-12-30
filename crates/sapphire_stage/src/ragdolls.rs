@@ -641,12 +641,18 @@ impl RagdollDriver {
 
     /// Wakes it if what it lies on or against has changed. Scenery changed somewhere else leaves it asleep, whatever
     /// props moved out there meanwhile.
+    ///
+    /// One that slid as it fell can lie at the edge of the box it gathered, so what's close reaches out of that, and
+    /// this gathers over both. What merely stands in the strip between them wasn't gathered before either. So it
+    /// wakes such a sleeper too, once, when anything close changes, and that then settles where it lay.
     fn stir(&mut self, ground: &Ground) {
         if self.is_stirred(ground)
             && let Some((low, high)) = self.gathered.map(|seen| seen.bounds())
         {
-            self.gathered = Some(gather_ground(ground, low, high, &mut self.ground).1);
             let close = self.look_close(ground);
+            let (close_low, close_high) = close.bounds();
+            let (low, high) = (low.min(close_low), high.max(close_high));
+            self.gathered = Some(gather_ground(ground, low, high, &mut self.ground).1);
             self.ragdoll.wake_on(&self.ground, close.bounds());
             self.lying = Some(close);
         }
@@ -1498,6 +1504,85 @@ mod tests {
         ground.edit(vec![(FIELDS[0].0, field(500))]).expect("a terrain");
         let (steps, pushed) = rest(&mut driver, &ground);
         assert!(steps > 0 && pushed > on_the_floor + 0.02, "{pushed} from {on_the_floor}");
+    }
+
+    /// One that slid to the edge of the box it gathered hears of what comes close on that side too. What stood there
+    /// already wakes it once, when something else close changes.
+    #[test]
+    fn a_ragdoll_that_slid_wakes_for_what_comes_close_past_what_it_gathered() {
+        use sapphire_ground::{GroundProp, PropNumber, Weight};
+        const CAN: f32 = 0.02;
+        let bed = RagdollBed::Floor.world();
+        let can = |number, middle| GroundProp {
+            number: PropNumber(number),
+            shape: Shape::Box { half_extents: Vec3::splat(CAN) },
+            pose: Pose::at(middle),
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            weight: Weight::Light,
+        };
+        let place = |ground: &mut Ground, props: &[GroundProp]| {
+            ground.place_props(|placing| {
+                props.iter().for_each(|prop| placing.put(prop).expect("there's room"));
+            });
+        };
+        let frame = |driver: &mut RagdollDriver, pose: &mut CharacterPose, ground: &Ground, k: u32| {
+            let on = (&Mat4::IDENTITY, ground);
+            let ticks = f64::from(k) * 2.0;
+            driver.frame_posed(pose, (k == 0, None), ticks, on, RagdollQuality::DESKTOP_HIGH);
+        };
+        // Drops one that slides at `speed`, to where it sleeps, and says which frame is next.
+        let slid = |speed: f32| {
+            let (mut pose, mut driver) = two_bodies();
+            let ground = Ground::on(&bed);
+            driver.ask(RagdollThrow { velocity: Vec3::X * speed, spin: Vec3::ZERO });
+            assert!(driver.take_slot(&mut RagdollSlots::new(1)));
+            let asleep = (0..600).find(|&k| {
+                frame(&mut driver, &mut pose, &ground, k);
+                driver.ragdoll().is_asleep()
+            });
+            (pose, driver, ground, asleep.expect("it comes to rest") + 1)
+        };
+        // How far what's close round it reaches along X past what it gathered.
+        let edge = |driver: &RagdollDriver| {
+            let (_, close) = driver.lying.expect("it sleeps").bounds();
+            let (_, gathered) = driver.gathered.expect("it gathered").bounds();
+            (gathered.x, close.x)
+        };
+        let speed = (1..=50).map(|k| k as f32 * 0.1).find(|&speed| {
+            let (gathered, close) = edge(&slid(speed).1);
+            close - gathered > 4.0 * CAN
+        });
+        let speed = speed.expect("one that stops at the edge");
+
+        let (mut pose, mut driver, mut ground, k) = slid(speed);
+        let (gathered, close) = edge(&driver);
+        let (low, high) = driver.ragdoll().bounds();
+        let there = Vec3::new((gathered + close) * 0.5, low.y + CAN, (low.z + high.z) * 0.5);
+        place(&mut ground, &[can(1, there)]);
+        assert!(driver.is_due(&Mat4::IDENTITY, &ground), "it hears of it");
+        frame(&mut driver, &mut pose, &ground, k);
+        assert!(!driver.ragdoll().is_asleep(), "and wakes: {gathered} to {close}, at {speed} m/s");
+
+        // The can stood there when it fell asleep, and the scenery changes somewhere, twice: only the first wakes it.
+        let (mut pose, mut driver, _, mut k) = slid(speed);
+        let mut ground = Ground::on(&bed);
+        place(&mut ground, &[can(1, there)]);
+        driver.lying = Some(driver.look_close(&ground));
+        let woken = [(); 2].map(|()| {
+            ground.stand_on(&bed);
+            place(&mut ground, &[can(1, there)]);
+            frame(&mut driver, &mut pose, &ground, k);
+            let woken = !driver.ragdoll().is_asleep();
+            while !driver.ragdoll().is_asleep() {
+                k += 1;
+                assert!(k < 1200, "it never settles");
+                frame(&mut driver, &mut pose, &ground, k);
+            }
+            k += 1;
+            woken
+        });
+        assert_eq!(woken, [true, false]);
     }
 
     /// What the graph plays on frame `tick` of a reaction's move: its spine leaning forward a little more

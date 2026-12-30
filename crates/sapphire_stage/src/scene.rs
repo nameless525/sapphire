@@ -2407,7 +2407,7 @@ impl Scene {
         pose: &sapphire_anim::CharacterPose,
     ) -> Result<RagdollDriver, String> {
         let kind = lookdev::character_kind(content)?;
-        let none = || format!("playable kind {kind}'s skeleton cooked no ragdoll profile");
+        let none = || format!("playable kind {kind} cooked no ragdoll or no body profile");
         let ground = bed.world();
         let driver = content.ragdoll_of(kind, pose)?.ok_or_else(none)?;
         let height = IkGround::stand(&ground, 0.0, 0.0);

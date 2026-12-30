@@ -185,8 +185,9 @@ pub struct Report {
     /// answers to one problem, and nothing else, and only while every goal has its full weight: one that's under way is
     /// in it by about what it costs.
     pub cost: f32,
-    /// How deep one capsule is in another or in an obstacle at most, in metres, past what their flesh gives, what the clips have of one
-    /// body and what a [`KeepOut`](sapphire_contact::ContactKind::KeepOut) asks. A pair that a contact joins isn't in it.
+    /// How deep one capsule is in another or in an obstacle at most, in metres, past what their flesh gives, what the
+    /// clips have of one body and what a [`KeepOut`](sapphire_contact::ContactKind::KeepOut) asks. A pair that
+    /// a contact joins isn't in it.
     pub deepest: f32,
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.

@@ -400,7 +400,8 @@ pub(crate) struct Aim<R> {
     facing: Facing,
     hold: Hold,
     weight: R,
-    /// Its rows' places in the list, those for its place before those for its facing: empty where nothing can change it, or it asks nothing.
+    /// Its rows' places in the list, those for its place before those for its facing: empty where nothing can change
+    /// it, or it asks nothing.
     rows: Range<usize>,
     /// How soft its place and its facing are before a pull reaches its end.
     softness: [R; 2],

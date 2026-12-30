@@ -426,8 +426,9 @@ fn drawn(dice: &mut Dice) -> Scene {
     scene
 }
 
-/// Which rows push is always found, given the rounds, and every step is one. Single numbers go where double ones do, but for the few groups
-/// where a hair decides which way round two limbs go: these stand deep in each other, as nobody asks.
+/// Which rows push is always found, given the rounds, and every step is one. Single numbers go where double
+/// ones do, but for the few groups where a hair decides which way round two limbs go: these stand
+/// deep in each other, as nobody asks.
 #[test]
 fn the_rows_that_push_are_found() {
     let (mut dice, mut parted) = (Dice(7), 0);

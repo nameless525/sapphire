@@ -117,8 +117,9 @@ fn price(scene: &Scene, iterations: u8) -> ([u64; 2], Ended) {
 /// The most that each of [`cases`] may cost, in thousands of operations a member and of comparisons: what it costs now,
 /// and 3 % for a change that means no harm. A dearer one says why.
 ///
-/// The aim is 120 thousand operations a tick. These begin at the clips, which takes more iterations than going on from the last tick will. A
-/// goal that's under way costs 5 more: its rows ask of each entry how it was before the legs were folded.
+/// The aim is 120 thousand operations a tick. These begin at the clips, which takes more iterations than going on from
+/// the last tick will. A goal that's under way costs 5 more: its rows ask of each entry how it was before the
+/// legs were folded.
 ///
 /// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross.
 const CEILINGS: [(&str, [u64; 2]); 10] = [

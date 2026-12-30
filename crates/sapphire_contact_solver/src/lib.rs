@@ -71,8 +71,8 @@
 //!
 //! 1. **Rows** (`rows`, `limits`, `slide`, `pairs`). Each contact is three numbers that should be zero, or two where it may
 //!    slide. A facing is two or three more, and each joint near its limit is one that shouldn't be below zero, as is
-//!    the gap of each two capsules (`capsule`) that are near each other, or of one and an obstacle (`obstacles`). A row is kept as the push that changes it: one
-//!    force and torque on a segment.
+//!    the gap of each two capsules (`capsule`) that are near each other, or of one and an obstacle (`obstacles`). A row
+//!    is kept as the push that changes it: one force and torque on a segment.
 //! 2. **Stiffness** (`curvature`). A pulled arm swings on an arc, so its joints are stiffened a little, by how hard the
 //!    last step pulled.
 //! 3. **The matrix** (`spread`, `matrix`, `factor`). How far a pull along one row moves another's number comes from one
@@ -84,7 +84,8 @@
 //!    each other, or one through an obstacle, they get a row and it's worked out again.
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
-//! has had its iterations. Every number that was chosen is in `tuning`, with its unit and its reason. Everything is
+//! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
+//! ([`Report::gave_up`]). Every number that was chosen is in `tuning`, with its unit and its reason. Everything is
 //! written over a number type (`real`), so that a test can count what a solve costs with the code that runs.
 //!
 //! **To add a kind of row,** see the page of `rows`.
@@ -99,8 +100,8 @@
 //! # Determinism
 //!
 //! An answer depends on the problem alone: not on what the scratch solved before, on the order of the goals or the
-//! obstacles, or on the thread. Angles go through `sapphire_math::det`. `[simulation]` in `xtask/layers.toml` forbids it to the simulation all
-//! the same, as poses are what is drawn.
+//! obstacles, or on the thread. Angles go through `sapphire_math::det`. `[simulation]` in `xtask/layers.toml` forbids it
+//! to the simulation all the same, as poses are what is drawn.
 
 #![forbid(unsafe_code)]
 

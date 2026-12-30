@@ -6,6 +6,10 @@
 //! - *Easing* goes into [`Group::show`], between the answer and what's drawn. It's the only place that writes a drawn pose.
 //! - *How deep bodies are in each other* is one more reason in [`Answer::of`].
 //! - *What stands around* is one more argument of [`Group::solve`], handed on to the problem.
+//! - *A group that stays bad after its holds were let go* makes its members new again, in [`Group::judge`], each with a
+//!   [`Kept`] and only once their last contact has ended: nothing that's in force may be on somebody new.
+//! - *Each tick's rows,* which the response to blows needs, go into [`Work`], and [`Group::tick`] puts them there. The group
+//!   itself keeps the last two.
 
 use std::sync::Arc;
 
@@ -566,7 +570,8 @@ impl Group {
     /// right), and how many subticks its own clock moved ([`GroupClock::SUBTICKS`] a tick).
     ///
     /// The pose is the clip's own, with the feet on the ground and **never with what the group added last**: who has no new
-    /// one doesn't call this, and is held as last drawn while partners follow. A stale key does nothing.
+    /// one doesn't call this, and is held as last drawn while partners follow. What a [`Kept`] from an earlier group adds is
+    /// part of the clip, so it's laid on before this. A stale key does nothing.
     pub fn pose(
         &mut self,
         member: MemberKey,

@@ -7,8 +7,8 @@
 //! - **A group's time.** It moves as far as the longest that a member's own clock did, in whole ticks of
 //!   [`GroupClock`](sapphire_contact::GroupClock).
 //! - **What's wanted** of a group, a list a source ([`Groups::want`]), and how long each ramp takes.
-//! - **What an answer means:** who waits, what's let go, what's met, and when a group ends. Its rules are a table on the
-//!   page of `judge`.
+//! - **What an answer means:** who waits, what's let go, what's met, and who's torn out. Its rules are a table on the page
+//!   of `judge`.
 //! - **What's drawn** of each member ([`Group::drawn`]), and what somebody who leaves takes along ([`Kept`]).
 //!
 //! # Does not own
@@ -38,7 +38,7 @@
 //!
 //! **Contacts tick, and the pose is solved once a frame.** So a group's contacts are the same at any frame rate until
 //! something hangs on the pose: a hold that stays open, a bad solve, somebody who waits to come in. Those are judged once a
-//! frame and counted in ticks. The simulation reads none of it.
+//! frame and counted in ticks. The simulation reads none of it ([`GroupEvent`] says what that means for a writer).
 //!
 //! **Without a new pose nothing runs:** a paused game's group stays as it is, to the bit. A member without one, whose own
 //! clock stands still, is held as last drawn, and the others follow it.
@@ -50,8 +50,8 @@
 //! - **[`Groups::part`]** lets go of them first, at the pace of their hands. They leave with the last contact.
 //! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* for nine ticks: where they were last drawn,
 //!   moved by nobody.
-//! - **A group ends** with its last member. Whoever can't be read for a quarter of a second is torn out of it, and
-//!   the others stay.
+//! - **A group ends** with its last member. Whoever can't be read for a quarter of a second, or is over 256 m from most
+//!   others for as long, is torn out of it, and the others stay.
 //!
 //! # Use
 //!

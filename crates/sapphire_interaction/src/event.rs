@@ -13,7 +13,12 @@ pub struct Who {
 }
 
 /// Something that happened in a group. **The simulation reads none of these:** what's judged by a pose is judged once a
-/// frame, so another frame rate can say it a few ticks sooner or later, or not at all.
+/// frame, so another frame rate can say it a few ticks sooner or later, or not at all. Nor does it read what hangs on
+/// that: [`Groups::seat`](crate::Groups::seat), [`Groups::next_generation`](crate::Groups::next_generation) and the errors
+/// of [`Groups::add_member`](crate::Groups::add_member). Those are for scenes and the stage.
+///
+/// So the simulation never learns that a hold of its own has ended here, and needn't: a hand that couldn't reach is a matter
+/// of the picture. It takes a new generation when it decides on a new grab, and its wishes reach the stage as data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupEvent {
     pub group: GroupKey,

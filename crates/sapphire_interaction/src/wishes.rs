@@ -183,7 +183,53 @@ impl Wishes {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_contact::{ContactFlags, ContactId};
+
     use super::*;
+
+    #[test]
+    fn only_the_use_of_a_number_that_was_refused_is_optional() {
+        let member = |slot| MemberKey::new(slot, 1).expect("a slot");
+        let end = |slot, name| ContactEnd::Anchor {
+            member: member(slot),
+            anchor: sapphire_body::AnchorId::named(name).expect("a standard anchor"),
+        };
+        let hold = |generation| {
+            let spec = ContactSpec {
+                id: ContactId::new(1).expect("a number"),
+                generation,
+                a: end(0, "palm_r"),
+                b: end(1, "palm_r"),
+                kind: ContactKind::Grip,
+                effector_end: Some(sapphire_contact::Endpoint::A),
+                support_modes: [sapphire_contact::SupportMode::Free; 2],
+                gap: 0.0,
+                tolerance: 0.0,
+                slide: 0.0,
+                weight: ContactLoad::FULL,
+                priority: 0,
+                flags: ContactFlags::REQUIRED,
+                breaks: None,
+            };
+            let contact = sapphire_contact::Contact::new(spec).expect("a contact");
+            Request { contact, motion: Motion::Ramp { ticks: 9 }, let_go_ticks: 9 }
+        };
+        let group = sapphire_contact::GroupKey { run: 1, slot: 0, generation: 1 };
+        let key = |generation| ContactKey { group, contact: hold(0).contact.spec().id, generation };
+        let mut wishes = Wishes::new();
+        wishes.want(Source::Authored, &[hold(0), hold(1)], |_| true, |_| ()).expect("a list");
+        // The first of these frames says so. After one in which it wasn't refused, it's news again.
+        for (is_refused, is_news) in [(true, true), (true, false), (false, false), (true, true)] {
+            wishes.gather(|_| true, |_| 0.0);
+            assert_eq!(wishes.batch().authored, [hold(0), hold(1)], "as the list has them");
+            if is_refused {
+                assert_eq!(wishes.make_optional(key(1)), Some((Source::Authored, is_news)));
+                assert_eq!(wishes.batch().authored, [hold(0), hold(1).as_optional()]);
+                assert_eq!(wishes.make_optional(key(1)), None, "it can't be refused again");
+            }
+        }
+        assert_eq!(wishes.make_optional(key(2)), None, "nobody asks for it");
+    }
 
     #[test]
     fn a_ramp_is_never_under_nine_ticks_nor_under_what_is_asked_and_no_longer_than_an_arms_reach() {

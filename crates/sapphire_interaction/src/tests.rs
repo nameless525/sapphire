@@ -9,7 +9,7 @@ use sapphire_contact_solver::Room;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
-use crate::group::{Seat, Standing, has_let_go};
+use crate::group::{Role, Seat, Standing, has_let_go};
 use crate::{Caps, Group, GroupEvent, Groups, Kept, Torn, What, Who, Why, Work};
 
 #[path = "../tests/common/mod.rs"]
@@ -332,6 +332,47 @@ fn the_waits_begin_afresh_when_it_may_go_better() {
     }
 }
 
+/// A step to the side for everybody but one.
+fn aside_but_for(stage: &mut Stage, one: usize, by: f32) {
+    for (number, actor) in stage.actors.iter_mut().enumerate() {
+        actor.root.translation.x += if number == one { 0.0 } else { by };
+    }
+}
+
+#[test]
+fn only_those_who_are_in_count_for_the_waits() {
+    // Somebody joins, whom nobody can read, so that nothing else changes.
+    let (mut stage, group, _) = one_too_many();
+    assert_eq!(tries(&mut stage, 58), [0, 6, 12, 24, 48]);
+    stage.actors.push(Actor { who: who(3), clip: unreadable(), ..stage.actors[2].clone() });
+    stage.join(group, 3);
+    assert_eq!(tries(&mut stage, 40), [0, 6, 12, 24]);
+
+    // Of two who wait one moves. The other has it nearer or farther for that, and waits no less long.
+    let (mut stage, group, _) = one_too_many();
+    stage.actors.push(Actor { who: who(3), root: root(-1.5, 0.4, 0.0), ..stage.actors[2].clone() });
+    stage.join(group, 3);
+    assert_eq!(tries(&mut stage, 58), [0, 6, 12, 24, 48]);
+    stage.actors[2].root.translation.x += 0.2;
+    assert_eq!(tries(&mut stage, 40), [0, 6, 12, 24]);
+
+    // All go on together but for a ghost. That it's gone makes them begin afresh, and not that it stayed behind.
+    let (mut stage, _, _) = one_too_many();
+    assert_eq!(tries(&mut stage, 58), [0, 6, 12, 24, 48]);
+    stage.work = Work::with_room(Room { members: 1, ..Room::EIGHT });
+    stage.groups.tear(who(1), Torn::Fell);
+    aside_but_for(&mut stage, 1, 0.2);
+    assert_eq!(tries(&mut stage, 20), [9, 15]);
+
+    // While nobody is in, those who wait are all there is.
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.4, 0.0)]);
+    stage.work = Work::with_room(Room { members: 0, ..Room::EIGHT });
+    stage.together(&[0, 1, 2]);
+    assert_eq!(tries(&mut stage, 58), [0, 6, 12, 24, 48]);
+    aside_but_for(&mut stage, 1, 0.2);
+    assert_eq!(tries(&mut stage, 6)[0], 0);
+}
+
 #[test]
 fn work_has_room_for_ghosts_too() {
     let seats = |members| Caps { groups: 1, members, all_members: 8 }.seats();
@@ -361,6 +402,17 @@ fn a_group_without_an_answer_stays_as_it_was_and_lets_go_after_15_ticks() {
     stage.frame(TICK);
     assert!(people::apart(&stage.actors[0].drawn, &stage.actors[0].clip) < 0.0005);
     assert_eq!(stage.groups.seat(who(0)), Some((group, members[0])), "the group stays");
+}
+
+#[test]
+fn who_waits_without_a_new_pose_is_held() {
+    let (mut stage, _, members) = one_too_many();
+    let role = |stage: &mut Stage| stage.groups.groups()[0].seats[members[2].slot()].as_ref().map(|s| s.role);
+    stage.frame(TICK);
+    assert_eq!(role(&mut stage), Some(Role::Led));
+    stage.actors[2].plays = false;
+    stage.frame(TICK);
+    assert_eq!(role(&mut stage), Some(Role::Held));
 }
 
 #[test]

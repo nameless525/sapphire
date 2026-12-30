@@ -178,6 +178,15 @@ fn a_ramp_is_as_long_as_its_way() {
     assert!(ticks == expected(way), "{ticks} ticks for {way} m");
     // Asked for more slowly, it takes that long.
     assert_eq!(lets_go_over(0.5, shoulder(100)).0, 100);
+    // Nor does the hand of somebody who's held meet it half-way.
+    let (mut stage, group, members) = Stage::pair(0.75);
+    let (hands, way) = (handshake(members), stage.hands());
+    stage.actors[1].plays = false;
+    let first = stage.frames_so_far();
+    stage.want(group, &[hands]);
+    stage.until("met", |stage| stage.happened(What::Met(key(group, &hands))));
+    let ticks = stage.when(What::Met(key(group, &hands)))[0] - first;
+    assert!((expected(way)..=expected(way) + 3).contains(&ticks), "{ticks} ticks for {way} m");
     // Two places on one foot are close, and a touch that's content with that is asked no more.
     let near = |[a, _]: [MemberKey; 2]| {
         let hold = grip(1, (a, "heel_l"), (a, "ball_l"), 0);
@@ -218,6 +227,30 @@ fn a_hold_that_goes_on_under_another_number_never_loosens() {
     }
     assert!(stage.happened(What::Ended(key(group, &hands), Why::Asked)));
     assert!(stage.happened(What::Met(key(group, &other))));
+}
+
+#[test]
+fn what_finds_no_room_gave_way_and_comes_back() {
+    let (mut stage, group, members) = Stage::pair(0.75);
+    // Twelve supports may hold somebody up.
+    let rests = |number: u16| {
+        let on = AnchorId::new(number as u8).expect("a standard anchor");
+        let rest = grip(number, (members[0], "palm_r"), (members[1], "chin"), 0);
+        but(rest, |spec| {
+            (spec.kind, spec.priority) = (ContactKind::Support, u8::from(number > 1));
+            spec.b = ContactEnd::Anchor { member: members[1], anchor: on };
+        })
+    };
+    let all: Vec<_> = (1..=13).map(rests).collect();
+    let first = key(group, &all[0]);
+    stage.want(group, &all[..1]);
+    stage.until("met", |stage| stage.happened(What::Met(first)));
+    stage.want(group, &all);
+    stage.frames(80);
+    assert_eq!(stage.when(What::Ended(first, Why::GaveWay)).len(), 1, "{:?}", stage.events);
+    stage.want(group, &all[..1]);
+    stage.frames(150);
+    assert_eq!(stage.when(What::Met(first)).len(), 2, "it comes back under the same key");
 }
 
 /// `request`, which must be had.
@@ -708,6 +741,35 @@ fn a_ghost_is_gone_after_nine_ticks() {
 }
 
 #[test]
+fn a_ghost_is_where_they_were_drawn_and_not_where_they_were_posed_since() {
+    for away in [0.3, 300.0] {
+        for torn in [0, 1] {
+            let (mut stage, group, _, _) = holding(0.75);
+            let hand = stage.at(torn, "palm_r").point;
+            stage.actors[torn].root.translation.x += away;
+            let Stage { groups, work, actors, .. } = &mut stage;
+            groups.settle(|_, _| ());
+            groups.groups().iter_mut().for_each(|group| pose(group, actors, TICK));
+            // The frame's poses are in, and nobody has solved.
+            groups.tear(who(torn as u64), Torn::Fell);
+            for group in groups.groups() {
+                group.solve(work);
+                read(group, actors);
+            }
+            groups.close();
+            let other = 1 - torn;
+            let left = stage.at(other, "palm_r").point.distance(hand);
+            assert!(left < 0.06, "{away} m, {torn}: {left} m");
+            assert_eq!(stage.groups.seat(who(other as u64)).map(|(group, _)| group), Some(group));
+            // And the other lets go of it meanwhile.
+            stage.frames(5);
+            let left = stage.at(other, "palm_r").point.distance(hand);
+            assert!(left > 0.1, "{away} m, {torn}: {left} m");
+        }
+    }
+}
+
+#[test]
 fn the_torn_may_join_another_group_at_once() {
     let (mut stage, group, members, hands) = holding(0.75);
     let third = Actor { who: who(2), root: root(-0.5, 0.75, PI), ..stage.actors[0].clone() };
@@ -1057,6 +1119,14 @@ fn feet_stay_where_they_stand_and_a_contact_takes_a_foot_away() {
     stage.frames(60);
     let left = stage.gap((0, "heel_l"), (1, "heel_r"));
     assert!(left < way / 2.0, "{left} m are left of {way}");
+    // Of two contacts by one foot the firmer says how much of it is taken.
+    let lightly = ContactLoad::from_share(0.02).expect("a share");
+    let also = grip(2, (members[0], "ball_l"), (members[1], "ball_r"), 0);
+    let also = but(also, |spec| (spec.kind, spec.weight) = (ContactKind::Touch, lightly));
+    stage.want(group, &[step, Request { motion: Motion::Follow, ..also }]);
+    stage.frames(20);
+    let with_both = stage.gap((0, "heel_l"), (1, "heel_r"));
+    assert!((with_both - left).abs() < 0.01, "{with_both} m against {left}");
     assert!(stage.at(0, "heel_l").point.distance(stood[0]) > 0.1, "the foot goes");
     assert!(stage.at(0, "heel_r").point.distance(stood[1]) < 0.02, "and the other stands");
 }
@@ -1076,14 +1146,10 @@ fn whoever_parts_is_out_at_the_pace_of_their_hands() {
         }
         let first = stage.frames_so_far();
         stage.groups.part(who(1));
-        // They walk nearer meanwhile, which doesn't hurry the hands.
-        while stage.groups.seat(who(1)).is_some() {
-            let was = stage.at(0, "palm_r").point;
-            stage.actors[1].root.translation.z -= 0.002;
-            stage.frame(TICK);
-            let went = stage.at(0, "palm_r").point.distance(was);
-            assert!(went < 0.03, "{went} m in a tick");
-        }
+        // They come much nearer meanwhile, which doesn't hurry the hands.
+        stage.frames(2);
+        stage.actors[1].root.translation.z = 0.4;
+        stage.until("left", |stage| stage.groups.seat(who(1)).is_none());
         let ended = What::Ended(key(group, &hands), Why::Asked);
         let ticks = stage.when(ended)[0] + 1 - first;
         let ramp = (1.4 * way / 0.025).ceil() as u64;

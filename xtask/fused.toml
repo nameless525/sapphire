@@ -18,8 +18,8 @@
 #   One that only presentation calls, in a crate both link, may be listed with `presentation = true` and banned in
 #   the simulation crates' clippy.toml.
 # - A library: list it under `[libraries]` by its package's name, with a reason, if nothing it works out reaches the
-#   simulation. Code that came with the system or its toolchain goes under `[system.<name>]` with a `reason` and its
-#   `symbols` (`*` for anything).
+#   simulation. Code that came with the system or its toolchain goes under `[system.<name>]` with a `reason`, the
+#   systems it's `on` and its `symbols` (`*` for anything).
 # - To print an image's table again: `cargo xtask check-fused <image> --symbols <its symbols>`, or `--runners`.
 
 # By image, the systems whose whole table was read to make these lists. On any other the check fails with its table
@@ -81,6 +81,7 @@ symbols = ["ring_core_"]
 
 [system.compiler-builtins]
 reason = "Rust's own `fma` and `fmaf`: x86-64's instruction where the processor has it, else the same worked out, one bit off for some `fmaf` results below the smallest normal number. Who calls them is judged there"
+on = ["linux-x86_64"]
 symbols = ["compiler_builtins::math::libm_math::arch::x86::fma::*"]
 
 # Nothing here sees who calls these. What keeps the simulation from them, but for `fmod`, which is Rust's `%`:
@@ -94,6 +95,7 @@ symbols = ["compiler_builtins::math::libm_math::arch::x86::fma::*"]
 #   somebody read who calls these in Windows' image, on 2026-12-30: nothing of Jolt's does.
 [system.windows-c-runtime]
 reason = "Microsoft's maths, which picks its instructions by the processor, so the simulation calls none of it but `fmod`, whose result is exact either way"
+on = ["windows-x86_64"]
 symbols = [
     "__remainder_piby2_fma3",
     "__remainder_piby2_fma3_bdl",
@@ -132,6 +134,8 @@ symbols = [
     "tanh_fma",
     "tanhf_fma",
 ]
+# A `switch`'s table after the code, which isn't instructions.
+tables = ["_powf_special", "strcspn", "strpbrk"]
 
 # The functions on x86-64 that fuse for whoever calls them, with why the game has one. Who calls it is judged above.
 [helpers]
@@ -142,6 +146,3 @@ fmaf = "naga's too, for the same in `f32` and `f16`"
 [data]
 "ring_core_*__bn_mul4x_mont" = "its name and its authors', as text after the code"
 "ring_core_*__gcm_gmult_clmul" = "its name and its authors', as text after the code"
-_powf_special = "a `switch`'s table after the code, in Windows' C runtime"
-strcspn = "a `switch`'s table after the code, in Windows' C runtime"
-strpbrk = "a `switch`'s table after the code, in Windows' C runtime"

@@ -10,7 +10,7 @@
 //! | the simulation's (`[simulation]` in `xtask/layers.toml`, and every crate of ours those link): any call on the stack is in one of its crates | by function: only those listed, each to go, or listed for presentation alone and called by it |
 //! | another crate of ours | allowed: it draws and sounds, and nothing it works out reaches a checksum |
 //! | a library's | by name, with a reason, and only through the crate it's listed with, if it names one |
-//! | the system's or its toolchain's, a C runtime say | by symbol, with a reason |
+//! | the system's or its toolchain's, a C runtime say | by symbol, with a reason, on the systems it's listed for |
 //! | one no list names, or no symbol | refused, by name |
 //!
 //! A replay runner draws nothing, so there nothing is taken for presentation: a crate of ours is held by function, and
@@ -91,8 +91,13 @@ struct Library {
 #[serde(deny_unknown_fields)]
 struct System {
     reason: String,
+    /// The systems whose images have it, as in `[recorded]`. On another, a library's own function may have the name.
+    on: BTreeSet<String>,
     /// `*` stands for anything.
     symbols: Vec<String>,
+    /// Which of its symbols keep a `switch`'s table after their code.
+    #[serde(default)]
+    tables: Vec<String>,
 }
 
 /// What `sapphire_symbols fused` prints.
@@ -109,6 +114,13 @@ struct Report {
     functions: BTreeSet<String>,
     /// What of its symbols couldn't be read, so what fuses there may be somebody else's.
     unread: Option<String>,
+}
+
+impl Report {
+    /// The system it's for, as `[recorded]` names it.
+    fn system(&self) -> String {
+        format!("{}-{}", self.system, self.arch)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -306,13 +318,19 @@ impl Allowed {
         let mut reasons = reasons.chain(allowed.helpers.values()).chain(allowed.data.values());
         ensure!(reasons.all(|reason| reason.len() > 10), "something is allowed with no reason");
         // A whole name takes no other, however short: `sin`.
-        let patterns = allowed.system.values().flat_map(|system| &system.symbols);
+        let patterns = allowed.system.values().flat_map(|system| system.symbols.iter().chain(&system.tables));
         let mut patterns = patterns.filter(|pattern| pattern.contains('*'));
         ensure!(patterns.all(|pattern| pattern.len() > 4), "a system's symbol takes nearly any name");
         Ok(allowed)
     }
 
-    fn judge<'a>(&self, site: &'a Site, crates: &Crates, replay: bool) -> Judged<'a> {
+    /// What's listed for `system`, by name.
+    fn systems(&self, system: &str) -> impl Iterator<Item = (&String, &System)> {
+        self.system.iter().filter(move |(_, listed)| listed.on.contains(system))
+    }
+
+    /// Whose `site` is, in an image for `system`, and whether it may stay.
+    fn judge<'a>(&self, site: &'a Site, system: &str, crates: &Crates, replay: bool) -> Judged<'a> {
         let owned: Vec<Option<String>> = site.frames.iter().map(Frame::krate).collect();
         let ours = |krate: &Option<String>| {
             let set = if replay { &crates.ours } else { &crates.simulation };
@@ -354,8 +372,8 @@ impl Allowed {
             let name = self.libraries.iter().find(|(_, library)| named(library))?.0;
             Some((0, name.clone()))
         };
-        let named = |system: &System| system.symbols.iter().any(|pattern| matches(pattern, symbol));
-        if let Some((name, _)) = self.system.iter().find(|(_, system)| named(system)) {
+        let named = |listed: &System| listed.symbols.iter().any(|pattern| matches(pattern, symbol));
+        if let Some((name, _)) = self.systems(system).find(|(_, listed)| named(listed)) {
             let owner = Owner::System { name: name.clone() };
             let function = Some(symbol.to_owned());
             return Judged { site, owner, function, through: Vec::new(), refused: None };
@@ -410,6 +428,7 @@ impl Allowed {
     /// The table of `report`, the image `name`'s, and what in it can't stay.
     fn read(&self, name: &str, report: &Report, crates: &Crates, replay: bool) -> (String, Vec<String>) {
         let x86 = report.arch == "x86_64";
+        let system = report.system();
         // What each is, how many there are and where the first is.
         let mut problems: BTreeMap<String, (usize, String)> = BTreeMap::new();
         let mut problem = |what: String, place: String| problems.entry(what).or_insert((0, place)).0 += 1;
@@ -430,9 +449,11 @@ impl Allowed {
                 );
             }
         }
+        let tables = self.systems(&system).flat_map(|(_, listed)| &listed.tables);
+        let data: Vec<&String> = self.data.keys().chain(tables).collect();
         for site in &report.undecoded {
             let symbol = site.symbol();
-            if !self.data.keys().any(|pattern| matches(pattern, symbol)) {
+            if !data.iter().any(|pattern| matches(pattern, symbol)) {
                 problem(
                     format!("`{symbol}` holds something that isn't an instruction"),
                     format!("{} at {:#x}", site.opcode, site.address),
@@ -440,7 +461,7 @@ impl Allowed {
             }
         }
         let judged: Vec<Judged<'_>> =
-            report.fused.iter().map(|site| self.judge(site, crates, replay)).collect();
+            report.fused.iter().map(|site| self.judge(site, &system, crates, replay)).collect();
         for judged in &judged {
             if let Some(refused) = &judged.refused {
                 let Site { address, opcode, .. } = judged.site;
@@ -557,8 +578,8 @@ impl Allowed {
         again: &str,
     ) -> (String, anyhow::Result<()>) {
         let (table, problems) = self.read(name, report, crates, crates.runners.contains(name));
-        let Report { arch, system, disassembler, instructions, .. } = report;
-        let system = format!("{system}-{arch}");
+        let Report { disassembler, instructions, .. } = report;
+        let system = report.system();
         let read = format!(
             "{name} for {system}: {instructions} instructions read by {disassembler}, {} of them fused",
             report.fused.len()
@@ -667,7 +688,9 @@ mod tests {
 
         [system.crt]
         reason = "picks its maths by the processor, so the simulation calls none of it"
+        on = ["linux-x86_64"]
         symbols = ["*_fma3", "sin"]
+        tables = ["strcspn"]
 
         [helpers]
         fmaf = "`f32::mul_add` where asked for"
@@ -857,6 +880,30 @@ mod tests {
         // Under one of the simulation's functions it's that function's.
         let step = ("sapphire_physics::world::step", SWEEP.1);
         assert_eq!(refused(vec![site("vfmadd231ss", &[step, ("sinf_fma3", "")])]).len(), 1);
+    }
+
+    /// A library's own `sin` on another system isn't the C runtime's, nor is what isn't an instruction there.
+    #[test]
+    fn a_systems_names_count_on_that_system_alone() {
+        let allowed = Allowed::parse(LISTS).unwrap();
+        let read = |system: &str, arch: &str| {
+            let mut report = report(arch, vec![site("fmadd", &[("sin", "")])]);
+            report.system = system.to_owned();
+            report.undecoded = vec![site("<unknown>", &[("strcspn", "")])];
+            let problems = allowed.read("game_app", &report, &crates(), false).1;
+            // An arm64 image also misses what the lists say it fuses.
+            problems.into_iter().filter(|problem| !problem.contains("no longer fuses")).collect::<Vec<_>>()
+        };
+        assert_eq!(read("linux", "x86_64"), [""; 0]);
+        for (system, arch) in [("linux", "arm64"), ("windows", "x86_64"), ("android", "arm64")] {
+            let problems = read(system, arch);
+            assert_eq!(problems.len(), 2, "{system}-{arch}: {problems:?}");
+            assert!(
+                problems[0].contains("`strcspn` holds something that isn't an instruction"),
+                "{problems:?}"
+            );
+            assert!(problems[1].contains("nothing says whose `sin` is"), "{problems:?}");
+        }
     }
 
     /// An image passes only once somebody read its table for its system, and what's wrong says what to do about it.
@@ -1057,6 +1104,9 @@ mod tests {
             assert!(crates.simulation.contains(krate) || function == "math_noise", "{function}");
         }
         assert!(allowed.recorded.keys().all(|image| image == "game_app" || crates.runners.contains(image)));
+        for (name, system) in &allowed.system {
+            assert!(!system.on.is_empty() && system.on.is_subset(&allowed.recorded["game_app"]), "{name}");
+        }
     }
 
     #[test]

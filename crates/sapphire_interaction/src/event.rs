@@ -31,7 +31,8 @@ pub enum What {
     Met(ContactKey),
     /// It was in force, and has let go. For good, but for [`Why::GaveWay`].
     Ended(ContactKey, Why),
-    /// Out of the group, and free for another.
+    /// Out of the group, and free for another: by the game's word, or as their pose couldn't be read for a quarter of a
+    /// second.
     Left(MemberKey, Who),
     /// The last one of the group, whose key names nothing now.
     GroupEnded,
@@ -59,8 +60,6 @@ pub enum Why {
     Deep,
     /// One of the two was torn out.
     Torn,
-    /// The group ended.
-    Cut,
 }
 
 /// Why a call did nothing.

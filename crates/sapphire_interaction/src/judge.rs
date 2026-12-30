@@ -4,7 +4,8 @@
 //! | What | Ticks | Then |
 //! |---|---|---|
 //! | Bad with somebody new in the solve | 6, 6, 12, 24, then 48 between tries | They wait, and the others go on ([`Tries`]) |
-//! | Bad with nobody new in it | 15 | Every hold is let go. Could nothing be read all that time, the group ends ([`Trouble`]) |
+//! | Bad with nobody new in it | 15 | Every hold is let go |
+//! | A member's pose can't be read | 15 | They're held as last drawn, and then torn out |
 //! | A contact at full weight, over 20 mm open | 15 | It's let go ([`Holds`]) |
 //! | A contact at full weight, within 5 mm | | It's met |
 //!
@@ -36,17 +37,15 @@ pub(crate) enum Answer {
     Good,
     /// A pose, but one that a body can't have. It's drawn, for want of a better.
     PastLimits,
-    /// No pose, or none that's worth drawing: it gave up, or the group's holds are more than it has room for.
+    /// No pose, or none that's worth drawing: it gave up, or the group's holds are more than it has room for. A target that
+    /// can't be read never gets as far.
     NoPose,
-    /// A target that isn't one.
-    Unreadable,
 }
 
 impl Answer {
     pub(crate) fn of(solved: &Result<Report, Unsolved>) -> Self {
         match solved {
-            Err(Unsolved::NoRoom) => Self::NoPose,
-            Err(_) => Self::Unreadable,
+            Err(_) => Self::NoPose,
             Ok(report) if report.gave_up > 0 => Self::NoPose,
             Ok(report) if report.past_limit > FAR_PAST => Self::PastLimits,
             Ok(_) => Self::Good,
@@ -58,35 +57,24 @@ impl Answer {
     }
 }
 
-/// What becomes of the group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ruling {
-    GoOn,
-    LetGo,
-    End,
-}
-
-/// How long the solves of those who are in have been bad.
+/// How long something has been bad. Each that's judged so has one of its own: a member's pose, a hold, the group.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Trouble {
-    /// Since which tick, and whether there was a pose, good or bad, in that time.
-    since: Option<(u64, bool)>,
+pub(crate) struct Patience {
+    since: Option<u64>,
 }
 
-impl Trouble {
-    pub(crate) fn judge(&mut self, tick: u64, answer: Answer) -> Ruling {
-        if answer == Answer::Good {
+impl Patience {
+    /// Whether it has been bad for too long. From then on it's counted anew.
+    pub(crate) fn is_over(&mut self, tick: u64, is_bad: bool) -> bool {
+        if !is_bad {
             self.since = None;
-            return Ruling::GoOn;
+            return false;
         }
-        let (since, was_read) = self.since.unwrap_or((tick, false));
-        let was_read = was_read || answer != Answer::Unreadable;
-        self.since = Some((since, was_read));
-        if tick - since < PATIENCE {
-            return Ruling::GoOn;
+        let is_over = tick - *self.since.get_or_insert(tick) >= PATIENCE;
+        if is_over {
+            self.since = None;
         }
-        self.since = None;
-        if was_read { Ruling::LetGo } else { Ruling::End }
+        is_over
     }
 }
 
@@ -113,6 +101,12 @@ impl Tries {
         by_turns.find(|place| waiting & place != 0).unwrap_or(0)
     }
 
+    /// When the last try was, if somebody waits since.
+    #[cfg(test)]
+    pub(crate) fn last(&self) -> Option<u64> {
+        self.last
+    }
+
     pub(crate) fn was_bad(&mut self, tick: u64, tried: u8) {
         *self = Self {
             failed: self.failed + 1,
@@ -126,7 +120,7 @@ impl Tries {
         *self = if still { Self { failed: 0, last: Some(tick), ..*self } } else { Self::default() };
     }
 
-    /// Somebody joined, or who waits stands somewhere else now: it may go better. Six ticks lie between two tries all
+    /// Somebody joined or is gone, or who waits and who's in stand otherwise to each other now: it may go better. Six ticks lie between two tries all
     /// the same.
     pub(crate) fn begin_afresh(&mut self) {
         self.failed = 0;
@@ -146,7 +140,7 @@ pub(crate) enum Finding {
 struct Note {
     key: ContactKey,
     met: bool,
-    open_since: Option<u64>,
+    open: Patience,
     /// Why the group itself lets it go.
     because: Option<Why>,
 }
@@ -162,7 +156,7 @@ impl Holds {
 
     fn note(&mut self, key: ContactKey) -> &mut Note {
         let place = self.0.iter().position(|note| note.key == key).unwrap_or_else(|| {
-            self.0.push(Note { key, met: false, open_since: None, because: None });
+            self.0.push(Note { key, met: false, open: Patience::default(), because: None });
             self.0.len() - 1
         });
         &mut self.0[place]
@@ -174,7 +168,7 @@ impl Holds {
         let Some(gap) = gap else {
             // One that has just ended is still drawn for a moment, and isn't noted anew for it.
             if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
-                note.open_since = None;
+                note.open = Patience::default();
             }
             return Finding::Nothing;
         };
@@ -182,11 +176,9 @@ impl Holds {
         if note.because.is_some() {
             return Finding::Nothing;
         }
-        if gap > OPEN.max(tolerance) {
-            let since = *note.open_since.get_or_insert(tick);
-            return if tick - since >= PATIENCE { Finding::Open } else { Finding::Nothing };
+        if note.open.is_over(tick, gap > OPEN.max(tolerance)) {
+            return Finding::Open;
         }
-        note.open_since = None;
         if gap <= MET.max(tolerance) && !std::mem::replace(&mut note.met, true) {
             return Finding::Met;
         }
@@ -222,41 +214,20 @@ mod tests {
     }
 
     #[test]
-    fn trouble_lasts_fifteen_ticks_from_the_first_bad_solve() {
-        for (answer, expected) in [
-            (Answer::PastLimits, Ruling::LetGo),
-            (Answer::NoPose, Ruling::LetGo),
-            (Answer::Unreadable, Ruling::End),
-        ] {
-            for per in [1, 2, 4] {
-                let mut trouble = Trouble::default();
-                let ended = frames(100, per).find(|&tick| trouble.judge(tick, answer) != Ruling::GoOn);
-                assert_eq!(ended, Some(100 + 15_u64.next_multiple_of(per)));
-                let mut trouble = Trouble::default();
-                let ruling =
-                    frames(0, per).map(|tick| trouble.judge(tick, answer)).find(|&r| r != Ruling::GoOn);
-                assert_eq!(ruling, Some(expected));
-            }
+    fn what_is_bad_is_borne_for_fifteen_ticks_and_one_good_frame_forgives_it() {
+        for per in [1, 2, 4] {
+            let mut patience = Patience::default();
+            let over = |tick: &u64| patience.is_over(*tick, true);
+            assert_eq!(frames(100, per).find(over), Some(100 + 15_u64.next_multiple_of(per)));
         }
+        let mut patience = Patience::default();
+        assert!((0..100).all(|tick| !patience.is_over(tick, tick % 15 != 14)));
+        let mut patience = Patience::default();
+        assert!((101..116).all(|tick| !patience.is_over(tick, true)));
+        assert!(patience.is_over(116, true));
+        assert!(!patience.is_over(117, true), "it's counted anew");
     }
 
-    #[test]
-    fn one_good_solve_clears_trouble_and_one_that_was_read_saves_the_group() {
-        let mut trouble = Trouble::default();
-        for tick in 0..100 {
-            let answer = if tick % 15 == 14 { Answer::Good } else { Answer::Unreadable };
-            assert_eq!(trouble.judge(tick, answer), Ruling::GoOn);
-        }
-        let mut trouble = Trouble::default();
-        for tick in 0..15 {
-            let answer = if tick == 7 { Answer::NoPose } else { Answer::Unreadable };
-            assert_eq!(trouble.judge(tick, answer), Ruling::GoOn);
-        }
-        assert_eq!(trouble.judge(15, Answer::Unreadable), Ruling::LetGo);
-        assert_eq!(trouble.judge(16, Answer::Unreadable), Ruling::GoOn, "it's counted anew");
-    }
-
-    /// The ticks of `count` tries, all bad, for those who wait, and whom each takes.
     fn tries(tries: &mut Tries, from: u64, waiting: u8, count: usize) -> Vec<(u64, u8)> {
         let mut made = Vec::new();
         for tick in from.. {
@@ -374,7 +345,7 @@ mod tests {
         assert_eq!(Answer::of(&Ok(Report { gave_up: 1, past_limit: 0.18, ..report })), Answer::NoPose);
         assert_eq!(Answer::of(&Err(Unsolved::NoRoom)), Answer::NoPose);
         for unread in [Unsolved::NotFinite, Unsolved::Malformed, Unsolved::Mismatched] {
-            assert_eq!(Answer::of(&Err(unread)), Answer::Unreadable);
+            assert_eq!(Answer::of(&Err(unread)), Answer::NoPose);
         }
     }
 }

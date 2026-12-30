@@ -13,11 +13,18 @@ use crate::leave::{Kept, Torn};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
     pub groups: u8,
-    /// In one group. Eight at most, and with six two places are left for ghosts: where there's none, the oldest ghost is
-    /// let go of at once.
+    /// In one group, eight at most. A group has two places more for ghosts, as far as eight go. Where there's none left, the
+    /// oldest ghost is let go of at once.
     pub members: u8,
     /// In all groups together.
     pub all_members: u8,
+}
+
+impl Caps {
+    /// How many places a group has: for its members and two ghosts, and eight at most.
+    pub(crate) fn seats(self) -> usize {
+        (usize::from(self.members) + 2).min(MemberKey::SLOTS)
+    }
 }
 
 /// Every group of characters, by its key. The crate's page has the order of a frame.
@@ -57,7 +64,7 @@ impl Groups {
         *generation = generation.checked_add(1).ok_or(GroupError::OutOfNumbers)?;
         let key = GroupKey { run: self.run, slot, generation: *generation };
         let place = self.groups.partition_point(|group| group.key().slot < slot);
-        self.groups.insert(place, Group::new(key));
+        self.groups.insert(place, Group::new(key, self.caps.seats()));
         Ok(key)
     }
 

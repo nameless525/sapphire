@@ -50,7 +50,8 @@
 //! - **[`Groups::part`]** lets go of them first, at the pace of their hands. They leave with the last contact.
 //! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* for nine ticks: where they were last drawn,
 //!   moved by nobody.
-//! - **A group ends** with its last member, or once a target has been unreadable for a quarter of a second.
+//! - **A group ends** with its last member. Whoever can't be read for a quarter of a second is torn out of it, and
+//!   the others stay.
 //!
 //! # Use
 //!
@@ -85,7 +86,7 @@
 //! }
 //! ```
 //!
-//! [`Work`] is made once a job. After that, and once a group is made and its members are in, a frame allocates nothing.
+//! [`Work`] is made once a job, for the same [`Caps`] as the groups. After that, and once a group is made and its members are in, a frame allocates nothing.
 //!
 //! # Not built yet (M7 I5's third part)
 //!

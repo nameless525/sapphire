@@ -69,7 +69,7 @@ impl Stage {
         };
         Self {
             groups: Groups::new(7, CAPS),
-            work: Work::new(),
+            work: Work::new(CAPS),
             body: Arc::new(people::person(1.0)),
             actors: (0..).zip(places).map(actor).collect(),
             events: Vec::new(),

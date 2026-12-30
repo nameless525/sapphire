@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 
-use sapphire_body::SegmentId;
+use sapphire_body::{Frame, SegmentId};
 use sapphire_contact::{ContactEnd, ContactFlags, ContactKey, GroupKey, MemberKey, Request, Source};
+use sapphire_contact_solver::Room;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
@@ -65,6 +66,7 @@ fn check(groups: &mut Groups) {
     for group in groups.groups() {
         let members = group.members().count();
         assert!(members <= usize::from(CAPS_HERE.members));
+        assert!(group.seats.iter().flatten().count() <= CAPS_HERE.seats());
         living += members;
         for (_, who) in group.members() {
             assert!(somewhere.insert(who.number), "{who:?} is in two places");
@@ -90,7 +92,7 @@ fn check(groups: &mut Groups) {
                 let has_been = group.clock.tick() - since;
                 assert!(has_been <= 9, "a ghost for {has_been} ticks");
             }
-            let is_finite = |f: &sapphire_body::Frame| f.translation.is_finite() && f.rotation.is_finite();
+            let is_finite = |f: &Frame| f.translation.is_finite() && f.rotation.is_finite();
             let is_in = seat.standing == Standing::In;
             assert!(!is_in || seat.drawn.iter().all(is_finite), "somebody is drawn nowhere");
         }
@@ -160,6 +162,9 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
         let place = |n: u32| (0.45 * (n / 2) as f32, 0.6 * (n % 2) as f32, PI * (n % 2) as f32);
         let mut stage = Stage::new(&(0..PEOPLE).map(place).collect::<Vec<_>>());
         stage.groups = Groups::new(seed, CAPS_HERE);
+        // In every other run a third or a fourth is too many for a solve, so tries are bad, and groups too.
+        let room = Room { members: if seed % 2 == 0 { 8 } else { 3 }, ..Room::EIGHT };
+        stage.work = Work::with_room(room);
         let mut told = Told::default();
         let mut groups: Vec<GroupKey> = Vec::new();
         let mut keys: Vec<MemberKey> = Vec::new();
@@ -247,6 +252,103 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
     assert!(came_about.iter().zip(least).all(|(&times, least)| times > least), "{came_about:?}");
 }
 
+/// A pair who hold hands, and a third beside them who's one too many for the solve.
+fn one_too_many() -> (Stage, GroupKey, [MemberKey; 3]) {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.4, 0.0)]);
+    let (group, pair) = stage.together(&[0, 1]);
+    stage.work = Work::with_room(Room { members: 2, ..Room::EIGHT });
+    stage.frame(TICK);
+    stage.want(group, &[handshake([pair[0], pair[1]])]);
+    stage.frames(40);
+    let third = stage.join(group, 2);
+    (stage, group, [pair[0], pair[1], third])
+}
+
+/// Runs `count` frames of a tick, and gives how many ticks after the first of them there was a try.
+fn tries(stage: &mut Stage, count: u64) -> Vec<u64> {
+    let begun = stage.groups.groups()[0].clock.tick();
+    let mut found = Vec::new();
+    for _ in 0..count {
+        let before = stage.groups.groups()[0].tries;
+        stage.frame(TICK);
+        let group = &stage.groups.groups()[0];
+        if group.tries != before && group.tries.last().is_none_or(|last| last == group.clock.tick()) {
+            found.push(group.clock.tick() - begun - 1);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_newcomer_waits_and_is_tried_every_six_ticks() {
+    let (mut stage, group, [_, _, third]) = one_too_many();
+    assert_eq!(tries(&mut stage, 100), [0, 6, 12, 24, 48, 96]);
+    assert!(stage.hands() < 0.005, "the others hold on");
+    let waits = GroupEvent { group, tick: stage.events[1].tick, what: What::Waits(third) };
+    assert_eq!(stage.events[1..], [waits], "said once");
+    // Once there's room for them the next try is good.
+    stage.work = Work::new(CAPS);
+    assert_eq!(tries(&mut stage, 60), [44]);
+    assert!(stage.groups.groups()[0].tries.last().is_none(), "nobody waits");
+}
+
+#[test]
+fn the_waits_begin_afresh_when_it_may_go_better() {
+    // Who waits moves, whoever is in their way moves, and that isn't the first who's in. Then somebody goes.
+    let step = |stage: &mut Stage, one: usize, by: f32| stage.actors[one].root.translation.x += by;
+    type Way<'a> = (&'a dyn Fn(&mut Stage), &'a [u64]);
+    let ways: [Way<'_>; 6] = [
+        (&|_| (), &[38]),
+        (&|stage| step(stage, 2, 0.09), &[38]),
+        (&|stage| step(stage, 2, 0.11), &[0, 6, 12, 24]),
+        (&|stage| step(stage, 1, 0.11), &[0, 6, 12, 24]),
+        (&|stage| stage.groups.tear(who(3), Torn::Gone), &[0, 6, 12, 24]),
+        // Whoever couldn't be read can be now.
+        (&|stage| stage.actors[3].clip = standing(1.0), &[0, 6, 12, 24]),
+    ];
+    for (place, (way, expected)) in ways.into_iter().enumerate() {
+        let (mut stage, group, _) = one_too_many();
+        // One who can't be read, and so is in no try.
+        let unread = Actor { who: who(3), clip: unreadable(), ..stage.actors[2].clone() };
+        stage.actors.push(unread);
+        stage.join(group, 3);
+        assert_eq!(tries(&mut stage, 58), [0, 6, 12, 24, 48]);
+        way(&mut stage);
+        assert_eq!(tries(&mut stage, 40), expected, "way {place}");
+    }
+}
+
+#[test]
+fn work_has_room_for_ghosts_too() {
+    let seats = |members| Caps { groups: 1, members, all_members: 8 }.seats();
+    assert_eq!([2, 4, 5, 6, 8].map(seats), [4, 6, 7, 8, 8]);
+}
+
+#[test]
+fn a_group_without_an_answer_stays_as_it_was_and_lets_go_after_15_ticks() {
+    let (mut stage, group, members) = Stage::pair(0.75);
+    let hands = handshake(members);
+    stage.want(group, &[hands]);
+    stage.frames(40);
+    let held = [stage.actors[0].drawn, stage.actors[1].drawn];
+    let first = stage.groups.groups()[0].clock.tick();
+    stage.work = Work::with_room(Room { members: 1, ..Room::EIGHT });
+    for _ in 0..16 {
+        stage.frame(TICK);
+        assert!(people::apart(&stage.actors[0].drawn, &held[0]) < 1e-5);
+        assert!(people::apart(&stage.actors[1].drawn, &held[1]) < 1e-5);
+    }
+    stage.work = Work::new(CAPS);
+    let ended = What::Ended(key(group, &hands), Why::Deep);
+    stage.until("let go", |stage| stage.happened(ended));
+    // Both hands go half of the way at 25 mm a tick.
+    let ticks = stage.when(ended)[0] - first;
+    assert!((16 + 9..16 + 30).contains(&ticks), "{ticks} ticks");
+    stage.frame(TICK);
+    assert!(people::apart(&stage.actors[0].drawn, &stage.actors[0].clip) < 0.0005);
+    assert_eq!(stage.groups.seat(who(0)), Some((group, members[0])), "the group stays");
+}
+
 #[test]
 fn a_joint_goes_home_at_ten_degrees_a_tick() {
     // A turn of the hand about its own length moves no point far.
@@ -263,4 +365,28 @@ fn a_joint_goes_home_at_ten_degrees_a_tick() {
         let left = quat_angle_between(pose[hand].rotation, clip[hand].rotation).to_degrees();
         assert!((left - (94.0 - 10.0 * tick as f32).max(0.0)).abs() < 0.05, "{left} degrees after {tick}");
     }
+}
+
+#[test]
+fn a_group_has_places_for_two_ghosts_more_than_members() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
+    stage.groups = Groups::new(1, Caps { groups: 1, members: 2, all_members: 2 });
+    let (group, first) = stage.together(&[0, 1]);
+    let mut other = first[1];
+    stage.frame(TICK);
+    let mut most = 0;
+    // Torn out and back under another name every two ticks, so more than two would still be let go of.
+    let parts = ["shoulder_top_l", "shoulder_top_r", "sternum", "upper_back", "mid_back", "lower_back"];
+    for (number, part) in (1..).zip(parts) {
+        let hold = |(number, part)| grip(number, (other, "palm_r"), (first[0], part), 0);
+        stage.want(group, &[hold((number, part))]);
+        stage.frame(TICK);
+        stage.groups.tear(who(u64::from(number)), Torn::Forced);
+        let next = Actor { who: who(u64::from(number) + 1), ..stage.actors[1].clone() };
+        stage.actors.push(next);
+        other = stage.join(group, u64::from(number) + 1);
+        stage.frame(TICK);
+        most = most.max(stage.groups.groups()[0].seats.iter().flatten().count());
+    }
+    assert_eq!(most, 4);
 }

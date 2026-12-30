@@ -23,7 +23,7 @@ pub enum Torn {
     Fell,
     /// They're somewhere else at once: a teleport, a cut, a restart.
     Moved,
-    /// They aren't there any more.
+    /// They aren't there any more, or nobody can read how they stand.
     Gone,
 }
 
@@ -187,9 +187,7 @@ impl Group {
         for slot in 0..self.seats.len() {
             let Some(seat) = &self.seats[slot] else { continue };
             let member = seat.key;
-            if self.is_over && !seat.is_ghost() {
-                self.leave(member, Why::Cut).into_iter().for_each(&mut kept);
-            } else if seat.is_parting && !seat.is_ghost() {
+            if seat.is_parting && !seat.is_ghost() {
                 self.leave_if_free(member).into_iter().for_each(&mut kept);
             } else if seat.is_ghost() && !self.is_held(member) {
                 self.empty(member, Why::Torn);
@@ -197,27 +195,27 @@ impl Group {
         }
         // Who was here and is gone took a number.
         let was_used = self.generations.iter().any(|&generation| generation > 0);
-        self.is_over |= was_used && self.living().next().is_none();
-        if self.is_over {
+        let is_over = was_used && self.living().next().is_none();
+        if is_over {
             for slot in 0..self.seats.len() {
                 if let Some(ghost) = self.seats[slot].as_ref().map(|seat| seat.key) {
-                    self.empty(ghost, Why::Cut);
+                    self.empty(ghost, Why::Torn);
                 }
             }
             self.say(What::GroupEnded);
         }
-        self.is_over
+        is_over
     }
 
     fn leave_if_free(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
-        if self.is_held(member) { None } else { self.leave(member, Why::Asked) }
+        if self.is_held(member) { None } else { self.leave(member) }
     }
 
-    fn leave(&mut self, member: MemberKey, because: Why) -> Option<(Who, Kept)> {
+    fn leave(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
         let seat = self.seat_mut(member)?;
         let (who, kept) = (seat.who, seat.added.clone());
         self.drop_wishes(member);
-        self.empty(member, because);
+        self.empty(member, Why::Asked);
         self.say(What::Left(member, who));
         (!kept.is_nothing()).then_some((who, kept))
     }
@@ -244,6 +242,7 @@ impl Group {
         }
         contacts.unbind_member(member).expect("whoever has a seat is bound");
         seats[member.slot()] = None;
+        self.tries.begin_afresh();
     }
 
     /// Whether a contact in force is on a member.

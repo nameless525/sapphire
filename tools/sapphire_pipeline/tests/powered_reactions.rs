@@ -24,8 +24,8 @@ use sapphire_moves::{EnemyDocument, MoveSetDocument};
 use sapphire_pipeline::cook::Cook;
 use sapphire_pipeline::meta::{self, sidecar_path};
 use sapphire_ragdoll::{
-    ComingBack, DeathFall, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
-    RagdollShape, ReactionTiming,
+    DeathFall, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
+    ReactionTiming,
 };
 use sapphire_serialize::cooked::AlignedVec;
 
@@ -183,10 +183,10 @@ const LEFT: &[(&str, &str, f32)] = &[
     ("6c067cf8-3326-5673-a760-e33e31d4134f", "head", 4.6),
 ];
 
-/// The blow whose hand-back the frame rate moves by more: the clip, a boss's, and where it came from. It reels out, comes
-/// within 2 mm of near at tick 8 and reels again. By how its frames fall it's back then or at tick 19. What shows from
-/// either stays near, as it has to for them all.
-const ON_THE_EDGE: (&str, Vec2) = ("6c067cf8-3326-5673-a760-e33e31d4134f", Vec2::NEG_X);
+/// The blow whose hand-back the frame rate moves by more than 2 ticks: the clip, which both lancers play, where it came from,
+/// and by how many at most. As they come home, one part turns out again, to 0.98 of near at 60 frames a second and to 1.27
+/// at 144. So at 144 they're back when it is.
+const ON_THE_EDGE: (&str, Vec2, f64) = ("3c2a6e27-178a-50b6-9a71-f75a950febf9", Vec2::NEG_X, 3.0);
 
 /// How a reaction was handed back.
 struct HandedBack {
@@ -200,14 +200,14 @@ struct HandedBack {
     shows: f32,
 }
 
-/// A reaction struck from `from` on its clip's first tick and drawn every `ticks`, driven until it's back as the stage
-/// judges it ([`ComingBack`]) or its count runs out, and on while its clip is blended over it. `held` is its pose as it's
-/// handed back, beside `now`, its clip's.
+/// A reaction struck from `from` on its clip's first tick, driven until it's back as the stage judges it
+/// ([`Ragdoll::is_back`]) or its count runs out, and on while its clip is blended over it. Each frame is as many ticks as
+/// `next` says. `held` is its pose as it's handed back, beside `now`, its clip's.
 fn struck(
     reaction: &Reaction,
     ragdoll: &mut Ragdoll,
     from: Vec2,
-    ticks: f64,
+    next: &mut dyn FnMut() -> f64,
     [now, held]: [&mut Vec<Transform>; 2],
 ) -> HandedBack {
     let reactions = RagdollReactions::shipped();
@@ -223,16 +223,17 @@ fn struck(
     let ReactionTiming { least, count } = reactions.timing(reaction.lands.is_some());
     let anchor = reaction.lands.unwrap_or(0);
     let [least, count] = [anchor + least, anchor + count].map(f64::from);
-    let frame = |ragdoll: &mut Ragdoll, tick: f64, now: &mut Vec<Transform>| {
+    let frame = |ragdoll: &mut Ragdoll, tick: f64, ticks: f64, now: &mut Vec<Transform>| {
         sample(clip, tick as f32, &rest, now);
         ragdoll.drive_toward(now, &Mat4::IDENTITY);
         ragdoll.update((ticks / 60.0) as f32, &ground, RagdollQuality::DESKTOP_HIGH);
     };
-    let (mut coming, mut tick, mut back) = (ComingBack::default(), 0.0, false);
+    let (mut tick, mut back) = (0.0, false);
     while !back && tick < count {
+        let ticks = next();
         tick += ticks;
-        frame(ragdoll, tick, now);
-        back = coming.is_back(reactions, tick, ragdoll.off_targets()) && tick >= least;
+        frame(ragdoll, tick, ticks, now);
+        back = tick >= least && ragdoll.is_back(reactions);
     }
     held.clone_from(now);
     ragdoll.write_pose(held);
@@ -244,8 +245,9 @@ fn struck(
         let share = (far / reactions.near).max(turned / reactions.near_degrees.to_radians());
         // The blend takes away as much of it as has passed of the hand-back.
         shows = shows.max(share * (1.0 - since as f32 / reactions.hand_back as f32));
+        let ticks = next();
         since += ticks;
-        frame(ragdoll, tick + since, &mut then);
+        frame(ragdoll, tick + since, ticks, &mut then);
     }
     HandedBack { tick, back, off, shows }
 }
@@ -263,7 +265,7 @@ fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
         let mut worst: Option<(f32, usize)> = None;
         for from in SIDES {
             let HandedBack { tick, back, off, shows } =
-                struck(reaction, &mut ragdoll, from, 1.0, [&mut now, &mut held]);
+                struck(reaction, &mut ragdoll, from, &mut || 1.0, [&mut now, &mut held]);
             if !back {
                 let off = furthest_off(skeleton, &held, &now);
                 worst = Some(worst.map_or(off, |worst| if off.0 > worst.0 { off } else { worst }));
@@ -290,25 +292,69 @@ fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
 }
 
 /// A reaction is handed back at the same time at 30, 60 or 144 even frames a second, within 2 ticks, which is one frame at
-/// 30. And one that's said to be back is: from there on it shows no further off its clip than near, however it goes on
-/// reeling.
+/// 30. And one that's said to be back is, at 24 too: from there on it shows no further off its clip than near, however it
+/// goes on reeling.
 #[test]
 fn a_reaction_is_back_as_soon_at_any_usual_frame_rate_and_stays_so() {
     for reaction in &shipped().reactions {
         let mut ragdoll = reaction.ragdoll();
         let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
         for from in SIDES {
-            let at = [30.0, 60.0, 144.0].map(|rate| {
+            let at = [24.0, 30.0, 60.0, 144.0].map(|rate| {
                 let HandedBack { tick, back, shows, .. } =
-                    struck(reaction, &mut ragdoll, from, 60.0 / rate, [&mut now, &mut held]);
+                    struck(reaction, &mut ragdoll, from, &mut || 60.0 / rate, [&mut now, &mut held]);
                 assert!(!back || shows <= 1.0, "{} from {from} at {rate}: {shows} of near", reaction.name);
                 tick
             });
             eprintln!("{} from {from}: handed back at {at:.1?}", reaction.name);
-            let apart = at.iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at[1]).abs()));
-            let edge = (reaction.clip_id.to_string().as_str(), from) == ON_THE_EDGE;
-            assert!(apart <= 2.0 || edge, "{} from {from}: {at:?}", reaction.name);
+            let apart = at[1..].iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at[2]).abs()));
+            let edge = (reaction.clip_id.to_string().as_str(), from) == (ON_THE_EDGE.0, ON_THE_EDGE.1);
+            assert!(apart <= if edge { ON_THE_EDGE.2 } else { 2.0 }, "{} from {from}: {at:?}", reaction.name);
         }
+    }
+}
+
+/// How long each frame is, in ticks: `even` ones, each up to `wander` of that longer or shorter, and one in eight a hitch of
+/// 4 ticks if there are `hitches`. The same for the same `run`.
+fn frames(even: f64, wander: f64, hitches: bool, run: u64) -> impl FnMut() -> f64 {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(run + 1) | 1;
+    move || {
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let (longer, hitch) = (random() * 2.0 - 1.0, random());
+        if hitches && hitch < 0.125 { 4.0 } else { even * (1.0 + wander * longer) }
+    }
+}
+
+/// By uneven frames a reaction that's back can show further off than near, and this is how far. Its body is near and slow
+/// as it's judged, and then its clip takes off: over a long frame the clip's own speed is only known on average. With the
+/// clip held still from there on, it stays near.
+#[test]
+fn a_reaction_that_is_back_by_uneven_frames_strays_so_far() {
+    for (what, even, wander, hitches, most) in [
+        ("60 a second, 15% uneven", 1.0, 0.15, false, 1.0),
+        ("30 a second, 15% uneven", 2.0, 0.15, false, 1.3),
+        ("60 a second with hitches", 1.0, 0.0, true, 2.2),
+    ] {
+        let mut worst = (0.0_f32, String::new());
+        for reaction in &shipped().reactions {
+            let mut ragdoll = reaction.ragdoll();
+            let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
+            for (from, run) in SIDES.into_iter().flat_map(|from| (0..4).map(move |run| (from, run))) {
+                let mut next = frames(even, wander, hitches, run);
+                let HandedBack { tick, back, shows, .. } =
+                    struck(reaction, &mut ragdoll, from, &mut next, [&mut now, &mut held]);
+                if back && shows > worst.0 {
+                    worst = (shows, format!("{} from {from}, run {run}, at {tick:.1}", reaction.name));
+                }
+            }
+        }
+        eprintln!("{what}: {:.2} of near at most, {}", worst.0, worst.1);
+        assert!(worst.0 <= most, "{what}: {worst:?}");
     }
 }
 

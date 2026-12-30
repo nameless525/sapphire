@@ -8,7 +8,7 @@
 //! pose back to its clips. What it's made of comes from the cook ([`RagdollProfile`]).
 //!
 //! [`DeathFall`] and [`RagdollReactions`] are the documents a fight tunes falls and powered reactions by (M6 A11, A12),
-//! and [`ComingBack`] judges when a reaction is back on its pose.
+//! and [`Ragdoll::is_back`] judges when a reaction is back on its pose.
 //!
 //! # How it steps
 //!
@@ -80,8 +80,8 @@ use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
 
 pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
-use maths::{held, spin};
-pub use reactions::{ComingBack, RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
+use maths::{held, spin, turned};
+pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 use rig::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
     MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig, swept_box,
@@ -110,6 +110,9 @@ const LEAST_INERTIA: f32 = 0.7;
 /// skeletons differ by.
 const SAME_PLACE: f32 = 1e-3;
 const SAME_TURN: f32 = 1e-2;
+
+/// A tick of the simulation, in seconds: what a reaction's times are in.
+const TICK: f32 = 1.0 / 60.0;
 
 /// The least an elbow may stray, in radians: some, for the solver.
 const LEAST_SLACK: f32 = 1e-3;
@@ -189,6 +192,10 @@ pub struct Ragdoll {
     /// consumed it.
     targets: Vec<(Vec3, Quat)>,
     targets_from: Vec<(Vec3, Quat)>,
+    /// How fast each body's target moves and turns, over the last frame that time passed on.
+    targets_move: Vec<(Vec3, Vec3)>,
+    /// Whether time passed on the last update, and all of it was stepped.
+    whole: bool,
     /// What each joint's child turns about the joint's anchor: every body below it, kilogram square metres.
     carried: Vec<f32>,
     /// [`RagdollWork::joints_moved`], until the next update says it.
@@ -217,8 +224,10 @@ impl Ragdoll {
             powered: None,
             targets: vec![(Vec3::ZERO, Quat::IDENTITY); count],
             targets_from: vec![(Vec3::ZERO, Quat::IDENTITY); count],
+            targets_move: vec![(Vec3::ZERO, Vec3::ZERO); count],
             carried: vec![0.0; limbs.joints.len()],
             joints_moved: 0,
+            whole: false,
             limbs,
         })
     }
@@ -253,6 +262,7 @@ impl Ragdoll {
         self.ground_holds = false;
         self.touching = 0;
         self.powered = None;
+        self.whole = false;
         self.joints_moved = 0;
         self.rest.wake(self.limbs.places());
     }
@@ -272,6 +282,7 @@ impl Ragdoll {
         self.limbs.gives[0] = (0.0, Vec3::ZERO);
         self.targets.iter_mut().zip(self.limbs.places()).for_each(|(target, place)| *target = place);
         self.targets_from.copy_from_slice(&self.targets);
+        self.targets_move.fill((Vec3::ZERO, Vec3::ZERO));
         let targets = &self.targets;
         self.rig.carried(|index| targets[index], &mut self.carried);
     }
@@ -346,17 +357,39 @@ impl Ragdoll {
     /// target's, in radians. Nothing before a start.
     #[must_use]
     pub fn off_target(&self) -> (f32, f32) {
-        self.off_targets().fold((0.0, 0.0), |most, off| (max(most.0, off.0), max(most.1, off.1)))
+        self.off_targets(0.0).fold((0.0, 0.0), |most, off| (max(most.0, off.0), max(most.1, off.1)))
     }
 
-    /// How far each body is from its own target, as [`Self::off_target`] has the farthest, in the profile's order: what
-    /// [`ComingBack`] judges it by. None before a start.
-    pub fn off_targets(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+    /// How far each body will be from its own target `ahead` seconds from now, as [`Self::off_target`] has the farthest, if
+    /// both go on as they move at the end of the last frame: in the profile's order. By 0 it's how far each is. None before a
+    /// start.
+    pub fn off_targets(&self, ahead: f32) -> impl Iterator<Item = (f32, f32)> + '_ {
         let targets = if self.started { &self.targets[..] } else { &[] };
-        self.limbs
-            .places()
-            .zip(targets)
-            .map(|(body, target)| ((body.0 - target.0).length(), quat_angle_between(body.1, target.1)))
+        self.limbs.states.iter().zip(targets).zip(&self.targets_move).map(move |((body, target), moving)| {
+            let position = body.position + body.velocity * ahead;
+            let place = target.0 + moving.0 * ahead;
+            let rotation = turned(body.rotation, body.spin * ahead);
+            ((position - place).length(), quat_angle_between(rotation, turned(target.1, moving.1 * ahead)))
+        })
+    }
+
+    /// Whether a powered one is back on the pose it's driven to, for whoever then hands the pose back: near it, as
+    /// `reactions` has near, and staying so. Never once it's loose.
+    ///
+    /// Being near its pose isn't enough: a body struck away from it is near on its way out too, and may pass it. So each of
+    /// its bodies has to be near, and as it moves against its target still near a tick on, by when the hand-back has begun
+    /// to take off what's left. An arm on its way out doesn't hide behind a leg coming home. No further ahead than a tick,
+    /// since the drives slow a body all the while: at 4 Hz one is carried on by what it covers in 0.9 of a tick, and at 6 Hz
+    /// in 0.6.
+    ///
+    /// The speeds are the solver's own at the last frame's end, whatever its length. So a frame that no time passes on
+    /// hands nothing back, though a blow or a new target may have come meanwhile. Nor does one longer than
+    /// [`MAX_FRAME_SECONDS`]: it's cut short, while its target went all the way. Allocates nothing.
+    #[must_use]
+    pub fn is_back(&self, reactions: &RagdollReactions) -> bool {
+        let turned = reactions.near_degrees.to_radians();
+        let near = |ahead| self.off_targets(ahead).all(|off| off.0 <= reactions.near && off.1 <= turned);
+        self.is_powered() && self.whole && near(0.0) && near(TICK)
     }
 
     /// Each body's drive group, in the profile's order.
@@ -387,10 +420,12 @@ impl Ragdoll {
     /// Nothing moves before a start, while it sleeps or when no time passes. Allocates nothing.
     pub fn update(&mut self, seconds: f32, ground: &RagdollGround, quality: RagdollQuality) -> RagdollWork {
         let mut work = RagdollWork { bodies: self.limbs.states.len() as u32, ..RagdollWork::default() };
+        self.whole = false;
         if !self.started || self.rest.is_asleep() || seconds.is_nan() || seconds < MIN_FRAME_SECONDS {
             return work;
         }
         work.stepped = true;
+        self.whole = seconds <= MAX_FRAME_SECONDS;
         work.joints_moved = std::mem::take(&mut self.joints_moved);
         work.shapes_dropped = ground.dropped();
         work.shapes_dropped += self.stand_on(ground);
@@ -401,11 +436,18 @@ impl Ragdoll {
         let quality = if wanted > 4 { RagdollQuality::LONG_FRAME } else { quality };
         let steps = wanted.min(MAX_STEPS);
         let step = seconds / steps as f32;
+        if self.powered.is_some() {
+            for ((from, to), moving) in
+                self.targets_from.iter().zip(&self.targets).zip(&mut self.targets_move)
+            {
+                *moving =
+                    (held((to.0 - from.0) / seconds, MAX_SPEED), held(spin(from.1, to.1, seconds), MAX_SPIN));
+            }
+        }
         let mut pushing = false;
         for count in 1..=steps {
             self.limbs.damp(step, settling, self.touching);
-            let hold =
-                self.powered.map(|drives| self.drive(&drives, step, seconds, count as f32 / steps as f32));
+            let hold = self.powered.map(|drives| self.drive(&drives, step, count as f32 / steps as f32));
             for body in &mut self.limbs.states {
                 (body.velocity, body.spin) = (held(body.velocity, MAX_SPEED), held(body.spin, MAX_SPIN));
             }
@@ -472,7 +514,7 @@ impl Ragdoll {
 
     /// Pulls every body but the root toward where its target is `along` the frame, by its group's drive, and returns
     /// where the root is held.
-    fn drive(&mut self, drives: &[RagdollDrive; 3], step: f32, seconds: f32, along: f32) -> (Vec3, Quat) {
+    fn drive(&mut self, drives: &[RagdollDrive; 3], step: f32, along: f32) -> (Vec3, Quat) {
         for (joint, &carried) in self.limbs.joints.iter().zip(&self.carried) {
             let child = joint.child;
             let drive = drives[self.rig.groups()[child].index()];
@@ -480,8 +522,7 @@ impl Ragdoll {
             let body = self.limbs.states[child];
             // Its speed and spin, less its target's own.
             let share = drive.damping_share(step);
-            let target_velocity = held((to.0 - from.0) / seconds, MAX_SPEED);
-            let target_spin = held(spin(from.1, to.1, seconds), MAX_SPIN);
+            let (target_velocity, target_spin) = self.targets_move[child];
             let velocity = body.velocity - (body.velocity - target_velocity) * share;
             let mut turning = body.spin - (body.spin - target_spin) * share;
             // The spin that has it on its target at the end of the step, as far as the drive's stiffness allows: a

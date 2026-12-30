@@ -1,6 +1,6 @@
 //! Speeds and spins, and a matrix read as a frame, in scalars.
 
-use sapphire_math::det::{quat_conjugate, quat_from_mat3, quat_mul};
+use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_from_mat3, quat_mul};
 use sapphire_math::{Mat3, Mat4, Quat, Vec3};
 use sapphire_pose_formats::ragdoll::Frame;
 
@@ -10,6 +10,12 @@ pub(crate) fn spin(from: Quat, to: Quat, seconds: f32) -> Vec3 {
     let rate = 2.0 / seconds;
     let sign = if w < 0.0 { -rate } else { rate };
     Vec3::new(x * sign, y * sign, z * sign)
+}
+
+/// `rotation` turned by `by`, an axis as long as the angle in radians.
+pub(crate) fn turned(rotation: Quat, by: Vec3) -> Quat {
+    let angle = by.length();
+    if angle > 1e-9 { quat_mul(quat_from_axis_angle(by / angle, angle), rotation) } else { rotation }
 }
 
 /// `v`, no longer than `most`, and nothing if it isn't finite.
@@ -40,8 +46,8 @@ mod tests {
 
     #[test]
     fn a_spin_over_a_step_turns_as_far_as_the_turn() {
-        let from = sapphire_math::det::quat_from_axis_angle(Vec3::Y, 0.3);
-        let to = quat_mul(sapphire_math::det::quat_from_axis_angle(Vec3::X, 0.01), from);
+        let from = quat_from_axis_angle(Vec3::Y, 0.3);
+        let to = quat_mul(quat_from_axis_angle(Vec3::X, 0.01), from);
         let spin = spin(from, to, 0.5);
         assert!((spin - Vec3::X * 0.02).length() < 1e-4, "{spin}");
     }

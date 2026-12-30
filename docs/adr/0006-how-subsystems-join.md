@@ -46,7 +46,7 @@ M7's packages, by the names used here. Each links to its row in the plan, and be
  game          game_combat                         (who does what)
 ```
 
-- **A solver takes plain data and gives plain data.** It names no other solver, no entity, no asset server and no scene. Springs are a module of `sapphire_anim` and stay one. The ragdoll's ground, reactions (`RagdollReactions`, `ComingBack`) and rules have moved from there into `sapphire_ragdoll`, so that it no longer reaches the springs. Its profile is in `sapphire_pose_formats`: the cook makes one, and the cook may not reach a solver.
+- **A solver takes plain data and gives plain data.** It names no other solver, no entity, no asset server and no scene. Springs are a module of `sapphire_anim` and stay one. The ragdoll's ground, reactions (`RagdollReactions`) and rules have moved from there into `sapphire_ragdoll`, so that it no longer reaches the springs. Its profile is in `sapphire_pose_formats`: the cook makes one, and the cook may not reach a solver.
 - **Two places give order:** the simulation's step and the frame's `bodies`. `sapphire_interaction` is one line of the second, and orders only what happens inside a group.
 - **One way.** The simulation reads nothing of presentation. A simulated prop that a group touches is an input to the group, which never pushes it.
 

@@ -11,7 +11,8 @@ use sapphire_math::det::{quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{
-    BodyGroup, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
+    BodyGroup, MAX_FRAME_SECONDS, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
+    RagdollShape,
 };
 
 mod held;
@@ -245,6 +246,55 @@ fn a_frozen_clock_holds_a_powered_pose_to_the_bit() {
         ragdoll.write_pose(&mut locals);
     }
     assert_eq!(locals.iter().map(bits).collect::<Vec<_>>(), held, "hitstop moved the powered pose");
+}
+
+/// An arm that crosses its pose fast isn't back on it, however near it is as the frame ends and however still the others
+/// are: a tick later it's gone. One that crosses slowly is.
+#[test]
+fn a_limb_that_crosses_its_pose_is_not_back() {
+    let reactions = RagdollReactions::shipped();
+    let (pose, mut ragdoll) = humanoid();
+    let rest = pose.rest().to_vec();
+    let (place, ground) = (Mat4::IDENTITY, no_ground());
+    // Degrees a tick, over near and under it.
+    for (rate, back) in [(12.0_f32, false), (2.0, true)] {
+        let mut before = rest.clone();
+        before[14].rotation = quat_mul(rest[14].rotation, quat_from_axis_angle(Vec3::Z, -rate.to_radians()));
+        ragdoll.start_powered((&rest, &before, 1.0 / 60.0), &place, &place, reactions.drives());
+        ragdoll.drive_toward(&rest, &place);
+        assert!(ragdoll.update(1e-3, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
+        let (off, turned) = ragdoll.off_target();
+        assert!(
+            off < 0.2 * reactions.near && turned.to_degrees() < 0.2 * reactions.near_degrees,
+            "{off}, {turned}"
+        );
+        assert_eq!(ragdoll.is_back(reactions), back, "{rate} degrees a tick");
+    }
+}
+
+/// Nothing is handed back on a frame that no time passes on, with a blow in it or without, nor on one that's cut short.
+#[test]
+fn a_pause_with_a_blow_in_it_hands_nothing_back() {
+    let reactions = RagdollReactions::shipped();
+    let (pose, mut ragdoll) = humanoid();
+    let rest = pose.rest().to_vec();
+    let (place, ground) = (Mat4::IDENTITY, no_ground());
+    ragdoll.start_powered((&rest, &rest, 0.0), &place, &place, reactions.drives());
+    assert!(!ragdoll.is_back(reactions), "nothing has moved yet");
+    let frame = |ragdoll: &mut Ragdoll, seconds: f32| {
+        ragdoll.drive_toward(&rest, &place);
+        ragdoll.update(seconds, &ground, RagdollQuality::DESKTOP_HIGH);
+        ragdoll.is_back(reactions)
+    };
+    assert!(frame(&mut ragdoll, 1.0 / 60.0));
+    assert!(!frame(&mut ragdoll, 0.0), "a pause");
+    assert!(!frame(&mut ragdoll, 2.0 * MAX_FRAME_SECONDS), "cut short");
+    assert!(frame(&mut ragdoll, MAX_FRAME_SECONDS));
+    ragdoll.strike(Vec3::Z * -reactions.strike[2], Vec3::ZERO);
+    assert!(!frame(&mut ragdoll, 0.0), "a pause with a blow in it");
+    assert!(!frame(&mut ragdoll, 1.0 / 60.0), "the blow");
+    ragdoll.let_loose();
+    assert!(!ragdoll.is_back(reactions), "loose");
 }
 
 /// A powered ragdoll never sleeps, however still it holds; let loose (a defeat's fall from a reaction), its

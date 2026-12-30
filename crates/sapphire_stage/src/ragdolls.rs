@@ -27,7 +27,7 @@
 //! - **Powered reactions (M6 A12):** [`RagdollDriver::ask_powered`] asks for a heavy-hit reaction held on
 //!   a powered ragdoll: it starts from the graph's pose as a drop does, struck by the blow, and while it
 //!   holds the graph evaluates every frame, its pose the drives' target ([`Ragdoll::drive_toward`]), the
-//!   ragdoll's pose drawn in its place. Back on the graph's pose ([`ComingBack`]: near it, and not on its way past)
+//!   ragdoll's pose drawn in its place. Back on the graph's pose ([`Ragdoll::is_back`]: near it, and not on its way past)
 //!   no sooner than its `least` after its anchor (the blow, or its move's landing), or at its `count` regardless
 //!   (counted late), it hands the pose back over the document's `hand_back` ticks and gives its slot back.
 //!   The move it holds ending or another starting hands it back on that frame, the graph's pose shown
@@ -71,11 +71,11 @@ use sapphire_physics::{
     Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
 use sapphire_platform::AppInitError;
+pub use sapphire_ragdoll::{DeathFall, RagdollReactions, RagdollThrow};
 use sapphire_ragdoll::{
-    ComingBack, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality,
+    MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality,
     RagdollShape, RagdollWork,
 };
-pub use sapphire_ragdoll::{DeathFall, RagdollReactions, RagdollThrow};
 use sapphire_render::Renderer;
 use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
@@ -488,8 +488,6 @@ enum Phase {
 #[derive(Clone, Copy, Debug)]
 struct Powered {
     reaction: PoweredReaction,
-    /// How it comes back from the last blow.
-    coming: ComingBack,
     phase: Phase,
     /// Last weight of the graph pose in the blend back from the fall.
     shown: f32,
@@ -640,7 +638,6 @@ impl RagdollDriver {
             (Some(powered), None) if self.slot.is_some() => {
                 self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
                 powered.reaction = reaction;
-                powered.coming = ComingBack::default();
                 powered.phase = Phase::Driving;
             }
             (None, None) if self.slot.is_none() => self.asked = Some(Ask::Powered(reaction)),
@@ -823,8 +820,7 @@ impl RagdollDriver {
         let moving = (pose.locals(), &self.motion.before[..], seconds);
         self.ragdoll.start_powered(moving, world_from_model, placed_before, drives);
         self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
-        self.powered =
-            Some(Powered { reaction, coming: ComingBack::default(), phase: Phase::Driving, shown: 0.0 });
+        self.powered = Some(Powered { reaction, phase: Phase::Driving, shown: 0.0 });
         self.events.started = true;
         self.seen = ticks;
         self.target.copy_from_slice(pose.locals());
@@ -846,7 +842,7 @@ impl RagdollDriver {
         world_from_model: &Mat4,
         quality: RagdollQuality,
     ) -> (bool, RagdollWork) {
-        let Some(Powered { reaction, mut coming, phase, shown: previous }) = self.powered else {
+        let Some(Powered { reaction, phase, shown: previous }) = self.powered else {
             return (false, RagdollWork::default());
         };
         let held = combat.filter(|combat| combat.serial == reaction.serial);
@@ -882,8 +878,7 @@ impl RagdollDriver {
         let since = position - reaction.lands.unwrap_or(0.0);
         let phase = match phase {
             Phase::Driving => {
-                let back = coming.is_back(reactions, position, self.ragdoll.off_targets());
-                if since >= f64::from(timing.least) && back {
+                if since >= f64::from(timing.least) && self.ragdoll.is_back(reactions) {
                     self.events.back = Some(since);
                     Phase::HandingBack(position)
                 } else if since >= f64::from(timing.count) {
@@ -905,7 +900,7 @@ impl RagdollDriver {
             pose.locals_mut().copy_from_slice(&self.target);
             return (true, work);
         }
-        self.powered = Some(Powered { reaction, coming, phase, shown });
+        self.powered = Some(Powered { reaction, phase, shown });
         // A graph evaluation overwrote the pose even on a frozen clock. Without one, a stationary
         // reaction already draws the right pose unless its blend or placement changed.
         if !evaluated && !work.stepped && previous == shown && self.drawn_at == *world_from_model {

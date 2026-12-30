@@ -7,7 +7,7 @@
 //! - **It solves** contacts, joints and their limits, in fixed steps the caller asks for ([`Figure::step`]). Parts meet
 //!   the ground and each other, but not a part they're jointed to, nor one they overlap in the pose they're made in.
 //! - **It doesn't** damp, drive or put anything to sleep. The caller has every part's velocity between steps, and
-//!   changes it as it likes.
+//!   changes it as it likes: [`damp_joint`], [`pull`] and [`strike`] are for that.
 //! - **Parts and joints have places.** One may stand empty, so that somebody can go and no other part's number changes.
 //! - **Nothing allocates** after [`Figure::new`] or [`Figure::with_room`] (rule R6): not a start, new ground, new limits
 //!   or a step.
@@ -15,7 +15,11 @@
 //!   much room it has, as long as no step says that it overflowed.
 //! - A figure may move between threads. Making one starts Jolt, as a world does.
 
+mod drive;
+
 use glam::{Quat, Vec3};
+
+pub use drive::{Pull, damp_joint, pull, strike};
 
 use crate::native::figure::NativeFigure;
 use crate::shape::Shape;

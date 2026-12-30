@@ -66,21 +66,21 @@ mod rig;
 use sapphire_body::{Body, Frame, JointLimit, SegmentBinding, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{
-    max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
+    held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
+    spin,
 };
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, Led, MAX_GROUND_PIECES,
-    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState, REACH,
+    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState, Pull, REACH, damp_joint, pull,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
 
 pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
-use maths::{held, spin};
 pub use reactions::{ComingBack, RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 use rig::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
@@ -269,7 +269,7 @@ impl Ragdoll {
     ) {
         self.start_moving(now, before, seconds, world_from_model, before_world_from_model);
         self.powered = Some(drives);
-        self.limbs.gives[0] = (0.0, Vec3::ZERO);
+        self.limbs.is_root_led = true;
         self.targets.iter_mut().zip(self.limbs.places()).for_each(|(target, place)| *target = place);
         self.targets_from.copy_from_slice(&self.targets);
         let targets = &self.targets;
@@ -332,8 +332,7 @@ impl Ragdoll {
         if self.powered.take().is_none() {
             return;
         }
-        let Part { mass, inertia, .. } = self.limbs.parts[0];
-        self.limbs.gives[0] = (1.0 / mass, 1.0 / inertia);
+        self.limbs.is_root_led = false;
         if self.started {
             self.limbs.open_as_it_stands();
             self.hold_joints();
@@ -480,26 +479,19 @@ impl Ragdoll {
             let child = joint.child;
             let drive = drives[self.rig.groups()[child].index()];
             let (from, to) = (self.targets_from[child], self.targets[child]);
-            let body = self.limbs.states[child];
-            // Its speed and spin, less its target's own.
-            let share = drive.damping_share(step);
-            let target_velocity = held((to.0 - from.0) / seconds, MAX_SPEED);
-            let target_spin = held(spin(from.1, to.1, seconds), MAX_SPIN);
-            let velocity = body.velocity - (body.velocity - target_velocity) * share;
-            let mut turning = body.spin - (body.spin - target_spin) * share;
-            // The spin that has it on its target at the end of the step, as far as the drive's stiffness allows: a
-            // spring between the two, solved where the step ends.
-            let wanted = spin(body.rotation, quat_nlerp(from.1, to.1, along), step) - turning;
-            let speed = wanted.length();
-            if speed > 1e-7 {
-                let axis = wanted / speed;
-                let give = axis.dot(self.limbs.through_inertia(child, axis));
-                let omega = std::f32::consts::TAU * drive.frequency;
-                let compliance = 1.0 / (carried * omega * omega * step * step);
-                turning += self.limbs.through_inertia(child, wanted / (give + compliance));
-            }
-            let body = &mut self.limbs.states[child];
-            (body.velocity, body.spin) = (velocity, turning);
+            let target = PartState {
+                position: to.0,
+                rotation: quat_nlerp(from.1, to.1, along),
+                velocity: held((to.0 - from.0) / seconds, MAX_SPEED),
+                spin: held(spin(from.1, to.1, seconds), MAX_SPIN),
+            };
+            let by = Pull {
+                frequency: drive.frequency,
+                share: drive.damping_share(step),
+                carried,
+                most: f32::INFINITY,
+            };
+            pull(&self.limbs.parts[child], &mut self.limbs.states[child], &target, &by, step);
         }
         let (from, to) = (self.targets_from[0], self.targets[0]);
         (from.0 + (to.0 - from.0) * along, quat_nlerp(from.1, to.1, along))
@@ -599,8 +591,8 @@ struct Limbs {
     parts: Vec<Part>,
     joints: Vec<Joint>,
     shapes: Vec<BodyShape>,
-    /// How easily each body moves, and turns about its own axes. A powered one's root does neither.
-    gives: Vec<(f32, Vec3)>,
+    /// Whether nothing moves the root but its target, as in a powered one.
+    is_root_led: bool,
     states: Vec<PartState>,
     held: Held,
 }
@@ -730,7 +722,7 @@ impl Limbs {
             parts: vec![still; count],
             joints: rig.joints().iter().map(joint).collect(),
             shapes: vec![BodyShape::Box { half_extents: Vec3::ONE }; count],
-            gives: vec![(1.0, Vec3::ONE); count],
+            is_root_led: false,
             states: vec![PartState::default(); count],
             held,
         };
@@ -823,7 +815,6 @@ impl Limbs {
                 inertia,
             };
             self.shapes[index] = start.shape;
-            self.gives[index] = (start.inverse_mass, 1.0 / inertia);
             self.states[index] = PartState {
                 position: start.position,
                 rotation: start.rotation,
@@ -861,10 +852,14 @@ impl Limbs {
         }
     }
 
-    /// `v` through the inverse of body `index`'s inertia, both in the world's space.
-    fn through_inertia(&self, index: usize, v: Vec3) -> Vec3 {
-        let rotation = self.states[index].rotation;
-        quat_rotate(rotation, self.gives[index].1 * quat_rotate(quat_conjugate(rotation), v))
+    /// A body as its joints feel it.
+    fn felt(&self, index: usize) -> Part {
+        let part = self.parts[index];
+        if index == 0 && self.is_root_led {
+            Part { mass: f32::INFINITY, inertia: Vec3::INFINITY, ..part }
+        } else {
+            part
+        }
     }
 
     fn places(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
@@ -876,19 +871,9 @@ impl Limbs {
         let share = min(JOINT_DAMPING * step, 1.0);
         for index in 0..self.joints.len() {
             let Joint { parent, child, .. } = self.joints[index];
-            let apart = (self.states[child].spin - self.states[parent].spin) * share;
-            let turn = apart.length();
-            if turn < 1e-9 {
-                continue;
-            }
-            let along = apart / turn;
-            let give = along.dot(self.through_inertia(parent, along) + self.through_inertia(child, along));
-            if give > 0.0 {
-                let impulse = apart / give;
-                let turns = [parent, child].map(|body| self.through_inertia(body, impulse));
-                self.states[parent].spin += turns[0];
-                self.states[child].spin -= turns[1];
-            }
+            let parts = [self.felt(parent), self.felt(child)];
+            let states = self.states.get_disjoint_mut([parent, child]);
+            damp_joint([&parts[0], &parts[1]], states.expect("a joint is between two bodies"), share);
         }
         let damped = |rate: f32| 1.0 / (1.0 + (rate + settling) * step);
         let (linear, angular, rolling) =

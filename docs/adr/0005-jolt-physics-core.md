@@ -86,7 +86,7 @@ An earlier version of this design missed the limit over 1 mm on the first seven 
 
 ### Ragdolls
 
-**A figure is one character's bodies, its joints and its ground, in a Jolt world of its own.** Each character has its own clock, may be frozen, and is stepped by its own job. The bodies are made once and moved at each start. The joints (a cone with a twist, and a hinge) are remade in place at each start. After the first, nothing allocates.
+**A figure is one character's bodies, its joints and its ground, in a Jolt world of its own.** Each character has its own clock, may be frozen, and is stepped by its own job. Several who hold on to each other share one, by the same code: it only has more room. The bodies are made once and moved at each start. The joints (a cone with a twist, and a hinge) are remade in place at each start. Once it's made, nothing allocates.
 
 **The ground is one static shape of our own**, over fixed room for 128 boxes, spheres, capsules, planes and triangles. New ground changes what the shape holds and touches no heap and no tree. Jolt's narrow phase meets each piece as it would its own shape, and an edge that two triangles of one surface share is no edge to catch on.
 

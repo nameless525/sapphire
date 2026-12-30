@@ -15,12 +15,13 @@ use crate::pairs::{Pairs, has_capsule, joined_by_a_joint};
 use crate::problem::{Problem, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
-use crate::rows::{MEMBERS, Rows};
+use crate::rows::{MEMBERS, Row, Rows};
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
     FARTHEST, LET_GO, MOST_CROSSINGS, MOST_ROUNDS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_WITHOUT_GAIN,
     SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
+    WORST_FIRST,
 };
 
 /// How a solve ended.
@@ -230,49 +231,78 @@ impl<R: Real> Work<R> {
         self.wanted.extend(new.iter().map(|row| -row.error - row.push.change(&motion, &self.back)));
     }
 
-    /// Finds which rows that only push are in force, with every goal in force: solves, lets go of those that would pull, takes up those that
-    /// the step would break, and solves again. False where it gave up, with the last solution standing.
+    /// Finds which rows that only push are in force, with every goal in force: solves, lets go of those that would pull,
+    /// takes up those that the step would break, and solves again. False where it gave up, with the last solution standing.
     ///
-    /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time, which always ends
-    /// (block pivoting: Júdice and Pires 1994).
+    /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time (block pivoting: Júdice
+    /// and Pires 1994). The one that's most wrong gets there in the fewest rounds. Only a fixed order is sure to end, so in
+    /// the last rounds it's that.
     fn press(&mut self) -> bool {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
-        for _ in 0..MOST_ROUNDS {
-            self.rows.make_fit();
-            self.matrix.solve(&self.figures, &self.eases, &mut self.rows, &self.wanted);
-            let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
-            for (m, figure) in self.figures.iter().enumerate() {
-                let mut moves = pulled(figure, m, &self.rows.list, &self.eases[m]);
-                moves.add(&self.back[m]);
-                self.step[m] = moves;
-                motion[m] = motions(figure, &moves, self.rows.carrying[m]);
-            }
-            for row in &mut self.rows.list {
-                row.loosen(|row| row.error + row.push.change(&motion, &self.step));
-            }
+        for round in 0..MOST_ROUNDS {
+            let motion = self.pull();
             let strongest = self.rows.list.iter().fold(R::ZERO, |most, row| most.max(row.pull.abs()));
             let least = strongest * R::of(-LET_GO);
+            let brings = |row: &Row<R>| row.error + row.push.change(&motion, &self.step) + row.loose;
             self.wrong.clear();
             self.wrong.extend((0..self.rows.list.len() as u16).filter(|&at| {
                 let row = &self.rows.list[usize::from(at)];
-                let pulls = || row.pull < least;
-                let breaks = || row.error + row.push.change(&motion, &self.step) < R::of(-TAKE_UP);
-                row.only_pushes && row.can_change() && !row.waits && if row.on { pulls() } else { breaks() }
+                row.only_pushes
+                    && row.can_change()
+                    && !row.waits
+                    && if row.on { row.pull < least } else { brings(row) < R::of(-TAKE_UP) }
             }));
             let Some(last) = self.wrong.len().checked_sub(1) else { return true };
-            let mut change = last..=last;
-            if self.wrong.len() < fewest {
+            let change = if self.wrong.len() < fewest {
                 (fewest, chances) = (self.wrong.len(), ROUNDS_WITHOUT_GAIN);
-                change = 0..=last;
+                0..=last
             } else if chances > 0 {
                 chances -= 1;
-                change = 0..=last;
-            }
+                0..=last
+            } else if round < WORST_FIRST {
+                // How hard it would pull, against the strongest, or how far it breaks, against the longest way.
+                let went = self.length(R::of(SETTLED_ARM));
+                let how = |at: usize| {
+                    let row = &self.rows.list[usize::from(self.wrong[at])];
+                    if row.on { -row.pull / strongest } else { -brings(row) / went }
+                };
+                let first = (0, how(0));
+                let (worst, _) =
+                    (1..=last).map(|at| (at, how(at))).fold(first, |a, b| if b.1 > a.1 { b } else { a });
+                worst..=worst
+            } else {
+                last..=last
+            };
             for &at in &self.wrong[change] {
                 self.rows.list[usize::from(at)].on ^= true;
             }
         }
         false
+    }
+
+    /// Solves for the pulls with the rows that are in force, and for the step they make. Gives how that moves each segment.
+    fn pull(&mut self) -> [[Motion<R>; SEGMENTS]; MEMBERS] {
+        self.rows.make_fit();
+        self.matrix.solve(&self.figures, &self.eases, &mut self.rows, &self.wanted);
+        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+        for (m, figure) in self.figures.iter().enumerate() {
+            let mut moves = pulled(figure, m, &self.rows.list, &self.eases[m]);
+            moves.add(&self.back[m]);
+            self.step[m] = moves;
+            motion[m] = motions(figure, &moves, self.rows.carrying[m]);
+        }
+        for at in 0..self.rows.list.len() {
+            let row = &self.rows.list[at];
+            if row.is_under_way() {
+                self.rows.list[at].loose = if row.on {
+                    // What its own pull doesn't account for.
+                    -(row.error + row.push.change(&motion, &self.step) + row.softness * row.pull)
+                } else {
+                    self.matrix.loose(at, &self.rows, &self.eases)
+                };
+            }
+        }
+        motion
     }
 
     /// The longest way that the step moves anything, in metres, with a turn counted `arm` a radian.

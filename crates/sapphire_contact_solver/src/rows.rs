@@ -247,11 +247,9 @@ impl<R: Real> Row<R> {
         }
     }
 
-    /// Takes in where the step would `bring` its number. What its own pull doesn't account for is its goal's weight.
-    pub fn loosen(&mut self, bring: impl Fn(&Self) -> R) {
-        if self.under_way.is_some() {
-            self.loose = if self.on { -(bring(self) + self.softness * self.pull) } else { R::ZERO };
-        }
+    /// Whether it's of a goal that's under way.
+    pub fn is_under_way(&self) -> bool {
+        self.under_way.is_some()
     }
 
     /// Whether anything moves it. A contact that a held body has with itself is as met as it gets.
@@ -585,10 +583,13 @@ impl<R: Real> Aim<R> {
         let softness =
             [(&*place, self.hold.softness), (&*facing, FACING_SOFTNESS)].map(|(rows, softness)| {
                 // All of a contact's directions are as soft as their mean, so that a gap closes straight.
-                let give = rows.iter().fold(R::ZERO, |sum, row| sum + row.push.give(free));
+                let [give, alone] = rows.iter().fold([R::ZERO; 2], |[sum, all], row| {
+                    let [give, alone] = row.push.give(free);
+                    [sum + give, all + alone]
+                });
                 let give = give * R::of(1.0 / rows.len().max(1) as f32);
                 // What nothing moves can't be met by moving it.
-                let give = if give < R::of(LEAST_GIVE) { R::ZERO } else { give };
+                let give = if give > alone * R::of(LEAST_GIVE) { give } else { R::ZERO };
                 [R::of(softness), R::of(softness) + ramp].map(|softness| give * softness)
             });
         self.softness = softness.map(|[_, with_weight]| with_weight);
@@ -986,8 +987,13 @@ impl<R: Real> Rows<R> {
                     give * row.softness
                 }
                 Push::Ends(_) => {
-                    let give = row.push.give(free);
-                    if give < R::of(LEAST_GIVE) { R::ZERO } else { give * row.softness }
+                    let [give, alone] = row.push.give(free);
+                    if give > alone * R::of(LEAST_GIVE) {
+                        // The matrix knows an end's own move to this much. Any firmer, and rounding would have its say.
+                        (give * row.softness).max(alone * R::of(KEEP_SOFTNESS))
+                    } else {
+                        R::ZERO
+                    }
                 }
             };
             row.on &= row.can_change();

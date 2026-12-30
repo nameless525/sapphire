@@ -484,6 +484,15 @@ impl<R: Real> Matrix<R> {
         sum * (times - R::ONE)
     }
 
+    /// How far the pulls of its own goal leave `row` open besides, where that's under way and `row` isn't in force.
+    pub fn loose(&self, row: usize, rows: &Rows<R>, eases: &[Eases<R>]) -> R {
+        let Some((own, _)) = rows.under_way(row) else { return R::ZERO };
+        let mut pull = Pull::new(&rows.list[row].push);
+        own.filter(|&other| rows.list[other].on).fold(R::ZERO, |sum, other| {
+            sum + self.under_way(&mut pull, row, other, rows, eases) * rows.list[other].pull
+        })
+    }
+
     /// Adds the line of a row whose numbers are put down, beginning at line `first`.
     fn add(&mut self, first: usize, row: usize, rows: &Rows<R>, value: R) {
         self.factor.add(first, value, rows.list[row].softness);

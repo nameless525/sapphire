@@ -2,14 +2,14 @@
 //! against what "balanced" means.
 
 use sapphire_body::SegmentId;
-use sapphire_contact::{ContactFlags, ContactLoad};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_from_axis_angle;
 
 use super::*;
 use crate::common::{
-    Dice, Scene, apart, cases, fingers, foot_under_way, hand_on_a_shin, hand_slides, hand_turned, handshake,
-    mirrored, palm_turned, turn,
+    Dice, Scene, Side, apart, cases, fingers, foot_under_way, goal, hand_on_a_shin, hand_slides, hand_turned,
+    handshake, mirrored, on, palm_turned, turn,
 };
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit, Why};
@@ -278,8 +278,8 @@ fn a_contact_gives_way_by_its_kind() {
         for (rows, wanted) in [(rows.0, share), (rows.1, 1e-3)] {
             let size =
                 |of: fn(&Row<f64>) -> f64| rows.iter().map(|row| of(row) * of(row)).sum::<f64>().sqrt();
-            let give =
-                rows.iter().map(|row| row.push.give(&work.matrix.spreads)).sum::<f64>() / rows.len() as f64;
+            let give = rows.iter().map(|row| row.push.give(&work.matrix.spreads)[0]).sum::<f64>()
+                / rows.len() as f64;
             let left = size(|row| row.error) / size(|row| row.pull) / give;
             assert!((left / wanted - 1.0).abs() < 0.02, "{kind:?}: {left:e}, not {wanted:e}");
         }
@@ -391,6 +391,65 @@ fn a_pose_stands_still_when_little_way_is_left() {
     }
     assert!(!stands_still(1.0, 3.0 * short, 100.0), "a long one isn't still, however it shrank");
     assert!(stands_still(1.0, 0.0, 0.0), "nothing moves");
+}
+
+/// Two or three near each other, in poses that nobody made for it, who hold each other at places drawn by lot, some of
+/// them with a hand that may slide and some with only a part of its weight.
+fn drawn(dice: &mut Dice) -> Scene {
+    let apart = 0.3 + 0.15 * (dice.next() + 1.0);
+    let mut places = vec![(0.0, 0.0, 0.0), (0.0, apart, std::f32::consts::PI)];
+    if dice.next() > 0.0 {
+        places.push((apart, 0.1, dice.next() * 3.0));
+    }
+    let mut scene = Scene::standing(&places);
+    for target in &mut scene.targets {
+        for id in [SegmentId::LeftUpperArm, SegmentId::RightUpperArm, SegmentId::Chest, SegmentId::LeftThigh]
+        {
+            turn(target, id, Vec3::X, dice.next() * 0.7);
+            turn(target, id, Vec3::Z, dice.next() * 0.4);
+        }
+    }
+    let spots = ["shoulder", "breastbone", "palm", "shin", "upper back", "upper arm"];
+    for _ in 0..3 {
+        let of = |x: f32, n: usize| (((x + 1.0) * 0.5 * n as f32) as usize).min(n - 1);
+        let hand = of(dice.next(), places.len());
+        let other = (hand + 1 + of(dice.next(), places.len() - 1)) % places.len();
+        let sides = [dice.next(), dice.next()].map(|x| if x > 0.0 { Side::Left } else { Side::Right });
+        let place = spots[of(dice.next(), spots.len())];
+        let kind = if dice.next() > 0.0 { ContactKind::Touch } else { ContactKind::Grip };
+        let mut goal = goal(kind, [on(hand, 1.0, "palm", sides[0]), on(other, 1.0, place, sides[1])]);
+        goal.slide = if kind == ContactKind::Touch { 0.05 } else { 0.0 };
+        goal.weight = ContactLoad::from_share((dice.next() + 1.2).min(1.0)).expect("a share");
+        scene.add(goal);
+    }
+    scene
+}
+
+/// Which rows push is always found, and every step is one. Single numbers go where double ones do, but for the few groups
+/// where a hair decides which way round two limbs go: these stand deep in each other, as nobody asks.
+#[test]
+fn the_rows_that_push_are_found() {
+    let (mut dice, mut parted) = (Dice(7), 0);
+    for k in 0..300 {
+        let scene = drawn(&mut dice);
+        for iterations in [1, 4] {
+            let mut single = Work::<f32>::new(Room::EIGHT);
+            let ended = scene.problem(iterations, |problem| single.solve(problem)).expect("it's solved");
+            assert_eq!(ended.gave_up, 0, "{k}");
+            assert!(ended.settled || ended.iterations == iterations, "{k}: {ended:?}");
+            let double = after(&scene, iterations);
+            let joints = |a: &Figure<f32>, b: &Figure<f64>| {
+                let off = |(a, b): (&Vector<f32>, &Vector<f64>)| {
+                    (0..3).map(|i| (a.0[i] - b.0[i].get()).abs()).fold(0.0, f32::max)
+                };
+                a.at.iter().zip(&b.at).map(off).fold(0.0, f32::max)
+            };
+            let off = single.figures.iter().zip(&double.figures).map(|(a, b)| joints(a, b));
+            parted += usize::from(off.fold(0.0, f32::max) > 1e-2);
+        }
+    }
+    // 10 to 21 with other draws.
+    assert!(parted <= 30, "{parted} of 600 are over a centimetre apart");
 }
 
 /// Where a case settles is where it ends, to the way that may be left.

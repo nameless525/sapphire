@@ -113,9 +113,13 @@ pub(crate) const TAKE_UP: f32 = 5e-5;
 /// From a cold start it's taken up at once when it has less room than this, in metres or radians.
 pub(crate) const TOUCHING: f32 = 1e-6;
 /// How often one step's set of pressed rows is changed before the step is taken as it is.
-pub(crate) const MOST_ROUNDS: usize = 60;
-/// How often all broken rows change at once without getting fewer, before they go one by one. One by one always ends.
-pub(crate) const ROUNDS_WITHOUT_GAIN: u8 = 3;
+pub(crate) const MOST_ROUNDS: usize = 300;
+/// How often all wrong rows change at once without getting fewer, before they go one by one.
+pub(crate) const ROUNDS_WITHOUT_GAIN: u8 = 1;
+/// Up to this round it's the one that's most wrong, and from then on the last. 39 rounds were enough for 6,000 solves of
+/// groups that people could stand in. Some that stand deep in each other go round in a circle by the first rule, and then
+/// the second takes up to a hundred.
+pub(crate) const WORST_FIRST: usize = 60;
 
 /// A solve is settled when each row is met within this, in metres and in radians (0.05°) …
 pub(crate) const SETTLED_GAP: f32 = 5e-5;
@@ -128,8 +132,9 @@ pub(crate) const SETTLED_WAY: f32 = 1e-3;
 /// What a turn counts for in both lengths, in metres for a radian.
 pub(crate) const SETTLED_ARM: f32 = 0.5;
 
-/// A row that moves its bodies by less than this under a pull of 1 can't be met by moving them, in metres.
-pub(crate) const LEAST_GIVE: f32 = 1e-9;
+/// A row that brings its two ends together by less than this share of what it moves them can't be met by moving them: a
+/// head and a collarbone, say, that would have to go straight through the joints between them.
+pub(crate) const LEAST_GIVE: f32 = 1e-4;
 
 /// An elbow or a knee is straight within this, in radians: 5°. Asked back along itself, nothing bends it.
 pub(crate) const STRAIGHT: f32 = 5.0 * DEGREE;

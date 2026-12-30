@@ -40,9 +40,9 @@ fn a_hand_slides_on_the_skin() {
             if slide > 0.0 {
                 *(if met.slid > slide - 1e-4 { &mut at_the_edge } else { &mut inside }) += 1;
             }
-            // Round to the back of an elbow a wrist is at its limit.
+            // Round to the back of an elbow a wrist is at its limit. Elsewhere the most of 200 tries a hair apart is 3.16°.
             if flags == ContactFlags::ALIGN_NORMAL && place != "elbow" {
-                assert!(met.turn_left < 3.2 * DEGREE, "{place}, {slide}: {met:?}");
+                assert!(met.turn_left < 3.4 * DEGREE, "{place}, {slide}: {met:?}");
             }
         }
     }

@@ -629,8 +629,8 @@ impl SceneShow for ViewShow {
         self.fight.follow_content(scene, content, changes);
     }
 
-    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
-        self.fight.place_props(alpha, props);
+    fn place_props(&mut self, alpha: f32, zone: Option<AssetId>, props: &mut Placing<'_>) -> bool {
+        self.fight.place_props(alpha, zone, props)
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

@@ -36,6 +36,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_gameplay::body::{BodySample, HeadAuthority};
 use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
 use sapphire_gameplay::{RunKey, Simulation};
+use sapphire_ground::{GroundProp, PropNumber, Weight};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
 use sapphire_platform::AppInitError;
@@ -2781,7 +2782,9 @@ impl SceneShow for FightShow {
         }
     }
 
-    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+    fn place_props(&mut self, _: f32, _: Option<AssetId>, _: &mut Placing<'_>) -> bool {
+        false
+    }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.list_with_simulation(scene, list, (content, None), alpha);
@@ -3703,9 +3706,28 @@ impl SceneShow for Fight {
         }
     }
 
-    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
-        // The simulation's go here once it has some: each by its `PropId::serial()`, and heavy unless `Prop::light()`.
-        self.show.place_props(alpha, props);
+    fn place_props(&mut self, alpha: f32, zone: Option<AssetId>, props: &mut Placing<'_>) -> bool {
+        let simulation = self.combat.as_ref().map(Combat::simulation);
+        let Some(here) = simulation.filter(|simulation| self.show.trips.shows(simulation, zone)) else {
+            return self.show.place_props(alpha, zone, props);
+        };
+        // As whoever stands on them is drawn.
+        let alpha = self.show.alpha_of_fighters(alpha);
+        // Another run has them where they were added, and they didn't move there.
+        let run = here.run().generation() << 32;
+        for prop in here.props() {
+            // The ground counts those it refuses.
+            let _ = props.put(&GroundProp {
+                number: PropNumber(run | u64::from(prop.id.serial())),
+                named: prop.name.map(sapphire_core::Name::as_u64),
+                shape: prop.shape,
+                pose: prop.drawn(alpha),
+                velocity: prop.velocity,
+                spin: prop.spin,
+                weight: if prop.light { Weight::Light } else { Weight::Heavy },
+            });
+        }
+        true
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

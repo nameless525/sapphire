@@ -8,6 +8,7 @@ use std::time::Duration;
 use sapphire_assets::{AssetBudgets, MemoryPackSource, MountState};
 use sapphire_math::Vec3;
 use sapphire_synthetic_zone::SyntheticZone;
+use sapphire_zone::{CookedProp, CookedPropLook, PropShape};
 
 use super::*;
 
@@ -450,6 +451,62 @@ fn the_backdrop_stays_wherever_the_focus_goes() {
     assert_eq!(streamer.stats().active, 1);
     assert_eq!(host.live(), 1);
     assert!(host.has(SyntheticZone::backdrop_mesh()));
+}
+
+/// A zone's props are there for as long as it is, wherever they've been pushed to, each once and in its order. They're
+/// back after their zone was taken down.
+#[test]
+fn a_zones_props_stay_wherever_the_focus_goes() {
+    let mesh = SyntheticZone::room_instance_mesh(0);
+    let standing = [Vec3::new(1.0, 0.4, 2.0), Vec3::new(200.0, 0.4, 7.0), Vec3::new(-3.0, 0.4, -4.0)];
+    let dress = |zone: &mut Zone| {
+        let mut props: Vec<_> = standing
+            .iter()
+            .enumerate()
+            .map(|(at, place)| {
+                let name = format!("crate_{at}");
+                let id = sapphire_core::Name::new(&name).as_u64();
+                let prop = CookedProp {
+                    id,
+                    name,
+                    position: place.to_array(),
+                    rotation: Quat::IDENTITY.to_array(),
+                    shape: PropShape::Sphere { radius: 0.4 },
+                    mass: 10.0,
+                    light: false,
+                    friction: 0.5,
+                    restitution: 0.0,
+                };
+                (prop, CookedPropLook { id, mesh, surface: None })
+            })
+            .collect();
+        props.sort_unstable_by_key(|(prop, _)| prop.id);
+        (zone.simulation.props, zone.presentation.props) = props.into_iter().unzip();
+    };
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(PACK, SMALL.dressed_zone_pack(0, Vec::new(), Vec::new(), dress).unwrap());
+    let mut server = AssetServer::new(source, unlimited());
+    server.mount_now(PACK).unwrap();
+    let zone: Handle<Zone> = server.load(SyntheticZone::room_id(0)).unwrap();
+    server.finish(&zone, accept).unwrap();
+    let mut streamer = Streamer::new(zone.clone(), settings());
+    let mut host = Ledger::default();
+    let places = |host: &Ledger| -> Vec<Vec3> {
+        let props = host.meshes.iter().filter(|(_, placed, _)| *placed == mesh);
+        props.map(|(.., transform)| transform.w_axis.truncate()).collect()
+    };
+    let in_order: Vec<Vec3> = {
+        let zone = server.get(&zone).unwrap();
+        zone.simulation.props.iter().map(|prop| Vec3::from(prop.position())).collect()
+    };
+    for _ in 0..2 {
+        settle(&mut streamer, FAR, &mut server, &mut host);
+        assert_eq!(places(&host), in_order);
+        assert_eq!(host.live(), 1 + 3, "with the backdrop");
+        assert!(host.cells.iter().filter(|(placed, _)| *placed == mesh).all(|(_, cell)| cell.is_none()));
+        streamer.clear(&mut host);
+        assert_eq!(host.live(), 0);
+    }
 }
 
 #[test]

@@ -21,6 +21,7 @@ fn frame(ground: &mut Ground, count: usize, at: u64) {
                 let x = (k % 16) as f32 + (at % 7) as f32 * 0.01;
                 let prop = GroundProp {
                     number: PropNumber(turn * GROUND_SLOTS as u64 + k),
+                    named: None,
                     shape: Shape::Sphere { radius: 0.3 },
                     pose: Pose::at(Vec3::new(x, 0.3, (k / 16) as f32)),
                     velocity: Vec3::X,

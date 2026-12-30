@@ -58,7 +58,7 @@ impl FightShow {
         self.sample_timeline(alpha);
         scene.pose_frame(
             self,
-            |_, _| {},
+            |_, _, _| false,
             |scene, show, list| show.list_fighters(scene, list, (player, enemies), alpha, None),
             |scene, show, listed| show.pose_fighters(scene, listed, (player, enemies), alpha, None),
             |scene, show, frame| show.read_fighters(scene, frame),
@@ -93,7 +93,7 @@ impl Staged {
             self.show.sample_timeline(at);
             self.scene.pose_frame(
                 &mut self.show,
-                |_, _| {},
+                |_, _, _| false,
                 |_, show, list| show.list_roots(list, at),
                 |_, _, _| {},
                 |_, _, _| {},
@@ -491,7 +491,7 @@ fn a_solved_body_is_listed_where_it_stands_and_wears_its_springs() {
     let clips = (&table, std::slice::from_ref(&table));
     scene.pose_frame(
         show,
-        |_, _| {},
+        |_, _, _| false,
         |scene, show, list| {
             show.list_fighters(scene, list, clips, 1.0, None);
             // The body's read already, with no simulation to read it from.
@@ -525,7 +525,7 @@ fn a_fighter_is_posed_at_the_pace_on_the_list() {
         let clips = (&table, std::slice::from_ref(&table));
         scene.pose_frame(
             show,
-            |_, _| {},
+            |_, _, _| false,
             |scene, show, list| {
                 show.list_fighters(scene, list, clips, 1.0, None);
                 if let Some(pace) = pace {

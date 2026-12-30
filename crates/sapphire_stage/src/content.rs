@@ -8095,7 +8095,14 @@ pub(crate) mod tests {
         #[derive(Default)]
         struct Heard(Option<(TierId, StreamSettings)>);
         impl crate::SceneShow for Heard {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn tier_changed(&mut self, _: &mut Scene, tier: TierId, streaming: StreamSettings) {
                 self.0 = Some((tier, streaming));
@@ -10093,7 +10100,14 @@ pub(crate) mod tests {
         }
 
         impl SceneShow for Watching {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn list(&mut self, scene: &mut Scene, list: &mut List, _: &Content, _: f32) {
                 assert!(list.of(self.character).is_some(), "the stage lists its own first");

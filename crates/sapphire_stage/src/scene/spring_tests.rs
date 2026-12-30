@@ -565,7 +565,7 @@ fn hair_at_rest_feels_a_show_move_its_character() {
         scene.take_spring_air(1.0);
         scene.pose_frame(
             &mut (),
-            |_, _| {},
+            |_, _, _| false,
             |scene, (), list| {
                 scene.list_own(list, Some((held, 0)), false, 1.0);
                 if let Some(place) = place {
@@ -595,7 +595,7 @@ fn a_clip_is_posed_at_the_pace_on_the_list() {
         (0..steps).for_each(|_| scene.step());
         scene.pose_frame(
             &mut (),
-            |_, _| {},
+            |_, _, _| false,
             |scene, (), list| {
                 scene.list_own(list, Some((clip, 0)), false, 1.0);
                 if let Some(pace) = pace {
@@ -639,7 +639,7 @@ fn a_clips_hair_runs_when_a_show_stands_its_character() {
             scene.take_spring_air(1.0);
             scene.pose_frame(
                 &mut (),
-                |_, _| {},
+                |_, _, _| false,
                 |scene, (), list| {
                     scene.list_own(list, Some((clip, 0)), false, 1.0);
                     if shown {

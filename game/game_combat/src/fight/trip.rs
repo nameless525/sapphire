@@ -39,6 +39,7 @@ use std::time::Duration;
 use sapphire_assets::{AssetId, UnmountReport};
 use sapphire_colliders::ColliderSet;
 use sapphire_core::Name;
+use sapphire_gameplay::Simulation;
 use sapphire_gameplay::zone::{ZoneId, zone_statics};
 use sapphire_physics::PhysicsWorld;
 use sapphire_stage::content::Content;
@@ -146,6 +147,19 @@ pub(super) enum Home {
 impl Trips {
     pub(super) fn holds_simulation(&self) -> bool {
         self.trip.as_ref().is_some_and(|trip| trip.phase.holds_simulation())
+    }
+
+    /// Whether `simulation` is in `zone`, the one on stage, so that where it has things is where they're drawn. It's
+    /// elsewhere from a restart until the trip home, and after a trip whose zone couldn't be brought in. Where nobody
+    /// says what it started in, it's here.
+    pub(super) fn shows(&self, simulation: &Simulation, zone: Option<AssetId>) -> bool {
+        let entered = simulation.current_zone().and_then(|id| simulation.zone_ground(id));
+        match (entered, &self.home) {
+            (Some(row), _) => Some(row.asset()) == zone,
+            (None, Some(Home::Zone(home))) => Some(home.zone) == zone,
+            (None, Some(Home::Town(streamed))) => *streamed == zone,
+            (None, None) => true,
+        }
     }
 
     pub(super) fn add_time(&mut self, dt: f32) {

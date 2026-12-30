@@ -29,7 +29,8 @@ const STILL_FAR: f32 = 4.0 * f32::EPSILON;
 const STILL_TURN: f32 = 1e-4;
 
 /// Which prop: a plain number, never given twice by whoever gives it, not even once its prop has gone. A foot
-/// that stood on a barrel mustn't find itself on the crate that came after.
+/// that stood on a barrel mustn't find itself on the crate that came after. A prop that's put somewhere without moving
+/// there, as a restart puts it back, is another too: what stood on it doesn't go along, and it isn't drawn as moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PropNumber(pub u64);
 
@@ -46,6 +47,9 @@ pub enum Weight {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroundProp {
     pub number: PropNumber,
+    /// What its zone's document calls it, hashed: what it looks and sounds like is found by that. `None` for one that no
+    /// document has.
+    pub named: Option<u64>,
     /// About its middle, which it turns about.
     pub shape: Shape,
     /// Where it's drawn, not where a step left it.
@@ -67,7 +71,7 @@ impl GroundProp {
 /// Why a prop wasn't placed. It's then as gone as one nobody placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropRefused {
-    /// There are [`GROUND_SLOTS`] already, those counted that are about to go.
+    /// [`GROUND_SLOTS`] have been placed already this time.
     Full,
     /// Its shape or its pose is of no use to physics.
     Invalid,
@@ -149,6 +153,7 @@ impl Props {
             velocity: Vec3::ZERO,
             spin: Vec3::ZERO,
             weight: Weight::Light,
+            named: None,
         };
         Self {
             bounds: [NOWHERE; GROUND_SLOTS],
@@ -192,9 +197,14 @@ impl Props {
     /// The slot of the prop with this number, looked for from `hint` on: they're placed in much the same order each
     /// time.
     fn slot_of(&self, number: PropNumber, hint: u32) -> Option<u32> {
-        let is = |slot: u32| self.taken & (1 << slot) != 0 && self.held[slot as usize].number == number;
+        self.find(hint, |held| held.number == number)
+    }
+
+    fn find(&self, hint: u32, is: impl Fn(&GroundProp) -> bool) -> Option<u32> {
         let used = self.used as u32;
-        (hint.min(used)..used).chain(0..hint.min(used)).find(|&slot| is(slot))
+        (hint.min(used)..used)
+            .chain(0..hint.min(used))
+            .find(|&slot| self.taken & (1 << slot) != 0 && is(&self.held[slot as usize]))
     }
 
     fn vacate(&mut self, slot: u32, revision: u64) {
@@ -277,7 +287,11 @@ impl Placing<'_> {
         if known.is_some_and(|slot| self.placed & (1 << slot) != 0) {
             return Err(PropRefused::Twice);
         }
-        let slot = known.unwrap_or_else(|| (!props.taken).trailing_zeros());
+        // With no slot free, one whose prop hasn't been put yet this time. That has gone, or takes another when it's put.
+        let slot = known.unwrap_or_else(|| match (!props.taken).trailing_zeros() {
+            free if (free as usize) < GROUND_SLOTS => free,
+            _ => (!self.placed).trailing_zeros(),
+        });
         if slot as usize >= GROUND_SLOTS {
             return Err(PropRefused::Full);
         }
@@ -352,6 +366,15 @@ impl Ground {
     pub fn prop(&self, number: PropNumber) -> Option<&GroundProp> {
         let props = self.props.as_ref()?;
         Some(props.held(props.slot_of(number, 0)?))
+    }
+
+    /// The prop that its zone's document calls this ([`GroundProp::named`]), if it's placed. Whoever asks for one after
+    /// another in much the order they were placed in keeps `near`, 0 to begin with, and hardly any are looked through.
+    pub fn prop_named(&self, name: u64, near: &mut u32) -> Option<&GroundProp> {
+        let props = self.props.as_ref()?;
+        let slot = props.find(*near, |held| held.named == Some(name))?;
+        *near = slot + 1;
+        Some(props.held(slot))
     }
 
     /// How the box from `low` to `high` looks for `purpose`, for someone who keeps an answer about it.

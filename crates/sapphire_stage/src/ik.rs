@@ -1057,6 +1057,7 @@ mod tests {
         let mut driver = IkDriver::new(rig, controls, motion, body);
         let board = |x| GroundProp {
             number: PropNumber(1),
+            named: None,
             shape: Shape::Box { half_extents: Vec3::new(0.5, 0.05, 0.5) },
             pose: Pose::at(Vec3::new(x, 0.05, 0.0)),
             velocity: Vec3::ZERO,
@@ -1114,7 +1115,8 @@ mod tests {
             for prop in sim.props() {
                 let placed = GroundProp {
                     number: PropNumber(prop.id.serial().into()),
-                            shape: prop.shape,
+                    named: None,
+                    shape: prop.shape,
                     pose: prop.now,
                     velocity: Vec3::ZERO,
                     spin: Vec3::ZERO,

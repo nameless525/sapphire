@@ -8,6 +8,7 @@
 //!
 //! `()` plays nothing, and costs nothing.
 
+use sapphire_assets::AssetId;
 pub use sapphire_ground::Placing;
 use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, PostParams, UiDrawList, UiPageState, VfxFrame};
@@ -30,7 +31,9 @@ pub struct ContentChanges {
     pub ground: bool,
 }
 
-// Every prop of a world has a slot on the ground, so none of them is refused for want of one.
+// The ground alone says where a prop is, so one that it refused would stand in the way unseen and be fallen through. It
+// has a slot for every prop of a world, and the cook refuses whatever else it would (`sapphire_zone::props`): a test
+// below puts the extremes of what the cook lets through.
 const _: () = assert!(sapphire_zone::props::MAX_PROPS <= sapphire_ground::GROUND_SLOTS);
 
 /// What a caller plays on a scene. Each frame calls those after the first in this order. Every method defaults to
@@ -52,10 +55,11 @@ pub trait SceneShow {
     /// Takes in what this frame's loading changed, from inside [`Scene::follow_content`].
     fn follow_content(&mut self, _scene: &mut Scene, _content: &mut Content, _changes: ContentChanges) {}
 
-    /// Puts each prop it draws where that's drawn in a frame `alpha` of the way from the previous fixed step to the
-    /// latest, before anyone's listed: feet, falls, the camera and sounds find it there. One that isn't put has gone. A
-    /// show with no props puts none, and one that plays another passes it on.
-    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>);
+    /// Puts each prop of `zone`, the one on stage, where that's drawn in a frame `alpha` of the way from the previous
+    /// fixed step to the latest, before anyone's listed: its mesh, feet, falls, the camera and sounds find it there. One
+    /// that isn't put has gone. Says whether it knows of them at all: if not, it puts none, and they lie where the zone's
+    /// document stands them. A show that plays another passes both on.
+    fn place_props(&mut self, alpha: f32, zone: Option<AssetId>, props: &mut Placing<'_>) -> bool;
 
     /// Lists the characters it plays, for a frame `alpha` of the way from the previous fixed step to the latest:
     /// where each stands, posed this frame or not, and how much of it is. The stage's own are on the list already.
@@ -131,5 +135,53 @@ pub trait SceneShow {
 }
 
 impl SceneShow for () {
-    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+    fn place_props(&mut self, _: f32, _: Option<AssetId>, _: &mut Placing<'_>) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_ground::{Ground, GroundProp, Pose, PropNumber, Shape, Weight};
+    use sapphire_math::{Quat, Vec3};
+    use sapphire_zone::props::{EXTENTS, MAX_PROPS};
+
+    /// As many props as a zone may have, the smallest and the largest a kind's document may say, turned any way and as far
+    /// out as a position goes: the ground takes every one. One that it refused would be there unseen.
+    #[test]
+    fn the_ground_takes_every_prop_that_a_cook_does() {
+        let (least, most) = (*EXTENTS.start(), *EXTENTS.end());
+        let mut shapes = vec![];
+        for (a, b) in [(least, least), (least, most), (most, least), (most, most)] {
+            shapes.extend([
+                Shape::Box { half_extents: Vec3::new(a, b, a) },
+                Shape::Sphere { radius: a },
+                Shape::Capsule { half_height: a, radius: b },
+            ]);
+        }
+        let far = sapphire_zone::MAX_COORDINATE;
+        let places = [Vec3::ZERO, Vec3::new(far, -far, far), Vec3::new(-far, far, 0.0)];
+        let mut ground = Ground::default();
+        for weight in [Weight::Heavy, Weight::Light] {
+            ground.place_props(|props| {
+                for number in 0..MAX_PROPS {
+                    let turn =
+                        Quat::from_rotation_y(number as f32) * Quat::from_rotation_x(0.1 * number as f32);
+                    let prop = GroundProp {
+                        number: PropNumber(number as u64),
+                        named: None,
+                        shape: shapes[number % shapes.len()],
+                        pose: Pose::new(places[number % places.len()], turn),
+                        velocity: Vec3::ZERO,
+                        spin: Vec3::ZERO,
+                        weight,
+                    };
+                    if let Err(refused) = props.put(&prop) {
+                        panic!("{prop:?}: {refused}");
+                    }
+                }
+            });
+            assert_eq!(ground.props_refused(), 0);
+        }
+    }
 }

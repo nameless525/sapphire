@@ -21,6 +21,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use sapphire_assets::AssetId;
 use sapphire_gameplay::{CueFrom, Simulation};
 use sapphire_look::UiPageState;
 use sapphire_math::{Mat4, Vec2, Vec3};
@@ -767,8 +768,8 @@ impl SceneShow for ShownFight {
         self.fight.follow_content(scene, content, changes);
     }
 
-    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
-        self.fight.place_props(alpha, props);
+    fn place_props(&mut self, alpha: f32, zone: Option<AssetId>, props: &mut Placing<'_>) -> bool {
+        self.fight.place_props(alpha, zone, props)
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

@@ -40,6 +40,7 @@ fn on_the_floor() -> Ground {
 fn crate_at(number: u64, x: f32) -> GroundProp {
     GroundProp {
         number: PropNumber(number),
+        named: None,
         shape: Shape::Box { half_extents: Vec3::splat(0.5) },
         pose: Pose::at(Vec3::new(x, 0.5, 0.0)),
         velocity: Vec3::ZERO,
@@ -201,6 +202,43 @@ fn a_prop_that_cant_be_placed_is_refused() {
     assert!([500, 501, 502].iter().all(|&number| ground.prop(PropNumber(number)).is_none()));
     place(&mut ground, &[crate_at(3, 0.0)]);
     assert_eq!(ground.props_refused(), 0, "it's the last time's");
+}
+
+/// As many as there's room for go, and as many others come, in one frame. They all find a slot, and whoever stays keeps
+/// lying there.
+#[test]
+fn a_full_ground_can_change_all_its_props_at_once() {
+    let mut ground = on_the_floor();
+    let most = GROUND_SLOTS as u64;
+    let row =
+        |from: u64| (from..from + most).map(move |number| crate_at(number, (number - from) as f32 * 2.0));
+    let (first, second): (Vec<_>, Vec<_>) = (row(0).collect(), row(1000).collect());
+    place(&mut ground, &first);
+    let seen = ground.look(Purpose::Foot, Vec3::ZERO, Vec3::ONE);
+    place(&mut ground, &second);
+    assert_eq!(ground.props_refused(), 0);
+    assert!(ground.moved_since(&seen), "the one that lay there is another");
+    assert_eq!(down(&ground, Purpose::Foot, 0.0).expect("the crate").whose, PROP(1000));
+    // One of them alone changes, put before all who stay.
+    let one: Vec<_> = std::iter::once(crate_at(5000, 0.0)).chain(second[1..].iter().copied()).collect();
+    place(&mut ground, &one);
+    assert_eq!(ground.props_refused(), 0);
+    assert!(one.iter().all(|prop| ground.prop(prop.number).is_some_and(|there| there.pose == prop.pose)));
+    assert_eq!(ground.prop(PropNumber(1000)), None);
+}
+
+#[test]
+fn a_prop_is_found_by_what_its_document_calls_it() {
+    let mut ground = on_the_floor();
+    let named = |number: u64, name| GroundProp { named: name, ..crate_at(number, number as f32 * 2.0) };
+    place(&mut ground, &[named(1, Some(77)), named(2, None), named(3, Some(5)), named(4, Some(6))]);
+    let mut near = 0;
+    let found = |name, near: &mut u32| ground.prop_named(name, near).map(|prop| prop.number.0);
+    assert_eq!(
+        [77, 5, 6, 77, 9].map(|name| found(name, &mut near)),
+        [Some(1), Some(3), Some(4), Some(1), None]
+    );
+    assert_eq!(Ground::default().prop_named(77, &mut near), None);
 }
 
 /// With nobody there and nobody placed, a frame does nothing: no room, no revision, nothing for anyone to look at

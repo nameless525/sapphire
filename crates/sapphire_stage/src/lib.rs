@@ -107,6 +107,7 @@ pub mod orbit;
 mod outlines;
 pub mod playable;
 pub mod pose;
+mod props;
 pub mod ragdolls;
 mod readback;
 pub mod rims;

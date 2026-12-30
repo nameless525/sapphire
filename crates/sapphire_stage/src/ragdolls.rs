@@ -1413,6 +1413,7 @@ mod tests {
         });
         let prop = |number, half: Vec3, middle| GroundProp {
             number: PropNumber(number),
+            named: None,
             shape: Shape::Box { half_extents: half },
             pose: Pose::at(middle),
             velocity: Vec3::ZERO,
@@ -1515,6 +1516,7 @@ mod tests {
         let bed = RagdollBed::Floor.world();
         let can = |number, middle| GroundProp {
             number: PropNumber(number),
+            named: None,
             shape: Shape::Box { half_extents: Vec3::splat(CAN) },
             pose: Pose::at(middle),
             velocity: Vec3::ZERO,

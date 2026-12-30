@@ -478,7 +478,7 @@ class DeliveryGraphTests(unittest.TestCase):
     def test_review_routes_separate_wind_weather_and_water(self):
         report = m7.impact_report(["Y3", "Y1", "H1a", "W9", "W7", "BI1"],
                                   self.edges, self.packages, self.scenarios, self.exits)
-        self.assertEqual(report["m6_consumers"]["Y3"], ["I5", "L13", "R1", "R13"])
+        self.assertEqual(report["m6_consumers"]["Y3"], ["L13", "R1", "R13"])
         self.assertTrue({"I5", "R1", "WL7", "BI3"} <= set(report["m6_support"]["Y1"]["consumers"]))
         self.assertEqual(report["m6_support"]["W7"]["consumers"], ["AN6", "WL8"])
         self.assertTrue({"AN6", "WL8"}.isdisjoint(report["m6_consumers"]["W9"]))

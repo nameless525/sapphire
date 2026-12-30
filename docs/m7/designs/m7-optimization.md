@@ -330,7 +330,7 @@ No package, gate, estimate or date changes because of this run. The [raw reports
   - The widest joint gap, which is larger than the old solver's on Desktop-High and the phones, in falls against a wall. Limbs also lie deeper: the enemies that ship rest up to 19 mm in the ground and land up to 44 mm in, where the old solver had 4 and 33. A big body with light feet does worse, so the Knell Colossus got heavier ones, and a floor on a foot's share of the weight would cover the next boss.
   - Its memory. A ragdoll holds about 280 kB against 40, so a fight makes its tier's cap for each kind of enemy and lends them out.
   - D4's caps of 16, 8, 4 and 2 (today's are 4, 2, 2 and 1), rows [C047](m7-m6-carryover.md#c047) and [C048](m7-m6-carryover.md#c048) of what M6 left, and a person's look at the falls.
-- **What D3 still owes.** This recording had none of `D3b`: layers, rigid bodies in the simulation, layout 12, the floor data and the player's body. This recording isn't the [re-baseline of the rest of D3](m7-plan.md#replay-compatibility) either. That waits for layout 12 and agreement between hosts, and the held change of [C044](m7-m6-carryover.md#c044) goes in with it.
+- **What D3 still owes.** This recording had none of `D3b`: layers, rigid bodies in the simulation, the floor data and the player's body. This recording isn't the [re-baseline of the rest of D3](m7-plan.md#replay-compatibility) either. That waits for agreement between hosts, and not for layout 12, which [comes with `NW2`](m7-plan.md#physics-now). The held change of [C044](m7-m6-carryover.md#c044) goes in with it.
 - **Both owe** the timed runs on x86-64, and the runs on devices.
 
 <a id="jolt-build"></a>

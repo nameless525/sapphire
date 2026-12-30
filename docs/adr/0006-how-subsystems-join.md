@@ -232,7 +232,7 @@ The [plan](../m7/designs/m7-plan.md)'s rows say the same.
 - **D4** is step 6. One world a ragdoll, on its owner's clock, driven body by body, stays. Falling on props comes with `Ground`, and so do two ragdolls that meet: each falls on the others as they lay last frame, so the order of the jobs doesn't matter and no two share a world or a clock. The plan's higher caps (16/8/4/2) wait for a measurement.
 - **I5** is `sapphire_interaction`, not a module of the stage. What reads co-op's confirmed receipts leaves M7-A, and belongs to the first package that needs it for co-op.
 - **I6** makes groups, and Q4 calls it.
-- **D3b's part C** writes zone document 3 and Zone 34. I9 moves to Zone 35. The simulation half stays 5.
+- **D3b's part C** writes zone document 3 and Zone 34. Zone 35 is `D3`'s too, for props of several parts, and I9 moves to Zone 36. The simulation half stays 5.
 - **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Until that tick the two differ by design: targets lie on the line between two drawn poses, and a line cuts an arc short.
 - **D8 and M11** hand a body to its owner's ragdoll, since there is no shared presentation world. Step 6 gives the ragdoll a start from each body's velocity, which D8 needs.
 - **Q2:** a scene is started with a tempo or without one (`SceneStart::tempo`). Without, the members' own clocks move it.

@@ -634,10 +634,10 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-d1) · [Full requirements](m7-plan.md#pkg-d1) · [Effort](m7-estimates.md#estimate-d1)
 
-- **Lead** · prepare 3.5–4.5, implement 4.5–7. Land DVec3 and WorldPos first and pin the bridge ABI and lane layout. Build the Jolt bridge, deterministic FP scope and jobs scheduler.
-- **A04** · 4.5–6.5. Implement prepaid pair, manifold and point pools, the circular BodyPair queue and bounded lane spans against the pinned layout.
-- **A05** · 4.5–6.5. Implement exact hit retests, controller ties, damping and semantic callback ordering on frozen contact records.
-- **Lead** · integrate 7–8, verify 8–11. Qualify single-threaded first, then all five worker counts and private links. Check S17 restore bytes, TSan, point 257 refusal, zero allocation and FMA, and the 100 µs step gate before D2.
+- **Lead** · prepare 3.5–4.5, implement 4.5–7. Pin the bridge ABI. Build the Jolt bridge and the deterministic FP scope, on the step's own thread.
+- **A04** · 4.5–6.5. Implement prepaid pair, manifold and point pools and the step's scratch, sized by the world's limits. The BodyPair queue and lane spans wait for a second thread.
+- **A05** · 4.5–6.5. Implement exact hit retests, controller ties and damping on frozen contact records.
+- **Lead** · integrate 7–8, verify 8–11. Qualify on one thread and in private links. Check restore bytes of the bare library, point 257 refusal, zero allocation, nothing fused in the simulation's crates, and the 100 µs step gate before D2.
 
 ### <a id="split-i4"></a>I4 · A01
 
@@ -651,10 +651,10 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-d3) · [Full requirements](m7-plan.md#pkg-d3) · [Effort](m7-estimates.md#estimate-d3)
 
-- **Lead** · prepare 13–14, implement 14–18.5. Freeze query, world snapshot and control receipt layouts on the D1 bridge. Build the S1 step, two-tier migration, character passes and crush export.
-- **A04** · 14–18. Port D3a traversal, static epochs, bounded collectors, rounded query windows and exact grazing casts against frozen world snapshots.
-- **A05** · 14–18. Build the four-slot writer, isolated readers, layout 12 digest and private split restore against recorded body and control inputs.
-- **Lead** · integrate 18.5–19.5, verify 19.5–23.5. Join queries, step and replay. Require 66 or more mover cases, all 655,360 grazes, split parity and malformed restore rejection. Reserve the last half-day after ED12–ED14 pass together for D1 on all five game links, bootstrap, G10 then G9 before accepting replay baselines.
+- **Lead** · prepare 13–14, implement 14–18.5. Freeze query and body layouts on the D1 bridge. Build the S1 step, character passes, and props of one part and of several.
+- **A04** · 14–18. Port D3a queries onto Jolt with bounded results and exact ties against the frozen M6 suite. Windows and static epochs wait.
+- **A05** · 14–18. Write bodies into the checksum, stamp recordings that play the same, and prepare the one re-recording. The writer, layout 12 and restores are NW2's.
+- **Lead** · integrate 18.5–19.5, verify 19.5–23.5. Join queries, step and replay. Require 66 or more mover cases and equal bytes between hosts. Reserve the last half-day after ED12–ED14 pass together for D1 on all five game links, bootstrap, G10 then G9 before accepting replay baselines.
 
 ### <a id="split-i5"></a>I5 · A01
 
@@ -676,7 +676,7 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-d5) · [Full requirements](m7-plan.md#pkg-d5) · [Effort](m7-estimates.md#estimate-d5)
 
-- **Lead** · prepare 23.5–24, implement 24–26. Pin the I2 binding, Springs fixture and D2 tap layout. Build 19-segment drives, body modes, recoil and impact routing.
+- **Lead** · prepare 23.5–24, implement 24–26. Pin the I2 binding, Springs fixture, D2's group world and its tap layout. Build 19-segment drives, body modes, recoil and impact routing.
 - **A06** · 24–25.5. Build the 512-entry leaf index, endpoint pins, both sample banks and preflight within the 23,552 B tap.
 - **Lead** · integrate 26–26.5, verify 26.5–27.5. Join both collision steps. Force index collisions, stale generations and endpoint exhaustion before mutation. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11.
 

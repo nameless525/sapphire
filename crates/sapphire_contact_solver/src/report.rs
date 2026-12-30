@@ -196,7 +196,8 @@ pub struct Report {
     pub root_stopped: u8,
     /// Limits and pairs left out for want of room, those with the most room between them first.
     pub left_out: u16,
-    /// How often it gave up finding which limits press, and took the step it had.
+    /// How often it gave up finding which limits and pairs press, and took the step it had. Only people who stand deep in
+    /// each other or whom nothing can satisfy come to that, and what they hand out is no pose to show.
     pub gave_up: u8,
 }
 

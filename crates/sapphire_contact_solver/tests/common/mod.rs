@@ -603,6 +603,37 @@ impl Dice {
     }
 }
 
+/// People who stand anywhere within `wide` of one place, their joints bent any way by up to `bent`, each with both hands on
+/// one of the others. Nobody asks for it, and a caller's mistake can.
+pub fn heap(dice: &mut Dice, people: usize, wide: f32, bent: f32) -> Scene {
+    let mut places = Vec::new();
+    for _ in 0..people {
+        places.push((dice.next() * wide, dice.next() * wide, dice.next() * PI));
+    }
+    let mut scene = Scene::standing(&places);
+    for target in &mut scene.targets {
+        for &id in SegmentId::ALL.iter().skip(1) {
+            let Vec3 { x, y, z } = dice.vector() * bent;
+            for (axis, angle) in [(Vec3::X, x), (Vec3::Y, y), (Vec3::Z, z)] {
+                turn(target, id, axis, angle);
+            }
+        }
+    }
+    let spots = ["breastbone", "upper back", "waist", "shoulder", "upper arm", "elbow", "palm", "shin"];
+    let mut any = |n: usize| (((dice.next() + 1.0) * 0.5 * n as f32) as usize).min(n - 1);
+    for hand in 0..people {
+        for side in [Left, Right] {
+            let other = (hand + 1 + any(people - 1)) % people;
+            let place = on(other, 1.0, spots[any(spots.len())], [Left, Right][any(2)]);
+            let kind = [ContactKind::Touch, ContactKind::Grip][any(2)];
+            let mut goal = goal(kind, [on(hand, 1.0, "palm", side), place]);
+            goal.slide = if kind == ContactKind::Touch { 0.05 } else { 0.0 };
+            scene.add(goal);
+        }
+    }
+    scene
+}
+
 /// Room for a solve, and its answer.
 pub struct Bench {
     pub scratch: Scratch,

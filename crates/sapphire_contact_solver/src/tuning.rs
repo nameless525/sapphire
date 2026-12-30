@@ -112,13 +112,15 @@ pub(crate) const LET_GO: f32 = 1e-3;
 pub(crate) const TAKE_UP: f32 = 5e-5;
 /// From a cold start it's taken up at once when it has less room than this, in metres or radians.
 pub(crate) const TOUCHING: f32 = 1e-6;
-/// How often one step's set of pressed rows is changed before the step is taken as it is.
-pub(crate) const MOST_ROUNDS: usize = 300;
+/// How often a whole solve may solve its rows again with others in force: this often, and so much more an iteration. Eight
+/// iterations have 128, and took at most 95 of them on shipped bodies and 89 in 3,000 groups that people could stand in.
+pub(crate) const SPARE_ROUNDS: usize = 64;
+pub(crate) const ROUNDS_A_STEP: usize = 8;
 /// How often all wrong rows change at once without getting fewer, before they go one by one.
 pub(crate) const ROUNDS_WITHOUT_GAIN: u8 = 1;
 /// Up to this round it's the one that's most wrong, and from then on the last. 39 rounds were enough for 6,000 solves of
-/// groups that people could stand in. Some that stand deep in each other go round in a circle by the first rule, and then
-/// the second takes up to a hundred.
+/// groups that people could stand in. Some that stand deep in each other go round in a circle by the first rule, and the
+/// second gets out of it.
 pub(crate) const WORST_FIRST: usize = 60;
 
 /// A solve is settled when each row is met within this, in metres and in radians (0.05°) …

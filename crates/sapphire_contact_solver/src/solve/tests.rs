@@ -65,6 +65,7 @@ fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
 /// `work` after `iterations` more, whether it had settled or not. Gives how far the last step went, in metres.
 fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
     let (mut omega, mut ended) = (1.0, Ended::default());
+    work.spare = usize::MAX;
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
@@ -425,7 +426,7 @@ fn drawn(dice: &mut Dice) -> Scene {
     scene
 }
 
-/// Which rows push is always found, and every step is one. Single numbers go where double ones do, but for the few groups
+/// Which rows push is always found, given the rounds, and every step is one. Single numbers go where double ones do, but for the few groups
 /// where a hair decides which way round two limbs go: these stand deep in each other, as nobody asks.
 #[test]
 fn the_rows_that_push_are_found() {
@@ -434,10 +435,15 @@ fn the_rows_that_push_are_found() {
         let scene = drawn(&mut dice);
         for iterations in [1, 4] {
             let mut single = Work::<f32>::new(Room::EIGHT);
-            let ended = scene.problem(iterations, |problem| single.solve(problem)).expect("it's solved");
+            scene.problem(iterations, |problem| single.take(problem)).expect("it's taken in");
+            single.spare = 2000;
+            let ended = single.run(iterations);
             assert_eq!(ended.gave_up, 0, "{k}");
             assert!(ended.settled || ended.iterations == iterations, "{k}: {ended:?}");
-            let double = after(&scene, iterations);
+            let mut double = Work::<f64>::new(Room::EIGHT);
+            scene.problem(iterations, |problem| double.take(problem)).expect("it's taken in");
+            double.spare = 2000;
+            double.run(iterations);
             let joints = |a: &Figure<f32>, b: &Figure<f64>| {
                 let off = |(a, b): (&Vector<f32>, &Vector<f64>)| {
                     (0..3).map(|i| (a.0[i] - b.0[i].get()).abs()).fold(0.0, f32::max)

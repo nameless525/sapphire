@@ -20,9 +20,9 @@ use crate::rows::{MEMBERS, Row, Rows};
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
-    FARTHEST, LET_GO, MOST_CROSSINGS, MOST_ROUNDS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_WITHOUT_GAIN,
-    SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
-    WORST_FIRST,
+    FARTHEST, LET_GO, MOST_CROSSINGS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_A_STEP, ROUNDS_WITHOUT_GAIN,
+    SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, SPARE_ROUNDS, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP,
+    TOUCHING, WORST_FIRST,
 };
 
 /// How a solve ended.
@@ -51,6 +51,8 @@ pub(crate) struct Work<R> {
     wanted: Vec<R>,
     /// The rows whose being in force or not is wrong.
     wrong: Vec<u16>,
+    /// How many rounds the rest of the solve may take to put them right, besides the one that each step needs.
+    spare: usize,
     /// What to move by, and what the last step was. That one is empty where there was none to go by.
     step: Vec<Moves<R>>,
     last: Vec<Moves<R>>,
@@ -72,6 +74,7 @@ impl<R: Real> Work<R> {
             back: Vec::with_capacity(members),
             wanted: Vec::with_capacity(rows),
             wrong: Vec::with_capacity(rows),
+            spare: 0,
             step: Vec::with_capacity(members),
             last: Vec::with_capacity(members),
             before: Vec::with_capacity(members),
@@ -107,13 +110,19 @@ impl<R: Real> Work<R> {
             moves.resize(count, Moves::default());
         }
         self.last.clear();
+        self.spare = SPARE_ROUNDS + ROUNDS_A_STEP * usize::from(problem.iterations);
         Ok(())
     }
 
     /// Solves `problem` and leaves the answer in [`Self::figures`] and [`Self::rows`].
     pub fn solve(&mut self, problem: &Problem<'_>) -> Result<Ended, Unsolved> {
         self.take(problem)?;
-        if problem.iterations > 0 {
+        Ok(self.run(problem.iterations))
+    }
+
+    /// Solves the problem that was taken in.
+    fn run(&mut self, iterations: u8) -> Ended {
+        if iterations > 0 {
             unlock(&mut self.figures, &self.limits, &self.rows.aims);
         }
         self.pairs.set_out(&self.figures);
@@ -126,17 +135,17 @@ impl<R: Real> Work<R> {
                 if self.rows.of_goals() == 0 && self.rows.met() {
                     // Nothing is asked, the target is within its own limits and nobody is in anybody's way.
                     ended.settled = true;
-                    return Ok(ended);
+                    return ended;
                 }
                 self.press_touched();
             } else {
                 ended.settled = stands_still(omega, went, before) && self.rows.met();
             }
-            if ended.settled || ended.iterations == problem.iterations {
-                return Ok(ended);
+            if ended.settled || ended.iterations == iterations {
+                return ended;
             }
             before = went;
-            let Some(gone) = self.go(omega, left_out, &mut ended) else { return Ok(ended) };
+            let Some(gone) = self.go(omega, left_out, &mut ended) else { return ended };
             (omega, went) = gone;
             ended.iterations += 1;
         }
@@ -240,11 +249,14 @@ impl<R: Real> Work<R> {
     /// takes up those that the step would break, and solves again. False where it gave up, with the last solution standing.
     ///
     /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time (block pivoting: Júdice
-    /// and Pires 1994). The one that's most wrong gets there in the fewest rounds. Only a fixed order is sure to end, so in
-    /// the last rounds it's that.
+    /// and Pires 1994). The one that's most wrong gets there in the fewest rounds. Only a fixed order is sure to end, so
+    /// after many rounds it's that.
+    ///
+    /// People who stand in one place can take thousands of rounds, and end no better for it. So the whole solve has a
+    /// stock of them ([`SPARE_ROUNDS`]), and where that's used up each step has one.
     fn press(&mut self) -> bool {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
-        for round in 0..MOST_ROUNDS {
+        for round in 0.. {
             let motion = self.pull();
             let strongest = self.rows.list.iter().fold(R::ZERO, |most, row| most.max(row.pull.abs()));
             let least = strongest * R::of(-LET_GO);
@@ -258,7 +270,7 @@ impl<R: Real> Work<R> {
                     && if row.on { row.pull < least } else { brings(row) < R::of(-TAKE_UP) }
             }));
             let Some(last) = self.wrong.len().checked_sub(1) else { return true };
-            let change = if self.wrong.len() < fewest {
+            let change = if self.spare == 0 || self.wrong.len() < fewest {
                 (fewest, chances) = (self.wrong.len(), ROUNDS_WITHOUT_GAIN);
                 0..=last
             } else if chances > 0 {
@@ -281,6 +293,10 @@ impl<R: Real> Work<R> {
             for &at in &self.wrong[change] {
                 self.rows.list[usize::from(at)].on ^= true;
             }
+            if self.spare == 0 {
+                break;
+            }
+            self.spare -= 1;
         }
         false
     }

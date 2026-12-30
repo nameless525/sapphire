@@ -75,17 +75,24 @@ class CapacityIntegrationTests(unittest.TestCase):
 
     def test_presentation_sharing(self):
         # The contact solver's room for one group and two ghosts, as measured, and of the persistent prefix what it keeps.
-        four, six = 164_116, 201_836
-        regions = ((272, 34_560, six), (224, 25_216, six), (192, 20_224, four), (216, 16_128, four))
+        four, six = 164_116, 212_236
+        regions = ((272, 34_560, six), (256, 25_216, six), (208, 20_224, four), (216, 16_128, four))
         left = [region * KIB - (prefix - 9_728) - room for region, prefix, room in regions]
-        self.assertEqual(left, [51_860, 12_052, 21_996, 50_668])
-        self.assertIn("`51,860 / 12,052 / 21,996 / 50,668 B`", CAPACITY)
-        for size in (four, six, left[1] - 9_728):
+        self.assertEqual(left, [41_460, 34_420, 38_380, 50_668])
+        self.assertIn("`41,460 / 34,420 / 38,380 / 50,668 B`", CAPACITY)
+        for size in (four, six):
             self.check_bytes(size)
         tail = left[-1]
         one_batch = 512 * 32
         host = 2 * 2048
-        hot = 2 * (128 + 64 * 8)
+        controls = [instances * (128 + 64 * 8) for instances in (10, 5, 4, 2)]
+        leases = [one_batch + host + control for control in controls]
+        rest = [free - lease for free, lease in zip(left, leases)]
+        self.assertGreater(min(rest), 0)
+        self.check_bytes(rest[1] - 9_728)
+        for sizes in (controls, leases, rest):
+            self.assertIn("`" + " / ".join(f"{size:,}" for size in sizes) + " B`", CAPACITY)
+        hot = controls[-1]
         for size in (tail, tail - one_batch - host, tail - one_batch - host - hot):
             self.assertGreater(size, 0)
             self.check_bytes(size)

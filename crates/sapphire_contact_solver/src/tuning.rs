@@ -82,8 +82,9 @@ pub(crate) const LISTED_BY: f32 = 0.1;
 /// How much less far the list goes each time it has no room, as a factor.
 pub(crate) const LISTED_LESS: f32 = 0.7;
 /// How often a step is taken back for what it would take through each other. In 528 close groups of shipped bodies 3 were
-/// used up in a quarter, nearly always in the first step, and some limbs went through. With 6 it's one, and none did.
-pub(crate) const MOST_CROSSINGS: u8 = 6;
+/// used up in a quarter, nearly always in the first step, and some limbs went through. With 6 none did, and 7 of 144 groups
+/// of eight in a file still used them up. With 8 none do.
+pub(crate) const MOST_CROSSINGS: u8 = 8;
 /// A capsule this near the place that a contact touches doesn't keep out what touches it, in metres.
 pub(crate) const BESIDE: f32 = 0.02;
 /// A contact of at least this weight joins its two capsules wholly.

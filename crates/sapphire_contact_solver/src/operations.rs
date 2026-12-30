@@ -122,8 +122,8 @@ fn price(scene: &Scene, iterations: u8) -> ([u64; 2], Ended) {
 /// legs were folded.
 ///
 /// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross. The crowds went
-/// up by about a fifth when a step could be taken back six times instead of three, which is what kept limbs from
-/// going through, and when their rows all had room.
+/// up by about a fifth when a step could be taken back more than three times, which is what kept limbs from going through,
+/// and when their rows all had room.
 const CEILINGS: [(&str, [u64; 2]); 10] = [
     ("a handshake", [224, 24]),
     ("a handshake at half weight", [164, 13]),
@@ -160,7 +160,7 @@ fn no_case_costs_more_than_it_did() {
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;
-    for (people, heaps, most) in [(2, 30, [10, 1]), (3, 20, [22, 1]), (5, 4, [45, 4]), (8, 3, [66, 8])] {
+    for (people, heaps, most) in [(2, 30, [10, 1]), (3, 20, [22, 1]), (5, 4, [45, 4]), (8, 3, [68, 9])] {
         let mut dearest = [0; 2];
         for (wide, bent) in [(0.02, 0.0), (0.2, 0.3)] {
             let mut dice = Dice(5);

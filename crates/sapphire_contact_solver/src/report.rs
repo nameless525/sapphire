@@ -49,12 +49,19 @@ impl Room {
         obstacles: 16,
         pairs: 1_150,
     };
-    /// For up to six: with every heel and ball planted, some 20 more goals of that kind, from the 15th on without all limits.
+    /// For up to six: with every heel and ball planted, some 25 more goals of that kind, from the 20th on without all limits.
+    ///
+    /// Five who each lay both hands on others fill a matrix of 5,400 numbers, and could then stand in each other for
+    /// 172 ticks. With 8,000 the longest was 10.
     pub const SIX: Self =
-        Self { members: 6, goals: 72, rows: 260, numbers: 5_400, obstacles: 16, pairs: 800 };
-    /// For up to four, the most in a group on a phone, with as many goals of that kind as [`Self::SIX`].
+        Self { members: 6, goals: 72, rows: 260, numbers: 8_000, obstacles: 16, pairs: 800 };
+    /// For up to four, the most in a group on a phone, with some 22 more goals of that kind, from the 17th on without
+    /// all limits.
+    ///
+    /// The closest groups that shipped bodies stood in fit it. Four who each lay both hands on others don't always, and do no
+    /// better in a larger one: some limits wait, and nobody stands in anybody for longer.
     pub const FOUR: Self =
-        Self { members: 4, goals: 40, rows: 200, numbers: 5_400, obstacles: 16, pairs: 600 };
+        Self { members: 4, goals: 40, rows: 210, numbers: 6_500, obstacles: 16, pairs: 600 };
 }
 
 /// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads.

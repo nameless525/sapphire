@@ -620,7 +620,7 @@ fn a_full_room_leaves_out_the_farthest_limits() {
 /// said, listed or not.
 #[test]
 fn more_goals_than_the_matrix_holds_are_refused() {
-    for (room, least) in [(Room::SIX, 10), (Room::EIGHT, 20)] {
+    for (room, least) in [(Room::FOUR, 10), (Room::SIX, 10), (Room::EIGHT, 20)] {
         let mut bench = Bench::with(room);
         let (mut refused, mut left_out) = (None, None);
         for count in 0..=40 {

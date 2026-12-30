@@ -226,10 +226,12 @@ fn a_row_fits_its_room() {
 /// A step that takes something through after its last retake says so.
 #[test]
 fn a_report_says_when_retakes_ran_out() {
-    let mut bench = Bench::with(Room::SIX);
-    let scene = playing(&huddle(5, 0.5, 1.2), 43);
-    let report = bench.solve(&scene, 1);
-    assert!(report.crossing && report.left_out == 0 && !report.gave_up, "{report:?}");
+    // The shipped rooms don't come to that, so this one has half the rows.
+    let mut bench = Bench::with(Room { rows: 130, ..Room::SIX });
+    for tick in [0, 12, 24, 36, 48] {
+        let report = bench.solve(&playing(&huddle(5, 0.4, 0.3), tick), 1);
+        assert!(report.crossing && !report.gave_up, "{tick}: {report:?}");
+    }
 }
 
 /// Somebody with their right hand in the chest of one they face, where a touch at that weight has it.

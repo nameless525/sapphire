@@ -512,13 +512,15 @@ fn a_step_stops_what_it_reaches() {
         let mut crowd = loose(1, |_| Vec3::ZERO);
         crowd.parts.push(crowd.parts[0]);
         crowd.rest.push(PartState { position: Vec3::X, ..PartState::default() });
-        crowd.states.push(PartState { position: Vec3::X * 0.225, ..PartState::default() });
+        // Aslant, so that their boxes overlap, and Jolt has looked at the two and found nothing.
+        let way = Vec3::new(1.0, 0.0, 1.0).normalize();
+        crowd.states.push(PartState { position: way * 0.225, ..PartState::default() });
         let mut figure = made(WIDE, &crowd);
         let mut states = crowd.states.clone();
         for _ in 0..3 {
             figure.step(&adrift(), &mut states, None).unwrap();
         }
-        states[0].velocity = Vec3::X * 6.0;
+        states[0].velocity = way * 6.0;
         figure.step(&FigureStep { reach, ..adrift() }, &mut states, None).unwrap();
         0.2 - states[0].position.distance(states[1].position)
     };
@@ -526,31 +528,45 @@ fn a_step_stops_what_it_reaches() {
     assert!(short > 0.01 && far < 0.001, "{short} m deep, and {far} m");
 }
 
-/// What's in a piece's place now has never been touched, whatever was there before.
+/// Jolt takes a pair that hasn't moved as it was. New ground is found all the same by whoever lies still, beside a piece that
+/// stays and in the place of one that goes.
 #[test]
-fn another_piece_in_a_place_is_new_to_all() {
-    let mut crowd = loose(1, |_| Vec3::Y * 0.1);
-    crowd.states[0].spin = Vec3::Z * -20.0;
-    let slope = GroundPiece::Plane { normal: Vec3::new(0.3, 0.95, 0.0).normalize(), offset: 0.0 };
-    let rolls = |new_ground: fn(&mut Figure, GroundPiece)| {
+fn new_ground_is_found_by_whoever_lies_still() {
+    let wall = GroundPiece::Sphere { center: Vec3::new(0.18, 0.1, 0.0), radius: 0.1 };
+    let raised = GroundPiece::Plane { normal: Vec3::Y, offset: 0.02 };
+    for (ground, way) in [(vec![FLOOR, wall], Vec3::NEG_X), (vec![raised], Vec3::Y)] {
+        let crowd = loose(1, |_| Vec3::Y * 0.1);
         let mut figure = made(WIDE, &crowd);
         let mut states = crowd.states.clone();
-        let mut all = Vec::new();
-        for number in 0..60 {
-            if number % 20 == 10 {
-                new_ground(&mut figure, if number == 30 { FLOOR } else { slope });
-            }
+        for _ in 0..30 {
             figure.step(&step(&[]), &mut states, None).unwrap();
-            all.push(states[0]);
         }
-        all
-    };
-    let changed = rolls(|figure, piece| figure.set_ground([piece].into_iter()).unwrap());
-    let anew = rolls(|figure, piece| {
-        figure.set_ground([].into_iter()).unwrap();
-        figure.set_ground([piece].into_iter()).unwrap();
-    });
-    assert!(changed == anew);
+        let before = states[0].position;
+        figure.set_ground(ground.iter().copied()).unwrap();
+        figure.step(&step(&[]), &mut states, None).unwrap();
+        let moved = (states[0].position - before).dot(way);
+        assert!(moved > 1e-3, "{moved} m out of {ground:?}");
+    }
+}
+
+/// Two who overlapped at rest never met. Who comes in one's place has a rest of their own.
+#[test]
+fn whoever_comes_meets_those_who_passed_through_the_one_before() {
+    let mut first = boxes(0.4, 2.0);
+    first.rest[1].position = Vec3::X * 0.1;
+    let then = boxes(0.4, 2.0);
+    for change in [false, true] {
+        let mut figure = Figure::with_room(WIDE, &first.desc(), &first.rest).unwrap();
+        figure.start(&first.desc(), &first.states).unwrap();
+        if change {
+            figure.change(&then.desc(), &then.rest, &[None, Some(then.states[1])]).unwrap();
+        }
+        let mut states = then.states.clone();
+        for _ in 0..30 {
+            figure.step(&adrift(), &mut states, None).unwrap();
+        }
+        assert_eq!(states[0].velocity.x < -0.5, change, "{states:?}");
+    }
 }
 
 #[test]

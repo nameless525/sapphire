@@ -11,7 +11,7 @@ use sapphire_interaction::{
     Caps, Group, GroupError, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, Unfit, What, Who, Why, Work,
 };
 use sapphire_math::Vec3;
-use sapphire_math::det::quat_angle_between;
+use sapphire_math::det::{quat_angle_between, sin_cos};
 
 mod common;
 use common::people::apart;
@@ -20,6 +20,13 @@ use common::*;
 /// How close a hold is, in metres, and how near a pose is to a clip that nothing pulls from.
 const HELD: f32 = 0.005;
 const SAME: f32 = 0.0005;
+
+/// How far a point of the body lies elsewhere in one of these runs than in the other, at most.
+fn differ(one: &[[Pose; 2]], other: &[[Pose; 2]]) -> f32 {
+    assert_eq!(one.len(), other.len());
+    let each = one.iter().flatten().zip(other.iter().flatten());
+    each.map(|(one, other)| apart(one, other)).fold(0.0, f32::max)
+}
 
 /// A pair whose hands have met.
 fn holding(far: f32) -> (Stage, GroupKey, [MemberKey; 2], Request) {
@@ -92,7 +99,8 @@ fn four_ticks_in_one_frame_give_the_contacts_of_four_frames() {
     for ticks in [2, 4] {
         let (many, _) = in_frames_of(ticks);
         assert_eq!(one.len(), 30);
-        assert!(one == many, "the same weights at the same moment give the same poses, to the bit");
+        let differ = differ(&one, &many);
+        assert!(differ < SAME, "the same weights at the same moment give the same poses: {differ} m");
     }
 }
 
@@ -152,7 +160,8 @@ fn a_group_at_rest_is_solved_no_more_and_a_ramp_is() {
     assert!(solved_by_time_alone(&mut stage, 50) <= 1);
     other.frames(50);
     let drawn = |stage: &Stage| [stage.actors[0].drawn, stage.actors[1].drawn];
-    assert!(drawn(&stage) == drawn(&other), "to the bit what solving gives");
+    let differ = differ(&[drawn(&stage)], &[drawn(&other)]);
+    assert!(differ < SAME, "{differ} m from what solving gives");
     // Letting go takes its ticks, each of them solved, and is told.
     stage.want(group, &[]);
     let ticks = solved_by_time_alone(&mut stage, 100);
@@ -168,7 +177,7 @@ fn a_group_at_rest_is_solved_no_more_and_a_ramp_is() {
 fn what_is_counted_goes_on_at_rest() {
     // A hold out of reach is let go after as many ticks, whoever gives a pose.
     let run = |alone: bool| {
-        let (mut stage, group, members) = Stage::pair(2.5);
+        let (mut stage, group, members) = Stage::pair(3.0);
         let hands = handshake(members);
         stage.want(group, &[hands]);
         if alone {
@@ -621,7 +630,13 @@ fn a_newcomer_starts_the_same_in_frames_of_one_and_of_four_ticks() {
         drawn
     };
     let one = run(1);
-    assert!(one == run(2) && one == run(4));
+    for other in [run(2), run(4)] {
+        // The arm swings over to the thigh within a few ticks, and in frames of four it's a frame behind in that.
+        let is_other = |(one, other): &(&[Pose; 2], &[Pose; 2])| differ(&[**one], &[**other]) > 0.002;
+        let differ = one.iter().zip(&other).filter(is_other).count();
+        assert!(differ <= 2, "{differ} of {} frames", one.len());
+        assert!(!is_other(&(&one[29], &other[29])));
+    }
 }
 
 #[test]
@@ -765,7 +780,8 @@ fn a_refused_wish_is_the_same_in_frames_of_one_and_of_four_ticks() {
         }
         drawn
     };
-    assert!(run(1) == run(4));
+    let differ = differ(&run(1), &run(4));
+    assert!(differ < SAME, "{differ} m");
 }
 
 #[test]
@@ -819,7 +835,7 @@ fn a_refusal_says_which_wish_and_whose() {
 #[test]
 fn an_open_hold_is_let_go_after_15_ticks_at_15_30_60_and_144() {
     let ended_at = |span: u64, hold: fn([MemberKey; 2]) -> Request| {
-        let (mut stage, group, members) = Stage::pair(2.5);
+        let (mut stage, group, members) = Stage::pair(3.0);
         let hands = hold(members);
         stage.want(group, &[hands]);
         let ended = What::Ended(key(group, &hands), Why::Open);
@@ -839,7 +855,7 @@ fn an_open_hold_is_let_go_after_15_ticks_at_15_30_60_and_144() {
     };
     // Both hands go half the way. The other hold is for one hand alone, whose way counts 2 m, however far it is.
     let shoulder: fn([MemberKey; 2]) -> Request = |[a, b]| grip(1, (a, "palm_r"), (b, "shoulder_top_l"), 0);
-    let half = Stage::pair(2.5).0.hands() / 2.0;
+    let half = Stage::pair(3.0).0.hands() / 2.0;
     for (hold, way) in [(handshake as fn([MemberKey; 2]) -> Request, half), (shoulder, 2.0)] {
         // In from tick 1. The first frame that shows it full is after the tick that follows its last.
         let ramp = (1.4 * way / 0.025_f32).ceil() as u64;
@@ -919,6 +935,40 @@ fn an_arm_goes_through_nobody() {
     }
 }
 
+/// How many of 36 pairs who stand 10 cm apart, turned every way, had bad tries, and how many of those didn't come in within five.
+fn on_one_spot(is_cut: bool) -> [usize; 2] {
+    let mut found = [0; 2];
+    for turn in 0..12_u8 {
+        for side in 0..3_u8 {
+            let (sin, cos) = sin_cos(f32::from(side) * 0.7);
+            let mut stage =
+                Stage::new(&[(0.0, 0.0, 0.0), (0.1 * sin, 0.1 * cos, f32::from(turn) * PI / 6.0)]);
+            let (_, members) = stage.together(&[0, 1]);
+            for _ in 0..5 {
+                if is_cut {
+                    members.iter().for_each(|&member| stage.groups.groups()[0].cut(member));
+                }
+                stage.frame(TICK);
+            }
+            let is_bad = stage.events.iter().any(|event| matches!(event.what, What::Waits(_)));
+            // Whoever waits is drawn as their clip has them, and in each other they'd be bent aside.
+            let waits = stage.actors.iter().all(|actor| actor.drawn == actor.clip);
+            found[0] += usize::from(is_bad);
+            found[1] += usize::from(is_bad && waits);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_try_goes_on_from_the_last() {
+    let [bad, out] = on_one_spot(false);
+    assert!(bad >= 5 && out == 0, "{out} of {bad} are still out");
+    // From their clips a try comes to what the first one did.
+    let [bad, out] = on_one_spot(true);
+    assert!(bad >= 5 && out == bad, "only {out} of {bad} are out");
+}
+
 #[test]
 fn whoever_cant_be_read_waits_and_keeps_nobody_up() {
     // Their clip is none, or they're farther off than a solve reaches.
@@ -987,6 +1037,8 @@ fn an_unreadable_member_is_torn_out_after_15_ticks_and_the_others_stay() {
         // Whoever it is, the first of the group too.
         for lost in [1, 0] {
             let (mut stage, group, members, [hands, shoulder]) = three();
+            // The last of the ramp settles.
+            stage.frames(5);
             let held = stage.actors[lost].drawn;
             let was = stage.at(2, "palm_l").point;
             let first = stage.frames_so_far();

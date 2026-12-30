@@ -1,8 +1,8 @@
 //! Which holds can be had when the hand has to go round somebody. **What the group's third part, which goes on from the
 //! last answer, is measured by.**
 //!
-//! Today every solve begins at the clips and has eight iterations, so most of these are let go as open, and the hand jumps
-//! on its way. A solve from the clip that has 16 holds all but [`Then::ClipsToSolve`], jumps and all, so there's a pose for
+//! Today a solve goes on from the last answer and is drawn as it comes out, so the hand jumps on its way, and a hold that
+//! starts on the wrong side of somebody stays there. A solve from the clip that has 16 holds all but [`Then::ClipsToSolve`], jumps and all, so there's a pose for
 //! them. When a scene changes for the better, its row does too.
 
 use std::f32::consts::PI;
@@ -82,22 +82,22 @@ fn scenes() -> Vec<Scene> {
     vec![
         scene("a handshake", Hang, &facing(0.75), &hands, HeldToday, [0.0, 20.0]),
         on_an_edge("an embrace at 0.3 m", Round, Held),
-        scene("an embrace at 0.35 m", Round, &facing(0.35), &both_arms, Held, [24.0, 153.0]),
-        scene("an embrace at 0.4 m", Round, &facing(0.4), &both_arms, Held, [27.0, 144.0]),
-        scene("an embrace at 0.5 m", Round, &facing(0.5), &both_arms, Held, [35.0, 136.0]),
+        scene("an embrace at 0.35 m", Round, &facing(0.35), &both_arms, Held, [1.0, 165.0]),
+        scene("an embrace at 0.4 m", Round, &facing(0.4), &both_arms, Held, [1.0, 152.0]),
+        scene("an embrace at 0.5 m", Round, &facing(0.5), &both_arms, Held, [1.0, 140.0]),
         scene(
             "a hand on the back beside, 0.35 m",
             Hang,
             &beside(0.35),
             &on_the_back,
             ClipsToSolve,
-            [161.0, 152.0],
+            [148.0, 120.0],
         ),
-        scene("a hand on the back beside, 0.5 m", Hang, &beside(0.5), &on_the_back, Held, [61.0, 283.0]),
-        scene("two beside one", Hang, &inward, &on_one, Held, [85.0, 176.0]),
-        scene("across to the far shoulder, 0.4 m", Hang, &facing(0.4), &across, Held, [18.0, 224.0]),
-        scene("across to the far shoulder, 0.5 m", Hang, &facing(0.5), &across, Held, [22.0, 212.0]),
-        scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Held, [2.0, 33.0]),
+        scene("a hand on the back beside, 0.5 m", Hang, &beside(0.5), &on_the_back, Held, [148.0, 100.0]),
+        scene("two beside one", Hang, &inward, &on_one, Held, [241.0, 189.0]),
+        scene("across to the far shoulder, 0.4 m", Hang, &facing(0.4), &across, Held, [0.0, 248.0]),
+        scene("across to the far shoulder, 0.5 m", Hang, &facing(0.5), &across, Held, [0.0, 196.0]),
+        scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Held, [0.0, 33.0]),
         on_an_edge("an embrace from hanging arms, 0.3 m", Hang, ClipsToSolve),
         scene(
             "an embrace from hanging arms, 0.4 m",
@@ -105,7 +105,7 @@ fn scenes() -> Vec<Scene> {
             &facing(0.4),
             &both_arms,
             ClipsToSolve,
-            [363.0, 176.0],
+            [145.0, 149.0],
         ),
         scene(
             "an embrace from hanging arms, 0.5 m",
@@ -113,9 +113,9 @@ fn scenes() -> Vec<Scene> {
             &facing(0.5),
             &both_arms,
             ClipsToSolve,
-            [277.0, 182.0],
+            [146.0, 145.0],
         ),
-        scene("one arm each from hanging, 0.4 m", Hang, &facing(0.4), &one_arm, ClipsToSolve, [131.0, 67.0]),
+        scene("one arm each from hanging, 0.4 m", Hang, &facing(0.4), &one_arm, ClipsToSolve, [1.0, 119.0]),
     ]
 }
 

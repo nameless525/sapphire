@@ -25,11 +25,11 @@
 //! ```text
 //!  the game and scenes   create_group, add_member, want, part, tear
 //!  the stage   settle    who has left is drawn on from where they were (Kept)
-//!              pose      each member's clip, then Group::pose
+//!              pose      each member's clip, then Group::pose, and Group::cut if that clip was cut
 //!              solve     Group::solve, a job a group:
 //!                          1 place   everybody in the group's own frame
 //!                          2 run     the ticks owed: which contacts hold, and how firm
-//!                          3 pose    one solve, for the moment drawn
+//!                          3 pose    one solve, for the moment drawn, that goes on from the last
 //!                          4 judge   who's in, what's met, what's let go from the next tick on
 //!                          5 show    each member's pose against their own root
 //!              finish    Group::drawn to the joints
@@ -45,13 +45,19 @@
 //! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
 //! them still moves their arms, so they're to be drawn as well.
 //!
-//! **Bodies keep out of each other,** and a ghost is a body too. A solve begins at the clips, so a hand gets round somebody
-//! only if its straight way there is nearly free. If it isn't, it stops in front of them, and is let go as open.
+//! **A solve goes on from the last answer,** which is kept a member, against their clip. So it stays with the pose that it
+//! had, and a hold has all the ticks of its ramp to get round somebody. It begins at the clips for whoever has just come
+//! in, and for all after a solve in which a limb went through somebody. **The stage has to say when a clip was cut**
+//! ([`Group::cut`]): nothing in the poses tells a cut from a fast move, and what the last answer added to the old clip would
+//! be laid on the new one.
+//!
+//! **Bodies keep out of each other,** and a ghost is a body too. A hand gets round somebody only if its straight way there
+//! is nearly free. If it isn't, it stops in front of them, and is let go as open.
 //!
 //! # Coming and going
 //!
-//! - **Whoever joins** is drawn as their clip has them until a solve with them is good. If it isn't, they wait and are
-//!   tried again, and the others go on without them.
+//! - **Whoever joins** is drawn as their clip has them until a solve with them is good. They're tried on five ticks in a
+//!   row, each time from where the last try stopped. Then they wait and are tried again, and the others go on without them.
 //! - **[`Groups::part`]** lets go of them first, at the pace of their hands. They leave with the last contact.
 //! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* with their last pose while it lets go, for as
 //!   long as its hands need, 18 ticks at most.
@@ -100,8 +106,7 @@
 //!
 //! # Not built yet (M7 I5's third part)
 //!
-//! Every solve begins at the clips and is drawn as it comes out, so a hold with two answers can jump from one to the
-//! other. A touch doesn't slide, and nothing in the world is in anybody's way. The page of `group` says where each of these goes.
+//! A solve is drawn as it comes out, so a hold with two answers can jump from one to the other. A touch doesn't slide, and nothing in the world is in anybody's way. The page of `group` says where each of these goes.
 
 #![forbid(unsafe_code)]
 

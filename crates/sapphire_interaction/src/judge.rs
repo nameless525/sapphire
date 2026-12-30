@@ -3,7 +3,7 @@
 //!
 //! | What | Ticks | Then |
 //! |---|---|---|
-//! | Bad ([`Answer`]) with somebody new in the solve | 6, 6, 12, 24, then 48 between tries | They wait, and the others go on ([`Tries`]) |
+//! | Bad ([`Answer`]) with somebody new in the solve | Five in a row, then 6, 6, 12, 24, and 48 between tries | They wait, and the others go on ([`Tries`]) |
 //! | Bad with nobody new in it | 15 | Every hold is let go |
 //! | A member's pose can't be read | 15 for which it was new | The last that could be stands, then they're torn out |
 //! | A member is over 256 m from most others | 15 | As above |
@@ -32,7 +32,11 @@ const DEEP: f32 = 0.010;
 /// A contact this far open looks like none, and one this near like one, in metres.
 const OPEN: f32 = 0.020;
 const MET: f32 = 0.005;
-/// How long somebody new waits after each try.
+/// How many tries whoever joins has a tick after each other, all of them together. Each goes on from where the last one
+/// stopped, and that parts most who stand in each other: with trunks up to 15 cm in each other, 9 in 10 of those whom the
+/// first try didn't.
+const IN_A_ROW: usize = 5;
+/// How long they wait after each try from the last of those on.
 const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
 
 /// What a solve came to.
@@ -95,10 +99,13 @@ impl Patience {
     }
 }
 
-/// When those who are new are tried, and who. All of them together first. If that's bad, one at a time and by turns, so
-/// that one who can't be posed keeps nobody else out.
+/// When those who are new are tried, and who. All of them together first, a few times in a row. If that stays bad, one at a
+/// time and by turns, so that one who can't be posed keeps nobody else out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tries {
+    /// How many of [`IN_A_ROW`] have been.
+    in_a_row: usize,
+    /// How many were bad since the last of those, itself among them, or since the waits began afresh.
     failed: usize,
     /// When the last try was, if somebody waits since.
     last: Option<u64>,
@@ -109,7 +116,8 @@ pub(crate) struct Tries {
 impl Tries {
     /// The places to try at `tick` among those that wait, a bit each.
     pub(crate) fn pick(&self, tick: u64, waiting: u8) -> u8 {
-        let wait = self.failed.checked_sub(1).map_or(WAITS[0], |tries| WAITS[tries.min(WAITS.len() - 1)]);
+        let waits = WAITS[self.failed.saturating_sub(1).min(WAITS.len() - 1)];
+        let wait = if self.in_a_row < IN_A_ROW { 1 } else { waits };
         if self.last.is_some_and(|last| tick < last + wait) {
             return 0;
         }
@@ -125,22 +133,29 @@ impl Tries {
     }
 
     pub(crate) fn was_bad(&mut self, tick: u64, tried: u8) {
-        *self = Self {
-            failed: self.failed + 1,
-            last: Some(tick),
-            turn: Some(if tried.count_ones() == 1 { tried.trailing_zeros() as usize + 1 } else { 0 }),
-        };
+        self.last = Some(tick);
+        self.in_a_row = IN_A_ROW.min(self.in_a_row + 1);
+        if self.in_a_row == IN_A_ROW {
+            self.failed += 1;
+            self.turn = Some(if tried.count_ones() == 1 { tried.trailing_zeros() as usize + 1 } else { 0 });
+        }
     }
 
     /// `still` says whether anybody waits after this one.
     pub(crate) fn was_good(&mut self, tick: u64, still: bool) {
-        *self = if still { Self { failed: 0, last: Some(tick), ..*self } } else { Self::default() };
+        let waits = Self { in_a_row: IN_A_ROW, failed: 0, last: Some(tick), ..*self };
+        *self = if still { waits } else { Self::default() };
     }
 
-    /// Somebody joined or is gone, or who waits and who's in stand otherwise to each other now: it may go better. Six ticks lie between two tries all
-    /// the same.
+    /// Somebody is gone, or who waits and who's in stand otherwise to each other now: it may go better. Six ticks lie
+    /// between two tries all the same.
     pub(crate) fn begin_afresh(&mut self) {
         self.failed = 0;
+    }
+
+    /// Somebody joined, and is tried with whoever waits.
+    pub(crate) fn begin_anew(&mut self) {
+        *self = Self { last: self.last, ..Self::default() };
     }
 }
 
@@ -272,19 +287,18 @@ mod tests {
 
     #[test]
     fn who_is_new_waits_longer_each_time() {
-        let ticks = [0, 6, 12, 24, 48, 96, 144, 192];
-        assert_eq!(tries(&mut Tries::default(), 0, 0b100, 8), ticks.map(|tick| (tick, 0b100)));
+        let ticks = [0, 1, 2, 3, 4, 10, 16, 28, 52, 100, 148, 196];
+        assert_eq!(tries(&mut Tries::default(), 0, 0b100, 12), ticks.map(|tick| (tick, 0b100)));
     }
 
     #[test]
-    fn after_a_bad_try_together_each_has_a_turn() {
-        let made = tries(&mut Tries::default(), 0, 0b1010_0100, 5);
-        assert_eq!(
-            made.iter().map(|&(_, who)| who).collect::<Vec<_>>(),
-            [0b1010_0100, 0b100, 0b10_0000, 0b1000_0000, 0b100]
-        );
+    fn after_five_bad_tries_together_each_has_a_turn() {
+        let made = tries(&mut Tries::default(), 0, 0b1010_0100, 9);
+        let who: Vec<_> = made.iter().map(|&(_, who)| who).collect();
+        assert_eq!(who[..5], [0b1010_0100; 5]);
+        assert_eq!(who[5..], [0b100, 0b10_0000, 0b1000_0000, 0b100]);
         // One gets in: those who are left go on by turns, six ticks later.
-        let mut afterwards = Tries::default();
+        let mut afterwards = Tries { in_a_row: 4, ..Tries::default() };
         afterwards.was_bad(0, 0b111);
         assert_eq!(afterwards.pick(6, 0b111), 0b001);
         afterwards.was_good(6, true);
@@ -295,9 +309,19 @@ mod tests {
     }
 
     #[test]
+    fn whoever_joins_has_five_tries_in_a_row_with_those_who_wait() {
+        let mut waits = Tries::default();
+        let last = tries(&mut waits, 0, 0b1, 9)[8].0;
+        waits.begin_anew();
+        let made = tries(&mut waits, last, 0b11, 7);
+        assert_eq!(made.iter().map(|&(tick, _)| tick - last).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 11, 17]);
+        assert_eq!(made.iter().map(|&(_, who)| who).collect::<Vec<_>>(), [3, 3, 3, 3, 3, 1, 2]);
+    }
+
+    #[test]
     fn waits_that_begin_afresh_are_still_six_ticks_apart() {
         let mut waits = Tries::default();
-        let last = tries(&mut waits, 0, 0b1, 6)[5].0;
+        let last = tries(&mut waits, 0, 0b1, 10)[9].0;
         waits.begin_afresh();
         assert_eq!((waits.pick(last + 5, 0b1), waits.pick(last + 6, 0b1)), (0, 0b1));
         // Even if they begin afresh every tick, as for somebody who walks by.

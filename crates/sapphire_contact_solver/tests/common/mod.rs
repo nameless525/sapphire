@@ -518,6 +518,40 @@ pub fn seven_hold_one() -> Scene {
     scene
 }
 
+/// So many in a ring, that far from the next, each with an arm over both neighbours' shoulders. Their clips have the arms
+/// up from their sides by `up`.
+pub fn huddle(count: usize, apart: f32, up: f32) -> Scene {
+    let radius = apart * 0.5 / sapphire_math::det::sin(PI / count as f32);
+    let places: Vec<_> = circle(count, radius).collect();
+    let mut scene = Scene::standing(&places);
+    for target in &mut scene.targets {
+        turn(target, SegmentId::LeftUpperArm, Vec3::Z, up);
+        turn(target, SegmentId::RightUpperArm, Vec3::Z, -up);
+    }
+    for at in 0..count {
+        for (side, other) in [(Left, at + 1), (Right, at + count - 1)] {
+            let ends = [on(at, 1.0, "palm", side), on(other % count, 1.0, "shoulder", side)];
+            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
+        }
+    }
+    scene
+}
+
+/// So many shoulder to shoulder, each with an arm round both neighbours.
+pub fn row(count: usize) -> Scene {
+    let places: Vec<_> = (0..count).map(|at| (0.45 * at as f32, 0.0, 0.0)).collect();
+    let mut scene = Scene::standing(&places);
+    for right in 1..count {
+        for (at, side, other, place) in
+            [(right - 1, Left, right, "lower back"), (right, Right, right - 1, "shoulder blade")]
+        {
+            let ends = [on(at, 1.0, "palm", side), on(other, 1.0, place, Left)];
+            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
+        }
+    }
+    scene
+}
+
 /// Two who face each other, with `count` more contacts between them than their feet's, all to be faced: each has its hand
 /// on a place of the other's, over and over.
 pub fn many_faced(count: usize) -> Scene {

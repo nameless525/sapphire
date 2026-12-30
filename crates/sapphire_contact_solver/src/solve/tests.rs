@@ -11,7 +11,7 @@ use sapphire_math::det::quat_from_axis_angle;
 use super::*;
 use crate::common::{
     Dice, Scene, Side, apart, cases, fingers, foot_under_way, goal, hand_on_a_shin, hand_slides, hand_turned,
-    handshake, mirrored, on, palm_turned, turn,
+    handshake, heap, mirrored, on, palm_turned, ring_of_six, turn,
 };
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit, Why};
@@ -383,6 +383,46 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     work.step = scaled(-long);
     let back = work.relaxation(taken);
     assert!((back - 0.25).abs() < 1e-6, "{back}");
+}
+
+/// `scene` as `after` has it, with room for so many rows and for any matrix.
+fn with_rows(scene: &Scene, rows: usize, iterations: u8) -> (Work<f64>, Ended) {
+    let mut work = Work::new(Room { rows, numbers: 100_000, ..Room::EIGHT });
+    let ended = scene.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
+    (work, ended)
+}
+
+/// Where there isn't room for every row, those of the limits and pairs that have the most room left go without, half a
+/// metre for a radian.
+#[test]
+fn a_full_room_keeps_what_presses_first() {
+    let scene = heap(&mut Dice(4), 3, 0.5, 0.1);
+    let rooms = |work: &Work<f64>| {
+        let own = work.rows.list.iter().skip(work.rows.of_goals());
+        let mut own: Vec<_> = own.map(|row| (row.room(), row.error)).collect();
+        own.sort_by(|a, b| a.0.total_cmp(&b.0));
+        own
+    };
+    let (whole, _) = with_rows(&scene, 1000, 0);
+    let all = rooms(&whole);
+    let mut by_number = false;
+    for kept in 1..all.len() {
+        let (tight, _) = with_rows(&scene, whole.rows.of_goals() + kept, 0);
+        assert_eq!(rooms(&tight), all[..kept]);
+        let (stay, gone) = all.split_at(kept);
+        by_number |= stay.iter().any(|row| gone.iter().any(|other| other.1 < row.1));
+    }
+    assert!(by_number, "radians and metres alike would leave out the same");
+}
+
+/// What a step would take through each other is counted where it takes the place of others, though the list had room for
+/// all that it began with.
+#[test]
+fn what_makes_way_for_a_crossed_pair_is_counted() {
+    let scene = ring_of_six();
+    let rows = after(&scene, 0).rows.list.len();
+    let [wide, tight] = [rows + 250, rows].map(|rows| with_rows(&scene, rows, 1).1);
+    assert!(wide.left_out == 0 && tight.left_out > 0, "{wide:?} and {tight:?}");
 }
 
 /// The list of pairs is made anew as bodies go: two who come together half a centimetre at a time from beyond it are found,

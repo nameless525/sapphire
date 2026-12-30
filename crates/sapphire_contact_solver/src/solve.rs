@@ -18,9 +18,9 @@ use crate::rows::{MEMBERS, Row, Rows};
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
-    FARTHEST, LET_GO, MOST_CROSSINGS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_A_STEP, ROUNDS_WITHOUT_GAIN,
-    SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, SPARE_ROUNDS, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP,
-    TOUCHING, WORST_FIRST,
+    FARTHEST, LET_GO, MOST_CROSSINGS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_A_MEMBER, ROUNDS_A_STEP,
+    ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, SPARE_ROUNDS, STEP_ABSURD, STEP_MOVE,
+    STEP_TURN, TAKE_UP, TOUCHING, WORST_FIRST,
 };
 
 /// How a solve ended.
@@ -29,6 +29,8 @@ pub(crate) struct Ended {
     pub iterations: u8,
     pub settled: bool,
     pub gave_up: bool,
+    /// Whether a step was taken that still took something through something else.
+    pub crossing: bool,
     pub left_out: usize,
 }
 
@@ -108,7 +110,8 @@ impl<R: Real> Work<R> {
             moves.resize(count, Moves::default());
         }
         self.last.clear();
-        self.spare = SPARE_ROUNDS + ROUNDS_A_STEP * usize::from(problem.iterations);
+        self.spare =
+            SPARE_ROUNDS + ROUNDS_A_STEP * usize::from(problem.iterations) + ROUNDS_A_MEMBER * members.len();
         Ok(())
     }
 
@@ -179,16 +182,25 @@ impl<R: Real> Work<R> {
             }
             self.pairs.follow(&self.figures);
             // Where all of them have their rows already, they go round each other.
-            if tries == 0
-                || ended.gave_up
+            if ended.gave_up
                 || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))
             {
                 break (omega, went);
             }
+            if tries == 0 {
+                ended.crossing = true;
+                break (omega, went);
+            }
             tries -= 1;
             self.go_back();
-            left_out +=
+            let crossed =
                 self.rows.add_crossed(&self.figures, &self.eases, &self.pairs, &mut self.matrix.spreads);
+            left_out += crossed.left_out;
+            if crossed.moved_up {
+                // The rows have other places now, and all that's known goes by those.
+                self.matrix.forget();
+                self.wanted.clear();
+            }
             if ended.iterations == 0 {
                 // Nothing had pulled yet. Now it's known how stiff that makes everybody, and it's as good as a step more.
                 self.set_out();

@@ -81,8 +81,9 @@ pub(crate) const CLOSE_STILL: f32 = 0.002;
 pub(crate) const LISTED_BY: f32 = 0.1;
 /// How much less far the list goes each time it has no room, as a factor.
 pub(crate) const LISTED_LESS: f32 = 0.7;
-/// How often a step is taken back for what it would take through each other.
-pub(crate) const MOST_CROSSINGS: u8 = 3;
+/// How often a step is taken back for what it would take through each other. In 528 close groups of shipped bodies 3 were
+/// used up in a quarter, nearly always in the first step, and some limbs went through. With 6 it's one, and none did.
+pub(crate) const MOST_CROSSINGS: u8 = 6;
 /// A capsule this near the place that a contact touches doesn't keep out what touches it, in metres.
 pub(crate) const BESIDE: f32 = 0.02;
 /// A contact of at least this weight joins its two capsules wholly.
@@ -114,10 +115,11 @@ pub(crate) const LET_GO: f32 = 1e-3;
 pub(crate) const TAKE_UP: f32 = 5e-5;
 /// From a cold start it's taken up at once when it has less room than this, in metres or radians.
 pub(crate) const TOUCHING: f32 = 1e-6;
-/// How often a whole solve may solve its rows again with others in force: this often, and so much more an iteration. Eight
-/// iterations have 128, and took at most 95 of them on shipped bodies and 89 in 3,000 groups that people could stand in.
+/// How often a whole solve may solve its rows again with others in force: this often, and so much more an iteration and a
+/// member. The same groups took at most 137 of 160 in four iterations and 158 of 192 in eight, both for eight people.
 pub(crate) const SPARE_ROUNDS: usize = 64;
 pub(crate) const ROUNDS_A_STEP: usize = 8;
+pub(crate) const ROUNDS_A_MEMBER: usize = 8;
 /// How often all wrong rows change at once without getting fewer, before they go one by one.
 pub(crate) const ROUNDS_WITHOUT_GAIN: u8 = 1;
 /// Up to this round it's the one that's most wrong, and from then on the last. 39 rounds were enough for 6,000 solves of

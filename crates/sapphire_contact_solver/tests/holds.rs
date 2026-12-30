@@ -187,12 +187,12 @@ fn a_root_goes_round_its_limits() {
 /// Every case settles from the clips alone, with its contacts met and its joints inside their limits.
 #[test]
 fn every_case_finds_its_balance() {
-    let mut bench = Bench::new();
+    // In the ring each is tied to the next all the way round, and its first step has 11,200 numbers.
+    let mut bench = Bench::with(Room { numbers: 12_000, ..Room::EIGHT });
     for (name, _, scene) in cases() {
         let report = bench.solve(&scene, 200);
         assert!(report.settled && !report.gave_up && report.deepest < 1e-4, "{name}: {report:?}");
-        // From the clips, six pairs of arms go through each other in the first step.
-        assert!(report.left_out == 0 || name == "a ring of six", "{name}: {report:?}");
+        assert!(report.left_out == 0 && !report.crossing, "{name}: {report:?}");
         assert!(report.past_limit < 1e-4, "{name}: {report:?}");
         if !name.contains("half weight") {
             assert!(bench.widest(&scene) < 1.2e-3, "{name}: {}", bench.widest(&scene));

@@ -129,6 +129,109 @@ fn a_short_list_does_as_well() {
     }
 }
 
+/// Whether two lines pass through each other on their straight way from where they were, `[before, after]`, to where they
+/// are: whether one is on the other's other side after, and the two met between their ends.
+fn pass(a: [[Vec3; 2]; 2], b: [[Vec3; 2]; 2]) -> bool {
+    let at = |line: [[Vec3; 2]; 2], t: f32| [0, 1].map(|end| line[0][end].lerp(line[1][end], t));
+    let mut last: Option<(Vec3, f32)> = None;
+    for step in 0..=20 {
+        let ([a, a_end], [b, b_end]) = (at(a, step as f32 / 20.0), at(b, step as f32 / 20.0));
+        let (u, v, w) = (a_end - a, b_end - b, b - a);
+        let mut square = u.cross(v);
+        if last.is_some_and(|(before, _)| before.dot(square) < 0.0) {
+            square = -square;
+        }
+        let long = u.cross(v).dot(square).abs().max(1e-12);
+        let shares = [w.cross(v).dot(u.cross(v)) / long, w.cross(u).dot(u.cross(v)) / long];
+        let side = w.dot(square);
+        if last.is_some_and(|(_, before)| before * side < 0.0)
+            && shares.iter().all(|share| (0.0..=1.0).contains(share))
+        {
+            return true;
+        }
+        last = Some((square, side));
+    }
+    false
+}
+
+/// Four steps of `scene`: whether they say that one took something through, how many left something out, and the first
+/// two limbs, but for hands, that go through each other without a word.
+fn go_through(bench: &mut Bench, scene: &Scene) -> (bool, usize, Option<String>) {
+    let clips: Vec<_> = scene.targets.iter().map(|pose| capsules(scene, pose)).collect();
+    let (mut before, mut left_out) = (clips.clone(), 0);
+    for iterations in 1..=4 {
+        let report = bench.solve(scene, iterations);
+        left_out += usize::from(report.left_out > 0);
+        if report.gave_up || report.crossing {
+            return (report.crossing, left_out, None);
+        }
+        let after: Vec<_> = bench.poses(scene).iter().map(|pose| capsules(scene, pose)).collect();
+        for (n, m) in (0..clips.len()).flat_map(|n| (0..n).map(move |m| (n, m))) {
+            for (a, x) in clips[m].iter().enumerate().filter(|(_, x)| !is_hand(x.0)) {
+                for (b, y) in clips[n].iter().enumerate().filter(|(_, y)| !is_hand(y.0)) {
+                    let way = |of: usize, c: usize| [before[of][c].1.0, after[of][c].1.0];
+                    // Two that the clips have in each other may come out on either side.
+                    if pass(way(m, a), way(n, b)) && gap(&x.1, &y.1) >= 0.0 {
+                        let two = format!("{:?} of {m} and {:?} of {n} in step {iterations}", x.0, y.0);
+                        return (false, left_out, Some(two));
+                    }
+                }
+            }
+        }
+        before = after;
+    }
+    (false, left_out, None)
+}
+
+/// A huddle can ask for more rows than its room has, or for a larger matrix. Still no step takes a limb of one through
+/// another without a word: what it would take through gets its place from a row with more room left.
+#[test]
+fn a_huddle_that_overfills_its_room_stays_apart() {
+    let small = Room { numbers: 3_000, ..Room::SIX };
+    for (room, count, off, up) in [
+        (Room::SIX, 5, 0.6, 0.9),
+        (Room::SIX, 5, 0.7, 1.5),
+        (Room::SIX, 6, 0.7, 1.2),
+        (Room::SIX, 6, 0.7, 1.5),
+        (small, 6, 0.7, 0.9),
+        (small, 6, 0.7, 1.5),
+    ] {
+        let (mut bench, scene) = (Bench::with(room), huddle(count, off, up));
+        let mut left_out = 0;
+        for tick in (0..60).step_by(4) {
+            let (said, full, two) = go_through(&mut bench, &playing(&scene, tick));
+            assert_eq!(two, None, "{count} at {off}, {tick}");
+            assert!(!said || room == small, "{count} at {off}, {tick}");
+            left_out += full;
+        }
+        assert!(left_out > 10, "{count} at {off}: {left_out}");
+    }
+}
+
+/// A row as close as people stand fits the room of its size, and a report says so of each solve of it.
+#[test]
+fn a_row_fits_its_room() {
+    for (room, count) in [(Room::FOUR, 4), (Room::SIX, 6), (Room::EIGHT, 8)] {
+        let (mut bench, scene) = (Bench::with(room), row(count));
+        for tick in [17, 40] {
+            for iterations in [4, 8] {
+                let report = bench.solve(&playing(&scene, tick), iterations);
+                let whole = report.left_out == 0 && !report.crossing && !report.gave_up;
+                assert!(whole, "{count}, {tick}: {report:?}");
+            }
+        }
+    }
+}
+
+/// A step that takes something through after its last retake says so.
+#[test]
+fn a_report_says_when_retakes_ran_out() {
+    let mut bench = Bench::with(Room::SIX);
+    let scene = playing(&huddle(5, 0.5, 1.2), 43);
+    let report = bench.solve(&scene, 1);
+    assert!(report.crossing && report.left_out == 0 && !report.gave_up, "{report:?}");
+}
+
 /// Somebody with their right hand in the chest of one they face, where a touch at that weight has it.
 fn hand_in_a_chest(weight: f32) -> Scene {
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.62, PI)]);

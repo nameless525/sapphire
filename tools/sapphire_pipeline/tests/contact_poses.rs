@@ -10,6 +10,8 @@
 //!
 //! Each case is solved with bodies free to be in each other, and again with them kept apart. Three more are solved only
 //! kept apart: an embrace, a palm on one's own chest, and palms on a table.
+//!
+//! Huddles and rows of three to eight aren't held to a pose, only to [`Room`]: they fill it as nothing else does.
 
 #![expect(clippy::print_stderr, reason = "how far off each case is, is the figure owed")]
 
@@ -26,7 +28,7 @@ use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
 };
-use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin_cos};
+use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin, sin_cos};
 use sapphire_math::{Quat, Transform, Vec3};
 use sapphire_pipeline::cook::{Cook, CookReport};
 
@@ -132,7 +134,7 @@ fn someone(report: &CookReport, name: &'static str, clip: &str) -> Someone {
     Someone { name, body, stands }
 }
 
-/// What one case asks. Whoever is even is the first of the pair.
+/// What one case asks.
 struct Case<'a> {
     name: &'static str,
     who: Vec<&'a Someone>,
@@ -144,9 +146,9 @@ struct Case<'a> {
 }
 
 impl<'a> Case<'a> {
-    /// `pair` in turns at the places `at` (x, z and the way they face), with their feet planted where they are.
-    fn new(name: &'static str, pair: [&'a Someone; 2], at: &[(f32, f32, f32)]) -> Self {
-        let who: Vec<_> = (0..at.len()).map(|member| pair[member % 2]).collect();
+    /// `who` in turns at the places `at` (x, z and the way they face), with their feet planted where they are.
+    fn new(name: &'static str, who: &[&'a Someone], at: &[(f32, f32, f32)]) -> Self {
+        let who: Vec<_> = (0..at.len()).map(|member| who[member % who.len()]).collect();
         let targets = who.iter().zip(at).map(|(who, &(x, z, yaw))| {
             let turn = quat_from_axis_angle(Vec3::Y, yaw);
             let mut pose = who.stands;
@@ -185,6 +187,26 @@ impl<'a> Case<'a> {
         self.goals.last_mut().unwrap().slide = 0.05;
     }
 
+    /// The palm of `member` that is nearer to `other`.
+    fn palm_by(&self, member: usize, other: usize) -> &'static str {
+        let hands = Body::in_model(&self.targets[member]);
+        let far =
+            |hand: SegmentId| hands[hand.index()].translation.distance(self.targets[other][0].translation);
+        if far(SegmentId::LeftHand) < far(SegmentId::RightHand) { "palm_l" } else { "palm_r" }
+    }
+
+    /// Lays the nearer palm of `member` on `other`, on whichever of these places is farther from them.
+    fn reach_over(&mut self, member: usize, other: usize, places: &[&str]) {
+        let own = self.targets[member][0].translation;
+        let far = |place: &&&str| {
+            let Site::On { segment, place, .. } = self.on(other, place) else { unreachable!() };
+            Body::in_model(&self.targets[other])[segment.index()].point(place.point).distance(own)
+        };
+        let farther = |a: &&&str, b: &&&str| far(a).total_cmp(&far(b));
+        let there = self.on(other, places.iter().max_by(farther).unwrap());
+        self.lay((member, self.palm_by(member, other)), there);
+    }
+
     fn grip(&mut self, a: (usize, &str), b: (usize, &str)) {
         self.add([self.on(a.0, a.1), self.on(b.0, b.1)], ContactKind::Grip);
     }
@@ -206,7 +228,7 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn solve(&self, scratch: &mut Scratch, out: &mut Solution) -> Report {
+    fn solve(&self, iterations: u8, scratch: &mut Scratch, out: &mut Solution) -> Report {
         let members: Vec<_> = (self.who.iter().zip(&self.targets))
             .map(|(who, target)| Member { body: &who.body, target, free: Free::ALL })
             .collect();
@@ -216,7 +238,7 @@ impl<'a> Case<'a> {
                 goals: &self.goals,
                 obstacles: &self.obstacles,
                 keep_out: self.apart,
-                iterations: 200,
+                iterations,
             },
             scratch,
             out,
@@ -238,7 +260,7 @@ fn circle(count: usize, radius: f32) -> impl Iterator<Item = (f32, f32, f32)> {
 fn both_ways(pair: [&Someone; 2]) -> Vec<Case<'_>> {
     let facing = |apart: f32| [(0.0, 0.0, 0.0), (0.0, apart, PI)];
     let handshake = |name, apart, weight| {
-        let mut case = Case::new(name, pair, &facing(apart));
+        let mut case = Case::new(name, &pair, &facing(apart));
         case.grip((0, "palm_r"), (1, "palm_r"));
         let hands = case.goals.last_mut().unwrap();
         (hands.flags, hands.weight) = (ContactFlags::ALIGN_NORMAL, ContactLoad::from_share(weight).unwrap());
@@ -250,36 +272,29 @@ fn both_ways(pair: [&Someone; 2]) -> Vec<Case<'_>> {
         handshake("a handshake out of reach", 1.9, 1.0),
     ];
 
-    let mut leaning = Case::new("leaning back to back", pair, &facing(-0.45));
+    let mut leaning = Case::new("leaning back to back", &pair, &facing(-0.45));
     leaning.grip((0, "upper_back"), (1, "upper_back"));
-    let mut alone = Case::new("one alone on low ground", pair, &[(0.0, 0.0, 0.0)]);
+    let mut alone = Case::new("one alone on low ground", &pair, &[(0.0, 0.0, 0.0)]);
     alone.goals.clear();
     alone.plant(0, [-0.25, 0.05]);
 
-    let mut ring = Case::new("a ring of six", pair, &circle(6, 0.95).collect::<Vec<_>>());
-    // Each faces in, so the next one round is beside the hand on that side: the one that's nearer.
-    let near = |hand: SegmentId| {
-        let there = Body::in_model(&ring.targets[0])[hand.index()].translation;
-        there.distance(ring.targets[1][0].translation)
-    };
-    let (hand, other) = if near(SegmentId::LeftHand) < near(SegmentId::RightHand) {
-        ("palm_l", "palm_r")
-    } else {
-        ("palm_r", "palm_l")
-    };
+    let mut ring = Case::new("a ring of six", &pair, &circle(6, 0.95).collect::<Vec<_>>());
+    // Each faces in, so the next one round is beside the hand on that side.
+    let hand = ring.palm_by(0, 1);
+    let other = if hand == "palm_l" { "palm_r" } else { "palm_l" };
     for member in 0..6 {
         ring.grip((member, hand), ((member + 1) % 6, other));
     }
 
     let round_one =
         |count, radius| [(0.0, 0.0, 0.0)].into_iter().chain(circle(count, radius)).collect::<Vec<_>>();
-    let mut five = Case::new("five hold one", pair, &round_one(5, 0.75));
+    let mut five = Case::new("five hold one", &pair, &round_one(5, 0.75));
     for (at, held) in
         ["sternum", "shoulder_top_l", "upper_back", "scapula_l", "shoulder_top_r"].iter().enumerate()
     {
         five.grip((at + 1, "palm_r"), (0, held));
     }
-    let mut seven = Case::new("seven hold one", pair, &round_one(7, 0.85));
+    let mut seven = Case::new("seven hold one", &pair, &round_one(7, 0.85));
     let held = [
         ["chest_front_l", "chest_front_r"],
         ["shoulder_top_l", "upper_arm_l"],
@@ -299,7 +314,7 @@ fn both_ways(pair: [&Someone; 2]) -> Vec<Case<'_>> {
 
 /// What a pair does only kept apart.
 fn kept_apart(pair: [&Someone; 2]) -> Vec<Case<'_>> {
-    let mut embrace = Case::new("an embrace", pair, &[(0.0, 0.0, 0.0), (0.0, 0.32, PI)]);
+    let mut embrace = Case::new("an embrace", &pair, &[(0.0, 0.0, 0.0), (0.0, 0.32, PI)]);
     for (palm, waist) in [("palm_l", "waist_r"), ("palm_r", "waist_l")] {
         embrace.lay((0, palm), embrace.on(1, waist));
     }
@@ -307,7 +322,7 @@ fn kept_apart(pair: [&Someone; 2]) -> Vec<Case<'_>> {
         embrace.lay((1, palm), embrace.on(0, shoulder));
     }
 
-    let alone = |name| Case::new(name, pair, &[(0.0, 0.0, 0.0)]);
+    let alone = |name| Case::new(name, &pair, &[(0.0, 0.0, 0.0)]);
     let mut chest = alone("a palm on their own chest");
     chest.lay((0, "palm_r"), chest.on(0, "sternum"));
     chest.goals.last_mut().unwrap().flags = ContactFlags::ALIGN_NORMAL;
@@ -326,6 +341,32 @@ fn kept_apart(pair: [&Someone; 2]) -> Vec<Case<'_>> {
         table.goals.last_mut().unwrap().flags = ContactFlags::ALIGN_NORMAL;
     }
     vec![embrace, chest, table]
+}
+
+/// Groups as close as people stand, whoever begins: rings with their arms over the neighbours' shoulders, and rows with
+/// their arms round them.
+fn close_groups() -> Vec<Case<'static>> {
+    let mut cases = Vec::new();
+    for from in 0..6 {
+        let who: Vec<_> = everybody().iter().cycle().skip(from).take(6).collect();
+        for count in 3..=8 {
+            let radius = (0.24 / sin(PI / count as f32)).max(0.35);
+            let mut ring = Case::new("a huddle", &who, &circle(count, radius).collect::<Vec<_>>());
+            for member in 0..count {
+                for other in [member + 1, member + count - 1] {
+                    ring.reach_over(member, other % count, &["shoulder_top_l", "shoulder_top_r"]);
+                }
+            }
+            let at: Vec<_> = (0..count).map(|member| (0.45 * member as f32, 0.0, 0.0)).collect();
+            let mut row = Case::new("a row", &who, &at);
+            for right in 1..count {
+                row.reach_over(right - 1, right, &["lower_back"]);
+                row.reach_over(right, right - 1, &["scapula_l"]);
+            }
+            cases.extend([ring, row].map(|case| Case { apart: true, ..case }));
+        }
+    }
+    cases
 }
 
 /// The places of a member that the file has: six segments' joints, and a place 0.1 m from each along its x.
@@ -373,7 +414,7 @@ fn solved() -> Vec<(String, Report, Vec<Vec<Vec3>>)> {
         let apart =
             both_ways(pair).into_iter().chain(kept_apart(pair)).map(|case| Case { apart: true, ..case });
         for case in both_ways(pair).into_iter().chain(apart) {
-            let report = case.solve(&mut scratch, &mut out);
+            let report = case.solve(200, &mut scratch, &mut out);
             let poses = (0..case.who.len()).map(|member| places(out.pose(member).try_into().unwrap()));
             solved.push((
                 format!(
@@ -421,6 +462,26 @@ fn every_case_ends_where_it_did() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A room holds every limit and pair of the closest group of its size, in what a tick has for iterations. No step takes a
+/// limb through another, and the stock of rounds is enough.
+#[test]
+fn close_groups_fit_their_rooms() {
+    let rooms = [Room::FOUR, Room::SIX, Room::EIGHT];
+    let mut benches = rooms.map(|room| (room, Scratch::new(room), Solution::new(room)));
+    let mut wrong = Vec::new();
+    for case in close_groups() {
+        let count = case.who.len();
+        let (_, scratch, out) = benches.iter_mut().find(|(room, ..)| room.members >= count).unwrap();
+        for iterations in [4, 8] {
+            let report = case.solve(iterations, scratch, out);
+            if report.left_out > 0 || report.crossing || report.gave_up {
+                wrong.push(format!("{} of {count} from {}: {report:?}", case.name, case.who[0].name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
 }
 
 #[test]

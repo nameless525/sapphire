@@ -420,6 +420,12 @@ impl Allowed {
             // followed.
             if !x86 || !self.helpers.contains_key(&helper.name) {
                 problem(format!("{name} {has} `{}`, which fuses out of sight", helper.name), String::new());
+            } else if replay && !report.fused.iter().any(|site| site.opcode == helper.name) {
+                // Something reaches it by its address, and that may be the simulation.
+                problem(
+                    format!("{name} {has} `{}`, and nothing says who calls it", helper.name),
+                    String::new(),
+                );
             }
         }
         for site in &report.undecoded {
@@ -964,8 +970,9 @@ mod tests {
     #[test]
     fn helpers_and_data_among_the_code_are_listed_too() {
         let allowed = Allowed::parse(LISTS).unwrap();
+        let noise = ("math_noise", "/cargo/registry/src/i/luau0-src-0.22.0+luau740/m.cpp");
         let read = |arch: &str, helper: &str, data: &str| {
-            let mut report = report(arch, Vec::new());
+            let mut report = report(arch, vec![site(helper, &[noise])]);
             report.helpers = vec![Helper { name: helper.to_owned(), defined: false }];
             report.undecoded = vec![site("<unknown>", &[(data, "")])];
             allowed.read("sapphire_replay", &report, &crates(), true).1
@@ -973,6 +980,13 @@ mod tests {
         assert_eq!(read("x86_64", "fmaf", "ring_core_0_17__mul"), [""; 0]);
         assert!(read("x86_64", "fma", "ring_core_0_17__mul")[0].contains("asks the system for `fma`"));
         assert!(read("arm64", "fmaf", "ring_core_0_17__mul")[0].contains("asks the system for `fmaf`"));
+        // In a runner somebody has to be seen calling it. In the game, presentation may have its address.
+        for (replay, problems) in [(true, 1), (false, 0)] {
+            let mut report = report("x86_64", Vec::new());
+            report.helpers = vec![Helper { name: "fmaf".to_owned(), defined: true }];
+            let found = allowed.read("sapphire_replay", &report, &crates(), replay).1;
+            assert_eq!(found.len(), problems, "{found:?}");
+        }
         for symbol in ["ring_core_0_17__add", "sapphire_physics::narrow::sweep", ""] {
             let problems = read("x86_64", "fmaf", symbol);
             assert!(problems[0].contains("holds something that isn't an instruction"), "{problems:?}");

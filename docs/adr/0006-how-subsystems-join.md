@@ -72,25 +72,27 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
 | **List** | Each character's root, once, whether it's posed this frame or not; its level; the ragdolls asked for | The frame's thread |
 | **Settle** | Joins and leaves ([section 3](#3-a-group)). From here the members are fixed for the frame | The frame's thread |
 | **Pose** | The graph, clip or simulated body, then IK. For whoever is in no group also the ragdoll and **finish**, in the same job | Jobs, as today |
-| **Solve** | Groups | Jobs, one a group |
-| **Finish**, for members | The pose drawn ([blended, then pinned](#3-a-group)), figure, light rig, springs, palette, morphs | Jobs: first one a group, for its poses drawn, then one a member |
+| **Solve** | Groups: the ticks owed, then the pose drawn, for all of a group's members | Jobs, one a group |
+| **Finish**, for members | Figure, light rig, springs, palette, morphs, once all poses of the group are drawn | Its group's job |
 | **Read** | Footsteps, strokes, blades, trails, sounds | The frame's thread |
 
 - **Three passes, two calls each.** The stage's own characters, the game's and the crowd keep their own levels and turns for springs. Each first **lists** who it has, where, how detailed, and who leaves. After settling, each **poses** its own. All are posed before the one `solve`, so any two characters can share a group.
-- **The types hold the order.** Passes list into a `List`. While they pose it's a `Posing`, which can't be added to and whose roots only `bodies` moves. Once all have posed it's `Posed`, `solve` takes that and gives `Solved`, and `finish` gives `Finished`. What needs the final pose takes `&Finished`, which the game gets in one callback, `SceneShow::posed`. For that to be true, `GraphDriver::player` and the writes to `RenderPose` become private to `bodies`.
+- **The types hold the order.** Passes list into a `List`. While they pose it's a `Posing`, which can't be added to and whose roots only `bodies` moves. Once all have posed it's `Posed`, and `finish` takes that, solves the groups, finishes their members and gives `Finished`. What needs the final pose takes `&Finished`, which the game gets in one callback, `SceneShow::posed`. For that to be true, `GraphDriver::player` and the writes to `RenderPose` become private to `bodies`.
 - **One `finish`, and each source says what differs** in a small record: whether the pose moved, how far it ran on a treadmill, its springs' ticks, whether they run, wind, whether it's on the ground, and contact with the torso. Where it stands is read off the list. `RenderPose` is touched only when something moved. The cut-in's stand (`ClipPlayer::pose_at`) is a fourth source.
 - **A frame with no group does what it does now:** the same jobs and the same allocations. A test holds both.
 - **A group is paced as one,** at the level of its most detailed member.
 - **Roots:** a solver may move a member's, and `bodies` alone writes `RenderTransform`. The camera follows a point of its own, without bobbing or staging, as today. The crowd steps aside for where the player stood last frame, which it's handed by name instead of reading whatever was written last.
-- **What the frame leaves to I5.** The step that made `bodies` (step 3 [below](#how-we-get-there)) left room for groups: everyone's pace is on the list and read from there alone, a graph's and a clip's finish can run later than their pose, a finish takes the root as it's listed by then, and it says whether the pose moved. I5 adds the rest:
-  - on a member's line, its own clock and the ticks its group is owed;
-  - who leaves this frame and why, known at settle, before anyone is posed;
-  - the target each member was last drawn with, since a tick's targets lie between the last frame's and this one's;
-  - somewhere to keep each member's `FinishInput` between its pose and its finish, and the jobs that run them, kept from one frame to the next so that they allocate nothing;
-  - a word to a fighter's level when settle poses it at another's, or its own next turn is counted from the wrong tick;
-  - the body of an impact's pair, which the simulation solves, posed and finished in two calls as well, once such bodies may join (CB2);
-  - the pose a member that leaves and falls was last drawn with, and the one before that, handed to `RagdollDriver::keep_motion`: a clip's own fall moves as its clip did a key before. It starts still if either is over a quarter of a second old.
-- **Bodies the simulation poses** join no group in M7-A (`JoinError::Fixed`). Only the scenario `arena-fight` has any. CB2 lifts this.
+- **What I5 added** (built, with a handshake in the look-dev scene), all in `bodies::joined`:
+  - on a line, a character's own clock, whether or not it's posed this frame, and whether it falls;
+  - who's gone or falls leaves as a frame settles, before anyone is posed. Whose graph jumped is known only once it's posed, and leaves then;
+  - a member's job stops after its pose, and leaves its `FinishInput` with the character. **A group's job solves, puts everyone's joints where they're drawn, and finishes them.** They wait for their own group alone. A job a member would have had to wait for every group;
+  - what a leaver keeps is laid on after IK and before a ragdoll, so a fall starts from the pose that was drawn;
+  - springs are told when others alone moved the pose. Then the chains still hold the springs' own last result, and that isn't the animation's;
+  - a group off screen isn't posed, and its time goes on all the same, or whoever is told to part there would never be out.
+- **What it left open:**
+  - a character's level doesn't hear that a group posed it at another's, so after it leaves, its next turn can come one interval early or late;
+  - the body of an impact's pair, which the simulation solves, posed and finished in two calls as well, once such bodies may join (CB2).
+- **Bodies the simulation poses** join no group in M7-A (`JoinError::Solved`). Only the scenario `arena-fight` has any. CB2 lifts this.
 
 ### 3. A group
 
@@ -103,47 +105,47 @@ The words this section uses:
 | **Anchor** | A named place on a body or a prop that can be held or stood on, such as a palm or a sole |
 | **Contact row** | One contact in force: its two ends, what it does (rests, grips, touches, keeps apart), and how firm it is this tick |
 | **Drawn time** | The time a frame shows. It moves with the display, and the simulation's steps don't |
-| **Pin** | To put a hand, a foot or a finger exactly on its anchor after blending, whatever that did |
+| **Ghost** | A place in a group that nobody has any more: its owner's last target, for partners to let go of |
 
-**Time.** A graph is evaluated for the moment drawn, not for a step. So a group's clock runs on drawn time: a frame's span is the longest that any member's own clock moved (`GraphInput::ticks`, never negative), or a scene's own tempo, if it was started with one (Q2). Pause, photo mode, slow motion and a held cutscene need no rule of their own, since nobody's clock moves, or it moves slower. A tick falls due when drawn time passes it, and its targets lie between the last frame's and this one's, at the tick's `Crossing`. For somebody new, both are this frame's.
+**Time.** A graph is evaluated for the moment drawn, not for a step. So a group's clock runs on drawn time: a frame's span is the longest that any member's own clock moved (`GraphInput::ticks`, never negative), or a scene's own tempo, if it was started with one (Q2). Pause, photo mode, slow motion and a held cutscene need no rule of their own, since nobody's clock moves, or it moves slower. A tick falls due when drawn time passes it. **Contacts tick, and the pose is solved once a frame,** after the last tick, for this frame's targets and for contacts as firm as they are at the moment drawn: their weights are blended between the last two ticks'.
 
-A frame runs at most four ticks. What's owed beyond that is dropped, contacts and offsets stay, and the response starts afresh from the pose. That's ordinary: a slow frame, or a group coming back into view.
+A frame runs at most four ticks. What's owed beyond that is dropped, contacts stay, and the response starts afresh from the pose. That's ordinary: a slow frame, or a group coming back into view.
 
-**A tick** repeats only what hangs on the contacts. Animation runs once before a frame's ticks, and springs, cloth and reactions once after them, with every tick's events. Which of the plan's steps is which stands [in one table](../m7/designs/m7-architecture.md#presentation).
+**In a frame** animation runs once before the group's ticks, and springs, cloth and reactions once after them, with every tick's events. Which of the plan's steps is which stands [in one table](../m7/designs/m7-architecture.md#presentation).
 
-1. **Propose**: `ContactSet::propose` says which contacts are in force this tick and how firm each is.
-2. **Pose** (`contact_solver`), from the targets and `proposal.rows()`. **Response** (`response`), with each member's blows of this frame as an input, once. **Repair and fingers** (`contact_solver`): the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit.
-3. **Commit** the contacts, the members' **offsets** and the events.
+1. **Contacts,** for each tick owed: `ContactSet::propose` says which are in force and how firm each is, and that's committed, with its events.
+2. **Pose** (`contact_solver`), once: from the targets and the rows to segments. A frame in which no tick fell due is solved too.
+3. **Judge:** what the answer means for the contacts from the next tick on.
+4. **Response** (`response`), for each tick owed, between the last two quiet poses, which are the solver's without the response's part. **Repair and fingers** (`contact_solver`), once: the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit. Neither is built.
 
-**A failed solve** is one that gives a number that isn't finite, or a problem that doesn't fit the room it was given. A contact that can't be met is not a failure: the solver comes as near as it can, and the contact is reported with the gap that's left. When a solve does fail, the contacts still commit, because they follow from time and not from the solve, so the set and the clock never part. The last offsets stay, the response's bodies start afresh, and the failure is counted. The third in a row ends the group.
+**If nobody has a new pose, moves or has time go by, nothing runs,** and what's drawn stays to the bit. If only time goes by, there's no solve once every weight is where it's going and nothing is being counted.
 
-**The same for any number of workers.** A group is one job, and what's split further inside it is joined in a fixed order. So a group's contacts, offsets and events are the same bytes with one worker or eight, and a test holds that.
+**A failed solve** is one without an answer, or with one that a body can't have: a limb through somebody, a joint more than 10° past its limit, or over 10 mm deep in somebody where the solver had no room for all that keeps them apart. A contact that can't be met is not a failure: the solver comes as near as it can, and the contact is reported with the gap that's left. When a solve does fail, the contacts still commit, because they follow from time and not from the solve, so the set and the clock never part. Without an answer everyone is drawn as far from their target as they last were. After 15 ticks of it every hold is let go, and the group stays. One contact that's more than 20 mm open for 15 ticks is let go alone.
 
-**An offset** is how far the tick moved a member from its target: a turn for each segment, the root's move, and repair's results. It's the only thing drawing takes from a tick. A commit also keeps each member's segments as the tick left them, with and without the response's part, for the next tick's response, for framing and for whoever leaves.
+**The same for any number of workers.** A group is one job, and what's split further inside it is joined in a fixed order. So a group's contacts, poses and events are the same bytes with one worker or eight, and a test holds that.
 
-**The solver's warm start** is no second memory of it. The group keeps it for the solver between ticks, as a value it can't read. It only says where the solver starts looking. It's dropped when the members change, somebody is moved, ticks were dropped or a solve failed.
+**The solver's warm start** is no second memory of it. The group keeps it for the solver between frames, a member's each, as a value it can't read. It only says where the solver starts looking, and holds what the solve added to the target. So it stays when somebody else joins or leaves, and when ticks were dropped. It goes with its member, when somebody's clip is cut, and for all of a group when a limb went through somebody. It isn't built yet: today every solve begins at the targets.
 
-- **The pose drawn** is made once a frame, as finish begins. It blends the last two commits, offsets and contact weights alike, onto that frame's target, and never blends two poses. Before a group's first tick its targets are drawn as they are, and its first commit blends from no offset and no weight. After a cut nothing is blended across it. Then it **pins** hands, feet and fingers to their anchors in closed form, reading what repair decided. It changes nothing, so any refresh rate works. The trunk may trail by what an offset changes in a tick. A test at 30, 60 and 144 frames a second holds that to 2 mm. If it can't, one read-only pass of the solver each drawn frame takes its place.
-- **A graph that stood still** is no special case: the target is still the graph's, never the solver's last answer.
-- **The response** gets the repaired pose of the tick before from the last commit.
+- **The pose drawn** is the solve's own, so any refresh rate works, and a held hand is where it's held in every frame. Nothing is blended and nothing pinned after it. A test at 30, 60 and 144 frames a second holds a handshake to 5 mm. A solve may go from one answer to another at once. Easing such a jump, so that no point goes more than 50 mm a tick by it and no joint turns more than 10°, comes with the warm start.
+- **A graph that stood still** is no special case: the target is still the graph's, never the solver's last answer, wherever the character stands now. Partners move its arm all the same, and it's drawn so.
+- **The response** goes between the last two quiet poses.
 
 **Leaving** goes through `leave(member, why)`, matched exhaustively, and no other code ends a member's contacts:
 
 | Why | Partners' contacts | The leaver |
 |---|---|---|
-| Asked, forced (a knockback, a forced move), fell | Ramp out over at least 6 ticks, on its last committed segments, which nothing can move | Keeps what it was drawn with |
-| Gone (despawned, swapped out, another mesh on the same entity) | The same | Has nothing left to keep |
+| Asked | Let go first, at the pace of the hands (25 mm a tick), 112 ticks at most. It leaves with the last | Keeps what it was drawn with |
+| Forced (a knockback, a forced move), fell | Let go of its **ghost**, its last target, at the pace of the hands, over 18 ticks at most | Is out at once, and keeps what it was drawn with |
+| Gone (despawned, swapped out, another mesh on the same entity) | As with forced | Has nothing left to keep |
 | Moved (a restart, a zone trip, a teleport) | End at once | Keeps nothing |
 
-- **What it was drawn with** is the difference between the pose drawn and the target, for each joint and the root, pins included, taken once as it leaves. `bodies` owns it, not the group. It's applied after IK and before the ragdoll, and fades on the leaver's own clock.
+- **What it was drawn with** is the difference between the pose drawn and the target, for each joint and the root, taken once as it leaves. From then on `bodies` owns it, not the group. It's applied after IK and before the ragdoll, and fades on the leaver's own clock.
 - **A fall** applies it whole, to the pose and to both places a ragdoll measures speed from, until the ragdoll has started. A frozen body waits as it was drawn. Whoever gets no slot for a ragdoll hasn't fallen but been forced, so slots are asked for before anyone leaves.
 - A member is known by its entity and its body's version, so a swap that reuses the entity counts as gone.
 
 **Hits.** A light hit is the response's. One that forces a move is a leave. A member never has a ragdoll, so two things never answer one blow.
 
-**Hitstop.** A frozen member's target stands still, and the solver can't move it. The group goes on by the others' clocks.
-
-**Two who hold each other** are pinned in the order of their places in the group.
+**Hitstop.** A frozen member's target stands still, and its joined arm goes along with whoever holds it: held stiff, its partner's hand jumped by up to 174 mm in one tick of a ramp. The group goes on by the others' clocks.
 
 **One maker, one event list.** `create_group` is the only way in, for the game and for scenes (Q4). `GroupEvent` has room for every contact's end. Only cosmetic ones can be dropped, and they're counted. Cues, the report (I7) and the game read the same list. Saving and restoring a `ContactSet` stays I5's.
 
@@ -235,13 +237,13 @@ Each step is a pull request of its own. The first four move no picture and no ch
 
 1. **Rules** (built)**:** this document, `[solvers]`, `[names]`, `[lines]`, and the plan's text.
 2. **Body** (built)**:** `sapphire_body`, one set of ids, one bone map. After I2.
-3. **Frame** (built)**:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
+3. **Frame** (built)**:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` came with I5.
 4. **Cues** (built)**:** `from`, `about`, `RunKey`, the tables and tests.
 5. **Props** (D3b's part C): `PropId`, two states, drawn and heard. The simulation has the first two, and `Ground` waits for them. Until a show places them they stop a body and nobody sees them.
 6. **The ragdoll from the body** (D4), and the cook's checks. Its limits are (built). Its shapes and its masses aren't yet. The masses have one fault to mend: as a body lands on a light foot, the foot goes past its ankle's limit, by 11° for one frame on the warrior and 19° for 14 on the lancer. At three times the mass it's 7° and 9°. At ten more passes, 10° and 2°. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
 7. **The group's three crates,** in the order the plan's edges give:
    1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone. Its first two parts are built.
-   2. I5 makes `sapphire_interaction` on that, with posing and no response (built), and brings `settle` and `solve` to `bodies`.
+   2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`. Both are built, and a handshake is what's shown. Going on from the last answer, easing, slides, props and keep-outs aren't.
    3. D5 makes `sapphire_response` and gives the group its second solver. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
    4. D6 comes last, on D5, I6, I8 and I9.
 
@@ -249,12 +251,12 @@ Each step is a pull request of its own. The first four move no picture and no ch
 
 The [plan](../m7/designs/m7-plan.md)'s rows say the same.
 
-- **Its frame** ran 13 of 17 steps on every tick a group owed. Now only contacts, what they rest on, the solve, the response and the commit do ([the table](../m7/designs/m7-architecture.md#presentation)). A stepped body (AN3) is held after the solve, once blended and before it's pinned.
+- **Its frame** ran 13 of 17 steps on every tick a group owed. Now only contacts, what they rest on and the response do, and the pose is solved once a frame ([the table](../m7/designs/m7-architecture.md#presentation)). A stepped body (AN3) is a member whose clip stands still between two cels.
 - **D4** is step 6. One world a ragdoll, on its owner's clock, driven body by body, stays. Falling on props comes with `Ground`, and so do two ragdolls that meet: each falls on the others as they lay last frame, so the order of the jobs doesn't matter and no two share a world or a clock. The plan's higher caps (16/8/4/2) wait for a measurement.
 - **I5** is `sapphire_interaction`, not a module of the stage. What reads co-op's confirmed receipts leaves M7-A, and belongs to the first package that needs it for co-op.
 - **I6** makes groups, and Q4 calls it.
 - **D3b's part C** writes zone document 3 and Zone 34. Zone 35 is `D3`'s too, for props of several parts, and I9 moves to Zone 36. The simulation half stays 5.
-- **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Until that tick the two differ by design: targets lie on the line between two drawn poses, and a line cuts an arc short.
+- **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. The simulation reads none of it.
 - **D8 and M11** hand a body to its owner's ragdoll, since there is no shared presentation world. Step 6 gives the ragdoll a start from each body's velocity, which D8 needs.
 - **Q2:** a scene is started with a tempo or without one (`SceneStart::tempo`). Without, the members' own clocks move it.
 - **Q4 and Q5** lose the inn cup and the runs S120 and S125, which go to AK6, AK15 and AK20. Until then they check their own fixtures.

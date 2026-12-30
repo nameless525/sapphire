@@ -21,6 +21,10 @@ use crate::shape::Shape;
 pub const MAX_PARTS: usize = 32;
 /// The most pieces of ground under one.
 pub const MAX_GROUND_PIECES: usize = 128;
+/// The most slack a [`JointLimit::LooseHinge`] is sure to hold with, in radians, which is twice what any shipped clip asks
+/// of an elbow. The solver's mix grows with it: at 45° a child may go round past the most it bends, and rest there. A
+/// figure takes more, so whoever opens a limit keeps to this.
+pub const MOST_SLACK: f32 = 0.5;
 
 /// How many blocks the solver has asked the heap for since the process began, for every world and figure there has been:
 /// for a test or a counter to see that stepping asks for none.
@@ -53,7 +57,7 @@ pub enum JointLimit {
     /// An elbow: a hinge that gives a little and lets its child turn about its own length. The child lies along its
     /// reference, turns about that from `turn[0]` to `turn[1]`, then strays off the plane it bends in by up to `slack`
     /// either way, toward the axis or away, and then turns about the parent's axis from `min` to `max`. `slack` is above
-    /// 0 and under a quarter turn.
+    /// 0 and under a quarter turn, and holds up to [`MOST_SLACK`].
     ///
     /// The solver holds the three apart but for a small mix of them: with a slack of 5° and turned 80°, a child in the
     /// corner of all three rests up to 2.5° past `min` or `max` and strays 3° of the 5°, and less nearer the middle. At

@@ -76,7 +76,7 @@ use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, MAX_GROUND_PIECES, MAX_PARTS,
-    Part, PartState,
+    MOST_SLACK, Part, PartState,
 };
 
 const _: () = assert!(MAX_RAGDOLL_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND_PIECES);
@@ -102,9 +102,8 @@ const LEAST_INERTIA: f32 = 0.7;
 const SAME_PLACE: f32 = 1e-3;
 const SAME_TURN: f32 = 1e-2;
 
-/// The solver's bounds for how far an elbow strays, in radians: some, and under a quarter turn.
+/// The least an elbow may stray, in radians: some, for the solver.
 const LEAST_SLACK: f32 = 1e-3;
-const MOST_SLACK: f32 = 1.5;
 
 /// How closely each step is solved: a tier's. The passes over what's still apart are what hold the joints to their
 /// limits, more than those over the velocities.

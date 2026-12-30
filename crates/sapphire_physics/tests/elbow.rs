@@ -6,7 +6,9 @@ use glam::{DQuat, DVec3, Quat, Vec3};
 use sapphire_body::Turn;
 use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_physics::Shape;
-use sapphire_physics::dynamics::{Figure, FigureDesc, FigureStep, Joint, JointLimit, Part, PartState};
+use sapphire_physics::dynamics::{
+    Figure, FigureDesc, FigureStep, Joint, JointLimit, MOST_SLACK, Part, PartState,
+};
 
 /// The upper arm hangs down, and the elbow bends the forearm forward, to +Z, about −X.
 const AXIS: Vec3 = Vec3::NEG_X;
@@ -24,6 +26,8 @@ struct Limits {
 
 /// The widest of the shipped elbows', and of their knees, which turn further out than in.
 const ELBOW: Limits = Limits { bend: [-5.0, 157.0], slack: 5.0, turn: [-80.0, 80.0] };
+/// That elbow, opened as far as any may be.
+const OPENED: Limits = Limits { slack: MOST_SLACK.to_degrees(), ..ELBOW };
 const KNEE: Limits = Limits { bend: [-5.0, 150.0], slack: 5.0, turn: [-11.0, 22.0] };
 
 /// The forearm turned about its length by `turn`, then strayed toward the axis by `stray`, then bent by `bend`.
@@ -157,13 +161,14 @@ fn it_comes_back_to_the_nearer_end_from_past_a_limit() {
 
 /// Pushed for two seconds, whichever way and from however far a bend, it goes past a limit by no more than it's pushed in
 /// a step, and never turns faster than it's pushed: nothing in it flips. Let go, its stray and its turn are within their
-/// limits, and its bend is too but for the solver's mix of the three, 2.5° in the corner where it's turned furthest.
+/// limits, and its bend is too but for the solver's mix of the three, 2.5° in the corner where it's turned furthest. That
+/// is half of however far it may stray, and grows no faster up to 40°. At 45° it goes round.
 #[test]
 fn it_stops_at_its_limits_however_it_is_pushed() {
     const PUSH: f32 = 4.0;
-    const MIX: f32 = 2.5;
     let pushed_in_a_step = PUSH.to_degrees() / 120.0;
-    for limits in [ELBOW, KNEE] {
+    // What the mix adds to its bend and to its turn.
+    for (limits, mix) in [(ELBOW, [2.5, 0.0]), (KNEE, [2.5, 0.0]), (OPENED, [15.0, 2.5])] {
         let mut arm = Arm::new(limits);
         let Limits { bend, slack, turn } = limits;
         let mut reached = [[f32::INFINITY, f32::NEG_INFINITY]; 3];
@@ -188,7 +193,7 @@ fn it_stops_at_its_limits_however_it_is_pushed() {
                     let settled = step == 359;
                     if pushed || settled {
                         let more = if pushed { pushed_in_a_step } else { 0.1 };
-                        let kept = past[0] < MIX + more && past[1] < more && past[2] < more;
+                        let kept = past[0] < mix[0] + more && past[1] < more && past[2] < mix[1] + more;
                         assert!(kept, "{limits:?}: pushed {way:?} from {from}, at {step} it is at {at:?}");
                     }
                     let moved = sapphire_math::det::quat_angle_between(before, arm.states[1].rotation);

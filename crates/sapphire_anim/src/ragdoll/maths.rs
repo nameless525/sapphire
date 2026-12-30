@@ -1,7 +1,7 @@
 //! The ragdoll's maths, in scalars: a rigid frame, and the quaternion steps glam would take on NEON or
-//! SSE2 (`sapphire_math::det`'s docs), so a drop's bytes are the same on every architecture.
+//! SSE2 (`sapphire_math::det`'s docs), so a profile's and a start's bytes are the same on every architecture.
 
-use sapphire_math::det::{quat_conjugate, quat_mul, quat_normalize, quat_rotate, sin_cos};
+use sapphire_math::det::{quat_conjugate, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Quat, Transform, Vec3};
 
 /// A place, a turn and a uniform scale: a joint's or a body's frame. Composed in scalars.
@@ -58,14 +58,6 @@ pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
     (length > 1e-9).then(|| v / length)
 }
 
-/// `q` turned by the small rotation `turn` (a rotation vector, radians about its axis): the first order
-/// step XPBD takes, `q + ½ [turn, 0] q`, renormalized.
-pub(crate) fn turned(q: Quat, turn: Vec3) -> Quat {
-    let [x, y, z, w] = quat_mul(Quat::from_xyzw(turn.x, turn.y, turn.z, 0.0), q).to_array();
-    let [qx, qy, qz, qw] = q.to_array();
-    quat_normalize(Quat::from_xyzw(qx + 0.5 * x, qy + 0.5 * y, qz + 0.5 * z, qw + 0.5 * w))
-}
-
 /// The angular velocity that turns `from` into `to` over `seconds`, the short way round.
 #[must_use]
 pub fn spin(from: Quat, to: Quat, seconds: f32) -> Vec3 {
@@ -83,22 +75,6 @@ pub fn held(v: Vec3, most: f32) -> Vec3 {
     }
     let square = v.length_squared();
     if square > most * most { v * (most / square.sqrt()) } else { v }
-}
-
-/// `v` turned `angle` radians about the unit `axis` (Rodrigues).
-pub(crate) fn rotate_about(v: Vec3, axis: Vec3, angle: f32) -> Vec3 {
-    let (sin, cos) = sin_cos(angle);
-    v * cos + axis.cross(v) * sin + axis * (axis.dot(v) * (1.0 - cos))
-}
-
-/// The angle from `a` to `b` about the unit `axis`, both at right angles to it: −π to π.
-pub(crate) fn angle_about(a: Vec3, b: Vec3, axis: Vec3) -> f32 {
-    sapphire_math::det::atan2(a.cross(b).dot(axis), a.dot(b))
-}
-
-/// The angle between two unit vectors, 0 to π.
-pub(crate) fn angle_between(a: Vec3, b: Vec3) -> f32 {
-    sapphire_math::det::atan2(a.cross(b).length(), a.dot(b))
 }
 
 #[cfg(test)]
@@ -126,15 +102,5 @@ mod tests {
         let to = quat_mul(sapphire_math::det::quat_from_axis_angle(Vec3::X, 0.01), from);
         let spin = spin(from, to, 0.5);
         assert!((spin - Vec3::X * 0.02).length() < 1e-4, "{spin}");
-        let again = turned(from, spin * 0.5).to_array();
-        assert!(again.iter().zip(to.to_array()).all(|(a, b)| (a - b).abs() < 1e-5), "{again:?} {to}");
-    }
-
-    #[test]
-    fn angles_about_an_axis_have_a_sign() {
-        assert!((angle_about(Vec3::X, Vec3::Z, Vec3::NEG_Y) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-        assert!((angle_about(Vec3::X, Vec3::Z, Vec3::Y) + std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-        let turned = rotate_about(Vec3::X, Vec3::Y, 0.4);
-        assert!((angle_about(Vec3::X, turned, Vec3::Y) - 0.4).abs() < 1e-6);
     }
 }

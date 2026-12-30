@@ -1844,8 +1844,8 @@ jobs:
           -- --ignored --test-threads=1
       # Long CPU runs no pull request waits for, a step each so one failing runs the rest: the ward's whole walk
       # recorded, the navmesh bake attacked, random characters' movement, the ragdoll's terrain landings from every
-      # height, and the reference solver's (release, as their docs ask), a keep near its cap (release, as its reason
-      # asks) and dyld under concurrent dlclose (Xcode's cc).
+      # height (release, as their docs ask), a keep near its cap (release, as its reason asks) and dyld under
+      # concurrent dlclose (Xcode's cc).
       - name: The ward's walk recorded
         if: ${{ !cancelled() }}
         run: cargo test --package game_flow --locked --test ward_walk -- --ignored
@@ -1859,11 +1859,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           cargo test --package sapphire_ragdoll --release --locked --test drops -- --ignored --exact
-          a_terrain_landing_from_every_height_stays_within_the_skin
-      - name: The reference solver's terrain landings (release)
-        if: ${{ !cancelled() }}
-        run: >-
-          cargo test --package sapphire_anim --release --locked --test ragdoll -- --ignored --exact
           a_terrain_landing_from_every_height_stays_within_the_skin
       - name: A keep near its cap (release)
         if: ${{ !cancelled() }}

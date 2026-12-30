@@ -301,4 +301,26 @@ mod tests {
         assert_eq!(drives[BodyGroup::Legs.index()], reactions.legs);
         assert_eq!(reactions.timing(true), reactions.from_landing);
     }
+
+    /// A driven body's speed and spin, less its target's, decay by e^(−2ζω) a second whatever the sub-steps cut
+    /// it into (M6 A12): over a phone's 30 Hz frame and a desktop's 60 Hz one, in one sub-step or eight, each
+    /// shipped drive keeps what the continuous decay keeps, within 1%.
+    #[test]
+    fn the_drives_damping_is_the_same_each_second_however_the_frame_is_cut() {
+        let reactions = RagdollReactions::shipped();
+        for (group, drive) in reactions.drives().into_iter().enumerate() {
+            for frame in [1.0 / 30.0, 1.0 / 60.0_f32] {
+                let continuous = exp(-2.0 * drive.damping * std::f32::consts::TAU * drive.frequency * frame);
+                for substeps in [1_u8, 2, 4, 8] {
+                    let step = frame / f32::from(substeps);
+                    let kept =
+                        (0..substeps).fold(1.0_f32, |kept, _| kept * (1.0 - drive.damping_share(step)));
+                    assert!(
+                        (kept - continuous).abs() <= 0.01 * continuous,
+                        "group {group}, a {frame} s frame in {substeps}: kept {kept}, not {continuous}"
+                    );
+                }
+            }
+        }
+    }
 }

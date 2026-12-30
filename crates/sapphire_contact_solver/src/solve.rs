@@ -512,10 +512,13 @@ impl<R: Real> Work<R> {
 
 /// Whether a pose has as good as arrived, after a step as long as `went` of which it took `omega`. The way that's left
 /// is what all the next steps come to if each shrinks as this one did from the one `before`. A step that didn't shrink
-/// has no end in sight.
+/// has no end in sight, unless as many of it as a solve can have come to no more than that way: whoever has arrived still
+/// moves by what rounding leaves, and that doesn't shrink.
 fn stands_still<R: Real>(omega: R, went: R, before: R) -> bool {
     // omega went / (1 - went / before) is that way, with this step in it.
-    went < R::of(SETTLED_STEP) && omega * went * before <= R::of(SETTLED_WAY) * (before - went)
+    let way = R::of(SETTLED_WAY);
+    went * R::of(u8::MAX.into()) <= way
+        || went < R::of(SETTLED_STEP) && omega * went * before <= way * (before - went)
 }
 
 /// What's asked must be something the crate can answer: whole numbers of the right things.

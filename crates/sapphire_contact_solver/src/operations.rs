@@ -158,8 +158,8 @@ fn no_case_costs_more_than_it_did() {
 /// in the dearest, in thousands of operations a member, and what's kept for the next tick with it.
 ///
 /// **An idle crowd isn't free.** Nobody rests by themselves: whoever stands still already is still listed and solved, some
-/// 17 thousand operations each time, for as long as anybody in the group takes another step. Where two
-/// shake hands beside four who only stand, with clips playing, that is 17 % of what their tick costs. Where all have to do
+/// 17 thousand operations each time, for as long as anybody in the group takes another step. Where two shake hands beside
+/// four who only stand, with clips playing, that is 14 % on top of what the six cost by themselves. Where all have to do
 /// with each other it's nothing.
 const PLAYING: [(&str, [u64; 2]); 10] = [
     ("a handshake", [104, 124]),

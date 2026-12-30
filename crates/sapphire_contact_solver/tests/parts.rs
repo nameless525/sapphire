@@ -45,6 +45,41 @@ fn nobody_disturbs_whom_they_have_nothing_to_do_with() {
     }
 }
 
+/// `scene` with so many more, who only stand there, a way off from everybody, and come without a start.
+fn beside(scene: &Scene, others: usize) -> Scene {
+    let mut scene = scene.clone();
+    for _ in 0..others {
+        let seat = scene.targets.len();
+        scene.targets.push(moved(&standing(1.0), 5.0 + seat as f32, 0.0, 0.0));
+        scene.free.push(Free::ALL);
+        scene.starts.resize(seat + 1, None);
+        scene.plant(seat, [0.0; 2]);
+    }
+    scene
+}
+
+/// Somebody who has arrived is there, whatever rounding makes of their next steps: the others' solve ends when they do.
+#[test]
+fn who_only_stands_there_keeps_no_solve_going() {
+    let steps = |scene: &Scene| {
+        let mut bench = Bench::new();
+        let mut now = scene.clone();
+        let mut took = 0;
+        for tick in 0..60 {
+            now = Scene { starts: now.starts, ..playing(scene, tick) };
+            took += u32::from(bench.tick(&mut now, 30).iterations);
+        }
+        took
+    };
+    for (name, scene) in [("two back to back", leaning()), ("a hand on a shin", hand_on_a_shin())] {
+        let [alone, beside] = [0, 4].map(|others| steps(&beside(&scene, others)));
+        assert!(
+            beside * 10 < alone * 11,
+            "{name}: {beside} steps beside four who stand there, and {alone} alone"
+        );
+    }
+}
+
 #[test]
 fn who_sits_where_makes_no_difference() {
     let mut bench = Bench::new();

@@ -31,9 +31,15 @@ pub(crate) fn hold(kind: ContactKind) -> Hold {
 
 /// [`Hold::softness`] of a contact's facing, whatever its kind: a hand that can't both be there and lie flat is there.
 pub(crate) const FACING_SOFTNESS: f32 = 1e-3;
-/// [`Hold::pull`] of a contact's facing, a third of a grip's. With no end to it, a facing that no wrist can give drags
-/// the hand off its place.
-pub(crate) const FACING_PULL: f32 = 1.0;
+/// [`Hold::pull`] of a contact's facing, a quarter of a grip's. With no end to it, a facing that no wrist can give drags
+/// the hand off its place, and a hand that floats off a shoulder shows where a palm a few degrees askew doesn't. Of 2,038
+/// hands asked to lie flat as well:
+///
+/// | The most it pulls | Over 5° askew | Over 5 mm off the place |
+/// |---|---|---|
+/// | 0.7 | 776 | 14 |
+/// | 1 | 659 | 137 |
+pub(crate) const FACING_PULL: f32 = 0.7;
 /// A contact that may slide less than this is pinned, in metres.
 pub(crate) const LEAST_SLIDE: f32 = 1e-3;
 /// How near a place's normal is to its capsule's way out, as the cosine, for the capsule to be its surface: 45°. The

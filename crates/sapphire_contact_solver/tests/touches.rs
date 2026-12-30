@@ -42,7 +42,7 @@ fn a_hand_slides_on_the_skin() {
             }
             // Round to the back of an elbow a wrist is at its limit.
             if flags == ContactFlags::ALIGN_NORMAL && place != "elbow" {
-                assert!(met.turn_left < 3.0 * DEGREE, "{place}, {slide}: {met:?}");
+                assert!(met.turn_left < 3.2 * DEGREE, "{place}, {slide}: {met:?}");
             }
         }
     }

@@ -29,7 +29,7 @@ pub enum Site {
 /// [slide](Self::slide) about there. With
 /// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
 /// two tangents run alongside besides, however far round that is: from a half turn off, the first end goes about its own
-/// tangent. The place comes first. A facing pulls with a third of a grip at most, so one that the joints can't give, or
+/// tangent. The place comes first. A facing pulls with a quarter of a grip at most, so one that the joints can't give, or
 /// only by turning far from the target, stays open. By then it may have drawn the end some millimetres off its place.
 ///
 /// A [`ContactKind::KeepOut`] asks for no place. It says how near any capsule of one segment may come to any of the

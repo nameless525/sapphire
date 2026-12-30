@@ -118,7 +118,7 @@ fn a_row_says_how_its_number_changes() {
     let mut dice = Dice(1);
     let (mut limits_seen, mut twists_pressed, mut facings_seen) = (0, 0, [0; 2]);
     for (case, scene) in cases_and_more() {
-        for iterations in [0, 2, 6, 200] {
+        for iterations in [0, 2, 6, 20, 200] {
             let work = after(&scene, iterations);
             let goals = work.rows.of_goals();
             let moves: Vec<Moves<f64>> = (work.figures.iter())
@@ -408,7 +408,8 @@ fn a_settled_pose_goes_no_farther() {
             // One arm on the round of another is in balance as a ball on a ball is: seven who hold one end so, and after
             // some 20 iterations more an arm rolls off.
             let rolls_off = scene.keep_out && case == "seven hold one";
-            let most = if rolls_off { 0.02 } else { 1.5 * SETTLED_WAY };
+            // The way left is told by the last two steps, and is up to 1.7 times that where they shrink unevenly.
+            let most = if rolls_off { 0.02 } else { 1.7 * SETTLED_WAY };
             assert!(off < most, "{case}: {off} m on");
         }
     }

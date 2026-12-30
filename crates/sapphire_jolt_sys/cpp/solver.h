@@ -74,6 +74,10 @@ private:
     JPH::CollideShapeCollector &mTo;
 };
 
+// As a cosine, how level a surface is that a body goes up: about 45 degrees. No steeper, since a crate leans on the kerb it
+// tips over.
+constexpr float cSteep = 0.7f;
+
 // The first thing that a shape meets on its way and doesn't already leave. With `against`, a cosine, only what's too steep
 // to go up and that much against the way.
 class First final : public JPH::CastShapeCollector
@@ -96,7 +100,6 @@ public:
     const JPH::ShapeCastResult *Get() const { return mFound ? &mHit : nullptr; }
 
 private:
-    static constexpr float cSteep = 0.7f; // about 45 degrees. No steeper, since a crate leans on the kerb it tips over
     JPH::Vec3 mWay;
     float mAgainst;
     JPH::ShapeCastResult mHit;

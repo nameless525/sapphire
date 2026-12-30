@@ -755,15 +755,14 @@ fn a_light_ball_leaves_a_corner_too() {
 /// the prop's way along the wall, and the character stood in it for good.
 #[test]
 fn a_light_prop_goes_along_a_wall_of_flush_boxes() {
-    for (wide, corner, ball) in
-        [(2.0, true, false), (1.0, true, false), (0.25, false, false), (0.25, false, true)]
-    {
+    let corners = [(2.0, true, false), (1.0, true, false), (1.0, true, true)];
+    for (wide, corner, ball) in corners.into_iter().chain([(0.25, false, false), (0.25, false, true)]) {
         for speed in [2.0, 8.0] {
             let mut rng = Rng(5);
             for (run, id) in (0..200).zip(PLACES.into_iter().cycle()) {
                 let half = rng.range(0.1, 0.4);
                 let turn = rng.range(-1.0, 1.0);
-                let reach = 1.42 * half;
+                let reach = if ball { half } else { 1.42 * half };
                 let ahead = 1.5 + reach + rng.range(0.0, 0.3);
                 let beside = rng.range(0.36, 0.9);
                 let from = Vec3::new(ahead, 0.0, -4.0 + rng.range(0.0, wide));
@@ -772,7 +771,7 @@ fn a_light_prop_goes_along_a_wall_of_flush_boxes() {
                 let across = if corner {
                     let from = Vec3::new(ahead - 4.0 - rng.range(0.0, wide), 0.0, beside);
                     statics.extend(flush_wall(100, from, Vec3::X, Vec3::Z, wide));
-                    beside - reach
+                    beside - reach - rng.range(0.0, 0.05)
                 } else {
                     rng.range(-0.9, 0.9) * (half + 0.35)
                 };
@@ -792,6 +791,35 @@ fn a_light_prop_goes_along_a_wall_of_flush_boxes() {
                 );
             }
         }
+    }
+}
+
+/// A crate as wide as a corridor of flush boxes is always a little in one wall or the other, and so in the way of the next
+/// box's end. It's pushed along all the same.
+#[test]
+fn a_light_crate_goes_along_a_corridor_of_flush_boxes() {
+    let mut rng = Rng(5);
+    for (run, id) in (0..100).zip(PLACES.into_iter().cycle()) {
+        let half = rng.range(0.36, 0.5);
+        let from = 1.0 + rng.range(0.0, 0.5);
+        let mut statics = vec![slab()];
+        for part in 0..3_u8 {
+            let (from, first) = (Vec3::X * (from + 8.0 * f32::from(part)), 40 * u32::from(part));
+            statics.extend(flush_wall(1 + first, from + Vec3::Z * half, Vec3::X, Vec3::Z, 0.5));
+            let from = from - Vec3::Z * (half + 1.0);
+            statics.extend(flush_wall(21 + first, from, Vec3::X, Vec3::Z, 0.5));
+        }
+        let mut world = world(statics);
+        add_cube(&mut world, id, half, Vec3::new(from + 1.0, 0.0, 0.0), 0.0);
+        settle(&mut world);
+        add_player(&mut world, Vec3::ZERO);
+        let mut up = 0.0_f32;
+        for _ in 0..(16.0 / 2.0 / DT) as u32 {
+            walk(&mut world, Vec3::X * 2.0);
+            up = up.max(bottom(&world.rigid_bodies()[0]));
+        }
+        let ahead = at(&world, id).x - world.body_pose(PLAYER).unwrap().position.x;
+        assert!(up < 0.05 && ahead > half, "run {run}, {half}: {up} m up, {ahead} m ahead");
     }
 }
 

@@ -62,8 +62,8 @@
 //!   - In a corner sharper than a right angle, from about 4 m/s up at 60° and at any speed at 45°, by up to 7 and 11 cm.
 //!   - A tile lying at a wall whose foot is level with the floor. At 8 m/s, of 1,000 of 4, 6 and 10 cm thick, 41, 17 and 3
 //!     did, up to 35 cm deep, and hardly any where the wall goes 10 cm into the ground.
-//!   - Between boxes laid flush. In a corner of them up to 8 of 400 balls or barrels did at 8 m/s. In a corridor of them
-//!     hardly wider than a crate, it catches on the seams and is shoved on inside the character.
+//!   - Between boxes laid flush, at 8 m/s. In a corner of them up to 4 of 400 barrels did. In a corridor of them that
+//!     leaves a crate a centimetre or less, up to 6 of 200 were walked through, and it's up to 12 cm in while it's shoved.
 //!   - Of several loose crates in a corner some are still in it when it stops, the more the faster it came. They leave it
 //!     within 2 s, but for a few by 6 cm at most.
 //! - Of light boxes in a row at a wall one is squeezed up. Of two, by 42 cm at worst at 4 m/s, and by over 30 cm in a few of

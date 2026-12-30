@@ -180,7 +180,8 @@ impl Seen {
     /// Nothing of either zone shows while the wipe covers, and nothing flickers. So every frame it covers is the same
     /// picture, but for how far the load has got: that's there from the frame the wipe has covered for
     /// [`SLOW_AFTER`], and on every one from then on. It changes no pixel outside the wipe's corner for it, and none
-    /// at all while the load gets no further.
+    /// at all while the load gets no further. At this size that's its word: its bar is under a pixel high, and
+    /// `game_ui`'s tests of the wipe hold that.
     fn check_covered(&self, trip: usize) {
         let first = &self.covered[0];
         for (index, frame) in self.covered.iter().enumerate() {

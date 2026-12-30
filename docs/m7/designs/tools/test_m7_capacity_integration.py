@@ -74,18 +74,27 @@ class CapacityIntegrationTests(unittest.TestCase):
         self.check_bytes(256 * 32 - (10_240 - 64 * 72 - 16 * 32))
 
     def test_presentation_sharing(self):
-        # The contact solver's room for one group and two ghosts, as measured, and of the persistent prefix what it keeps.
-        four, six = 164_116, 201_836
-        regions = ((272, 34_560, six), (224, 25_216, six), (192, 20_224, four), (216, 16_128, four))
+        # The contact solver's room for one group and two ghosts and its caller's lists, as measured, and of the persistent
+        # prefix what it keeps.
+        four, six = 170_976 + 27_520, 212_756 + 28_352
+        regions = ((288, 34_560, six), (288, 25_216, six), (240, 20_224, four), (232, 16_128, four))
         left = [region * KIB - (prefix - 9_728) - room for region, prefix, room in regions]
-        self.assertEqual(left, [51_860, 12_052, 21_996, 50_668])
-        self.assertIn("`51,860 / 12,052 / 21,996 / 50,668 B`", CAPACITY)
-        for size in (four, six, left[1] - 9_728):
+        self.assertEqual(left, [28_972, 38_316, 36_768, 32_672])
+        self.assertIn("`28,972 / 38,316 / 36,768 / 32,672 B`", CAPACITY)
+        for size in (170_976, 212_756):
             self.check_bytes(size)
         tail = left[-1]
         one_batch = 512 * 32
         host = 2 * 2048
-        hot = 2 * (128 + 64 * 8)
+        controls = [instances * (128 + 64 * 8) for instances in (10, 5, 4, 2)]
+        leases = [one_batch + host + control for control in controls]
+        rest = [free - lease for free, lease in zip(left, leases)]
+        self.assertGreater(min(rest), 0)
+        self.assertLess(rest[0], 9_728)
+        self.assertGreater(min(rest[1:]), 9_728)
+        for sizes in (controls, leases, rest):
+            self.assertIn("`" + " / ".join(f"{size:,}" for size in sizes) + " B`", CAPACITY)
+        hot = controls[-1]
         for size in (tail, tail - one_batch - host, tail - one_batch - host - hot):
             self.assertGreater(size, 0)
             self.check_bytes(size)
@@ -463,8 +472,8 @@ class CapacityIntegrationTests(unittest.TestCase):
             self.assertEqual(kib * KIB, pg * PAGE)
             self.assertIn(f"{kib:,}.0", CAPACITY)
             self.assertIn(f"{kib * KIB:,}", CAPACITY)
-        named_pages = 352 + 96 + 109 + 43 + 22
-        self.assertEqual(named_pages, 622)
+        named_pages = 352 + 96 + 109 + 43 + 23
+        self.assertEqual(named_pages, 623)
         self.assertGreater(named_pages, 551)
         self.check_bytes(named_pages * PAGE)
 

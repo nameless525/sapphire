@@ -172,15 +172,15 @@ class CrossingTests(unittest.TestCase):
             self.assertIn(f"{value:,} B", CAPACITY)
 
     def test_independent_desktop_sensitivity(self):
-        for scratch, nav, workers, gpu, ceiling in ((6, 112, 4, 3072, 6144),
-                                                     (8, 384, 8, 6144, 10240)):
+        for scratch, nav, workers, gpu, ceiling in ((388, 112, 4, 3072, 6144),
+                                                     (513, 384, 8, 6144, 10240)):
             network = 6 + (1_490_944 + 1_703_936) // PAGE  # rollback ring, desktop pool extension, restore image
             self.assertEqual(network, 201)
-            host = (8 + scratch + 24 + 128 + 4 + 2 + 4) * MIB + (nav + 348 + network + 48 + 40) * PAGE
+            host = (8 + 24 + 128 + 4 + 2 + 4) * MIB + (scratch + nav + 348 + network + 48 + 40) * PAGE
             validation = (427 + 348 + 13) * PAGE + workers * 64 * KIB
             for n in (host, validation, (ceiling - gpu) * MIB - host - validation):
                 self.assertIn(f"{n:,}", CAPACITY)
-        self.assertIn(f"{1_510_113_280 + (115 + 43 + 13) * PAGE + 4 * 64 * KIB:,} B", CAPACITY)
+        self.assertIn(f"{1_510_162_432 + (115 + 43 + 13) * PAGE + 4 * 64 * KIB:,} B", CAPACITY)
 
 
 if __name__ == "__main__":

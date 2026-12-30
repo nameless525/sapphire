@@ -12,6 +12,7 @@ use sapphire_math::det::{quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_ragdoll::{BodyGroup, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
 
+mod held;
 #[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
 #[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
 mod humanoid;
@@ -31,6 +32,7 @@ fn humanoid() -> (CharacterPose, Ragdoll) {
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
     let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+    let ragdoll = ragdoll.held_to(held::person(&pose).into()).expect("its own body");
     (pose, ragdoll)
 }
 

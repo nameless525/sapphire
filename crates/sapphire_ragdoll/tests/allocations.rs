@@ -67,7 +67,8 @@ fn a_ragdoll_allocates_nothing_once_it_is_made() {
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
     let (made, counts) = counted(|| Ragdoll::new(&profile, &pose));
     assert!(counts[1] > 0, "the solver's own are counted: {counts:?}");
-    let mut ragdoll = made.expect("a valid profile");
+    let ragdoll = made.expect("a valid profile");
+    let mut ragdoll = ragdoll.held_to(held::person(&pose).into()).expect("its own body");
     let mut ground = RagdollGround::new();
     let rest = pose.rest().to_vec();
     let (sum, counts) = counted(|| {
@@ -106,29 +107,18 @@ fn a_ragdoll_allocates_nothing_once_it_is_made() {
 }
 
 /// A powered reaction's start, its drives fed a moving target each frame, a second blow, its pose written,
-/// and its letting loose into a fall, over reactions started again and again (M6 A12). The same of one held to its body,
-/// whose limits open and close as its target goes.
+/// and its letting loose into a fall, over reactions started again and again (M6 A12). Its limits open and close as its
+/// target goes.
 #[test]
 fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
     let _alone = alone();
-    for held in [false, true] {
-        let (moved, counts) = powered(held);
-        assert_eq!(counts, [0; 3], "allocations by Rust, the solver and C++, held to its body: {held}");
-        assert_eq!(moved > 100, held, "{moved} joints' limits moved");
-    }
-}
-
-/// Reactions of a ragdoll, `held` to its body or not: the joints whose limits moved, and what was allocated.
-fn powered(held: bool) -> (u32, [u64; 3]) {
     let (skeleton, bones) = humanoid::humanoid(0);
     let bytes = skeleton.to_cooked().expect("cooked");
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-    let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
-    if held {
-        ragdoll = ragdoll.held_to(held::body(&pose, pose.rest()).into()).expect("its own body");
-    }
+    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+    let mut ragdoll = ragdoll.held_to(held::body(&pose, pose.rest()).into()).expect("its own body");
     let mut ground = RagdollGround::new();
     ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
     let rest = pose.rest().to_vec();
@@ -165,5 +155,6 @@ fn powered(held: bool) -> (u32, [u64; 3]) {
         (sum, moved)
     });
     assert!(sum.is_finite());
-    (moved, counts)
+    assert_eq!(counts, [0; 3], "allocations by Rust, the solver and C++");
+    assert!(moved > 100, "{moved} joints' limits moved");
 }

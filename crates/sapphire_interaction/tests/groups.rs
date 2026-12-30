@@ -152,6 +152,22 @@ fn a_member_without_a_pose_goes_along() {
     assert!(apart(&without[0][0], &without[8][0]) > 0.005, "their arm follows");
 }
 
+#[test]
+fn whoever_never_gave_a_pose_has_none_to_be_drawn() {
+    let (mut stage, group, _, _) = holding(0.75);
+    let late = Actor { who: who(2), root: root(1.5, 0.4, 0.0), plays: false, ..stage.actors[0].clone() };
+    stage.actors.push(late);
+    let member = stage.join(group, 2);
+    stage.frames(3);
+    assert!(
+        stage.groups.groups()[0].drawn(member).is_none(),
+        "the others were solved, and there's nothing of them"
+    );
+    stage.actors[2].plays = true;
+    stage.frame(TICK);
+    assert!(stage.groups.groups()[0].drawn(member).is_some());
+}
+
 /// How far each right palm of a pair goes in each of `frames` ticks from when a handshake is asked for. Before the tick with
 /// that number `disturb` is called, the first being 1.
 fn palms(frames: usize, mut disturb: impl FnMut(&mut Stage, usize)) -> Vec<[f32; 2]> {

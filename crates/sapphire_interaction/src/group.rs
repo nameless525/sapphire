@@ -589,7 +589,8 @@ impl Group {
     }
 
     /// A member's segments as they're to be drawn, against the root it gave last. **They're there for every member once the
-    /// group was solved, also for one that gave no pose this frame.** None if nobody gave one, as last frame's still hold.
+    /// group was solved, also for one that gave no pose this frame.** None if nobody gave one, as last frame's still hold,
+    /// and for whoever has never given one.
     #[must_use]
     pub fn drawn(&self, member: MemberKey) -> Option<&[Frame; SegmentId::COUNT]> {
         let seat = self.seats[member.slot()].as_ref().filter(|seat| seat.key == member && seat.is_shown)?;

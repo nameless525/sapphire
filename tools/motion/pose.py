@@ -670,7 +670,7 @@ class Move:
         return rows
 
     # ---- the document
-    def ron(self, *, samples=None, correctives=None):
+    def ron(self, *, correctives=None):
         out = [line.rstrip() for line in self.comment.strip('\n').split('\n')]
         out = ['// ' + line if line else '//' for line in out]
         out += ['(', '    type: "sapphire::pipeline::KeyPoseClip",', '    version: 1,', '    data: (',
@@ -684,10 +684,6 @@ class Move:
                 out.append('')
             for line in key['say'].strip().splitlines():
                 out.append('            // ' + line.strip())
-            # Extra samples may split linear channels but must preserve their end values.
-            for sample in (samples or {}).get(key['tick'], ()):
-                out.extend(sample)
-                out.append('')
             head = [f"tick: {key['tick']}"]
             if n and key['ease'] != 'Smooth':
                 head.append('ease: ' + ease_text(key['ease']))

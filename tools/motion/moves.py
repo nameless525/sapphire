@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import frames
+from elbow import lift_collar, settle
 from light3_sleeve import sleeve_document
 from pose import *
 from rig import REPO
@@ -864,7 +865,8 @@ then the left leg takes the landing and the sword rolls back into guard.
           rh=(-15, -47, 0.344), elbow_r=(-0.63, -0.73, -0.26), **sword(-27, 31, -50),
           lh=(29, -51, 0.323), elbow_l=(0.68, -0.66, -0.18))
     finish(m, 52, "Ready again.", 1.08)
-    return m
+    # The hand is turned over furthest as the arm opens into the slash: the collarbone lifts and takes some of it.
+    return lift_collar(m, 14, 'Right', (-4, -4, 6), 12)
 
 
 CHOP_SHIFT = 46
@@ -917,6 +919,19 @@ the finisher reaches this too.
 
 
 MOVES = [light_1, light_2, light_3, dash_attack, dodge, skill, ultimate]
+# The moves that share poses with others: the string goes on from hit to hit, and the finisher has the last one's chop.
+LIKE = {'light_2': ['light_1'], 'light_3': ['light_2'], 'ultimate': ['light_2', 'light_3']}
+# Where each move with the overhead chop has it, in ticks after `light_3`'s.
+CHOPS = {'light_3': 0, 'ultimate': CHOP_SHIFT}
+
+
+def settle_all(built):
+    """The moves by name with their elbows settled, those that share poses alike."""
+    settled = {}
+    for name, move in built.items():
+        settled[name] = settle(move, [settled[other] for other in LIKE.get(name, ())])
+    return settled
+
 
 RIG_ID = '6f8a81b6-29c4-485f-b161-847b001d561f'
 SIDECAR = '''(
@@ -1017,15 +1032,8 @@ def main(args=None, folder=FOLDER, stamp=STAMP):
             check_ground(move.name, move.check(verbose=verbose and selected))
     if writing:
         documents = []
-        # Not through `elbow.py` yet: the simulation's weapon paths come from these, and the replays are recorded
-        # against them. `test_elbow.py` says until when.
-        for name, move in built.items():
-            if name == 'light_3':
-                document = sleeve_document(move)
-            elif name == 'ultimate':
-                document = sleeve_document(move, CHOP_SHIFT, morph_only=True)
-            else:
-                document = move.ron()
+        for name, move in settle_all(built).items():
+            document = sleeve_document(move, CHOPS[name]) if name in CHOPS else move.ron()
             path = os.path.join(folder, name + '.keypose.ron')
             documents.append((path, document, sidecar(path + '.meta', frames.IDS[name])))
         for path, document, meta in documents:

@@ -1077,6 +1077,7 @@ mod tests {
 
     /// Past `f32`'s reach on the way, a key is still the `f32` nearest its exact value, as with one rounding.
     #[test]
+    #[allow(clippy::disallowed_methods, reason = "one rounding is what a key is held to")]
     fn a_key_whose_steps_overflow_is_worked_out_exactly() {
         let wide = f32::from_bits(0x7f16_7699);
         // Each range's first key to overflow, one between and the last, with their exact values' nearest bits.

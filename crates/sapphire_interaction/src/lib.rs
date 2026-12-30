@@ -41,15 +41,15 @@
 //! frame and counted in ticks. The simulation reads none of it ([`GroupEvent`] says what that means for a writer).
 //!
 //! **Without a new pose nothing runs:** a paused game's group stays as it is, to the bit. A member without one, whose own
-//! clock stands still, is held as last drawn, and the others follow it.
+//! clock stands still, goes on with the last: what holds them still moves their arms, so they're to be drawn as well.
 //!
 //! # Coming and going
 //!
 //! - **Whoever joins** is drawn as their clip has them until a solve with them is good. If it isn't, they wait and are
 //!   tried again, and the others go on without them.
 //! - **[`Groups::part`]** lets go of them first, at the pace of their hands. They leave with the last contact.
-//! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* for nine ticks: where they were last drawn,
-//!   moved by nobody.
+//! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* with their last pose while it lets go, for as
+//!   long as its hands need, 18 ticks at most.
 //! - **A group ends** with its last member. Whoever can't be read for a quarter of a second, or is over 256 m from most
 //!   others for as long, is torn out of it, and the others stay.
 //!

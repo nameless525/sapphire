@@ -127,7 +127,7 @@ impl Groups {
     }
 
     /// Takes somebody out at once, whatever holds them: they may join another group right away. Partners let go of them
-    /// over nine ticks, where they were last drawn, but for [`Torn::Moved`].
+    /// at their hands' pace, over 18 ticks at most, as if whoever is gone still stood there, but for [`Torn::Moved`].
     pub fn tear(&mut self, who: Who, why: Torn) {
         if let Some((group, member)) = self.find(who) {
             let left = group.tear(member, why);

@@ -3,7 +3,7 @@
 use std::f32::consts::PI;
 
 use sapphire_body::{Body, Frame, ProxyId, SegmentId};
-use sapphire_contact::{ContactSet, DEFAULT_RAMP_TICKS, GroupClock, MemberKey};
+use sapphire_contact::{GroupClock, MemberKey};
 use sapphire_math::det::{quat_angle_between, quat_conjugate, quat_mul, quat_normalize, quat_slerp};
 use sapphire_math::{Quat, Vec3};
 
@@ -150,7 +150,7 @@ fn farthest(body: &Body, from: &Pose, to: &Pose) -> f32 {
 }
 
 /// Leaving. Whoever is told to part lets go first. Whoever is torn out leaves a ghost, which is a seat that nobody has:
-/// where its owner was last drawn, for those who held them to let go of. No wish names either from the moment it's told.
+/// its owner with their last target, for those who held them to let go of. No wish names either from the moment it's told.
 impl Group {
     /// Tells a member to go, and says what they leave with if nothing holds them. If something does, [`Self::solve`] lets go
     /// of it with the next tick.
@@ -172,18 +172,8 @@ impl Group {
         let (who, kept) = (seat.who, seat.added.clone());
         seat.standing = Standing::Ghost { since: now };
         seat.rest();
-        if holds_somebody && why.leaves_a_ghost() {
-            let Self { contacts, holds, .. } = self;
-            let mut picked = [None; ContactSet::MAX_ROWS];
-            for (picked, row) in picked.iter_mut().zip(contacts.rows()) {
-                *picked = names(row.contact().spec(), member).then_some(row.key());
-            }
-            for key in picked.into_iter().flatten() {
-                if contacts.release(key, DEFAULT_RAMP_TICKS).is_ok() {
-                    holds.let_go(key, Why::Torn);
-                }
-            }
-        } else {
+        // What holds a ghost lets go with the next tick.
+        if !holds_somebody || !why.leaves_a_ghost() {
             self.empty(member, Why::Torn);
         }
         self.say(What::Left(member, who, Some(why)));

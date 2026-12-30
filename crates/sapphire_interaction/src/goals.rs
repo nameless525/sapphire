@@ -33,8 +33,8 @@ pub(crate) struct Figure<'a> {
     pub body: &'a Body,
     /// Where each segment is in the group's frame, as the solve's target has them.
     pub segments: &'a Pose,
-    /// How much each of [`SOLES`] stands. None for whoever is held as they are, whose feet go nowhere.
-    pub stands: Option<[f32; 4]>,
+    /// How much each of [`SOLES`] stands.
+    pub stands: [f32; 4],
     /// Which of the solve's members it is.
     pub lane: u8,
 }
@@ -85,7 +85,7 @@ pub(crate) fn way(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
         let ContactEnd::Anchor { member, anchor } = *end else { return None };
         let figure = figure(figures, member)?;
         let (segment, place) = whereabouts(figure, anchor)?;
-        Some((place, segment.is_hand() && figure.stands.is_some()))
+        Some((place, segment.is_hand()))
     };
     let [a, b] = in_order(spec);
     let (Some((a, a_goes)), Some((b, b_goes))) = (end(&a), end(&b)) else { return 0.0 };
@@ -171,8 +171,7 @@ fn contact(row: &Row, weight: f32, figures: &Figures<'_>) -> Option<Goal> {
 
 /// Holds the soles that stand to where the clip has them, each by as much as it stands and as no contact has the foot.
 fn stand(figure: &Figure<'_>, taken: [f32; 2], goals: &mut Vec<Goal>) {
-    let Some(stands) = figure.stands else { return };
-    for (place, stands) in stands.into_iter().enumerate() {
+    for (place, stands) in figure.stands.into_iter().enumerate() {
         // What isn't a share stands for none.
         let share = stands.clamp(0.0, 1.0) * (1.0 - taken[place / 2]);
         let weight = ContactLoad::from_share(share).unwrap_or(ContactLoad::ZERO);

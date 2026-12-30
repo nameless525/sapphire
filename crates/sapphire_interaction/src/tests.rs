@@ -9,7 +9,7 @@ use sapphire_contact_solver::Room;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
-use crate::group::{Role, Seat, Standing, has_let_go};
+use crate::group::{LONGEST_GHOST, Seat, Standing, has_let_go};
 use crate::{Caps, Group, GroupEvent, Groups, Kept, Torn, What, Who, Why, Work};
 
 #[path = "../tests/common/mod.rs"]
@@ -93,7 +93,7 @@ fn check(groups: &mut Groups) {
         for seat in group.seats.iter().flatten() {
             if let Standing::Ghost { since } = seat.standing {
                 let has_been = group.clock.tick() - since;
-                assert!(has_been <= 9, "a ghost for {has_been} ticks");
+                assert!(has_been <= u64::from(LONGEST_GHOST), "a ghost for {has_been} ticks");
             }
             let is_finite = |f: &Frame| f.translation.is_finite() && f.rotation.is_finite();
             let is_in = matches!(seat.standing, Standing::In | Standing::Parting);
@@ -362,7 +362,7 @@ fn only_those_who_are_in_count_for_the_waits() {
     stage.work = Work::with_room(Room { members: 1, ..Room::EIGHT });
     stage.groups.tear(who(1), Torn::Fell);
     aside_but_for(&mut stage, 1, 0.2);
-    assert_eq!(tries(&mut stage, 20), [9, 15]);
+    assert_eq!(tries(&mut stage, 29), [18, 24]);
 
     // While nobody is in, those who wait are all there is.
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.4, 0.0)]);
@@ -434,17 +434,6 @@ fn a_group_without_an_answer_stays_as_it_was_and_lets_go_after_15_ticks() {
     stage.frame(TICK);
     assert!(people::apart(&stage.actors[0].drawn, &stage.actors[0].clip) < 0.0005);
     assert_eq!(stage.groups.seat(who(0)), Some((group, members[0])), "the group stays");
-}
-
-#[test]
-fn who_waits_without_a_new_pose_is_held() {
-    let (mut stage, _, members) = one_too_many();
-    let role = |stage: &mut Stage| stage.groups.groups()[0].seats[members[2].slot()].as_ref().map(|s| s.role);
-    stage.frame(TICK);
-    assert_eq!(role(&mut stage), Some(Role::Led));
-    stage.actors[2].plays = false;
-    stage.frame(TICK);
-    assert_eq!(role(&mut stage), Some(Role::Held));
 }
 
 #[test]

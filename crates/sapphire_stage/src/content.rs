@@ -9991,7 +9991,7 @@ pub(crate) mod tests {
             &[],
             Vec::new(),
         );
-        // Its pelvis and its abdomen, which bends as far as this says until its body says otherwise.
+        // Its pelvis and its abdomen, which bends as far as its body says.
         let part = |joint| RagdollBody {
             joint,
             shape: BodyShape::Box { half_extents: Vec3::splat(0.05) },

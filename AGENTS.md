@@ -67,7 +67,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_ecs` | Pinned `bevy_ecs` and the engine's schedules |
 | L2 | `sapphire_look` | The frame's look as plain data, and CPU models of how the renderer draws it |
 | L2 | `sapphire_moves` | Moves' documents and cooked per-tick data |
-| L2 | `sapphire_pose_formats` | Cooked skeletons, clips, rigs and animation graphs, shared by `sapphire_assets` and the pose evaluator |
+| L2 | `sapphire_pose_formats` | Cooked skeletons, clips, rigs, ragdoll profiles and animation graphs, shared by `sapphire_assets` and the pose evaluator |
 | L2 | `sapphire_reflect` | Reflection, stable type names, schema versions |
 | L2 | `sapphire_rhi` | wgpu device, capability probing, surfaces |
 | L2 | `sapphire_serialize` | Data formats: RON documents, the rkyv cooked envelope, `AssetId` |

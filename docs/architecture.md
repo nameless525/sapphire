@@ -47,7 +47,8 @@ flowchart TB
     subgraph L3["L3 subsystems"]
         render[sapphire_render]
         physics[sapphire_physics]
-        anim["sapphire_anim, sapphire_body_pose"]
+        anim[sapphire_anim]
+        body_pose[sapphire_body_pose]
         others3["sapphire_tod, sapphire_audio, sapphire_vfx, sapphire_ui, sapphire_text, sapphire_input, sapphire_nav"]
     end
     subgraph L2["L2 services"]
@@ -80,7 +81,8 @@ flowchart TB
     stage --> ragdoll
     ragdoll --> body
     ragdoll --> physics
-    ragdoll --> anim
+    ragdoll --> body_pose
+    anim --> body_pose
     physics --> jolt
     game_combat --> cues
     controls --> gameplay

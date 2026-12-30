@@ -214,6 +214,7 @@ use crate::cache::{Cache, CacheError, CacheKey, Dependency, Hashing, KeyInputs, 
 use crate::character_maps::{self, MapError, MapKind};
 use crate::check::{self, Waived};
 use crate::clip::contacts::ContactSettings;
+use crate::clip::hinge::{self, HingeOutcome, HingeReport};
 use crate::clip::retarget::{self, HumanMap, RetargetOptions, Rig};
 use crate::clip::source::{
     ClipSource, ClipSources, joint_remap, joint_remap_cut, remap_cut_tracks, remap_tracks,
@@ -1308,11 +1309,13 @@ pub struct CookedAsset {
     /// What the cook warns of it that its bytes leave out, on every cook of it, cooked, cached or up to date:
     /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13), or what a
     /// zone's day or a material breaks of the look rule (M6 W23, [`zone::look_rule`]), or a spawner that
-    /// cannot reach its patrol. `cook` prints it as
+    /// cannot reach its patrol, or which knees and elbows a retarget can't keep from bending backward, since
+    /// one of its rigs rests with them bent so ([`crate::clip::hinge`]). `cook` prints it as
     /// `warning: <source>: <this>`.
     pub warning: Option<String>,
     /// What the cook did to it past its source, when it cooked it here (neither from the cache nor up to
-    /// date): how far a probe grid's bake grew its box past its bounds (M6 E3a). `cook` prints it as
+    /// date): how far a probe grid's bake grew its box past its bounds (M6 E3a), or which knees and elbows a
+    /// retarget kept from bending past straight ([`crate::clip::hinge`]). `cook` prints it as
     /// `note: <source>: <this>`.
     pub note: Option<String>,
 }
@@ -3380,6 +3383,8 @@ struct ClipSamples {
     morph_defaults: Vec<f32>,
     /// The skeleton's humanoid map, where it has one: where the clip's feet are.
     map: Option<HumanMap>,
+    /// What a retarget did to the hinges it didn't leave to the turns.
+    hinges: Vec<HingeReport>,
 }
 
 impl ClipSamples {
@@ -3912,8 +3917,37 @@ fn asset_warning(
             let document = source.and_then(|source| material::read(source.bytes(assets.files).ok()?).ok());
             Ok(document.and_then(|document| zone::look_rule::material_warning(&document)))
         }
+        (Part::Clip { target: Some(entry), name, .. }, importer) => {
+            let Some(clips) = importer.clips() else { return Ok(None) };
+            hinge_warning(meta.id, clips.retarget[*entry].target, name, assets)
+                .map_err(|source| CookError::Clip { path: path.clone(), source: Box::new(source) })
+        }
         _ => Ok(None),
     }
+}
+
+/// The cook's warning for clip `name` of source `id`, retargeted onto the rig of `target`, if a knee or an elbow
+/// of either rig rests bent backward ([`hinge::left_alone`]). It's the rigs' own doing, so it's made again from
+/// their cooked skeletons and maps, a few kilobytes, on every cook of the clip. A move that bakes from the clip
+/// says nothing of its own: the clip is in the same cook. A VRMA's map is in its file alone, so of one only the
+/// target is judged.
+fn hinge_warning(
+    id: AssetId,
+    target: AssetId,
+    name: &str,
+    assets: &Assets<'_>,
+) -> Result<Option<String>, ClipCookError> {
+    let (Some(from), Some(to)) = (assets.rig_source(id), assets.rig_source(target)) else { return Ok(None) };
+    let (from_joints, to_joints) = (from.read_skeleton()?, to.read_skeleton()?);
+    let Some(to_map) = to.map(&to_joints)? else { return Ok(None) };
+    let onto = Rig { skeleton: &to_joints, map: &to_map };
+    let from_map = from.map(&from_joints)?;
+    let from = from_map.as_ref().map_or(onto, |map| Rig { skeleton: &from_joints, map });
+    let left = hinge::left_alone(from, onto);
+    Ok((!left.is_empty()).then(|| {
+        let left: Vec<String> = left.iter().map(ToString::to_string).collect();
+        format!("{name} for {target}: {}", left.join("; "))
+    }))
 }
 
 /// The cook's warning for the ragdoll profile of the source `id` at `path`, `cooked` (M6 A13), if it is the
@@ -3940,7 +3974,8 @@ fn ragdoll_warning(
 
 /// Imports, bakes and cooks one source, or the sub-asset `part` of it: the bytes of its cooked file. What
 /// the report should say of the cook beside them goes in `note` (a probe grid's growth, a scatter set's trees
-/// whose ground errs past what a sink byte holds).
+/// whose ground errs past what a sink byte holds, the knees and elbows a retarget bent otherwise than
+/// its turns do).
 #[expect(clippy::too_many_arguments, reason = "a source, its part, the tree it cooks in and its note")]
 fn cook_source(
     path: &Path,
@@ -4036,7 +4071,8 @@ fn cook_source(
         Part::Clip { index, name, target, .. } => {
             let clips = settings.clips().expect("clips are planned from these settings");
             let input = ClipInput { path, bytes, importer: settings, clips, index: *index, name, skeleton };
-            return cook_clip(&input, target.map(|entry| &clips.retarget[entry]), assets).map_err(clip_error);
+            let target = target.map(|entry| &clips.retarget[entry]);
+            return cook_clip(&input, target, assets, note).map_err(clip_error);
         }
         Part::MergedMap { group, map, .. } => {
             let mesh = settings.mesh().expect("only meshes merge");
@@ -4734,6 +4770,7 @@ fn key_pose_samples(
         skeleton_id: Some(source.skeleton_id),
         morph_defaults: targets.iter().map(|target| target.default_weight).collect(),
         map: Some(map),
+        hinges: Vec::new(),
     })
 }
 
@@ -4834,13 +4871,21 @@ struct ClipInput<'a> {
     skeleton: Option<AssetId>,
 }
 
-/// Cooks animation `input.index` for the source's own rig, or for `retarget`'s.
+/// Cooks animation `input.index` for the source's own rig, or for `retarget`'s, whose hinges it kept from
+/// bending past straight go in `note`. The ones it had to leave alone are a warning's ([`hinge_warning`]).
 fn cook_clip(
     input: &ClipInput<'_>,
     retarget: Option<&retarget::RetargetSettings>,
     assets: &Assets<'_>,
+    note: &mut Option<String>,
 ) -> Result<Vec<u8>, ClipCookError> {
     let samples = source_samples(input, retarget, assets)?;
+    *note = retarget.and_then(|retarget| {
+        let mended =
+            samples.hinges.iter().filter(|hinge| matches!(hinge.outcome, HingeOutcome::Mended { .. }));
+        let mended: Vec<String> = mended.map(ToString::to_string).collect();
+        (!mended.is_empty()).then(|| format!("{} for {}: {}", input.name, retarget.target, mended.join("; ")))
+    });
     let clips = input.clips;
     samples.cook(clips.error, clips.contacts, clips.events_of(input.name))
 }
@@ -4886,6 +4931,7 @@ fn source_samples(
                     skeleton_id: Some(shared.skeleton_id),
                     morph_defaults: source.morph_defaults.clone(),
                     map,
+                    hinges: Vec::new(),
                 })
             }
             None => Ok(ClipSamples {
@@ -4894,6 +4940,7 @@ fn source_samples(
                 skeleton_id: input.skeleton,
                 morph_defaults: source.morph_defaults.clone(),
                 map,
+                hinges: Vec::new(),
             }),
         };
     };
@@ -4905,7 +4952,7 @@ fn source_samples(
     let target_joints = target_rig.read_skeleton()?;
     let target_map = target_rig.map(&target_joints)?.ok_or(ClipCookError::UnknownTarget { id })?;
     let target = Rig { skeleton: &target_joints, map: &target_map };
-    let mut retargeted = retarget::retarget(
+    let (mut retargeted, hinges) = retarget::retarget_reporting(
         &sampled,
         Rig { skeleton: &joints, map: &map },
         target,
@@ -4924,6 +4971,7 @@ fn source_samples(
         skeleton_id: Some(target_rig.skeleton_id),
         morph_defaults: Vec::new(),
         map: Some(target_map),
+        hinges,
     })
 }
 

@@ -740,6 +740,42 @@ fn a_retarget_cooks_a_clip_of_its_own_for_the_targets_skeleton() {
     assert_eq!(by_id(&fourth, onto).status, CookStatus::Cooked, "the sidecar's scale changed");
 }
 
+/// A knee that rests bent backward has nothing to keep it from folding on: the cook warns of it on every cook,
+/// whether it made the clip or found it made, and again no more once the rig is put right.
+#[test]
+fn a_retarget_onto_a_knee_that_rests_backward_warns_on_every_cook() {
+    let settings = ClipSettings { names: Some(vec!["Lower".to_owned()]), ..to_the_character(&["Lower"]) };
+    let (tree, _) = retarget_tree("cook_retarget_backward", settings);
+    let onto = sapphire_assets::graph::imported_clip_id(HUMAN, "Lower", Some(CHARACTER));
+    let said = |report: &CookReport| {
+        let clip = by_id(report, onto);
+        (clip.status, clip.warning.clone().unwrap_or_default())
+    };
+    // The sample character stands with its feet ahead of its knees. One with its left foot so and its right leg
+    // straight:
+    let with_feet_at = |left: f32, right: f32| {
+        let mut character = samples::vrm1();
+        for (foot, ahead) in [("leftFoot", left), ("rightFoot", right)] {
+            let bones = &character.document["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"];
+            let node = bones[foot]["node"].as_u64().unwrap() as usize;
+            character.document["nodes"][node]["translation"] = json!([0.0, -0.4, ahead]);
+        }
+        tree.write("characters/sample.vrm", &character.to_glb());
+    };
+    with_feet_at(0.05, 0.0);
+    for status in [CookStatus::Cooked, CookStatus::UpToDate] {
+        let report = tree.cook();
+        let (was, warning) = said(&report);
+        assert_eq!(was, status);
+        assert!(warning.contains("leftLowerLeg may fold backward: it rests bent 7.1"), "{warning}");
+        assert!(!warning.contains("rightLowerLeg"), "{warning}");
+        assert_eq!(by_id(&report, onto).note, None);
+    }
+
+    with_feet_at(0.0, 0.0);
+    assert_eq!(said(&tree.cook()), (CookStatus::Cooked, String::new()));
+}
+
 /// A bad row fails the cook of the source it's in, and the error says the file and the entry.
 #[test]
 fn a_bad_retarget_says_which_file_and_which_entry() {

@@ -87,9 +87,12 @@ pub(crate) const ROUNDS_WITHOUT_GAIN: u8 = 3;
 /// A solve is settled when each row is met within this, in metres and in radians (0.05°) …
 pub(crate) const SETTLED_GAP: f32 = 5e-5;
 pub(crate) const SETTLED_TURN: f32 = 0.05 * DEGREE;
-/// … and its last step was shorter than this, in metres. Rows alone can be met far from the pose that costs least.
+/// … and its last step was shorter than this, in metres …
 pub(crate) const SETTLED_STEP: f32 = 2e-4;
-/// What a turn counts for in that length, in metres for a radian.
+/// … and the way that's left is shorter than this, if each step shrinks as the last did. Rows alone can be met far from
+/// the pose that costs least, and steps that hardly shrink go far however short they are.
+pub(crate) const SETTLED_WAY: f32 = 1e-3;
+/// What a turn counts for in both lengths, in metres for a radian.
 pub(crate) const SETTLED_ARM: f32 = 0.5;
 
 /// A row that moves its bodies by less than this under a pull of 1 can't be met by moving them, in metres.

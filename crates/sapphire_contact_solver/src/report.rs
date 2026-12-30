@@ -149,10 +149,10 @@ fn way_for<R: Real>(aim: &Aim<R>, m: usize, way: Vector<R>) -> Option<Vector<R>>
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Report {
     pub iterations: u8,
-    /// Whether the pose stands still with every row met within 0.05 mm and 0.05°, the last step under 0.2 mm. A contact
-    /// that pulls as hard as it may counts as met, however wide its [`Met::gap`] or its [`Met::turn_left`]. It says "balanced here", not "the best
-    /// there is": a body has more than one way to hold another. Where steps shrink slowly the pose may still be a
-    /// millimetre from where it would end. With nothing to solve it's true.
+    /// Whether the pose stands still with every row met within 0.05 mm and 0.05°: the last step was under 0.2 mm, and
+    /// the way that's left is under a millimetre if the next ones go on shrinking as that one did. A contact that pulls
+    /// as hard as it may counts as met, however wide its [`Met::gap`] or its [`Met::turn_left`]. It says "balanced here",
+    /// not "the best there is": a body has more than one way to hold another. With nothing to solve it's true.
     pub settled: bool,
     /// What was made least: how far every pose is from its target, and what the goals leave open. It compares two
     /// answers to one problem, and nothing else.

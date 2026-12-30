@@ -17,8 +17,8 @@ use crate::rows::{MEMBERS, Rows};
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
-    LET_GO, MOST_ROUNDS, RELAXATION, ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, STEP_ABSURD, STEP_MOVE,
-    STEP_TURN, TAKE_UP, TOUCHING,
+    LET_GO, MOST_ROUNDS, RELAXATION, ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, SETTLED_WAY,
+    STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
 };
 
 /// How a solve ended.
@@ -102,7 +102,8 @@ impl<R: Real> Work<R> {
         self.take(problem)?;
         unlock(&mut self.figures, &self.limits, &self.rows.aims);
         let mut ended = Ended::default();
-        let (mut omega, mut went) = (R::ONE, R::of(f32::INFINITY));
+        // How much of the last step was taken, how long it was, and how long the one before.
+        let (mut omega, mut went, mut before) = (R::ONE, R::of(STEP_ABSURD), R::of(STEP_ABSURD));
         loop {
             let left_out = self.rows.write(&self.figures, &mut self.limits, &mut self.matrix.spreads);
             ended.left_out = ended.left_out.max(left_out);
@@ -114,13 +115,14 @@ impl<R: Real> Work<R> {
                 }
                 self.press_touched();
             } else {
-                ended.settled = went < R::of(SETTLED_STEP) && self.rows.met();
+                ended.settled = stands_still(omega, went, before) && self.rows.met();
             }
             if ended.settled || ended.iterations == problem.iterations {
                 return Ok(ended);
             }
             self.set_out();
             ended.gave_up = ended.gave_up.saturating_add(u8::from(!self.press()));
+            before = went;
             went = self.length(R::of(SETTLED_ARM));
             if went.partial_cmp(&R::of(STEP_ABSURD)) != Some(Ordering::Less) {
                 // A number that isn't one is no step either. The pose stays the last one that was a pose.
@@ -256,6 +258,14 @@ impl<R: Real> Work<R> {
         self.last.extend_from_slice(&self.step);
         by
     }
+}
+
+/// Whether a pose has as good as arrived, after a step as long as `went` of which it took `omega`. The way that's left
+/// is what all the next steps come to if each shrinks as this one did from the one `before`. A step that didn't shrink
+/// has no end in sight.
+fn stands_still<R: Real>(omega: R, went: R, before: R) -> bool {
+    // omega went / (1 - went / before) is that way, with this step in it.
+    went < R::of(SETTLED_STEP) && omega * went * before <= R::of(SETTLED_WAY) * (before - went)
 }
 
 /// What's asked must be something the crate can answer: whole numbers of the right things.

@@ -7,7 +7,7 @@ use sapphire_math::Vec3;
 use sapphire_math::det::quat_from_axis_angle;
 
 use super::*;
-use crate::common::{Dice, Scene, cases, fingers, hand_turned, handshake, palm_turned};
+use crate::common::{Dice, Scene, apart, cases, fingers, hand_turned, handshake, palm_turned};
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit};
 use crate::tuning::FACING_ARM;
@@ -213,6 +213,40 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     work.step = scaled(-long);
     let back = work.relaxation(taken);
     assert!((back - 0.25).abs() < 1e-6, "{back}");
+}
+
+/// Short steps aren't enough to be there: they have to shrink fast enough to come to little.
+#[test]
+fn a_pose_stands_still_when_little_way_is_left() {
+    let short = f64::from(SETTLED_STEP) / 2.0;
+    for (shrunk_to, still) in [(0.1, true), (0.8, true), (0.95, false), (1.0, false), (1.1, false)] {
+        assert_eq!(stands_still(1.0, short, short / shrunk_to), still, "a step {shrunk_to} times the last");
+    }
+    assert!(!stands_still(1.0, 3.0 * short, 100.0), "a long one isn't still, however it shrank");
+    assert!(stands_still(1.0, 0.0, 0.0), "nothing moves");
+}
+
+/// Where a case settles is where it ends, to the way that may be left.
+#[test]
+fn a_settled_pose_goes_no_farther() {
+    for (case, scene) in cases_and_facings() {
+        let mut work = Work::<f64>::new(Room::EIGHT);
+        assert!(scene.problem(200, |problem| work.solve(problem)).unwrap().settled, "{case}");
+        let settled: Vec<_> = work.figures.iter().map(Figure::frames).collect();
+        let mut omega = 1.0;
+        for _ in 0..300 {
+            work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
+            work.set_out();
+            work.press();
+            omega = work.take_step(work.relaxation(omega));
+        }
+        let last = work.length(SETTLED_ARM.into());
+        assert!(last < 1e-7, "{case}: still going by {last} m");
+        for (pose, figure) in settled.iter().zip(&work.figures) {
+            let off = apart(pose, &figure.frames());
+            assert!(off < 1.5 * SETTLED_WAY, "{case}: {off} m on");
+        }
+    }
 }
 
 /// Where a solve settles, each joint is as far from its target as the pulls take it: the pose that costs least nearby.

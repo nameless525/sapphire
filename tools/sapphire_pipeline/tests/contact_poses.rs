@@ -15,9 +15,11 @@
 //! cargo test -p sapphire_pipeline --test contact_poses -- --ignored --nocapture
 //! ```
 //!
-//! It prints first how far each case has moved and how much dearer it is, so read that before you keep what it wrote. The
-//! prototype isn't kept, so from then on the file holds the solver to itself, and `STOPS_SHORT` is empty. For bodies as they
-//! ship now set `SAPPHIRE_BAKE_CONTACT_BODIES`: then it writes `contact_bodies.txt` too, and never otherwise.
+//! It prints first how far each case has moved and how much dearer it is, and it fails once it has written anything new, so
+//! that cargo shows them: read that before you keep what it wrote. The prototype isn't kept, so from then on the file holds
+//! the solver to itself, and `STOPS_SHORT` is empty. For bodies as they ship now set `SAPPHIRE_BAKE_CONTACT_BODIES`: then it
+//! writes `contact_bodies.txt` too, and never otherwise. Do that only while `every_case_ends_where_it_did` passes, or nobody
+//! can tell what the bodies changed from what the solver did.
 //!
 //! Each case is solved with bodies free to be in each other, and again with them kept apart. Three more are solved only
 //! kept apart: an embrace, a palm on one's own chest, and palms on a table.
@@ -632,8 +634,13 @@ fn record_where_every_case_ends() {
             writeln!(text, "{}", numbers.join(" ")).unwrap();
         }
     }
+    let cases = |text: &str| -> Vec<String> {
+        text.lines().filter(|line| !line.starts_with('#')).map(String::from).collect()
+    };
+    let same = cases(&text) == cases(&file);
     if let Some(bodies) = new_bodies {
         fs::write(bodies_file(), bodies).unwrap();
     }
     fs::write(poses_file(), text).unwrap();
+    assert!(same, "it's written, and it changed: read above how far each case moved before you keep it");
 }

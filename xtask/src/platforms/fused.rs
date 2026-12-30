@@ -305,8 +305,10 @@ impl Allowed {
         let reasons = reasons.chain(allowed.system.values().map(|system| &system.reason));
         let mut reasons = reasons.chain(allowed.helpers.values()).chain(allowed.data.values());
         ensure!(reasons.all(|reason| reason.len() > 10), "something is allowed with no reason");
-        let mut symbols = allowed.system.values().flat_map(|system| &system.symbols);
-        ensure!(symbols.all(|symbol| symbol.len() > 4), "a system's symbol takes nearly any name");
+        // A whole name takes no other, however short: `sin`.
+        let patterns = allowed.system.values().flat_map(|system| &system.symbols);
+        let mut patterns = patterns.filter(|pattern| pattern.contains('*'));
+        ensure!(patterns.all(|pattern| pattern.len() > 4), "a system's symbol takes nearly any name");
         Ok(allowed)
     }
 
@@ -665,7 +667,7 @@ mod tests {
 
         [system.crt]
         reason = "picks its maths by the processor, so the simulation calls none of it"
-        symbols = ["*_fma3"]
+        symbols = ["*_fma3", "sin"]
 
         [helpers]
         fmaf = "`f32::mul_add` where asked for"
@@ -844,14 +846,14 @@ mod tests {
             let fused = names.iter().map(|name| crt(name)).collect();
             allowed.read("game_app", &report("x86_64", fused), &crates(), false)
         };
-        let (table, problems) = read(&["sinf_fma3", "mystery_a", "mystery_b"]);
+        let (table, problems) = read(&["sinf_fma3", "sin", "sinf", "mystery"]);
         assert_eq!(
             table,
-            "  system crt: sinf_fma3: 1 vfmadd231ss\n  unknown: mystery_a: 1 vfmadd231ss\n  \
-             unknown: mystery_b: 1 vfmadd231ss\n"
+            "  system crt: sin: 1 vfmadd231ss\n  system crt: sinf_fma3: 1 vfmadd231ss\n  \
+             unknown: mystery: 1 vfmadd231ss\n  unknown: sinf: 1 vfmadd231ss\n"
         );
         let named: Vec<_> = problems.iter().map(|problem| problem.split(':').next().unwrap()).collect();
-        assert_eq!(named, ["nothing says whose `mystery_a` is", "nothing says whose `mystery_b` is"]);
+        assert_eq!(named, ["nothing says whose `mystery` is", "nothing says whose `sinf` is"]);
         // Under one of the simulation's functions it's that function's.
         let step = ("sapphire_physics::world::step", SWEEP.1);
         assert_eq!(refused(vec![site("vfmadd231ss", &[step, ("sinf_fma3", "")])]).len(), 1);
@@ -1011,6 +1013,7 @@ mod tests {
             ("simulation = true", "simulated = true"),
             ("\"picks its maths by the processor, so the simulation calls none of it\"", "\"maths\""),
             ("*_fma3", "*"),
+            ("\"sin\"", "\"s*n\""),
         ] {
             assert!(LISTS.contains(from));
             assert!(Allowed::parse(&LISTS.replace(from, to)).is_err(), "{to}");

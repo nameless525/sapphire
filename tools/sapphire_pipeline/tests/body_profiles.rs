@@ -6,6 +6,7 @@
 
 #![expect(clippy::print_stderr, reason = "what each kind's body measures is the figure owed")]
 
+#[path = "support/characters.rs"]
 mod characters;
 
 use std::fs;

@@ -1,0 +1,231 @@
+//! What a solve needs to work in, and what it gives back.
+
+use std::fmt;
+
+use sapphire_body::Frame;
+use sapphire_contact::ContactSet;
+use sapphire_math::Vec3;
+
+use crate::figure::SEGMENTS;
+use crate::maths::Vector;
+use crate::real::Real;
+use crate::rows::Aim;
+use crate::solve::{Ended, Work};
+
+/// How much a [`Scratch`] and a [`Solution`] have room for.
+///
+/// The matrix's numbers grow with how much a problem hangs together: a planted foot takes 15, and a hand that holds
+/// another's three for each earlier row of the two bodies'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    /// Eight at most.
+    pub members: usize,
+    pub goals: usize,
+    /// Three a goal, two more for facing or three for a whole frame, and one for each limit that a joint is near.
+    pub rows: usize,
+    /// The numbers in the matrix.
+    pub numbers: usize,
+}
+
+impl Room {
+    /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: the
+    /// matrix is full first. With every heel and ball planted it holds some 26 more goals between two members whose
+    /// normals should meet, and the limits of joints share it: from the 22nd on some are left out (see
+    /// [`Report::left_out`]).
+    pub const EIGHT: Self = Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 320, numbers: 9_000 };
+    /// For up to six: with every heel and ball planted, some 18 more goals of that kind.
+    pub const SIX: Self = Self { members: 6, goals: 72, rows: 200, numbers: 4_300 };
+}
+
+/// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads.
+#[derive(Clone, Debug)]
+pub struct Scratch {
+    pub(crate) work: Work<f32>,
+}
+
+impl Scratch {
+    #[must_use]
+    pub fn new(room: Room) -> Self {
+        Self { work: Work::new(room) }
+    }
+}
+
+/// How a goal came out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Met {
+    /// How far its first end is from where it should be, in metres.
+    pub gap: f32,
+    /// How far its facing is off, in radians: 0 where it asks for none, and for a whole frame the one turn that would
+    /// bring both directions round.
+    pub turn_left: f32,
+    /// How hard its place pulls, in the unit that moves a pelvis of pose weight 1 by a metre. A grip or a touch pulls
+    /// with 3 at most, and a support with 30, both times the goal's weight.
+    pub pull: f32,
+}
+
+/// The poses and the goals of the last solve.
+#[derive(Clone, Debug)]
+pub struct Solution {
+    poses: Vec<[Frame; SEGMENTS]>,
+    offsets: Vec<[Frame; SEGMENTS]>,
+    root_wants: Vec<Vec3>,
+    goals: Vec<Met>,
+}
+
+impl Solution {
+    /// An empty one. It never grows within `room`.
+    #[must_use]
+    pub fn new(room: Room) -> Self {
+        Self {
+            poses: Vec::with_capacity(room.members),
+            offsets: Vec::with_capacity(room.members),
+            root_wants: Vec::with_capacity(room.members),
+            goals: Vec::with_capacity(room.goals),
+        }
+    }
+
+    /// A member's pose, as its target was given: a frame a segment under its parent, the pelvis's in the group's frame.
+    #[must_use]
+    pub fn pose(&self, member: usize) -> &[Frame] {
+        &self.poses[member]
+    }
+
+    /// What the pose adds to the target: the pelvis's move in its translation, and for each segment the turn that goes
+    /// before the target's own, in the parent's axes. So a caller fades a hold out by these, over whatever its clip does.
+    #[must_use]
+    pub fn offsets(&self, member: usize) -> &[Frame] {
+        &self.offsets[member]
+    }
+
+    /// Where a member's root would go to meet its widest contact, from where its target has it: as far as it has moved,
+    /// and that contact's gap. An estimate, for whoever may move the member by more than the solve does.
+    #[must_use]
+    pub fn root_wants(&self, member: usize) -> Vec3 {
+        self.root_wants[member]
+    }
+
+    /// How a goal came out, by its place in [`Problem::goals`](crate::Problem::goals).
+    #[must_use]
+    pub fn goal(&self, goal: usize) -> Met {
+        self.goals[goal]
+    }
+
+    /// Takes the answer out of `work`.
+    pub(crate) fn fill<R: Real>(&mut self, work: &Work<R>) {
+        let (figures, list) = (&work.figures, &work.rows.list);
+        self.poses.clear();
+        self.offsets.clear();
+        self.root_wants.clear();
+        self.goals.clear();
+        self.goals.resize(work.rows.aims.len(), Met::default());
+        for aim in &work.rows.aims {
+            let miss = aim.miss(figures);
+            self.goals[aim.goal] =
+                Met { gap: miss.way.length().get(), turn_left: miss.turn.get(), pull: aim.pull(list).get() };
+        }
+        for (m, figure) in figures.iter().enumerate() {
+            self.poses.push(figure.frames());
+            self.offsets.push(figure.offsets());
+            let mut widest = (R::ZERO, Vector::default());
+            for aim in work.rows.aims.iter().filter(|aim| aim.weight() > R::ZERO) {
+                let Some(way) = way_for(aim, m, aim.miss(figures).way) else { continue };
+                let gap = way.length();
+                if gap > widest.0 {
+                    widest = (gap, way);
+                }
+            }
+            self.root_wants.push((figure.root_moved() + widest.1).get());
+        }
+    }
+}
+
+/// The way that member `m` would go to close a gap: none where it isn't one of the ends, or is both.
+fn way_for<R: Real>(aim: &Aim<R>, m: usize, way: Vector<R>) -> Option<Vector<R>> {
+    match aim.members().map(|member| member == Some(m)) {
+        [true, false] => Some(-way),
+        [false, true] => Some(way),
+        _ => None,
+    }
+}
+
+/// How a solve went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Report {
+    pub iterations: u8,
+    /// Whether the pose stands still with every row met within 0.05 mm and 0.05°: the last step was under 0.2 mm, and
+    /// the way that's left is under a millimetre if the next ones go on shrinking as that one did. A contact that pulls
+    /// as hard as it may counts as met, however wide its [`Met::gap`] or its [`Met::turn_left`]. It says "balanced here",
+    /// not "the best there is": a body has more than one way to hold another. With nothing to solve it's true.
+    pub settled: bool,
+    /// What was made least: how far every pose is from its target, and what the goals leave open. It compares two
+    /// answers to one problem, and nothing else, and only while every goal has its full weight: one that's under way is
+    /// in it by about what it costs.
+    pub cost: f32,
+    /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
+    /// wherever the target has a joint.
+    pub past_limit: f32,
+    /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
+    /// [`Solution::root_wants`] says where it would go.
+    pub root_stopped: u8,
+    /// Limits left out for want of room.
+    pub left_out: u16,
+    /// How often it gave up finding which limits press, and took the step it had.
+    pub gave_up: u8,
+}
+
+impl Report {
+    pub(crate) fn of<R: Real>(ended: &Ended, work: &Work<R>) -> Self {
+        let (figures, rows) = (&work.figures, &work.rows);
+        let mut cost = R::ZERO;
+        for aim in &rows.aims {
+            cost = cost + aim.cost(&rows.list);
+        }
+        let (mut past_limit, mut root_stopped) = (R::ZERO, 0);
+        for (m, figure) in figures.iter().enumerate() {
+            cost = cost + figure.cost();
+            past_limit = past_limit.max(work.limits[m].past(figure));
+            root_stopped |= u8::from(figure.root_stopped()) << m;
+        }
+        Self {
+            iterations: ended.iterations,
+            settled: ended.settled,
+            cost: cost.get(),
+            past_limit: past_limit.get(),
+            root_stopped,
+            left_out: u16::try_from(ended.left_out).unwrap_or(u16::MAX),
+            gave_up: ended.gave_up,
+        }
+    }
+}
+
+/// Why nothing was solved. Nothing has moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsolved {
+    /// A target or a goal has a number that isn't one.
+    NotFinite,
+    /// A target's rotation isn't a unit turn, or a goal's normal or tangent no unit vector, or the two aren't at right
+    /// angles where its facing goes by both, or something is more than 256 m from the group's origin along an axis.
+    Malformed,
+    /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
+    NoRoom,
+    /// A target isn't a body's 19 segments, or a goal is on a member that isn't there.
+    Mismatched,
+    /// A goal is a [`ContactKind::KeepOut`](sapphire_contact::ContactKind::KeepOut), which can't be solved yet.
+    KeepOut,
+}
+
+impl fmt::Display for Unsolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotFinite => "a target or a goal has a number that isn't one",
+            Self::Malformed => "a target or a goal has a turn, a direction or a place that can't be one",
+            Self::NoRoom => "there are more members or contacts than room",
+            Self::Mismatched => {
+                "a target isn't a body's 19 segments, or a goal is on a member that isn't there"
+            }
+            Self::KeepOut => "a goal is a keep-out, which can't be solved yet",
+        })
+    }
+}
+
+impl std::error::Error for Unsolved {}

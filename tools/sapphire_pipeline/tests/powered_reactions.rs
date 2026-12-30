@@ -5,6 +5,7 @@
 
 #![expect(clippy::print_stderr, reason = "how far off each is, is the figure owed")]
 
+#[path = "support/characters.rs"]
 mod characters;
 
 use std::fs;

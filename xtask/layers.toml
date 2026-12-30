@@ -94,6 +94,9 @@ sapphire_nav = { kind = "runtime", layer = 3 }
 sapphire_body_pose = { kind = "runtime", layer = 3 }
 # Presentation animation adds jobs and secondary motion beside the shared pose evaluator.
 sapphire_anim = { kind = "runtime", layer = 3 }
+# From contacts to poses (M7 I4, ADR 0006): plain data in and out, so what decides who is in a group never solves, and
+# this never asks who is. Presentation, so not in [simulation], which may not reach it.
+sapphire_contact_solver = { kind = "runtime", layer = 3 }
 sapphire_input = { kind = "runtime", layer = 3 }
 sapphire_render = { kind = "runtime", layer = 3 }
 # Time of day's model (keys, timelines, looks), beside the renderer rather than above it: the
@@ -308,6 +311,7 @@ edges = [
 # may be in their dependency trees through normal dependencies, so a replay builds quickly and runs
 # with no window and no GPU. Each also has a clippy.toml banning what breaks determinism: the same
 # file in every one, holding every workspace ban too, since a crate's file replaces the workspace's.
+# A crate that isn't listed and keeps the same bans, as sapphire_contact_solver does, is held to that file too.
 #
 # `wgpu-types` isn't listed: bevy_reflect's `std` feature names it as a weak optional dependency
 # (`wgpu-types?/std`), and `cargo metadata`'s graph keeps those though nothing builds it. `cargo tree
@@ -325,6 +329,7 @@ forbidden = [
     "naga",
     "sapphire_anim",
     "sapphire_audio",
+    "sapphire_contact_solver",
     "sapphire_input",
     "sapphire_platform",
     "sapphire_ragdoll",
@@ -360,7 +365,7 @@ sapphire_jolt_sys = ["sapphire_physics"]
 # plain data, and what needs two of them sits above both. A new solver joins the list when its crate does. The
 # table itself has to be here.
 [solvers]
-crates = ["sapphire_ragdoll"]
+crates = ["sapphire_contact_solver", "sapphire_ragdoll"]
 
 # Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
 # optional ones, each on the list and nothing else on it. To add a dependency to one of these, ask first whether
@@ -370,10 +375,12 @@ crates = ["sapphire_ragdoll"]
 # here, where without a list each would leave 11, and their merge 12 and nothing listed.
 #
 # `sapphire_body` and `sapphire_contact` have one for another reason: whatever solves a body or a contact reads them,
-# and must link no asset server, no skeleton's format and no other solver by them (ADR 0006).
+# and must link no asset server, no skeleton's format and no other solver by them (ADR 0006). So has the solver of
+# contacts, which takes nothing but what those two say.
 [names]
 sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 sapphire_contact = ["sapphire_body", "sapphire_math"]
+sapphire_contact_solver = ["sapphire_body", "sapphire_contact", "sapphire_math"]
 sapphire_assets = [
     "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",

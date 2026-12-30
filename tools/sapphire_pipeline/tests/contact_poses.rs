@@ -1,0 +1,364 @@
+//! Shipped people in contact (M7 I4): six bodies as they cook, two by two, in the pose their idle clip begins with, and
+//! the contact solver run until it settles. Its poses are held to those that the solver's prototype came to on the same
+//! bodies, in `contact_poses.txt` beside this, and what each answer costs to what it did.
+//!
+//! **When a body or a clip changes,** so do these poses. Then `every_case_ends_where_it_did` fails, and names each case
+//! with how far off it is. If nothing but the body or the clip is why (the solver's own files are as they were), run
+//! this file's ignored test, which writes `contact_poses.txt` from the solver as it is, and say in the change that it
+//! did. The prototype isn't kept, so from then on the file holds the solver to itself, and `STOPS_SHORT` is empty.
+//!
+//! Nothing keeps bodies apart yet, so the cases are ones that hardly need it.
+
+#![expect(clippy::print_stderr, reason = "how far off each case is, is the figure owed")]
+
+use std::f32::consts::PI;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use sapphire_anim::{Clip, Skeleton};
+use sapphire_assets::physique::body_on;
+use sapphire_body::{AnchorId, Body, Frame, Physique, SegmentId};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
+use sapphire_contact_solver::{
+    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve,
+};
+use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin_cos};
+use sapphire_math::{Transform, Vec3};
+use sapphire_pipeline::cook::{Cook, CookReport};
+
+#[path = "support/characters.rs"]
+mod characters;
+
+use characters::{TestDir, aligned, characters, cook_tree};
+
+type Pose = [Frame; SegmentId::COUNT];
+
+/// The most that a place on a body may be from where the file has it, in millimetres.
+const NEAR: f32 = 0.1;
+
+/// The most that an answer's cost may differ from the file's, as a share of it.
+const COST_NEAR: f32 = 1e-3;
+
+/// The cases that end farther off, and the most each may, in millimetres. The file has where the prototype stood when
+/// nothing moved any more, and the crate stops once it reckons less than a millimetre is left (`SETTLED_WAY` in its
+/// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding: the three
+/// that vary most have the most of 400 tries whose targets lay a hair apart. Run on in `f64` until nothing moves, all 24
+/// end within 0.01 mm. One that comes within [`NEAR`] leaves this list.
+const STOPS_SHORT: &[(&str, f32)] = &[
+    ("hero wren: a handshake out of reach", 0.21),
+    ("hero wren: five hold one", 0.22),
+    ("hero wren: seven hold one", 0.20),
+    ("character dockhand: a handshake out of reach", 0.57),
+    ("character dockhand: one alone on low ground", 0.12),
+    ("character dockhand: a ring of six", 0.21),
+    ("character dockhand: five hold one", 0.38),
+    ("character dockhand: seven hold one", 0.42),
+    ("lady porter: a handshake out of reach", 0.43),
+    ("lady porter: one alone on low ground", 0.20),
+    ("lady porter: a ring of six", 0.28),
+    ("lady porter: five hold one", 0.24),
+    ("lady porter: seven hold one", 0.33),
+];
+
+/// Who meets whom: a body and the clip it stands in, twice.
+const PAIRS: [[(&str, &str); 2]; 3] = [
+    [("hero", "idle_combat"), ("wren", "idle_combat")],
+    [("character", "idle"), ("dockhand", "stand")],
+    [("lady", "stand"), ("porter", "look_around")],
+];
+
+struct Someone {
+    name: &'static str,
+    body: Body,
+    stands: Pose,
+}
+
+fn poses_file() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contact_poses.txt")
+}
+
+/// Everybody of [`PAIRS`], cooked once for the whole binary.
+fn everybody() -> &'static [Someone] {
+    static EVERYBODY: OnceLock<Vec<Someone>> = OnceLock::new();
+    EVERYBODY.get_or_init(|| {
+        let (tree, out) = (characters(), TestDir::new("contact_poses"));
+        let report =
+            cook_tree(&tree.0, &out.0, None, Cook::Desktop).unwrap_or_else(|error| panic!("{error:?}"));
+        PAIRS.iter().flatten().map(|&(name, clip)| someone(&report, name, clip)).collect()
+    })
+}
+
+/// `name`'s body, as `clip` begins on it.
+fn someone(report: &CookReport, name: &'static str, clip: &str) -> Someone {
+    let read = |path: &Path| aligned(&fs::read(path).unwrap());
+    let of = |extension: &'static str| {
+        report.assets.iter().filter(move |asset| asset.output.extension().is_some_and(|e| e == extension))
+    };
+    let physique = of("sphysique").find(|asset| asset.output.file_stem().unwrap() == name).expect("its body");
+    let physique = Physique::from_cooked(&read(&physique.output)).unwrap();
+    let rig = physique.rig;
+    let bytes = read(&report.assets.iter().find(|asset| asset.id == rig).expect("its rig").output);
+    let skeleton = Skeleton::read(&bytes).unwrap();
+    let rest: Vec<Transform> = sapphire_anim::rest_pose(skeleton);
+    let mut joints = rest.clone();
+    let found = of("sclip").any(|asset| {
+        let bytes = read(&asset.output);
+        let clip = Clip::read(&bytes)
+            .ok()
+            .filter(|found| found.name.as_str() == clip && found.check_skeleton(skeleton).is_ok());
+        if let Some(clip) = clip {
+            sapphire_anim::sample(clip, 0.0, &rest, &mut joints);
+        }
+        clip.is_some()
+    });
+    assert!(found, "{clip} on {name}'s rig");
+    let body = body_on(physique, rig, skeleton).unwrap().expect("a body");
+    let stands = body.segments_from_joints(&joints);
+    Someone { name, body, stands }
+}
+
+/// What one case asks. Whoever is even is the first of the pair.
+struct Case<'a> {
+    name: &'static str,
+    who: Vec<&'a Someone>,
+    targets: Vec<Pose>,
+    goals: Vec<Goal>,
+}
+
+impl<'a> Case<'a> {
+    /// `pair` in turns at the places `at` (x, z and the way they face), with their feet planted where they are.
+    fn new(name: &'static str, pair: [&'a Someone; 2], at: &[(f32, f32, f32)]) -> Self {
+        let who: Vec<_> = (0..at.len()).map(|member| pair[member % 2]).collect();
+        let targets = who.iter().zip(at).map(|(who, &(x, z, yaw))| {
+            let turn = quat_from_axis_angle(Vec3::Y, yaw);
+            let mut pose = who.stands;
+            pose[0].translation = quat_rotate(turn, pose[0].translation) + Vec3::new(x, 0.0, z);
+            pose[0].rotation = quat_normalize(quat_mul(turn, pose[0].rotation));
+            pose
+        });
+        let mut case = Self { name, targets: targets.collect(), who, goals: Vec::new() };
+        for member in 0..at.len() {
+            case.plant(member, [0.0; 2]);
+        }
+        case
+    }
+
+    fn on(&self, member: usize, anchor: &str) -> Site {
+        let anchor = self.who[member].body.anchor(AnchorId::named(anchor).expect(anchor)).unwrap();
+        let [point, normal, tangent] = [anchor.point, anchor.normal, anchor.tangent].map(Vec3::from);
+        Site::On { member: member as u8, segment: anchor.segment, place: Place { point, normal, tangent } }
+    }
+
+    fn add(&mut self, ends: [Site; 2], kind: ContactKind) {
+        let (flags, gap, weight, key) = (ContactFlags::NONE, 0.0, ContactLoad::FULL, self.goals.len() as u64);
+        self.goals.push(Goal { ends, kind, flags, gap, weight, key });
+    }
+
+    fn grip(&mut self, a: (usize, &str), b: (usize, &str)) {
+        self.add([self.on(a.0, a.1), self.on(b.0, b.1)], ContactKind::Grip);
+    }
+
+    /// Holds both feet where the target has them, `lift` higher under the left and under the right.
+    fn plant(&mut self, member: usize, lift: [f32; 2]) {
+        for (anchor, lift) in
+            [("heel_l", lift[0]), ("ball_l", lift[0]), ("heel_r", lift[1]), ("ball_r", lift[1])]
+        {
+            let foot = self.on(member, anchor);
+            let Site::On { segment, place: Place { point, normal, tangent }, .. } = foot else {
+                unreachable!()
+            };
+            let frame = Body::in_model(&self.targets[member])[segment.index()];
+            let turned = |v| quat_rotate(frame.rotation, v);
+            let point = frame.point(point) + Vec3::Y * lift;
+            let ground = Place { point, normal: -turned(normal), tangent: turned(tangent) };
+            self.add([foot, Site::At(ground)], ContactKind::Support);
+        }
+    }
+
+    fn solve(&self, scratch: &mut Scratch, out: &mut Solution) -> Report {
+        let members: Vec<_> = (self.who.iter().zip(&self.targets))
+            .map(|(who, target)| Member { body: &who.body, target, free: Free::ALL })
+            .collect();
+        solve(&Problem { members: &members, goals: &self.goals, iterations: 200 }, scratch, out).unwrap()
+    }
+}
+
+/// `count` places round a circle, facing in, one every `count`th of the way round.
+fn circle(count: usize, radius: f32) -> impl Iterator<Item = (f32, f32, f32)> {
+    (0..count).map(move |at| {
+        let round = at as f32 / count as f32 * 2.0 * PI;
+        let (sin, cos) = sin_cos(round);
+        (radius * sin, radius * cos, round + PI)
+    })
+}
+
+fn cases(pair: [&Someone; 2]) -> Vec<Case<'_>> {
+    let facing = |apart: f32| [(0.0, 0.0, 0.0), (0.0, apart, PI)];
+    let handshake = |name, apart, weight| {
+        let mut case = Case::new(name, pair, &facing(apart));
+        case.grip((0, "palm_r"), (1, "palm_r"));
+        let hands = case.goals.last_mut().unwrap();
+        (hands.flags, hands.weight) = (ContactFlags::ALIGN_NORMAL, ContactLoad::from_share(weight).unwrap());
+        case
+    };
+    let mut cases = vec![
+        handshake("a handshake", 0.8, 1.0),
+        handshake("a handshake at half weight", 0.8, 0.5),
+        handshake("a handshake out of reach", 1.9, 1.0),
+    ];
+
+    let mut leaning = Case::new("leaning back to back", pair, &facing(-0.45));
+    leaning.grip((0, "upper_back"), (1, "upper_back"));
+    let mut alone = Case::new("one alone on low ground", pair, &[(0.0, 0.0, 0.0)]);
+    alone.goals.clear();
+    alone.plant(0, [-0.25, 0.05]);
+
+    let mut ring = Case::new("a ring of six", pair, &circle(6, 0.95).collect::<Vec<_>>());
+    // Each faces in, so the next one round is beside the hand on that side: the one that's nearer.
+    let near = |hand: SegmentId| {
+        let there = Body::in_model(&ring.targets[0])[hand.index()].translation;
+        there.distance(ring.targets[1][0].translation)
+    };
+    let (hand, other) = if near(SegmentId::LeftHand) < near(SegmentId::RightHand) {
+        ("palm_l", "palm_r")
+    } else {
+        ("palm_r", "palm_l")
+    };
+    for member in 0..6 {
+        ring.grip((member, hand), ((member + 1) % 6, other));
+    }
+
+    let round_one =
+        |count, radius| [(0.0, 0.0, 0.0)].into_iter().chain(circle(count, radius)).collect::<Vec<_>>();
+    let mut five = Case::new("five hold one", pair, &round_one(5, 0.75));
+    for (at, held) in
+        ["sternum", "shoulder_top_l", "upper_back", "scapula_l", "shoulder_top_r"].iter().enumerate()
+    {
+        five.grip((at + 1, "palm_r"), (0, held));
+    }
+    let mut seven = Case::new("seven hold one", pair, &round_one(7, 0.85));
+    let held = [
+        ["chest_front_l", "chest_front_r"],
+        ["shoulder_top_l", "upper_arm_l"],
+        ["elbow_l", "waist_l"],
+        ["scapula_l", "mid_back"],
+        ["scapula_r", "lower_back"],
+        ["elbow_r", "waist_r"],
+        ["shoulder_top_r", "upper_arm_r"],
+    ];
+    for (at, [right, left]) in held.into_iter().enumerate() {
+        seven.grip((at + 1, "palm_r"), (0, right));
+        seven.grip((at + 1, "palm_l"), (0, left));
+    }
+    cases.extend([leaning, alone, ring, five, seven]);
+    cases
+}
+
+/// The places of a member that the file has: six segments' joints, and a place 0.1 m from each along its x.
+fn places(pose: &Pose) -> Vec<Vec3> {
+    use SegmentId as S;
+    let frames = Body::in_model(pose);
+    [S::Pelvis, S::Head, S::LeftHand, S::RightHand, S::LeftFoot, S::RightFoot]
+        .into_iter()
+        .flat_map(|id| [Vec3::ZERO, Vec3::X * 0.1].map(|place| frames[id.index()].point(place)))
+        .collect()
+}
+
+/// A case as the file has it.
+struct Recorded<'a> {
+    name: &'a str,
+    cost: f32,
+    /// Each member's [`places`].
+    poses: Vec<Vec<Vec3>>,
+}
+
+fn read_poses(file: &str) -> Vec<Recorded<'_>> {
+    let mut recorded: Vec<Recorded<'_>> = Vec::new();
+    for line in file.lines().filter(|line| !line.starts_with('#')) {
+        if let Some(name) = line.strip_prefix("case ") {
+            recorded.push(Recorded { name, cost: f32::NAN, poses: Vec::new() });
+            continue;
+        }
+        let case = recorded.last_mut().expect("a case's name first");
+        if let Some(cost) = line.strip_prefix("cost ") {
+            case.cost = cost.parse().unwrap();
+        } else {
+            let numbers: Vec<f32> = line.split(' ').map(|n| n.parse::<f32>().unwrap() * 1e-5).collect();
+            case.poses.push(numbers.as_chunks::<3>().0.iter().copied().map(Vec3::from).collect());
+        }
+    }
+    recorded
+}
+
+/// Every case of every pair, by its name in the file, solved: what the solver says of it and its members' places.
+fn solved() -> Vec<(String, Report, Vec<Vec<Vec3>>)> {
+    let (mut scratch, mut out) = (Scratch::new(Room::EIGHT), Solution::new(Room::EIGHT));
+    let mut solved = Vec::new();
+    for pair in everybody().as_chunks::<2>().0 {
+        for case in cases(pair.each_ref()) {
+            let report = case.solve(&mut scratch, &mut out);
+            let poses = (0..case.who.len()).map(|member| places(out.pose(member).try_into().unwrap()));
+            solved.push((
+                format!("{} {}: {}", pair[0].name, pair[1].name, case.name),
+                report,
+                poses.collect(),
+            ));
+        }
+    }
+    solved
+}
+
+#[test]
+fn every_case_ends_where_it_did() {
+    let file = fs::read_to_string(poses_file()).unwrap();
+    let recorded = read_poses(&file);
+    let mut wrong = Vec::new();
+    let solved = solved();
+    assert_eq!(solved.len(), recorded.len());
+    for ((name, report, poses), Recorded { name: named, cost, poses: before }) in solved.iter().zip(&recorded)
+    {
+        assert_eq!(name, named);
+        let far = |(pose, before): (&Vec<Vec3>, &Vec<Vec3>)| {
+            pose.iter().zip(before).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max)
+        };
+        assert_eq!(poses.len(), before.len(), "{name}");
+        let off = poses.iter().zip(before).map(far).fold(0.0, f32::max);
+        let off = off * 1e3;
+        let dearer = report.cost / cost - 1.0;
+        eprintln!(
+            "{name}: {off:.3} mm off, {} iterations, cost {} ({dearer:+.1e})",
+            report.iterations, report.cost
+        );
+        let listed = STOPS_SHORT.iter().find(|(short, _)| short == name).map(|&(_, most)| most);
+        let near = off <= listed.unwrap_or(NEAR) && dearer.abs() < COST_NEAR;
+        if !near || !report.settled || report.past_limit > 1e-4 {
+            wrong.push(format!("{name}: {off:.3} mm off, {dearer:+.1e} dearer, {report:?}"));
+        } else if listed.is_some() && off <= NEAR {
+            wrong.push(format!("{name}: {off:.3} mm off, so it leaves STOPS_SHORT"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+#[ignore = "writes contact_poses.txt again; see the top of this file"]
+fn record_where_every_case_ends() {
+    let mut text = String::from(
+        "# Where the contact solver settled when `contact_poses.rs` last recorded it, by which that holds it: for each\n\
+         # member, the pelvis, the head, the hands and the feet (left, right), each its joint and the place 0.1 m from it\n\
+         # along its x, in hundredths of a millimetre. Before them what the answer costs (`Report::cost`).\n",
+    );
+    for (name, report, poses) in solved() {
+        assert!(report.settled, "{name}: {report:?}");
+        writeln!(text, "case {name}\ncost {}", report.cost).unwrap();
+        for pose in poses {
+            let numbers: Vec<String> = (pose.iter().flat_map(|place| place.to_array()))
+                .map(|n| ((f64::from(n) * 1e5).round() as i64).to_string())
+                .collect();
+            writeln!(text, "{}", numbers.join(" ")).unwrap();
+        }
+    }
+    fs::write(poses_file(), text).unwrap();
+}

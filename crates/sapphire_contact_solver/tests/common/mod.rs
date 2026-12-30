@@ -1,0 +1,538 @@
+//! Made-up people for the tests: a body with a person's sizes and limits, how it stands, and who holds whom.
+//!
+//! Whoever includes this has the crate's own names in scope over it, as the crate's unit tests and its other tests know
+//! them by different paths.
+
+#![allow(dead_code, reason = "each test binary uses its own part")]
+
+use std::f32::consts::PI;
+
+use sapphire_body::{
+    AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, Joints, Physique,
+    ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, Span,
+};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
+use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::{Quat, Transform, Vec3};
+use sapphire_serialize::AssetId;
+
+use super::{Free, Goal, Member, Place, Problem, Site};
+
+pub const SEGMENTS: usize = SegmentId::COUNT;
+pub type Pose = [Frame; SEGMENTS];
+
+/// Where each segment's joint is under its parent, for a person of 1.7 m who stands with arms hanging, faces +z and has
+/// their left at +x. Every segment's axes are the model's, so an arm and a leg lie along -y.
+fn joint(id: SegmentId) -> Vec3 {
+    use SegmentId as S;
+    let (left, v) = match id {
+        S::Pelvis => (true, [0.0, 0.92, 0.0]),
+        S::Abdomen => (true, [0.0, 0.10, 0.0]),
+        S::Chest => (true, [0.0, 0.16, 0.0]),
+        S::Neck => (true, [0.0, 0.26, 0.0]),
+        S::Head => (true, [0.0, 0.10, 0.01]),
+        S::LeftClavicle | S::RightClavicle => (id == S::LeftClavicle, [0.04, 0.20, 0.0]),
+        S::LeftUpperArm | S::RightUpperArm => (id == S::LeftUpperArm, [0.13, 0.0, 0.0]),
+        S::LeftForearm | S::RightForearm => (true, [0.0, -0.28, 0.0]),
+        S::LeftHand | S::RightHand => (true, [0.0, -0.25, 0.0]),
+        S::LeftThigh | S::RightThigh => (id == S::LeftThigh, [0.09, -0.05, 0.0]),
+        S::LeftShin | S::RightShin => (true, [0.0, -0.42, 0.0]),
+        S::LeftFoot | S::RightFoot => (true, [0.0, -0.40, 0.0]),
+    };
+    let v = Vec3::from_array(v);
+    if left { v } else { Vec3::new(-v.x, v.y, v.z) }
+}
+
+fn is_left(id: SegmentId) -> bool {
+    id < id.mirror()
+}
+
+fn limit(id: SegmentId) -> JointLimit {
+    use SegmentId as S;
+    let (down, x) = ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let reference = [0.0, 0.0, 0.0, 1.0];
+    let margin = 0.1;
+    // Along -y, a turn about x takes the far end back, and one about z takes it to the left.
+    let ball = |[back, out]: [[f32; 2]; 2], twist: f32| {
+        let [least, most] = if is_left(id) { out } else { [-out[1], -out[0]] };
+        JointLimit::SwingTwist {
+            twist_axis: down,
+            swing_axis: x,
+            reference,
+            swing: [back[0], back[1], least, most],
+            twist: [-twist, twist],
+            margin,
+        }
+    };
+    let hinge = |axis: [f32; 3], turn: f32| JointLimit::Hinge {
+        axis,
+        along: down,
+        reference,
+        range: [-0.05, 2.5],
+        slack: 0.1,
+        turn: [-turn, turn],
+        margin,
+    };
+    match id {
+        S::Pelvis => JointLimit::Free,
+        S::Abdomen | S::Chest | S::Neck | S::Head => ball([[-0.5, 0.5], [-0.4, 0.4]], 0.4),
+        S::LeftClavicle | S::RightClavicle => ball([[-0.3, 0.3], [-0.2, 0.4]], 0.1),
+        S::LeftUpperArm | S::RightUpperArm => ball([[-2.6, 0.8], [-0.6, 2.0]], 1.2),
+        S::LeftForearm | S::RightForearm => hinge([-1.0, 0.0, 0.0], 1.4),
+        S::LeftHand | S::RightHand => JointLimit::Wrist {
+            twist_axis: down,
+            swing_axis: x,
+            reference,
+            swing: [-1.2, 1.2, -0.5, 0.5],
+            twist: [-1.6, 1.6],
+            margin,
+        },
+        S::LeftThigh | S::RightThigh => ball([[-1.9, 0.5], [-0.4, 0.8]], 0.7),
+        S::LeftShin | S::RightShin => hinge(x, 0.3),
+        S::LeftFoot | S::RightFoot => ball([[-0.7, 0.5], [-0.4, 0.4]], 0.4),
+    }
+}
+
+/// The weights that the cook gives every body, by [`SegmentId`].
+const POSE_WEIGHTS: [f32; SEGMENTS] =
+    [4.0, 2.5, 2.5, 1.0, 1.0, 1.5, 1.5, 1.0, 1.0, 0.7, 0.7, 0.4, 0.4, 1.5, 1.5, 1.0, 1.0, 0.6, 0.6];
+
+/// A person `scale` × 1.7 m tall.
+pub fn person(scale: f32) -> Body {
+    let rig = AssetId::from_bytes([7; 16]);
+    let segments = SegmentId::ALL.iter().map(|&id| Segment {
+        id,
+        parent: id.parent(),
+        binding: SegmentBinding::Joint { joint: id.index() as u16, helpers: Span::default() },
+        has_solved_translation: id == SegmentId::Pelvis,
+        strength: SegmentStrength { frequency_hz: 8.0, damping_ratio: 1.0, max_torque: 90.0 },
+        mass: 3.0,
+        inertia: [0.02, 0.01, 0.02],
+        inertia_turn: [0.0, 0.0, 0.0, 1.0],
+        com_offset: [0.0; 3],
+        limit: limit(id),
+        pose_weight: POSE_WEIGHTS[id.index()],
+    });
+    let proxies = ProxyId::ALL.iter().map(|&id| BodyProxy {
+        id,
+        segment: id.segment(),
+        a: [0.0; 3],
+        b: [0.0, -0.1, 0.0],
+        radius_a: 0.05,
+        radius_b: 0.04,
+    });
+    // The tests have places of their own.
+    let anchors = AnchorId::standard().map(|id| BodyAnchor {
+        id: id.number(),
+        effector: EffectorId::standard(id).expect("a standard anchor").anchor().number(),
+        segment: SegmentId::Pelvis,
+        proxy: ProxyId::Pelvis,
+        point: [0.0, 0.0, 0.05],
+        normal: [0.0, 0.0, 1.0],
+        tangent: [0.0, 1.0, 0.0],
+        offset: 0.0,
+        radius: 0.02,
+        region: None,
+    });
+    let physique = Physique {
+        joint_count: SEGMENTS as u16,
+        segments: segments.collect(),
+        proxies: proxies.collect(),
+        anchors: anchors.collect(),
+        measures: BodyMeasures {
+            stature: 1.7 * scale,
+            hip_height: 0.87 * scale,
+            chest_depth: 0.2 * scale,
+            shoulder_width: 0.34 * scale,
+            hip_width: 0.18 * scale,
+            upper_arm: 0.28 * scale,
+            forearm: 0.25 * scale,
+            hand: 0.18 * scale,
+            thigh: 0.42 * scale,
+            shin: 0.4 * scale,
+            foot: 0.22 * scale,
+            mass: 3.0 * SEGMENTS as f32,
+        },
+        ..Physique::none(rig)
+    };
+    let parents: Vec<Option<u16>> =
+        SegmentId::ALL.iter().map(|id| id.parent().map(|parent| parent.index() as u16)).collect();
+    let rest: Vec<Transform> =
+        SegmentId::ALL.iter().map(|&id| Transform::from_translation(joint(id) * scale)).collect();
+    let joints = Joints { parents: &parents, rest: &rest };
+    Body::new(physique, rig, joints).expect("a sound profile").expect("a body")
+}
+
+/// How a person `scale` × 1.7 m tall stands: arms a little out and bent, knees soft.
+pub fn standing(scale: f32) -> Pose {
+    use SegmentId as S;
+    let mut pose = SegmentId::ALL
+        .iter()
+        .map(|&id| Frame { translation: joint(id) * scale, rotation: Quat::IDENTITY })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("a frame a segment");
+    for (id, axis, angle) in [
+        (S::LeftUpperArm, Vec3::Z, 0.2),
+        (S::RightUpperArm, Vec3::Z, -0.2),
+        (S::LeftForearm, Vec3::X, -0.35),
+        (S::RightForearm, Vec3::X, -0.35),
+        (S::LeftThigh, Vec3::X, -0.1),
+        (S::RightThigh, Vec3::X, -0.1),
+        (S::LeftShin, Vec3::X, 0.2),
+        (S::RightShin, Vec3::X, 0.2),
+        (S::LeftFoot, Vec3::X, -0.1),
+        (S::RightFoot, Vec3::X, -0.1),
+    ] {
+        turn(&mut pose, id, axis, angle);
+    }
+    pose
+}
+
+/// Turns a segment of `pose` by `angle` about `axis` of its parent.
+pub fn turn(pose: &mut Pose, id: SegmentId, axis: Vec3, angle: f32) {
+    let frame = &mut pose[id.index()];
+    frame.rotation = quat_normalize(quat_mul(quat_from_axis_angle(axis, angle), frame.rotation));
+}
+
+/// `pose`, turned by `yaw` and then moved.
+pub fn moved(pose: &Pose, x: f32, z: f32, yaw: f32) -> Pose {
+    let turn = quat_from_axis_angle(Vec3::Y, yaw);
+    let mut pose = *pose;
+    let root = &mut pose[0];
+    root.translation = quat_rotate(turn, root.translation) + Vec3::new(x, 0.0, z);
+    root.rotation = quat_normalize(quat_mul(turn, root.rotation));
+    pose
+}
+
+/// A place on a person of 1.7 m by its name: the segment, the point, out of the skin, and along it.
+pub fn spot(name: &str) -> (SegmentId, Place) {
+    use SegmentId as S;
+    let (id, point, normal, tangent) = match name {
+        "palm" => (S::LeftHand, [-0.012, -0.08, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        "heel" => (S::LeftFoot, [0.0, -0.05, -0.05], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+        "ball" => (S::LeftFoot, [0.0, -0.05, 0.12], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+        "breastbone" => (S::Chest, [0.0, 0.10, 0.10], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        "upper back" => (S::Chest, [0.0, 0.12, -0.10], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        "middle back" => (S::Chest, [0.0, 0.02, -0.10], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        "lower back" => (S::Abdomen, [0.0, 0.05, -0.10], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        "shoulder" => (S::Chest, [0.14, 0.22, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        "shoulder blade" => (S::Chest, [0.08, 0.13, -0.10], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        "chest" => (S::Chest, [0.08, 0.12, 0.10], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        "waist" => (S::Abdomen, [0.14, 0.05, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        "upper arm" => (S::LeftUpperArm, [0.04, -0.14, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        "shin" => (S::LeftShin, [0.0, -0.15, 0.05], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        "elbow" => (S::LeftForearm, [0.0, 0.0, -0.04], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]),
+        _ => panic!("no place is called {name}"),
+    };
+    let [point, normal, tangent] = [point, normal, tangent].map(Vec3::from_array);
+    (id, Place { point, normal, tangent })
+}
+
+/// Which side of the body a [`spot`] is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+pub use Side::{Left, Right};
+
+/// The place called `name` on that side of a person of `member`, who is `scale` × 1.7 m tall.
+pub fn on(member: usize, scale: f32, name: &str, side: Side) -> Site {
+    let (segment, Place { point, normal, tangent }) = spot(name);
+    let (segment, flip) = if side == Left { (segment, 1.0) } else { (segment.mirror(), -1.0) };
+    let mirrored = |v: Vec3| Vec3::new(v.x * flip, v.y, v.z);
+    let place =
+        Place { point: mirrored(point) * scale, normal: mirrored(normal), tangent: mirrored(tangent) };
+    Site::On { member: member as u8, segment, place }
+}
+
+/// Where `site` is in the group, for the poses `poses`.
+pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
+    match *site {
+        Site::At(place) => place,
+        Site::On { member, segment, place } => {
+            let frame = Body::in_model(&poses[usize::from(member)])[segment.index()];
+            let turned = |v| quat_rotate(frame.rotation, v);
+            Place {
+                point: frame.point(place.point),
+                normal: turned(place.normal),
+                tangent: turned(place.tangent),
+            }
+        }
+    }
+}
+
+pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
+    Goal { ends, kind, flags: ContactFlags::NONE, gap: 0.0, weight: ContactLoad::FULL, key: 0 }
+}
+
+/// A problem that owns what it's made of.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    pub body: Body,
+    pub scale: f32,
+    pub targets: Vec<Pose>,
+    pub free: Vec<Free>,
+    pub goals: Vec<Goal>,
+}
+
+impl Scene {
+    /// People as they stand, each at `(x, z)` and turned by a yaw, with both feet planted where they are.
+    pub fn standing(places: &[(f32, f32, f32)]) -> Self {
+        let pose = standing(1.0);
+        let targets: Vec<Pose> = places.iter().map(|&(x, z, yaw)| moved(&pose, x, z, yaw)).collect();
+        let free = vec![Free::ALL; targets.len()];
+        let mut scene = Self { body: person(1.0), scale: 1.0, targets, free, goals: Vec::new() };
+        for member in 0..places.len() {
+            scene.plant(member, [0.0; 2]);
+        }
+        scene
+    }
+
+    /// Holds a member's heels and balls to the ground where the target has them, which is `lift` higher under the left
+    /// foot and under the right.
+    pub fn plant(&mut self, member: usize, lift: [f32; 2]) {
+        for (side, lift) in [Left, Right].into_iter().zip(lift) {
+            for name in ["heel", "ball"] {
+                let foot = on(member, self.scale, name, side);
+                let Place { point, normal, tangent } = whereabouts(&self.targets, &foot);
+                let ground = Place { point: point + Vec3::Y * lift, normal: -normal, tangent };
+                self.add(goal(ContactKind::Support, [foot, Site::At(ground)]));
+            }
+        }
+    }
+
+    /// Adds a goal under the next key, and gives its place.
+    pub fn add(&mut self, goal: Goal) -> usize {
+        let key = self.goals.len() as u64;
+        self.goals.push(Goal { key, ..goal });
+        self.goals.len() - 1
+    }
+
+    /// Has the first place hold the second.
+    pub fn grip(&mut self, a: (usize, &str, Side), b: (usize, &str, Side)) -> usize {
+        let ends = [a, b].map(|(member, name, side)| on(member, self.scale, name, side));
+        self.add(goal(ContactKind::Grip, ends))
+    }
+
+    /// Calls `with` with the whole problem.
+    pub fn problem<T>(&self, iterations: u8, with: impl FnOnce(&Problem<'_>) -> T) -> T {
+        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free))
+            .map(|(target, &free)| Member { body: &self.body, target, free })
+            .collect();
+        with(&Problem { members: &members, goals: &self.goals, iterations })
+    }
+}
+
+/// Two who face each other `apart` and shake right hands, palm to palm, at `weight`. The hands' goal is the last.
+pub fn handshake(apart: f32, weight: f32) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, apart, PI)]);
+    let hands = scene.grip((0, "palm", Right), (1, "palm", Right));
+    let hands = &mut scene.goals[hands];
+    hands.flags = ContactFlags::ALIGN_NORMAL;
+    hands.weight = ContactLoad::from_share(weight).expect("a share");
+    scene
+}
+
+/// Somebody who stands on one foot, while what carries the other (0 the left, 1 the right) ramps in at `weight`, moved by
+/// `off`.
+pub fn foot_under_way(foot: usize, weight: f32, off: Vec3) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let side = [SegmentId::LeftFoot, SegmentId::RightFoot][foot];
+    for goal in &mut scene.goals {
+        if let [Site::On { segment, .. }, Site::At(there)] = &mut goal.ends
+            && *segment == side
+        {
+            there.point += off;
+            goal.weight = ContactLoad::from_share(weight).expect("a share");
+        }
+    }
+    scene
+}
+
+/// Two who stand face to face, one with a hand on the other's shin.
+pub fn hand_on_a_shin() -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.5, PI)]);
+    scene.grip((0, "palm", Right), (1, "shin", Left));
+    scene
+}
+
+/// Two who lean back to back.
+pub fn leaning() -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, -0.35, PI)]);
+    scene.grip((0, "upper back", Left), (1, "upper back", Left));
+    scene
+}
+
+/// One alone whose left foot stands 25 cm low and whose right stands 5 cm high.
+pub fn low_ground() -> Scene {
+    let mut scene = Scene::standing(&[]);
+    scene.targets.push(standing(1.0));
+    scene.free.push(Free::ALL);
+    scene.plant(0, [-0.25, 0.05]);
+    scene
+}
+
+/// One alone with their right palm on their own breastbone.
+pub fn hand_on_heart() -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let ends = [on(0, 1.0, "palm", Right), on(0, 1.0, "breastbone", Left)];
+    let hand = scene.add(goal(ContactKind::Touch, ends));
+    scene.goals[hand].flags = ContactFlags::ALIGN_NORMAL;
+    scene
+}
+
+/// One alone whose right palm stays where it is and is asked to face as if the hand were turned by `turn`, whole or only
+/// its normal. The palm's goal is the last.
+pub fn palm_turned(turn: Quat, flags: ContactFlags) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let palm = on(0, 1.0, "palm", Right);
+    let Place { point, normal, tangent } = whereabouts(&scene.targets, &palm);
+    let [normal, tangent] = [-normal, tangent].map(|v| quat_rotate(turn, v));
+    let hand = scene.add(goal(ContactKind::Grip, [palm, Site::At(Place { point, normal, tangent })]));
+    scene.goals[hand].flags = flags;
+    scene
+}
+
+/// The way the fingers of [`palm_turned`]'s right hand point: a turn about it is what a wrist and a forearm do best.
+pub fn fingers() -> Vec3 {
+    whereabouts(&[standing(1.0)], &on(0, 1.0, "palm", Right)).tangent
+}
+
+/// Two who shake hands as [`handshake`] has it, the second's palm lying in their hand as if it were turned by `turn`,
+/// which is in the hand's own axes. Both hands' frames are to match.
+pub fn hand_turned(turn: Quat) -> Scene {
+    let mut scene = handshake(0.75, 1.0);
+    let hands = scene.goals.last_mut().expect("the hands");
+    hands.flags = ContactFlags::ALIGN_FRAME;
+    let Site::On { place, .. } = &mut hands.ends[1] else { unreachable!() };
+    (place.normal, place.tangent) = (quat_rotate(turn, place.normal), quat_rotate(turn, place.tangent));
+    scene
+}
+
+/// The places of `count` people round a circle, facing in.
+fn circle(count: usize, radius: f32) -> impl Iterator<Item = (f32, f32, f32)> {
+    (0..count).map(move |at| {
+        let (sin, cos) = sapphire_math::det::sin_cos(at as f32 / count as f32 * 2.0 * PI);
+        (radius * sin, radius * cos, at as f32 / count as f32 * 2.0 * PI + PI)
+    })
+}
+
+/// Six in a ring who hold hands.
+pub fn ring_of_six() -> Scene {
+    let places: Vec<_> = circle(6, 0.95).collect();
+    let mut scene = Scene::standing(&places);
+    // Each faces in, so the next one round is at the left.
+    for at in 0..6 {
+        scene.grip((at, "palm", Left), ((at + 1) % 6, "palm", Right));
+    }
+    scene
+}
+
+/// Five who each lay a hand on one in the middle.
+pub fn five_hold_one() -> Scene {
+    let places: Vec<_> = [(0.0, 0.0, 0.0)].into_iter().chain(circle(5, 0.7)).collect();
+    let mut scene = Scene::standing(&places);
+    let held = [("breastbone", Left), ("shoulder", Left), ("upper back", Left), ("shoulder blade", Right)];
+    for (at, &(name, side)) in held.iter().chain([&("shoulder", Right)]).enumerate() {
+        scene.grip((at + 1, "palm", Right), (0, name, side));
+    }
+    scene
+}
+
+/// Seven who hold one in the middle, with both hands each.
+pub fn seven_hold_one() -> Scene {
+    let places: Vec<_> = [(0.0, 0.0, 0.0)].into_iter().chain(circle(7, 0.8)).collect();
+    let mut scene = Scene::standing(&places);
+    let held = [
+        [("chest", Left), ("chest", Right)],
+        [("shoulder", Left), ("upper arm", Left)],
+        [("elbow", Left), ("waist", Left)],
+        [("shoulder blade", Left), ("middle back", Left)],
+        [("shoulder blade", Right), ("lower back", Left)],
+        [("elbow", Right), ("waist", Right)],
+        [("shoulder", Right), ("upper arm", Right)],
+    ];
+    for (at, [right, left]) in held.into_iter().enumerate() {
+        scene.grip((at + 1, "palm", Right), (0, right.0, right.1));
+        scene.grip((at + 1, "palm", Left), (0, left.0, left.1));
+    }
+    scene
+}
+
+/// Two who face each other, with `count` more contacts between them than their feet's, all to be faced: each has its hand
+/// on a place of the other's, over and over.
+pub fn many_faced(count: usize) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.5, PI)]);
+    let places = ["shoulder", "chest", "breastbone", "waist", "upper arm"];
+    for at in 0..count {
+        let (one, side) = (at % 2, if at / 2 % 2 == 0 { Left } else { Right });
+        let hand = scene.grip((one, "palm", side), (1 - one, places[at % places.len()], side));
+        scene.goals[hand].flags = ContactFlags::ALIGN_NORMAL;
+    }
+    scene
+}
+
+/// Every case with a name, and how many iterations it has in a tick.
+pub fn cases() -> Vec<(&'static str, u8, Scene)> {
+    vec![
+        ("a handshake", 8, handshake(0.75, 1.0)),
+        ("a handshake at half weight", 8, handshake(0.75, 0.5)),
+        ("a handshake out of reach", 8, handshake(1.9, 1.0)),
+        ("a palm on their own chest", 8, hand_on_heart()),
+        ("one alone on low ground", 8, low_ground()),
+        ("two back to back", 8, leaning()),
+        ("a ring of six", 4, ring_of_six()),
+        ("five hold one", 4, five_hold_one()),
+        ("seven hold one", 4, seven_hold_one()),
+    ]
+}
+
+/// `pose` seen in a mirror across x = 0: left is right.
+pub fn mirrored(pose: &Pose) -> Pose {
+    std::array::from_fn(|s| {
+        let id = SegmentId::ALL[s].mirror();
+        let Frame { translation: t, rotation: q } = pose[id.index()];
+        Frame { translation: Vec3::new(-t.x, t.y, t.z), rotation: Quat::from_xyzw(q.x, -q.y, -q.z, q.w) }
+    })
+}
+
+/// The most that a segment's origin, or a point 0.1 m from it, is apart in two poses, in metres.
+pub fn apart(a: &Pose, b: &Pose) -> f32 {
+    let (a, b) = (Body::in_model(a), Body::in_model(b));
+    let points = [Vec3::ZERO, Vec3::X * 0.1, Vec3::Y * 0.1, Vec3::Z * 0.1];
+    let mut most: f32 = 0.0;
+    for (a, b) in a.iter().zip(&b) {
+        for point in points {
+            most = most.max(a.point(point).distance(b.point(point)));
+        }
+    }
+    most
+}
+
+/// How far `rotation` turns, in radians.
+pub fn angle(rotation: Quat) -> f32 {
+    let q = quat_normalize(rotation);
+    let sine = Vec3::new(q.x, q.y, q.z).length();
+    2.0 * sapphire_math::det::atan2(sine, q.w.abs())
+}
+
+/// The turn from `a` to `b`.
+pub fn between(a: Quat, b: Quat) -> f32 {
+    angle(quat_mul(b, quat_conjugate(a)))
+}
+
+/// Numbers from -1 to 1 that look random and are the same every time.
+pub struct Dice(pub u32);
+
+impl Dice {
+    pub fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 8) as f32 / (1 << 23) as f32 - 1.0
+    }
+
+    pub fn vector(&mut self) -> Vec3 {
+        Vec3::new(self.next(), self.next(), self.next())
+    }
+}

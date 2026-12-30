@@ -1,0 +1,23 @@
+[package]
+name = "sapphire_contact_solver"
+description = "Poses several bodies in contact at once: from each member's target pose and what should meet what to the nearest poses that do. No clock, no contacts of its own, no physics, no ECS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# These three and no more ([names] in xtask/layers.toml): it builds and tests on plain data and maths alone.
+[dependencies]
+sapphire_body.workspace = true
+sapphire_contact.workspace = true
+sapphire_math.workspace = true
+
+[dev-dependencies]
+# The allocation test's counting allocator.
+sapphire_core.workspace = true
+# The IDs that a made-up body's profile carries.
+sapphire_serialize.workspace = true
+
+[lints]
+workspace = true

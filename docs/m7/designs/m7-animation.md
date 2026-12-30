@@ -25,7 +25,7 @@ Step 3–4 (Pose Generation, Warping & Rigging — Dual-Mode Native SoA):
   │     -> AK1c Modular SSA Control Rig (RigOp16, RigRegFile1K, checked in G3) + AK13b Pole-Safe TwoBone & Spine Quats (K5 standalone lock < 0.5 mm, separate constrained PBIK <= 2.0 mm)
   │     -> Register-Resident BFS FK -> Direct RNE Scaled CompactBone16 GPU Write, or D4 Sim32/Affine48 for an actor with a scale track (work about -38% in K1, 0 intermediate local-pose DRAM)
   └── Path B [Contact Groups, 1..=6 actors]:
-        AK8 Decode + 4×4 SIMD Register Transpose -> MemberSoA8
+        AK8 Decode, 4 joints at once as in Path A -> each member's joints -> its 19 segments (Body::segments_from_joints)
         -> Q2/Q3/Q12/AK3b -> Step 5 I4 Coupled Solve (Skyline L_f32/D_f64 + mandatory f64 PCG + Normalized Frame-Matched Cayley XPBD + TwoBoneSoA8 + Stretching-Safe Sagitta)
         -> Step 6 D5/D6 / AK16b L5-Only Active Ragdoll (Semi-Implicit PD + 256 B 16-Pose Pelvis Get-Up Matcher, 0 AK5a search budget) -> I8 Repair -> I18 Fingers -> I19 DetailChains (Bishop RMF)
 

@@ -1,0 +1,416 @@
+//! The maths against itself: slopes against small moves, the matrix against the two sweeps, and where a solve ends
+//! against what "balanced" means.
+
+use sapphire_body::SegmentId;
+use sapphire_contact::{ContactFlags, ContactLoad};
+use sapphire_math::Vec3;
+use sapphire_math::det::quat_from_axis_angle;
+
+use super::*;
+use crate::common::{
+    Dice, Scene, apart, cases, fingers, foot_under_way, hand_on_a_shin, hand_turned, handshake, mirrored,
+    palm_turned, turn,
+};
+use crate::figure::Joint;
+use crate::rows::{On, Push, Row, Unit};
+use crate::tuning::FACING_ARM;
+
+impl Real for f64 {
+    const ZERO: Self = 0.0;
+    const ONE: Self = 1.0;
+
+    fn of(value: f32) -> Self {
+        value.into()
+    }
+
+    fn get(self) -> f32 {
+        self as f32
+    }
+
+    fn sqrt(self) -> Self {
+        Self::sqrt(self)
+    }
+
+    fn atan2(self, x: Self) -> Self {
+        #[expect(clippy::disallowed_methods, reason = "a check that never leaves this process")]
+        Self::atan2(self, x)
+    }
+
+    fn sin_cos(self) -> (Self, Self) {
+        #[expect(clippy::disallowed_methods, reason = "a check that never leaves this process")]
+        Self::sin_cos(self)
+    }
+}
+
+/// `scene` after `iterations`, listed and ready for the next.
+fn after(scene: &Scene, iterations: u8) -> Work<f64> {
+    let mut work = Work::new(Room::EIGHT);
+    scene.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
+    work
+}
+
+/// What tells a row from every other.
+fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
+    match row.push {
+        _ if at < goals => (0, at, 0),
+        Push::Joints { on, side, .. } => (1 + on.member(), on.segment(), side.into()),
+        Push::Ends([Some(end), _]) => (1 + end.on.member(), 0, usize::from(row.unit == Unit::Radians)),
+        Push::Ends(_) => unreachable!("a goal's row"),
+    }
+}
+
+/// `work` after `iterations` more, whether it had settled or not. Gives how far the last step went, in metres.
+fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
+    let mut omega = 1.0;
+    for _ in 0..iterations {
+        work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
+        work.set_out();
+        assert!(work.press());
+        omega = work.take_step(work.relaxation(omega));
+    }
+    work.length(SETTLED_ARM.into())
+}
+
+/// Every case, and what none of them has: two whole frames that meet, a palm turned so far that the hand's twist is at
+/// its bound, a leg that a hand holds while its foot stands, and a facing and a foot on their way.
+fn cases_and_more() -> Vec<(&'static str, Scene)> {
+    let askew = quat_from_axis_angle(Vec3::new(1.0, 1.0, 1.0).normalize(), 0.4);
+    let round = quat_from_axis_angle(fingers(), 3.0);
+    let mut half_a_palm = palm_turned(askew, ContactFlags::ALIGN_FRAME);
+    half_a_palm.goals.last_mut().expect("the hand").weight = ContactLoad::from_share(0.5).expect("a half");
+    let facings = [
+        ("two hands' frames", hand_turned(askew)),
+        ("a palm turned round", palm_turned(round, ContactFlags::ALIGN_NORMAL)),
+        ("a hand turned round", palm_turned(round, ContactFlags::ALIGN_FRAME)),
+        ("a hand on a shin", hand_on_a_shin()),
+        ("half a turned palm", half_a_palm),
+        ("a foot half way", foot_under_way(1, 0.5, Vec3::new(0.0, 0.05, 0.1))),
+    ];
+    cases().into_iter().map(|(case, _, scene)| (case, scene)).chain(facings).collect()
+}
+
+/// An elbow that its clip bends past its range has no room left from the start, and its limit is in force at once. One
+/// that is near its limit has to come there first.
+#[test]
+fn a_touched_limit_is_in_force_from_the_start() {
+    let elbow = On::new(0, SegmentId::RightForearm.index());
+    // Somebody who stands has it bent by 0.35 already, and it goes to 2.5.
+    for (more, room, touched) in [(2.6, 0.0, true), (2.05, 0.1, false)] {
+        let mut scene = handshake(0.75, 1.0);
+        turn(&mut scene.targets[0], SegmentId::RightForearm, Vec3::X, -more);
+        let work = after(&scene, 0);
+        let mut rows = work.rows.list.iter();
+        let own = rows.find(|row| matches!(row.push, Push::Joints { on, .. } if on == elbow));
+        let own = own.expect("it's near its limit");
+        assert!((own.error - room).abs() < 1e-5 && own.on == touched, "{own:?}");
+    }
+}
+
+/// Every row's number changes with a small move of every joint by what its push says.
+#[test]
+fn a_row_says_how_its_number_changes() {
+    let mut dice = Dice(1);
+    let (mut limits_seen, mut twists_pressed, mut facings_seen) = (0, 0, [0; 2]);
+    for (case, scene) in cases_and_more() {
+        for iterations in [0, 2, 6, 200] {
+            let work = after(&scene, iterations);
+            let goals = work.rows.of_goals();
+            let moves: Vec<Moves<f64>> = (work.figures.iter())
+                .map(|figure| {
+                    let mut moves = Moves::default();
+                    if figure.root_moves() {
+                        moves.root = Vector::of(dice.vector());
+                    }
+                    for s in (0..SEGMENTS).filter(|s| figure.turning >> s & 1 != 0) {
+                        moves.turns[s] = match figure.joints[s] {
+                            Joint::Hinge { turns: false, .. } => Vector::of(Vec3::X * dice.next()),
+                            Joint::Hinge { .. } => Vector::of(Vec3::new(dice.next(), dice.next(), 0.0)),
+                            _ => Vector::of(dice.vector()),
+                        };
+                    }
+                    moves
+                })
+                .collect();
+            let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+            for (m, figure) in work.figures.iter().enumerate() {
+                motion[m] = motions(figure, &moves[m], u32::MAX);
+            }
+            let small = 1e-5;
+            let [back, on] = [-small, small].map(|small| {
+                let mut work = work.clone();
+                for (m, figure) in work.figures.iter_mut().enumerate() {
+                    figure.step(&moves[m], small);
+                    work.limits[m] = Limits::new(&scene.body, &scene.targets[m], figure);
+                }
+                work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
+                work.rows.list
+            });
+            for (at, row) in work.rows.list.iter().enumerate() {
+                let same = |list: &[Row<f64>]| {
+                    let mut all = list.iter().enumerate();
+                    let own = name(row, at, goals);
+                    all.find(|&(at, row)| name(row, at, goals) == own).map(|(_, row)| row.error)
+                };
+                // One that's only just near its bound isn't listed on both sides.
+                let (Some(back), Some(on)) = (same(&back), same(&on)) else { continue };
+                let (told, seen) = (row.push.change(&motion, &moves), (on - back) / (2.0 * small));
+                limits_seen += usize::from(row.only_pushes);
+                if let Push::Joints { parts: [Some(_), Some(_)], .. } = row.push {
+                    twists_pressed += usize::from(row.pull > 0.0);
+                }
+                // A facing's push is the turn that would bring it round, which is its slope once it's nearly there: by
+                // as much as it's off, it isn't.
+                let facing = if at < goals { work.rows.facing_of(at) } else { None };
+                let mut most = 1e-6;
+                if let Some((facing, [a, b])) = facing {
+                    let off = work.rows.list[facing.clone()]
+                        .iter()
+                        .map(|row| row.error * row.error)
+                        .sum::<f64>()
+                        .sqrt();
+                    let turns = |on: Option<On>| {
+                        on.map_or(Vector::default(), |on| motion[on.member()][on.segment()].turns)
+                    };
+                    if off > 0.02 * f64::from(FACING_ARM) {
+                        continue;
+                    }
+                    facings_seen[facing.len() - 2] += 1;
+                    most += off * (turns(a).length() + turns(b).length());
+                }
+                assert!((told - seen).abs() < most, "{case}, {iterations}, row {at}: {told}, not {seen}");
+            }
+        }
+    }
+    assert!(facings_seen.iter().all(|&seen| seen > 5), "{facings_seen:?} rows of normals and of frames");
+    assert!(limits_seen > 100, "{limits_seen} limits' rows");
+    assert!(twists_pressed > 2, "{twists_pressed} hands' twists at their bounds");
+}
+
+/// How far the pulls of its own goal leave the row `at` open by that goal's weight, as the two sweeps have it: 1 / w − 1
+/// times what they do to it by themselves.
+fn loose(work: &Work<f64>, at: usize) -> f64 {
+    let Some((own, times)) = work.rows.under_way(at) else { return 0.0 };
+    let mut alone = work.rows.list.clone();
+    for (other, row) in alone.iter_mut().enumerate() {
+        row.pull *= f64::from(u8::from(own.contains(&other)));
+    }
+    let (motion, moves) = moved_by(work, &alone);
+    (times - 1.0) * alone[at].push.change(&motion, &moves)
+}
+
+/// What the pulls of `rows` do to everybody.
+fn moved_by(work: &Work<f64>, rows: &[Row<f64>]) -> ([[Motion<f64>; SEGMENTS]; MEMBERS], Vec<Moves<f64>>) {
+    let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+    let mut moves = Vec::new();
+    for (m, figure) in work.figures.iter().enumerate() {
+        moves.push(pulled(figure, m, rows, &work.eases[m]));
+        motion[m] = motions(figure, &moves[m], u32::MAX);
+    }
+    (motion, moves)
+}
+
+/// What the matrix gives moves every row in force by just what was wanted, as the two sweeps have it.
+#[test]
+fn the_matrix_solves_its_rows() {
+    let mut weights_seen = 0;
+    for (case, scene) in cases_and_more() {
+        for iterations in [1, 3, 6] {
+            let mut work = after(&scene, iterations);
+            work.set_out();
+            // Every row in force, pressed or not.
+            work.rows.list.iter_mut().for_each(|row| row.on = row.can_change());
+            work.matrix.solve(&work.figures, &work.eases, &mut work.rows, &work.wanted);
+            let (motion, moves) = moved_by(&work, &work.rows.list);
+            let strongest = work.rows.list.iter().fold(0.0f64, |most, row| most.max(row.pull.abs()));
+            for (at, (row, wanted)) in work.rows.list.iter().zip(&work.wanted).enumerate() {
+                if row.on {
+                    let left = row.push.change(&motion, &moves) + row.softness * row.pull + loose(&work, at)
+                        - wanted;
+                    assert!(
+                        left.abs() < 1e-9 * (1.0 + strongest),
+                        "{case}, {iterations}, row {at}: {left:e}"
+                    );
+                }
+            }
+            // And the rows are told what their goal's weight leaves open.
+            assert!(work.press());
+            let goals = work.rows.of_goals();
+            for (at, row) in work.rows.list[..goals].iter().enumerate().filter(|(_, row)| row.on) {
+                let wanted = loose(&work, at);
+                weights_seen += usize::from(wanted != 0.0);
+                let off = (row.loose - wanted).abs();
+                assert!(
+                    off < 1e-9 * (1.0 + strongest),
+                    "{case}, {iterations}, row {at}: {off:e} off {wanted:e}"
+                );
+            }
+        }
+    }
+    assert!(weights_seen > 30, "{weights_seen} rows of goals under way");
+}
+
+/// What a contact leaves open is a share of what its bodies give under the same pull, ten times as much for a grip as
+/// for a support and ten times that for a touch. A facing leaves as much as a touch does, whatever it's of.
+#[test]
+fn a_contact_gives_way_by_its_kind() {
+    for (kind, share) in [(ContactKind::Support, 1e-5), (ContactKind::Grip, 1e-4), (ContactKind::Touch, 1e-3)]
+    {
+        let mut scene = handshake(0.75, 1.0);
+        scene.goals.last_mut().expect("the hands").kind = kind;
+        let mut work = after(&scene, 200);
+        go_on(&mut work, 100);
+        work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
+        let goals = work.rows.of_goals();
+        let rows = work.rows.list[goals - 5..goals].split_at(3);
+        for (rows, wanted) in [(rows.0, share), (rows.1, 1e-3)] {
+            let size =
+                |of: fn(&Row<f64>) -> f64| rows.iter().map(|row| of(row) * of(row)).sum::<f64>().sqrt();
+            let give =
+                rows.iter().map(|row| row.push.give(&work.matrix.spreads)).sum::<f64>() / rows.len() as f64;
+            let left = size(|row| row.error) / size(|row| row.pull) / give;
+            assert!((left / wanted - 1.0).abs() < 0.02, "{kind:?}: {left:e}, not {wanted:e}");
+        }
+    }
+}
+
+/// A handshake and a turned palm have one pose at one weight, whether it's ramping in or out. Not every hold with a
+/// facing does ([`Goal::weight`](crate::Goal::weight)).
+#[test]
+fn a_weight_has_one_pose() {
+    let palm = palm_turned(quat_from_axis_angle(fingers(), 0.5), ContactFlags::ALIGN_FRAME);
+    for (case, mut scene) in [("a handshake", handshake(0.75, 1.0)), ("a palm turned", palm)] {
+        for weight in [0.3, 0.5, 0.7] {
+            let mut at = |weight: f32| {
+                scene.goals.last_mut().expect("the hands").weight = ContactLoad::from_share(weight).unwrap();
+                after(&scene, 200)
+            };
+            let ends = [at(weight - 0.2), at(weight + 0.2)].map(|from| {
+                let mut work = at(weight);
+                work.figures = from.figures;
+                [0, 100].map(|iterations| {
+                    go_on(&mut work, iterations);
+                    work.figures.iter().map(Figure::frames).collect::<Vec<_>>()
+                })
+            });
+            let [[from_below, up], [from_above, down]] = &ends;
+            let most = |a: &[_], b: &[_]| a.iter().zip(b).map(|(a, b)| apart(a, b)).fold(0.0, f32::max);
+            assert!(most(from_below, from_above) > 0.01, "{case}: they begin apart");
+            let off = most(up, down);
+            assert!(off < 1e-4, "{case} at {weight}: {off} m apart");
+        }
+    }
+}
+
+/// A foot on its way comes as far on the left as on the right, though one leg is folded into the matrix before the other.
+#[test]
+fn a_foot_ramps_in_alike_on_both_sides() {
+    for (weight, up) in [(0.5, Vec3::Y * 0.1), (0.8, Vec3::Y * -0.1), (0.2, Vec3::new(0.0, 0.05, 0.1))] {
+        let [left, right] = [0, 1].map(|foot| {
+            let mut work = after(&foot_under_way(foot, weight, up), 200);
+            go_on(&mut work, 100);
+            work.figures[0].frames()
+        });
+        let off = apart(&left, &mirrored(&right));
+        assert!(off < 1e-5, "at {weight}, {up} off: {off} m apart");
+    }
+}
+
+/// A limit pushes and never holds back, but for rounding: one that isn't in the way is let go at once.
+#[test]
+fn a_limit_only_pushes() {
+    let mut pushed = 0;
+    for (case, scene) in cases_and_more() {
+        for iterations in 1..=12 {
+            let work = after(&scene, iterations);
+            let strongest = work.rows.list.iter().fold(0.0f64, |most, row| most.max(row.pull.abs()));
+            for row in work.rows.list.iter().filter(|row| row.only_pushes) {
+                pushed += usize::from(row.pull > 0.0);
+                assert!(row.pull > -2e-3 * strongest, "{case}, {iterations}: {} of {strongest}", row.pull);
+            }
+        }
+    }
+    assert!(pushed > 100, "{pushed} limits pressed");
+}
+
+/// A step is stretched while it goes on the same way, longer or a little shorter, and damped where it goes back.
+#[test]
+fn a_step_is_taken_by_how_it_agrees_with_the_last() {
+    let mut work = after(&handshake(0.75, 1.0), 0);
+    work.set_out();
+    assert!(work.press());
+    let first = work.step.clone();
+    let scaled = |by: f64| {
+        let mut moves = first.clone();
+        for moves in &mut moves {
+            moves.root = moves.root.times(by);
+            moves.turns = moves.turns.map(|turn| turn.times(by));
+        }
+        moves
+    };
+    let [least, most] = RELAXATION.map(f64::from);
+    work.last = first.clone();
+    for (next, wanted) in
+        [(3.0, most), (1.2, most), (0.8, most), (-0.5, 1.0 / 1.5), (-1.0, 0.5), (-9.0, least)]
+    {
+        work.step = scaled(next);
+        let taken = work.relaxation(1.0);
+        assert!((taken - wanted).abs() < 1e-6, "{next} times the last: {taken}, not {wanted}");
+    }
+
+    // Twice as long as one may be: half of it is taken, and of the same way back half as much again.
+    work.step = scaled(1.0);
+    let long = 2.0 * f64::from(STEP_MOVE) / work.length((STEP_MOVE / STEP_TURN).into());
+    work.step = scaled(long);
+    let taken = work.take_step(1.0);
+    assert!((taken - 0.5).abs() < 1e-6, "{taken}");
+    work.step = scaled(-long);
+    let back = work.relaxation(taken);
+    assert!((back - 0.25).abs() < 1e-6, "{back}");
+}
+
+/// Short steps aren't enough to be there: they have to shrink fast enough to come to little.
+#[test]
+fn a_pose_stands_still_when_little_way_is_left() {
+    let short = f64::from(SETTLED_STEP) / 2.0;
+    for (shrunk_to, still) in [(0.1, true), (0.8, true), (0.95, false), (1.0, false), (1.1, false)] {
+        assert_eq!(stands_still(1.0, short, short / shrunk_to), still, "a step {shrunk_to} times the last");
+    }
+    assert!(!stands_still(1.0, 3.0 * short, 100.0), "a long one isn't still, however it shrank");
+    assert!(stands_still(1.0, 0.0, 0.0), "nothing moves");
+}
+
+/// Where a case settles is where it ends, to the way that may be left.
+#[test]
+fn a_settled_pose_goes_no_farther() {
+    for (case, scene) in cases_and_more() {
+        let mut work = Work::<f64>::new(Room::EIGHT);
+        assert!(scene.problem(200, |problem| work.solve(problem)).unwrap().settled, "{case}");
+        let settled: Vec<_> = work.figures.iter().map(Figure::frames).collect();
+        let last = go_on(&mut work, 300);
+        assert!(last < 1e-7, "{case}: still going by {last} m");
+        for (pose, figure) in settled.iter().zip(&work.figures) {
+            let off = apart(pose, &figure.frames());
+            assert!(off < 1.5 * SETTLED_WAY, "{case}: {off} m on");
+        }
+    }
+}
+
+/// Where a solve settles, each joint is as far from its target as the pulls take it: the pose that costs least nearby.
+#[test]
+fn a_settled_pose_is_in_balance() {
+    for (case, scene) in cases_and_more() {
+        let mut work = Work::<f64>::new(Room::EIGHT);
+        let ended = scene.problem(200, |problem| work.solve(problem)).unwrap();
+        assert!(ended.settled, "{case}");
+        for (m, figure) in work.figures.iter().enumerate() {
+            let (moves, offset) = (pulled(figure, m, &work.rows.list, &figure.eases), figure.offset());
+            let apart = (moves.root - offset.root).length();
+            assert!(apart < 5e-4, "{case}, member {m}'s root: {apart}");
+            for s in 0..SEGMENTS {
+                let apart = (moves.turns[s] - offset.turns[s]).length();
+                // The last step was 0.4 mrad at most, and as much shorter as its joint was stiffened.
+                assert!(apart < 5e-3, "{case}, member {m}, {:?}: {apart}", SegmentId::ALL[s]);
+            }
+        }
+    }
+}

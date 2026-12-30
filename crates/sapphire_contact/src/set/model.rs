@@ -155,6 +155,10 @@ impl ModelRow {
                 if self.ramp.is_none() || self.goal != goal {
                     self.ramp = Some(ramp(self.weight, goal, ticks));
                 }
+                if let Some(ticks) = self.released {
+                    let sooner = ramp(self.weight, goal, ticks);
+                    self.ramp = self.ramp.take().filter(|left| left.len() <= sooner.len()).or(Some(sooner));
+                }
                 self.goal = goal;
                 let left = self.ramp.as_mut().expect("just set");
                 self.weight = if left.is_empty() { goal } else { left.remove(0) };

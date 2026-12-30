@@ -282,7 +282,7 @@ fn a_smooth_release_over_six_ticks_spills_into_a_seventh_however_the_ticks_are_c
 }
 
 #[test]
-fn the_first_release_stands() {
+fn no_request_takes_a_release_back() {
     let who = member(0);
     let held = step_on(1, who, LEFT_HEEL);
     let mut group = Group::new();
@@ -294,7 +294,7 @@ fn the_first_release_stands() {
     for tick in 1..=9 {
         assert_eq!(group.tick(&[follow(held)]), [(1, LeftOut::Over)], "no request takes it back");
         assert_eq!(group.weights(), [(1, FULL - tick * FULL / 9)]);
-        let again = group.set.release(key(held), 1);
+        let again = group.set.release(key(held), 20);
         assert_eq!(again, if tick < 9 { Ok(()) } else { Err(KeyError::Stale) });
     }
     assert_eq!(group.tick(&[follow(held)]), [(1, LeftOut::Over)]);
@@ -302,6 +302,37 @@ fn the_first_release_stands() {
     // The next generation of the same number has the foot.
     group.tick(&[follow(ContactSpec { generation: 2, ..held })]);
     assert_eq!(group.weights(), [(1, STEP)]);
+}
+
+#[test]
+fn the_release_that_ends_sooner_stands() {
+    let held = step_on(1, member(0), LEFT_HEEL);
+    // Asked for no longer, or released, and three ticks later released over `ticks`.
+    for released in [false, true] {
+        for (ticks, left) in [(9, 9), (2, 6), (60, 57)] {
+            let mut group = Group::new();
+            for _ in 0..6 {
+                group.tick(&[Request { let_go_ticks: 60, ..follow(held) }]);
+            }
+            if released {
+                group.set.release(key(held), 60).expect("in force");
+            }
+            for _ in 0..3 {
+                group.tick(&[]);
+            }
+            let from = FULL - 3 * FULL / 60;
+            assert_eq!(group.weight(held), Some(from));
+            group.set.release(key(held), ticks).expect("in force");
+            for tick in 1..left {
+                group.tick(&[]);
+                let expected =
+                    if left == 57 { FULL - (3 + tick) * FULL / 60 } else { from - tick * from / left };
+                assert_eq!(group.weight(held), Some(expected), "{released} {ticks} {tick}");
+            }
+            group.tick(&[]);
+            assert_eq!(group.weights(), [(1, 0)]);
+        }
+    }
 }
 
 #[test]
@@ -1333,7 +1364,7 @@ fn by_key(director: &mut Director, set: &mut ContactSet, model: &mut Model, key:
         set.end(key)
     } else {
         if !over {
-            row.released.get_or_insert(ticks);
+            row.released = Some(row.released.unwrap_or(ticks).min(ticks));
         }
         set.release(key, ticks)
     };

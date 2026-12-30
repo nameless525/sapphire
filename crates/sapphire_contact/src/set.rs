@@ -258,6 +258,9 @@ impl Row {
             Motion::Ramp { ticks } => {
                 let mut ramp =
                     self.ramp.filter(|ramp| ramp.to() == goal).unwrap_or(Ramp::new(self.weight, goal, ticks));
+                if let Some(ticks) = self.released {
+                    ramp = ramp.sooner(Ramp::new(self.weight, goal, ticks));
+                }
                 let target = ramp.step();
                 self.ramp = Some(ramp);
                 self.goal = goal;
@@ -616,10 +619,10 @@ impl ContactSet {
     }
 
     /// Lets a contact in force go over `ramp_ticks`, or as many as a sixth a tick needs, from the next tick on. From here
-    /// no request holds it. Told again, or already on a ramp to zero, it keeps to the one it has.
+    /// no request holds it. Told again, or already on a ramp to zero, it takes whichever ends sooner.
     pub fn release(&mut self, key: ContactKey, ramp_ticks: u16) -> Result<(), KeyError> {
         let row = self.live(key)?;
-        row.released.get_or_insert(ramp_ticks);
+        row.released = Some(row.released.map_or(ramp_ticks, |ticks| ticks.min(ramp_ticks)));
         Ok(())
     }
 

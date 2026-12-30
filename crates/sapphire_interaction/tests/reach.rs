@@ -97,7 +97,7 @@ fn scenes() -> Vec<Scene> {
         scene("two beside one", Hang, &inward, &on_one, Held, [85.0, 176.0]),
         scene("across to the far shoulder, 0.4 m", Hang, &facing(0.4), &across, Held, [18.0, 224.0]),
         scene("across to the far shoulder, 0.5 m", Hang, &facing(0.5), &across, Held, [22.0, 212.0]),
-        scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Held, [27.0, 57.0]),
+        scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Held, [2.0, 33.0]),
         on_an_edge("an embrace from hanging arms, 0.3 m", Hang, ClipsToSolve),
         scene(
             "an embrace from hanging arms, 0.4 m",

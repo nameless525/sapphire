@@ -87,13 +87,14 @@
 //!    few rows a member, solved for all of them at once. A goal that ramps in has its weight here. Limits and pairs that
 //!    would pull are let go and those that break are taken up, until none is wrong (`solve`).
 //! 4. **The step** (`sweeps`, `figure`). The pulls go through each body once, from the tips in, and give every joint's
-//!    turn. How much of it is taken depends on how it agrees with the last. Where it would take two capsules through
-//!    each other, or one through an obstacle, they get a row and it's worked out again, a few times over
-//!    ([`Report::crossing`]).
+//!    turn. How much of it is taken depends on how it agrees with the last, for each part of the group by itself
+//!    (`parts`): people whom no row joins don't slow each other. Where it would take two capsules through each other, or
+//!    one through an obstacle, they get a row and it's worked out again, a few times over ([`Report::crossing`]).
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
 //! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
-//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]).
+//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]). All of these are
+//! the whole group's: it goes on until its last part is done, and one that can't be solved ends it for the others.
 //!
 //! Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a length of nothing from
 //! being divided by stands beside the shapes that need it. Everything is written over a number type (`real`), so that a
@@ -124,6 +125,7 @@ mod maths;
 mod matrix;
 mod obstacles;
 mod pairs;
+mod parts;
 mod problem;
 mod real;
 mod report;

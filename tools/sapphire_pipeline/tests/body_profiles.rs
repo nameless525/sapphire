@@ -218,19 +218,19 @@ fn the_cooked_bodies_are_the_same_bytes_everywhere() {
         ("VRM1_Constraint_Twist_Sample", "af8e025b937da56f90dc6b2b5e820a8563cd1674bdca053b449c9fed5432294e"),
         (
             "boss 322aa57e-957d-45f1-8d51-0c1d80f5d1d6",
-            "4f426791f36d29701726e88c4c6ebde3f0f9b1528d8fbc8dd79b0918df7910b8",
+            "e0485fb4309057886f4c9438fbfefee68136f72df1b8f224cf01d3b1d613492f",
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "a344b50c1684d70cd0f09aab7201d88e108483935947e7c2eaa9e5747e86e975",
+            "5c555e5ed03ef00caa5432b85725d6590c4cb5023b73fbf66f064e566b3683ea",
         ),
         ("character", "9115de1f7c398e58dd01d95c81854fa41bccb299cffbc65469001d50f44bf257"),
-        ("dockhand", "853616fb0f40ba8e9cbdc32882534430929a23d4b2f1b6ccbf98f4175654e80b"),
-        ("ember_lancer", "eac728a3985855b52f20739125a12e9d9b26f377af0a1ea5807c910a7303234c"),
+        ("dockhand", "b5662c4069ba7661da16dfbebe8dabeb7941e3cd32b26c182beadb202872f60f"),
+        ("ember_lancer", "03fbbc3ae1af73f4fdb35cbcaa33394e62db3bebbc3d63f483df61f5371b3ee2"),
         ("hero", "d1ec118af63078e5bdb8d04ccaaa3dadf6c75ca882358ae4a6b125ad5b77701b"),
-        ("lady", "fc179b9501775c70c12320290fc70a801d8519379e02780b0b1ec1eaf81ec85f"),
-        ("lancer", "e5c84cb125f7e29d5f2bca0ebc6dc2cb8d308e3e9bf7c1c628dbf65845273b14"),
-        ("porter", "2b7a494de13de8c3707573c284a48eb9897e44dae0a181f044d27ddedc44e6dc"),
+        ("lady", "7fe677f88720c04feb9540d71b29b7acd97ffb440259675a3fb5bccab83a603c"),
+        ("lancer", "5bfccc907a43305303d764621f29eacabba603bc498b67581335f8d44e2f8b46"),
+        ("porter", "e5873624a69241c58455156ef283d9d4fcc24e41dad09dbbc09bd8d4ceee6af1"),
         ("wren", "afb57346fc34e7aae39009492407e5fd7308a9c6dc20fd4d31ef48f8336f0b99"),
     ];
     let cooked: Vec<_> =
@@ -246,19 +246,19 @@ fn the_reports_of_the_cooked_bodies_are_the_same_everywhere() {
         ("VRM1_Constraint_Twist_Sample", "fdfe5e992a119b95d303a51386bb1dad446eabcd916611892c606504e295da0d"),
         (
             "boss 322aa57e-957d-45f1-8d51-0c1d80f5d1d6",
-            "207e9f86844f6d8e125aa0569f79ceb544f8e3892c712fbdef09fd0284475a36",
+            "6bf21ffb4ffcd74fdbbccf7ddbe1b7d8b1d57c71e8d3cd0345837d2081f0d033",
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "9ce3c3db03d72057411b90d473ef3115a3fdfc7a1d1e845f113008bc48ec99e5",
+            "9d2a1a2683401b15fd104af922ec16da77f0008b00143b21c817fdc0c441f6e4",
         ),
         ("character", "1b723c9b8dcb22d10183d951d18f529aecaebb1616d6b2f8f929c08cbc89c614"),
-        ("dockhand", "363ba2f1c05e7a3085b9f1b377723ab3e5caf1ea222f97750761d0645a8e5d2f"),
-        ("ember_lancer", "1426aa9fd081c1f2465330f80076af423f484ee0fbd0beecba33a6ed5c187f76"),
+        ("dockhand", "aa92e1998c1c7d22b1fa0b4b6f63bb0ce28bf704bfae65cf8d620ed12b91de57"),
+        ("ember_lancer", "a786f3013afabbf75f6053d34e0c24ba7415b345eaf41ee159167b18d1c124ef"),
         ("hero", "547abfdddd7e7a26c8786d4a6904cb6bfc593d4f2c179a178d4beed5f3ca8dc7"),
-        ("lady", "adf1597013f870036fcc9cdd59f39ca6499c7c3858328152b07b812deb176c65"),
-        ("lancer", "cafeab77752aea719c0341c125166bad2841f5d375f6ba0346f6b730d2be11b3"),
-        ("porter", "32820bd7be5825b7a696aefa0ab3ac53b194e767dc72d75488fa3e44736791b9"),
+        ("lady", "7bc6f6974519f6ab16e72a3a832880d02eebe45b89f3415a1f67a5d0cb4a9fed"),
+        ("lancer", "c72239462cee903b4357da9bf6bf8669bbcc6a7d110aee3f80973bfe8b8c24cc"),
+        ("porter", "fdc401fc99ea7c935c20a8bdf26cc25318286bda8629e5bb480aac1569c743b8"),
         ("wren", "2a1752ed1abd383bcefaeb707f6c1cf3e2ae7a40d19e29357d9e59de6435e4ab"),
     ];
     let reports: Vec<_> = shipped()

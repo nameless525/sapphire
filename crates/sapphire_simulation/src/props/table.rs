@@ -8,7 +8,7 @@
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
-use sapphire_physics::{PhysicsWorld, Pose, RigidBody, RigidId, RigidLimits, WorldError};
+use sapphire_physics::{PhysicsWorld, Pose, RigidBody, RigidDesc, RigidId, RigidLimits, WorldError};
 use sapphire_zone::props::MAX_PROPS;
 
 use super::PropDesc;
@@ -143,6 +143,11 @@ impl Props {
         holders.find(|holder| holder.name == Some(name)).map(|holder| holder.id)
     }
 
+    /// The slots nobody has, the lowest first.
+    fn free(&self) -> impl Iterator<Item = RigidId> + '_ {
+        (0..MAX_PROPS as u32).map(RigidId).filter(|&slot| self.holder(slot).is_none())
+    }
+
     /// How many slots are taken.
     pub(crate) fn held(&self) -> usize {
         self.holders.iter().flatten().count()
@@ -215,25 +220,13 @@ impl PropMaker {
     pub(crate) fn add(
         &mut self,
         zone: Option<ZoneId>,
-        (physics, props): (&mut PhysicsWorld, &mut Props),
+        world: (&mut PhysicsWorld, &mut Props),
         name: Option<Name>,
         desc: &PropDesc,
     ) -> Result<PropId, PropError> {
-        Self::check_room(props, 1)?;
-        if physics.rigid_limits().is_none() {
-            physics.make_rigid_room(&self.room)?;
-        }
-        props.holders.resize(MAX_PROPS, None);
-        props.there.reserve_exact(MAX_PROPS - props.there.len());
-        let slot = props.holders.iter().position(Option::is_none).expect("there's room") as u32;
-        let id = PropId { zone, slot, serial: self.made };
-        physics.add_rigid(id.slot(), &desc.rigid())?;
-        self.made = self.made.checked_add(1).expect("fewer than 2³² props");
-        props.holders[slot as usize] = Some(Holder { id, name });
-        let body = physics.rigid_body(id.slot()).expect("it has just gone in");
-        let at = props.there.partition_point(|prop| prop.id.slot < slot);
-        props.there.insert(at, Prop::new(id, name, body));
-        Ok(id)
+        Self::check_room(world.1, 1)?;
+        let slot = world.1.free().next().expect("there's room");
+        self.put(zone, world, name, slot, &check(slot, desc)?)
     }
 
     /// [`Self::add`], for all of a zone's: every one, or none if there's one that can't go in.
@@ -244,17 +237,36 @@ impl PropMaker {
         adding: impl ExactSizeIterator<Item = (Name, PropDesc)>,
     ) -> Result<(), PropError> {
         Self::check_room(props, adding.len())?;
-        let first = self.made;
-        for (name, desc) in adding {
-            if let Err(refused) = self.add(zone, (&mut *physics, &mut *props), Some(name), &desc) {
-                for slot in 0..props.holders.len() as u32 {
-                    let added = props.holder(RigidId(slot)).filter(|id| id.serial >= first);
-                    added.map(|id| props.remove(physics, id));
-                }
-                return Err(refused);
-            }
+        let checked =
+            adding.zip(props.free()).map(|((name, desc), slot)| Ok((name, slot, check(slot, &desc)?)));
+        for (name, slot, desc) in checked.collect::<Result<Vec<_>, WorldError>>()? {
+            self.put(zone, (&mut *physics, &mut *props), Some(name), slot, &desc)?;
         }
         Ok(())
+    }
+
+    /// Puts one that's been checked in a free slot. Only a world's first can fail, with no room for another solver.
+    fn put(
+        &mut self,
+        zone: Option<ZoneId>,
+        (physics, props): (&mut PhysicsWorld, &mut Props),
+        name: Option<Name>,
+        slot: RigidId,
+        desc: &RigidDesc,
+    ) -> Result<PropId, PropError> {
+        if physics.rigid_limits().is_none() {
+            physics.make_rigid_room(&self.room)?;
+        }
+        props.holders.resize(MAX_PROPS, None);
+        props.there.reserve_exact(MAX_PROPS - props.there.len());
+        physics.add_rigid(slot, desc).expect("it was checked, and the slot is free");
+        let id = PropId { zone, slot: slot.0, serial: self.made };
+        self.made = self.made.checked_add(1).expect("fewer than 2³² props");
+        props.holders[slot.0 as usize] = Some(Holder { id, name });
+        let body = physics.rigid_body(slot).expect("it has just gone in");
+        let at = props.there.partition_point(|prop| prop.id.slot < slot.0);
+        props.there.insert(at, Prop::new(id, name, body));
+        Ok(id)
     }
 
     fn check_room(props: &Props, adding: usize) -> Result<(), PropError> {
@@ -264,6 +276,12 @@ impl PropMaker {
         }
         Ok(())
     }
+}
+
+/// What the solver is given of a prop, or why it won't take it, before anything is made for it.
+fn check(slot: RigidId, desc: &PropDesc) -> Result<RigidDesc, WorldError> {
+    let rigid = desc.rigid();
+    if rigid.is_valid() { Ok(rigid) } else { Err(WorldError::InvalidRigidBody(slot)) }
 }
 
 /// [`FixedPost`], once nothing more moves or knocks a prop: keeps where each is, for drawing.

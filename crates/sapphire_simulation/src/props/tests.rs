@@ -1212,6 +1212,47 @@ fn a_zone_goes_in_whole_or_not_at_all() {
     assert_eq!((props.held(), physics.rigid_bodies().len()), (MAX_PROPS, MAX_PROPS));
 }
 
+/// One that's refused leaves no solver behind it, where there was none, here or on the shelf.
+#[test]
+fn a_refused_prop_changes_nothing() {
+    let (mut sim, _) = on_the_floor(&[Vec3::ZERO]);
+    let shelved = sim.add_zone(ZoneGround::bare(1, floor(), Vec3::ZERO)).unwrap();
+    let good = crate_at(1.0, 60.0, 3.0, 0.0);
+    let bytes = cooked_zone(false, &[("a", [3.0, 0.5, 0.0])]);
+    let state = |sim: &mut Simulation| {
+        let here = sim.physics().rigid_limits();
+        let shelf = sim.ecs_mut().world_mut().resource_mut::<crate::zone::ZoneShelf>().into_inner();
+        let there = shelf.waiting(Some(shelved)).unwrap().0.rigid_limits();
+        (sim.checksum(), sim.tables_hash(), here, there)
+    };
+    let before = state(&mut sim);
+    assert_eq!((before.2, before.3), (None, None));
+    let small = Shape::Box { half_extents: Vec3::splat(0.001) };
+    for bad in [
+        PropDesc { mass: f32::NAN, ..good },
+        PropDesc { mass: 0.0, ..good },
+        PropDesc { friction: 101.0, ..good },
+        PropDesc { shape: Shape::Sphere { radius: 0.0 }, ..good },
+        PropDesc { shape: small, mass: 0.1, ..good },
+        PropDesc { pose: Pose::at(Vec3::X * 2.0e6), ..good },
+    ] {
+        for refused in [sim.add_prop(&bad), sim.add_prop_in(shelved, &bad)] {
+            assert!(matches!(refused, Err(PropError::Refused(_))), "{bad:?}: {refused:?}");
+        }
+        // Nor does a zone's, the last of them the bad one.
+        let world = sim.ecs_mut().world_mut();
+        world.resource_scope(|world, mut maker: Mut<'_, PropMaker>| {
+            let mut characters = world.resource_mut::<CharacterWorld>();
+            let both = [(Name::new("good"), good), (Name::new("bad"), bad)];
+            maker.add_all(None, characters.physics_and_props(), both.into_iter()).unwrap_err();
+        });
+        assert_eq!(state(&mut sim), before, "{bad:?}");
+    }
+    assert!(sim.props().is_empty());
+    sim.set_zone(Zone::read(&bytes).unwrap(), NOBODY, |_| None).unwrap();
+    assert_eq!(sim.prop_named(Name::new("a")).unwrap().serial(), 0, "none was made before it");
+}
+
 /// What a zone's document may say of a prop is what the solver takes, so a zone that cooks is never refused for one.
 #[test]
 fn a_zones_ranges_are_the_solvers() {

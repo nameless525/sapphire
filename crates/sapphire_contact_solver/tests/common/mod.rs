@@ -221,6 +221,7 @@ pub fn spot(name: &str) -> (SegmentId, Place) {
         "chest" => (S::Chest, [0.08, 0.12, 0.10], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
         "waist" => (S::Abdomen, [0.14, 0.05, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         "upper arm" => (S::LeftUpperArm, [0.04, -0.14, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        "shin" => (S::LeftShin, [0.0, -0.15, 0.05], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
         "elbow" => (S::LeftForearm, [0.0, 0.0, -0.04], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]),
         _ => panic!("no place is called {name}"),
     };
@@ -331,6 +332,13 @@ pub fn handshake(apart: f32, weight: f32) -> Scene {
     let hands = &mut scene.goals[hands];
     hands.flags = ContactFlags::ALIGN_NORMAL;
     hands.weight = ContactLoad::from_share(weight).expect("a share");
+    scene
+}
+
+/// Two who stand face to face, one with a hand on the other's shin.
+pub fn hand_on_a_shin() -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.5, PI)]);
+    scene.grip((0, "palm", Right), (1, "shin", Left));
     scene
 }
 

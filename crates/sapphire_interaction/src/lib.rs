@@ -95,7 +95,7 @@
 //! # Not built yet (M7 I5's third part)
 //!
 //! Every solve begins at the clips and is drawn as it comes out, so a hold with two answers can jump from one to the
-//! other. Bodies aren't kept apart, and a touch doesn't slide. The page of `group` says where each of these goes.
+//! other. A touch doesn't slide, and nothing in the world is in anybody's way. The page of `group` says where each of these goes.
 
 #![forbid(unsafe_code)]
 

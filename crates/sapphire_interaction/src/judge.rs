@@ -3,7 +3,7 @@
 //!
 //! | What | Ticks | Then |
 //! |---|---|---|
-//! | Bad with somebody new in the solve | 6, 6, 12, 24, then 48 between tries | They wait, and the others go on ([`Tries`]) |
+//! | Bad ([`Answer`]) with somebody new in the solve | 6, 6, 12, 24, then 48 between tries | They wait, and the others go on ([`Tries`]) |
 //! | Bad with nobody new in it | 15 | Every hold is let go |
 //! | A member's pose can't be read | 15 for which it was new | The last that could be stands, then they're torn out |
 //! | A member is over 256 m from most others | 15 | As above |
@@ -26,6 +26,9 @@ const PATIENCE: u64 = 15;
 /// How far past its limit a joint may be, in radians. The limits reach to wherever the clip has a joint, so a good pose
 /// has none past them.
 const FAR_PAST: f32 = 10.0 * PI / 180.0;
+/// How deep two may be in each other, in metres, where the solver had no room for all that keeps them apart. Where it had,
+/// it did what it could, and goes on doing so.
+const DEEP: f32 = 0.010;
 /// A contact this far open looks like none, and one this near like one, in metres.
 const OPEN: f32 = 0.020;
 const MET: f32 = 0.005;
@@ -36,10 +39,11 @@ const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
     Good,
-    /// A pose, but one that a body can't have. It's drawn, for want of a better.
-    PastLimits,
-    /// No pose, or none that's worth drawing: it gave up, or the group's holds are more than it has room for. A target that
-    /// can't be read never gets as far.
+    /// A pose, but one that a body can't have: far past a joint's limit, or in somebody for want of room. It's drawn, for
+    /// want of a better.
+    Poor,
+    /// No pose, or none that's worth drawing: it gave up, a limb would have gone through somebody, or the group's holds are
+    /// more than it has room for. A target that can't be read never gets as far.
     NoPose,
 }
 
@@ -47,14 +51,15 @@ impl Answer {
     pub(crate) fn of(solved: &Result<Report, Unsolved>) -> Self {
         match solved {
             Err(_) => Self::NoPose,
-            Ok(report) if report.gave_up => Self::NoPose,
-            Ok(report) if report.past_limit > FAR_PAST => Self::PastLimits,
+            Ok(report) if report.gave_up || report.crossing => Self::NoPose,
+            Ok(report) if report.past_limit > FAR_PAST => Self::Poor,
+            Ok(report) if report.left_out > 0 && report.deepest > DEEP => Self::Poor,
             Ok(_) => Self::Good,
         }
     }
 
     pub(crate) fn has_a_pose(self) -> bool {
-        matches!(self, Self::Good | Self::PastLimits)
+        matches!(self, Self::Good | Self::Poor)
     }
 }
 
@@ -342,27 +347,36 @@ mod tests {
         assert_eq!(holds.ended(key(2)), None);
     }
 
+    const REPORT: Report = Report {
+        iterations: 4,
+        settled: false,
+        cost: 1.0,
+        deepest: 0.0,
+        past_limit: 0.17,
+        root_stopped: 1,
+        crossing: false,
+        left_out: 3,
+        gave_up: false,
+    };
+
     #[test]
     fn an_answer_is_good_or_says_what_is_wrong() {
-        let report = Report {
-            iterations: 4,
-            settled: false,
-            cost: 1.0,
-            deepest: 0.0,
-            past_limit: 0.17,
-            root_stopped: 1,
-            crossing: false,
-            left_out: 3,
-            gave_up: false,
-        };
-        assert_eq!(Answer::of(&Ok(report)), Answer::Good);
-        assert_eq!(Answer::of(&Ok(Report { past_limit: 0.18, ..report })), Answer::PastLimits);
-        let drawn = [Answer::Good, Answer::PastLimits, Answer::NoPose].map(Answer::has_a_pose);
+        assert_eq!(Answer::of(&Ok(REPORT)), Answer::Good);
+        assert_eq!(Answer::of(&Ok(Report { past_limit: 0.18, ..REPORT })), Answer::Poor);
+        let drawn = [Answer::Good, Answer::Poor, Answer::NoPose].map(Answer::has_a_pose);
         assert_eq!(drawn, [true, true, false], "a bad pose is drawn, for want of a better");
-        assert_eq!(Answer::of(&Ok(Report { gave_up: true, past_limit: 0.18, ..report })), Answer::NoPose);
+        assert_eq!(Answer::of(&Ok(Report { gave_up: true, past_limit: 0.18, ..REPORT })), Answer::NoPose);
+        assert_eq!(Answer::of(&Ok(Report { crossing: true, ..REPORT })), Answer::NoPose);
         assert_eq!(Answer::of(&Err(Unsolved::NoRoom)), Answer::NoPose);
         for unread in [Unsolved::NotFinite, Unsolved::Malformed, Unsolved::Mismatched] {
             assert_eq!(Answer::of(&Err(unread)), Answer::NoPose);
         }
+    }
+
+    #[test]
+    fn what_was_left_out_is_bad_only_if_somebody_is_in_somebody() {
+        let of = |left_out, deepest| Answer::of(&Ok(Report { left_out, deepest, ..REPORT }));
+        assert_eq!([of(1, 0.0), of(1, 0.009), of(1, 0.011)], [Answer::Good, Answer::Good, Answer::Poor]);
+        assert_eq!(of(0, 0.011), Answer::Good);
     }
 }

@@ -4,6 +4,8 @@
 //! - *Starts* (the last answer, for a solve to go on from) lie on a [`Seat`], and go into the problem in [`Group::pose_all`].
 //!   They hold what a solve added to its target, so nothing in them moves when the origin does.
 //! - *Easing* goes into [`Group::show`], between the answer and what's drawn. It's the only place that writes a drawn pose.
+//! - *How deep bodies are in each other,* also where the solver had room for everything, is one more reason in
+//!   [`Answer::of`].
 //! - *What stands around* is one more argument of [`Group::solve`], handed on to the problem.
 //! - *A group that stays bad after its holds were let go* makes its members new again, in [`Group::judge`], each with a
 //!   [`Kept`] and only once their last contact has ended: nothing that's in force may be on somebody new.

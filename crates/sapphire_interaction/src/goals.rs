@@ -1,7 +1,6 @@
 //! From contacts and feet to what the solver is asked. Nothing else in the crate names an anchor of a body.
 //!
-//! **To come:** a contact's room to slide goes into its goal here, once the solver's goals have one. Until then each is a
-//! pin.
+//! **To come:** a contact's room to slide goes into its goal here. Until then each is a pin.
 
 use sapphire_body::{AnchorId, Body, EffectorId, SegmentId};
 use sapphire_contact::{

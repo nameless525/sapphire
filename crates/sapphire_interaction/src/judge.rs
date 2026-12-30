@@ -42,8 +42,8 @@ pub(crate) enum Answer {
     /// A pose, but one that a body can't have: far past a joint's limit, or in somebody for want of room. It's drawn, for
     /// want of a better.
     Poor,
-    /// No pose, or none that's worth drawing: it gave up, a limb would have gone through somebody, or the group's holds are
-    /// more than it has room for. A target that can't be read never gets as far.
+    /// No pose, or none that's worth drawing: it gave up, a limb would have gone through somebody, or the
+    /// [`Work`](crate::Work) was made for a smaller group. A target that can't be read never gets as far.
     NoPose,
 }
 

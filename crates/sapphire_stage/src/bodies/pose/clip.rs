@@ -92,7 +92,7 @@ impl<'a> ClipEvaluation<'a> {
         }
         // A new drop inherits this sample's travel, which the list has already. Once it starts, the fall's in control.
         let due = |ragdoll: &&mut RagdollDriver| {
-            ragdoll.is_due(&self.listed.root) && (fall_from.is_some() || !falls)
+            ragdoll.is_due(&self.listed.root, ground) && (fall_from.is_some() || !falls)
         };
         if let Some(ragdoll) = player.ragdoll.as_mut().filter(due) {
             let started = Stopwatch::start();

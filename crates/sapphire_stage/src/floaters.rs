@@ -50,7 +50,7 @@
 
 use sapphire_assets::material::shader_time;
 use sapphire_ecs::prelude::*;
-use sapphire_ground::{ColliderId, Ground, Met, Purpose, Shape};
+use sapphire_ground::{Ground, Met, Purpose, Shape, Whose};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_zone::Floats;
 pub use sapphire_zone::floaters::{FOOTPRINT_SIZE, MAX_TILT_DEGREES};
@@ -195,8 +195,8 @@ impl Own {
     /// Whether everything a query `found` is the floater's own.
     fn holds(&self, found: &Met<{ OWN + 1 }>) -> bool {
         self.met.as_ref().is_none_or(|own| {
-            let own_too = |id: &ColliderId| own.colliders().contains(id);
-            found.found <= own.found && found.colliders().iter().all(own_too)
+            let own_too = |whose: &Whose| own.whose().contains(whose);
+            found.found <= own.found && found.whose().iter().all(own_too)
         })
     }
 }

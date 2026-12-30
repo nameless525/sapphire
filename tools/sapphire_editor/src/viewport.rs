@@ -101,7 +101,9 @@ use sapphire_stage::bodies::{Finished, List, Posing};
 use sapphire_stage::lookdev;
 use sapphire_stage::scene::{LaidOut, Scene, TownLook};
 use sapphire_stage::vfx::EffectAt;
-use sapphire_stage::{CaptureTextures, Content, ContentChanges, FrameLaps, SceneShow, Stage, StageDesc};
+use sapphire_stage::{
+    CaptureTextures, Content, ContentChanges, FrameLaps, Placing, SceneShow, Stage, StageDesc,
+};
 use sapphire_time::{FixedStepConfig, FixedStepDriver, Stopwatch};
 use sapphire_timeline::{CameraKey, FocusOn, Timeline};
 use sapphire_ui::Atlas;
@@ -625,6 +627,10 @@ impl SceneShow for ViewShow {
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
         self.fight.follow_content(scene, content, changes);
+    }
+
+    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
+        self.fight.place_props(alpha, props);
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

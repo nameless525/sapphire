@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sapphire_anim::GraphPlayer;
 use sapphire_ecs::prelude::*;
-use sapphire_ground::Ground;
+use sapphire_ground::{Ground, Placing};
 use sapphire_time::TICK_HZ;
 
 use super::Scene;
@@ -36,6 +36,7 @@ impl Scene {
         let graphs = plays_graph.then(|| content.character_clips());
         self.pose_frame(
             show,
+            |show, props| show.place_props(alpha, props),
             |scene, show, list| {
                 if plays_clip || plays_graph {
                     scene.list_own(list, clip, plays_graph, alpha);
@@ -61,10 +62,12 @@ impl Scene {
     }
 
     /// One frame of everyone `list` lists, whom `pose` then poses and `read` reads, each given `with`: the order of
-    /// a frame, for [`Self::animate`] and for whoever poses their characters with nobody else about.
+    /// a frame, for [`Self::animate`] and for whoever poses their characters with nobody else about. Before any of
+    /// them `place` puts every prop where it's drawn ([`Ground::place_props`]), so all of them find it there.
     pub fn pose_frame<W: ?Sized>(
         &mut self,
         with: &mut W,
+        place: impl FnOnce(&mut W, &mut Placing<'_>),
         list: impl FnOnce(&mut Self, &mut W, &mut List),
         pose: impl FnOnce(&mut Self, &mut W, &mut Posing),
         read: impl FnOnce(&mut Self, &mut W, &Finished),
@@ -72,6 +75,7 @@ impl Scene {
         // The last frame ends here: nobody's pose can be read until it's what's drawn again, once it's finished.
         let lines = std::mem::take(self.kept_lines());
         self.finished = None;
+        self.ground_to_change().place_props(|props| place(with, props));
         let mut everyone = List::new(lines, Arc::clone(&self.ground));
         let midway = Midway::start();
         list(self, with, &mut everyone);

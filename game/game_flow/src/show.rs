@@ -55,7 +55,7 @@ use sapphire_stage::audio::{CueSounds, Heard};
 use sapphire_stage::bodies::{Finished, List, Posing};
 use sapphire_stage::content::{Content, LaidWeather};
 use sapphire_stage::scene::{Scene, StreamSettings};
-use sapphire_stage::{ContentChanges, FrameLaps, SceneShow};
+use sapphire_stage::{ContentChanges, FrameLaps, Placing, SceneShow};
 use sapphire_time::{FixedStepDriver, FixedSteps, Stopwatch};
 
 use sapphire_math::Vec2;
@@ -1547,6 +1547,10 @@ impl SceneShow for GameShow {
         self.follow_warm_up(content);
         self.stand_asked_run(scene, content);
         self.shown.follow_content(scene, content, changes);
+    }
+
+    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
+        self.shown.place_props(alpha, props);
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

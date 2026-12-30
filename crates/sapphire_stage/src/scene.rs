@@ -3390,8 +3390,9 @@ impl Scene {
         }
     }
 
-    /// The ground everyone here is on: scenery alone, or nothing before anyone said where the scene stands. The same
-    /// one a frame gives whoever it lists and poses ([`List::ground`](crate::bodies::List::ground)).
+    /// The ground everyone here is on, with the props where the last frame drew them: nothing before anyone said where
+    /// the scene stands. The same one a frame gives whoever it lists and poses
+    /// ([`List::ground`](crate::bodies::List::ground)).
     #[must_use]
     pub fn ground(&self) -> &Ground {
         &self.ground
@@ -5241,6 +5242,8 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct Marks(Vec<(WaterMark, Vec3, f32)>);
         impl SceneShow for Marks {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 for &(mark, at, age) in &self.0 {
                     scene.mark_water(mark, at, age);
@@ -5319,6 +5322,8 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct OnThePond;
         impl SceneShow for OnThePond {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 let on = Vec3::new(1.0, 0.0, 2.0);
                 scene.mark_water(WaterMark::Stroke, on, 0.0);
@@ -5362,6 +5367,8 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct Walker(Option<(u64, Vec3, Option<f32>)>);
         impl SceneShow for Walker {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 if let Some((id, feet, surface)) = self.0 {
                     scene.follow_wader(id, feet, surface);
@@ -6499,7 +6506,7 @@ mod tests {
                 drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&place, &ground), quality);
                 assert!(driver.is_active(), "{height}: started");
                 let mut frames = 0_u32;
-                while driver.is_due(&place) {
+                while driver.is_due(&place, &ground) {
                     frames += 1;
                     let ticks = f64::from(frames) * frame_ticks;
                     drop_frame(&mut driver, &mut pose, None, ticks, (&place, &ground), quality);
@@ -6656,6 +6663,7 @@ mod tests {
                     let place = Mat4::from_translation(Vec3::X * f32::from(ran) / 15.0);
                     scene.pose_frame(
                         &mut (),
+                        |_, _| {},
                         |scene, (), list| {
                             scene.list_own(list, Some((clip, 0)), false, 1.0);
                             list.stand(entity, place);
@@ -6771,7 +6779,7 @@ mod tests {
             let seconds = frames as f32 / 30.0;
             assert!((LOST_AFTER..LOST_AFTER + 0.05).contains(&seconds), "ended after {seconds} s");
             assert_eq!((slots.held(), driver.take_lost(), driver.take_lost()), (0, true, false));
-            assert!(!driver.is_due(&Mat4::IDENTITY), "nothing waits");
+            assert!(!driver.is_due(&Mat4::IDENTITY, &empty), "nothing waits");
 
             // Started where nothing is finite: the next frame steps nothing and ends it.
             let nowhere = Mat4::from_translation(Vec3::NAN);
@@ -6802,7 +6810,7 @@ mod tests {
             assert!(driver.take_slot(&mut slots));
             drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&place, &ground), quality);
             let mut frames = 0_u32;
-            while driver.is_due(&place) {
+            while driver.is_due(&place, &ground) {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
                 drop_frame(&mut driver, &mut pose, None, ticks, (&place, &ground), quality);
@@ -6810,13 +6818,13 @@ mod tests {
             }
             assert!(driver.is_active() && driver.ragdoll().is_asleep());
             let moved = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0));
-            assert!(driver.is_due(&moved), "due once the character moved");
+            assert!(driver.is_due(&moved, &ground), "due once the character moved");
             let root = pose.locals()[0].translation;
             let ticks = f64::from(frames + 1) * frame_ticks;
             let (wrote, work) = drop_frame(&mut driver, &mut pose, None, ticks, (&moved, &ground), quality);
             assert!(wrote && !work.stepped, "{work:?}");
             assert!((pose.locals()[0].translation - root).length() > 0.5, "placed against the new transform");
-            assert!(!driver.is_due(&moved), "then not again");
+            assert!(!driver.is_due(&moved, &ground), "then not again");
         }
 
         /// A drop asked for while the clip holds still (no new position to draw, as at a held clip's
@@ -6928,10 +6936,10 @@ mod tests {
                 let mut playing = scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("a player");
                 let driver = playing.ragdoll_mut().expect("its ragdoll");
                 driver.ask(RagdollBed::Floor.throw());
-                assert!(driver.is_due(&Mat4::IDENTITY), "{tier:?}: the throw wakes it");
+                assert!(driver.is_due(&Mat4::IDENTITY, &scene.ground), "{tier:?}: the throw wakes it");
                 driver.release(&mut scene.ragdoll_slots);
                 assert!(
-                    !driver.is_due(&Mat4::IDENTITY),
+                    !driver.is_due(&Mat4::IDENTITY, &scene.ground),
                     "{tier:?}: released, nothing waits to drop it again"
                 );
                 let after = frame(&mut scene, true);
@@ -7793,11 +7801,51 @@ mod tests {
             assert_ne!(scene.ground().scenery_revision(), Ground::default().scenery_revision());
             scene.pose_frame(
                 &mut (),
+                |_, _| {},
                 |scene, (), list| assert!(std::ptr::eq(scene.ground(), list.ground())),
                 |scene, (), listed| assert!(std::ptr::eq(scene.ground(), listed.ground())),
                 |scene, (), _| assert!(std::ptr::eq(scene.ground(), ground)),
             );
             assert!(std::ptr::eq(scene.ground(), ground), "no frame copied it");
+        }
+
+        /// Whoever's listed, posed or read finds this frame's props where they're drawn, and one that isn't placed has
+        /// gone by the next. A frame that places nobody leaves the ground as it was.
+        #[test]
+        fn props_are_placed_before_anyone_is_listed() {
+            use sapphire_ground::{GroundProp, PropNumber, Purpose, Weight};
+
+            let mut scene = stage();
+            scene.stand_on(&IkGround::Flat.world());
+            let barrel = GroundProp {
+                number: PropNumber(3),
+                shape: sapphire_physics::Shape::Sphere { radius: 0.4 },
+                pose: sapphire_physics::Pose::at(Vec3::new(2.0, 0.4, 0.0)),
+                velocity: Vec3::ZERO,
+                spin: Vec3::ZERO,
+                weight: Weight::Heavy,
+            };
+            let ground = std::ptr::from_ref(scene.ground());
+            for there in [false, true, true, false, false] {
+                let everywhere =
+                    |ground: &Ground| ground.look(Purpose::Fall, Vec3::splat(-9.0), Vec3::splat(9.0));
+                let (before, was) =
+                    (everywhere(scene.ground()), scene.ground().prop(barrel.number).is_some());
+                scene.pose_frame(
+                    &mut (),
+                    |(), props| {
+                        if there {
+                            props.put(&barrel).expect("there's room");
+                        }
+                    },
+                    |_, (), list| assert_eq!(list.ground().prop(barrel.number).is_some(), there),
+                    |_, (), listed| assert_eq!(listed.ground().prop(barrel.number).is_some(), there),
+                    |scene, (), _| assert_eq!(scene.ground().prop(barrel.number).is_some(), there),
+                );
+                assert_eq!(scene.ground().moved_since(&before), was != there);
+                assert_eq!(everywhere(scene.ground()) == before, was == there, "no new revision for nothing");
+                assert!(std::ptr::eq(scene.ground(), ground), "no frame copied it");
+            }
         }
 
         /// The ground can't change under whoever's listed or posed on it. A debug build says so; in any other they stay
@@ -7812,6 +7860,7 @@ mod tests {
             let step = IkGround::Step.world();
             scene.pose_frame(
                 &mut (),
+                |_, _| {},
                 |scene, (), list| {
                     let caught = catch_unwind(AssertUnwindSafe(|| scene.stand_on(&step))).is_err();
                     assert_eq!(caught, cfg!(debug_assertions));
@@ -7825,6 +7874,7 @@ mod tests {
             let new = scene.ground().scenery_revision();
             scene.pose_frame(
                 &mut (),
+                |_, _| {},
                 |_, (), list| assert_eq!(list.ground().scenery_revision(), new),
                 |_, (), _| {},
                 |_, (), _| {},

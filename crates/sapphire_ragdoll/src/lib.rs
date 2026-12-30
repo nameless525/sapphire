@@ -313,6 +313,14 @@ impl Ragdoll {
         self.rest.wake(self.limbs.places());
     }
 
+    /// Wakes it if it sleeps and `ground` isn't what it last stepped on: what it lies on may have moved, or something
+    /// may have come against it. Allocates nothing.
+    pub fn wake_on(&mut self, ground: &RagdollGround) {
+        if self.is_asleep() && self.ground != ground.shapes() {
+            self.rest.wake(self.limbs.places());
+        }
+    }
+
     /// Steps it `seconds` of the owner's clock against `ground`, at `quality`: see the module docs.
     /// Nothing moves before a start, while it sleeps or when no time passes. Allocates nothing.
     pub fn update(&mut self, seconds: f32, ground: &RagdollGround, quality: RagdollQuality) -> RagdollWork {

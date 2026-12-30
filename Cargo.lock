@@ -4577,6 +4577,7 @@ name = "sapphire_ground"
 version = "0.3.0"
 dependencies = [
  "sapphire_colliders",
+ "sapphire_core",
  "sapphire_math",
  "sapphire_physics",
  "sapphire_serialize",

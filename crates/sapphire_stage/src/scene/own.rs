@@ -73,6 +73,7 @@ impl Scene {
     ) {
         self.pose_frame(
             &mut (),
+            |(), _| {},
             |scene, (), list| scene.list_own(list, clip, graphs.is_some(), alpha),
             |scene, (), listed| scene.pose_own(listed, clip.map(|(clip, _)| clip), graphs),
             |scene, (), frame| scene.count_own(frame),
@@ -297,7 +298,7 @@ impl Scene {
             }
             let springs = player.spring_turn(&view, &listed.root, &figure, key);
             let due = position.is_some()
-                || player.ragdoll_due(&listed.root)
+                || player.ragdoll_due(&listed.root, everyone.ground())
                 || player.springs_due(ticks, &listed.root, &springs);
             if !due {
                 continue;

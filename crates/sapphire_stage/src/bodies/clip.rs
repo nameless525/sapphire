@@ -169,10 +169,10 @@ impl ClipPlayer {
         self.ragdoll.as_mut()
     }
 
-    /// Whether its ragdoll has work this frame, standing at `transform`, whatever the clip's position
-    /// does.
-    pub(crate) fn ragdoll_due(&self, transform: &Mat4) -> bool {
-        self.ragdoll.as_ref().is_some_and(|ragdoll| ragdoll.is_due(transform))
+    /// Whether its ragdoll has work this frame, standing at `transform` on `ground`, whatever the clip's
+    /// position does.
+    pub(crate) fn ragdoll_due(&self, transform: &Mat4, ground: &Ground) -> bool {
+        self.ragdoll.as_ref().is_some_and(|ragdoll| ragdoll.is_due(transform, ground))
     }
 
     /// Whether its ragdoll holds the pose, so the clip and its IK wait.

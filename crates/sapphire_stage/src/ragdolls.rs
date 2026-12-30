@@ -44,7 +44,12 @@
 //!   (M6 W12b's height fields) as their two triangles each, holes left out. A driver gathers as its
 //!   ragdoll starts, with room round it, and again before any frame whose reach (each body's travel at
 //!   its speed and under gravity, [`Ragdoll::swept_bounds`]) leaves what it gathered, so no frame steps
-//!   into ground it never gathered. It gathers again on other scenery too, whatever its reach.
+//!   into ground it never gathered. It gathers again when what it gathered has changed too: the scenery, or a prop
+//!   that lay there or has come.
+//! - **Asleep, it's woken by what it lies on.** It keeps how the ground close round it was when it fell asleep
+//!   ([`Ground::look`]), and wakes if that has changed: a crate under it carried off, a terrain pushed up, something
+//!   thrown against it. It asks each frame, so it misses only what crosses it whole between two ([`WAKE_ROOM`]). A
+//!   fight's fallen lie as they fell, their ragdolls given back, and nothing wakes them.
 //! - **[`RagdollBed`]** is the look-dev test bed, `--ragdoll-drop floor|step|wall`: IK's paving and step
 //!   ([`IkGround`]), and a wall behind the character.
 //!
@@ -58,7 +63,7 @@ use sapphire_anim::ragdoll::{
     ArchivedCookedRagdoll, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile, RagdollReactions,
 };
 use sapphire_anim::{CharacterPose, CombatInput, RagdollGround, RagdollShape, Transform};
-use sapphire_ground::{Ground, Purpose};
+use sapphire_ground::{Ground, Near, Purpose, Seen};
 use sapphire_math::det::{quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::{
@@ -95,6 +100,10 @@ pub fn ragdoll_quality(tier: TierId) -> RagdollQuality {
 /// grid come to about 72 triangles falling straight down, and about 84 moving sideways at its top speed
 /// over a 1/15 s frame, inside the ground's [`MAX_GROUND_SHAPES`].
 const GATHER_ROOM: f32 = 1.0;
+
+/// How close round a sleeping ragdoll something must change to wake it, in metres. With it, whatever sweeps over a body
+/// 30 cm wide at under 48 m/s is seen there at 60 frames a second.
+const WAKE_ROOM: f32 = 0.25;
 
 /// How long a drop may go without a contact pushing before the driver ends it, in seconds of its
 /// clock: it is falling past everything, through a terrain's hole or off the world's edge, about 29 m
@@ -186,15 +195,19 @@ impl RagdollSlots {
 /// ([`Ground::near`]), so a gather costs what is near it, not the zone's size, except a met mesh's triangles, each
 /// tested (a zone-wide collider mesh makes every gather cost all of its triangles), and offers its shapes in the
 /// order a walk of everything would. Past the room there is, the shapes nearest the box's middle are kept, and each
-/// refused is counted ([`RagdollGround::dropped`]). Returns how many it read. Allocates nothing.
-pub fn gather_ground(ground: &Ground, low: Vec3, high: Vec3, gathered: &mut RagdollGround) -> u32 {
+/// refused is counted ([`RagdollGround::dropped`]). Returns how many it read, and what to keep to know whether that has
+/// changed. Allocates nothing.
+pub fn gather_ground(ground: &Ground, low: Vec3, high: Vec3, gathered: &mut RagdollGround) -> (u32, Seen) {
     let mut gathering = Gathering::new(low, high, gathered);
     let mut read = 0;
-    ground.near(Purpose::Fall, low, high, |view| {
+    let seen = ground.near(Purpose::Fall, low, high, |near| {
         read += 1;
-        gathering.offer_static(view, gathered);
+        match near {
+            Near::Static(view) => gathering.offer_static(view, gathered),
+            Near::Prop(prop) => gathering.offer_convex(prop.shape, prop.pose, gathered),
+        }
     });
-    read
+    (read, seen)
 }
 
 /// A gather under way: the box, and how far each shape kept lies from its middle.
@@ -233,17 +246,20 @@ impl Gathering {
         }
     }
 
+    /// Offers a convex shape at `pose`, if it reaches into the box.
+    fn offer_convex(&mut self, shape: Shape, pose: Pose, ground: &mut RagdollGround) {
+        let shape = convex(shape, pose);
+        let (a, b) = reach(&shape);
+        if self.meets(a, b) {
+            self.offer(ground, shape, a, b);
+        }
+    }
+
     /// Offers what of one static reaches into the box.
     fn offer_static(&mut self, view: StaticView<'_>, ground: &mut RagdollGround) {
         let StaticView { geometry, pose, .. } = view;
         match geometry {
-            StaticGeometryView::Convex(shape) => {
-                let shape = convex(shape, pose);
-                let (a, b) = reach(&shape);
-                if self.meets(a, b) {
-                    self.offer(ground, shape, a, b);
-                }
-            }
+            StaticGeometryView::Convex(shape) => self.offer_convex(shape, pose, ground),
             // Its triangles one by one: the tree has already found its box meets the gather's.
             StaticGeometryView::Mesh { vertices, triangles } => {
                 for triangle in triangles {
@@ -309,7 +325,7 @@ fn squares_reached(low: f32, high: f32, spacing: f32, samples: u32) -> Option<st
     Some(first.max(0.0) as u32..=end.min(last) as u32)
 }
 
-/// A convex collider at `pose` as a ragdoll's shape.
+/// A convex shape at `pose` as a ragdoll's.
 fn convex(shape: Shape, pose: Pose) -> RagdollShape {
     match shape {
         Shape::Box { half_extents } => {
@@ -464,8 +480,10 @@ enum Ask {
 pub struct RagdollDriver {
     ragdoll: Ragdoll,
     ground: RagdollGround,
-    /// The box its ground was gathered over, and which scenery from ([`Ground::scenery_revision`]).
-    gathered: (Vec3, Vec3, u64),
+    /// The box its ground was gathered over, as that was then: `None` before the first.
+    gathered: Option<Seen>,
+    /// How it was close round the ragdoll as that fell asleep.
+    lying: Option<Seen>,
     slot: Option<RagdollSlot>,
     /// A drop or a powered reaction asked for and not yet started: it starts on the next frame its clip
     /// or graph is evaluated.
@@ -494,7 +512,8 @@ impl RagdollDriver {
         Ok(Self {
             ragdoll,
             ground: RagdollGround::new(),
-            gathered: (Vec3::ZERO, Vec3::ZERO, 0),
+            gathered: None,
+            lying: None,
             slot: None,
             asked: None,
             powered: None,
@@ -604,11 +623,36 @@ impl RagdollDriver {
         std::mem::take(&mut self.lost)
     }
 
-    /// Whether it has work this frame, the character standing at `world_from_model`: a drop asked for,
-    /// or a slot held and awake, or asleep with the character moved since its pose was written.
-    pub fn is_due(&self, world_from_model: &Mat4) -> bool {
+    /// Whether it has work this frame, the character standing at `world_from_model` on `ground`: a drop asked for,
+    /// or a slot held and awake, or asleep with the character moved since its pose was written or the ground close
+    /// round it changed.
+    pub fn is_due(&self, world_from_model: &Mat4, ground: &Ground) -> bool {
         self.asked.is_some()
-            || (self.is_active() && (!self.ragdoll.is_asleep() || self.drawn_at != *world_from_model))
+            || (self.is_active()
+                && (!self.ragdoll.is_asleep()
+                    || self.drawn_at != *world_from_model
+                    || self.is_stirred(ground)))
+    }
+
+    /// Whether `ground` close round it has changed since it fell asleep.
+    fn is_stirred(&self, ground: &Ground) -> bool {
+        self.ragdoll.is_asleep() && self.lying.is_some_and(|seen| ground.moved_since(&seen))
+    }
+
+    /// Wakes it if what it lies on or against has changed. Scenery changed somewhere else leaves it asleep.
+    fn stir(&mut self, ground: &Ground) {
+        if self.is_stirred(ground)
+            && let Some((low, high)) = self.gathered.map(|seen| seen.bounds())
+        {
+            self.gathered = Some(gather_ground(ground, low, high, &mut self.ground).1);
+            self.ragdoll.wake_on(&self.ground);
+            self.lying = Some(self.look_close(ground));
+        }
+    }
+
+    fn look_close(&self, ground: &Ground) -> Seen {
+        let (low, high) = self.ragdoll.bounds();
+        ground.look(Purpose::Fall, low - WAKE_ROOM, high + WAKE_ROOM)
     }
 
     pub fn ragdoll(&self) -> &Ragdoll {
@@ -857,6 +901,7 @@ impl RagdollDriver {
         let seconds = ((ticks - self.seen) / TICK_HZ as f64) as f32;
         self.seen = ticks;
         let mut work = RagdollWork::default();
+        self.stir(ground);
         if !self.ragdoll.is_asleep() {
             // All the frame can reach, its bodies' travel included, or a fall steps into ground it
             // never gathered. A pose gone to NaN steps nothing and is ended as a lost drop is, and so is one the
@@ -872,6 +917,9 @@ impl RagdollDriver {
                 // Falling past everything: the slot goes back, and the clip or graph has the pose again.
                 self.lose();
                 return (false, work);
+            }
+            if work.slept {
+                self.lying = Some(self.look_close(ground));
             }
         }
         let wrote = work.stepped || self.drawn_at != *world_from_model;
@@ -892,11 +940,13 @@ impl RagdollDriver {
     }
 
     /// Gathers again if the box from `low` to `high`, all this frame can reach, leaves what it last gathered, or if
-    /// that was on other scenery.
+    /// that has changed since.
     fn keep_gathered(&mut self, ground: &Ground, low: Vec3, high: Vec3) {
-        let (from, to, revision) = self.gathered;
-        let inside = low.cmpge(from).all() && high.cmple(to).all();
-        if !inside || revision != ground.scenery_revision() {
+        let holds = |seen: Seen| {
+            let (from, to) = seen.bounds();
+            low.cmpge(from).all() && high.cmple(to).all() && !ground.moved_since(&seen)
+        };
+        if !self.gathered.is_some_and(holds) {
             self.gather(ground, low, high);
         }
     }
@@ -904,9 +954,7 @@ impl RagdollDriver {
     /// Gathers `ground` round the box from `low` to `high` (all a frame can reach), with room to fall.
     fn gather(&mut self, ground: &Ground, low: Vec3, high: Vec3) {
         let room = Vec3::splat(GATHER_ROOM);
-        let (low, high) = (low - room, high + room);
-        self.gathered = (low, high, ground.scenery_revision());
-        gather_ground(ground, low, high, &mut self.ground);
+        self.gathered = Some(gather_ground(ground, low - room, high + room, &mut self.ground).1);
     }
 }
 
@@ -1270,12 +1318,12 @@ mod tests {
         let scenery = Ground::on(&world);
         let mut ground = RagdollGround::new();
         let [capsule, .., air, wide] = boxes();
-        let read = gather_ground(&scenery, capsule.0, capsule.1, &mut ground);
+        let (read, _) = gather_ground(&scenery, capsule.0, capsule.1, &mut ground);
         assert_eq!(read, 2, "the terrain and the capsule, of {} statics", world.static_count());
-        let wide = gather_ground(&scenery, wide.0, wide.1, &mut ground);
+        let (wide, _) = gather_ground(&scenery, wide.0, wide.1, &mut ground);
         // Six of the grid's there are camera blockers.
         assert_eq!(wide, 31, "the wide box: the terrain and 6 by 6 of the grid, of {}", world.static_count());
-        assert_eq!(gather_ground(&scenery, air.0, air.1, &mut ground), 0, "nothing up in the air");
+        assert_eq!(gather_ground(&scenery, air.0, air.1, &mut ground).0, 0, "nothing up in the air");
 
         let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
             for _ in 0..50 {
@@ -1331,6 +1379,93 @@ mod tests {
         };
         let driver = RagdollDriver::new(&profile, &pose).expect("a valid ragdoll");
         (pose, driver)
+    }
+
+    /// What a ragdoll asleep lies on or against wakes it, whatever it is, and nothing else does.
+    #[test]
+    fn what_a_ragdoll_lies_on_wakes_it() {
+        use sapphire_ground::{GroundProp, HeightField, PropNumber, Weight};
+        use sapphire_physics::ColliderId;
+        const FIELDS: [(ColliderId, f32); 2] = [(ColliderId(0), 0.0), (ColliderId(1), 40.0)];
+        let field = |height: u16| HeightField {
+            spacing: 1.0,
+            columns: 9,
+            rows: 9,
+            height_min: 0.0,
+            height_max: 6.5535,
+            heights: vec![height; 81].into(),
+            holes: vec![0; HeightField::hole_words(9, 9)].into(),
+        };
+        let floor = FIELDS.map(|(id, x)| StaticCollider {
+            id,
+            shape: StaticShape::HeightField(field(0)),
+            pose: Pose::at(Vec3::new(x - 4.0, 0.0, -4.0)),
+            memberships: Group::World.mask(),
+        });
+        let prop = |number, half: Vec3, middle| GroundProp {
+            number: PropNumber(number),
+            shape: Shape::Box { half_extents: half },
+            pose: Pose::at(middle),
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            weight: Weight::Heavy,
+        };
+        let table = prop(1, Vec3::new(1.0, 0.2, 1.0), Vec3::new(0.0, 0.2, 0.0));
+        let can =
+            |x| GroundProp { weight: Weight::Light, ..prop(2, Vec3::splat(0.05), Vec3::new(x, 0.45, 0.0)) };
+
+        let mut ground = Ground::on(&PhysicsWorld::new(floor.to_vec(), 0).expect("two terrains"));
+        let place = |ground: &mut Ground, props: &[GroundProp]| {
+            ground.place_props(|placing| {
+                props.iter().for_each(|prop| placing.put(prop).expect("there's room"));
+            });
+        };
+        let (mut pose, mut driver) = two_bodies();
+        let (mut slots, mut ticks) = (RagdollSlots::new(1), 0.0);
+        let mut frame = |driver: &mut RagdollDriver, ground: &Ground| {
+            let on = (&Mat4::IDENTITY, ground);
+            let work =
+                driver.frame_posed(&mut pose, (ticks == 0.0, None), ticks, on, RagdollQuality::DESKTOP_HIGH);
+            ticks += 2.0;
+            work.1.stepped
+        };
+        // Steps it until it sleeps, and says how high its hips lie.
+        let mut rest = |driver: &mut RagdollDriver, ground: &Ground| {
+            let steps = (0..600)
+                .map_while(|_| driver.is_due(&Mat4::IDENTITY, ground).then(|| frame(driver, ground)))
+                .filter(|&stepped| stepped)
+                .count();
+            assert!(driver.is_active() && driver.ragdoll().is_asleep(), "awake after {steps} frames");
+            (steps, driver.ragdoll().bodies().next().expect("its hips").0.y)
+        };
+
+        place(&mut ground, &[table, can(3.0)]);
+        driver.ask(RagdollThrow { velocity: Vec3::X * 0.5, spin: Vec3::ZERO });
+        assert!(driver.take_slot(&mut slots));
+        let (_, on_the_table) = rest(&mut driver, &ground);
+        assert!(on_the_table > 0.45, "{on_the_table}");
+
+        // A can that rolls about over there, and a terrain pushed up over there: asleep.
+        for k in 0..20 {
+            place(&mut ground, &[table, can(3.0 - k as f32 * 0.02)]);
+            assert!(!driver.is_due(&Mat4::IDENTITY, &ground));
+        }
+        ground.edit(vec![(FIELDS[1].0, field(900))]).expect("a terrain");
+        assert_eq!(rest(&mut driver, &ground), (0, on_the_table), "it looks, and sleeps on");
+        assert!(!driver.is_due(&Mat4::IDENTITY, &ground), "and has seen that now");
+
+        // One that comes right up to it.
+        let (_, high) = driver.ragdoll().bounds();
+        place(&mut ground, &[table, can(high.x + 0.1)]);
+        assert!(rest(&mut driver, &ground).0 > 0, "woken by the can");
+        // The table goes.
+        place(&mut ground, &[]);
+        let (steps, on_the_floor) = rest(&mut driver, &ground);
+        assert!(steps > 0 && on_the_floor < on_the_table - 0.3, "{on_the_floor} from {on_the_table}");
+        // The terrain it lies on is pushed up through it.
+        ground.edit(vec![(FIELDS[0].0, field(500))]).expect("a terrain");
+        let (steps, pushed) = rest(&mut driver, &ground);
+        assert!(steps > 0 && pushed > on_the_floor + 0.02, "{pushed} from {on_the_floor}");
     }
 
     /// What the graph plays on frame `tick` of a reaction's move: its spine leaning forward a little more

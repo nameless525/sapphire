@@ -96,7 +96,7 @@ use sapphire_stage::scene::{
     NearFade, Scene, ZoneShow, ZoneStanding, ZoneTarget, stream_settings,
 };
 use sapphire_stage::turntable::Turntable;
-use sapphire_stage::{ContentChanges, SceneShow};
+use sapphire_stage::{ContentChanges, Placing, SceneShow};
 
 /// Whose graph is the enemy's: the warrior's, and numbered for each other kind of enemy with a graph or a
 /// skeleton of its own ([`FightShow::load_kinds`]).
@@ -2781,6 +2781,8 @@ impl SceneShow for FightShow {
         }
     }
 
+    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.list_with_simulation(scene, list, (content, None), alpha);
     }
@@ -3699,6 +3701,11 @@ impl SceneShow for Fight {
             // a save set.
             scene.follow_flags(combat.simulation().flags());
         }
+    }
+
+    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
+        // The simulation's go here once it has some: each by its `PropId::serial()`, and heavy unless `Prop::light()`.
+        self.show.place_props(alpha, props);
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

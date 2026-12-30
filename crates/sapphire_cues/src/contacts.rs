@@ -19,7 +19,7 @@ use sapphire_anim::{FiredEvent, GraphPlayer};
 use sapphire_assets::graph::v2::Foot;
 use sapphire_core::Name;
 use sapphire_gameplay::ActorId;
-use sapphire_ground::{Ground, Purpose, RayTally};
+use sapphire_ground::{Ground, Purpose, RayTally, Whose};
 use sapphire_math::{Affine3A, Vec3};
 use sapphire_zone::{GroundKind, GroundLayers, SurfaceMap};
 
@@ -63,7 +63,8 @@ pub struct Underfoot<'a> {
     pub layers: Option<&'a GroundLayers>,
 }
 
-/// The ground a ray down met: where, its normal out of it, and its kind (`None` for ground no row names).
+/// The ground a ray down met: where, its normal out of it, and its kind (`None` for ground no row names, and for a
+/// prop).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Footing {
     pub at: Vec3,
@@ -82,7 +83,11 @@ impl Underfoot<'_> {
             return None;
         }
         let layer = || self.layers.and_then(|layers| layers.layer_at(hit.point.x, hit.point.z));
-        let ground = self.surfaces.ground_on(hit.collider.0, layer);
+        let ground = match hit.whose {
+            Whose::Static(collider) => self.surfaces.ground_on(collider.0, layer),
+            // The zone's surfaces name none.
+            Whose::Prop(_) => None,
+        };
         Some(Footing { at: hit.point, normal: hit.normal, ground })
     }
 }

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use sapphire_colliders::{ColliderDocument, ColliderSet, Group};
-use sapphire_ground::{Ground, Purpose};
+use sapphire_ground::{Ground, Near, Purpose, Whose};
 use sapphire_math::{Quat, Vec3};
 use sapphire_physics::{
     ColliderId, HeightField, HitTarget, PhysicsWorld, Pose, QueryFilter, RayTally, Shape, StaticCollider,
@@ -100,9 +100,9 @@ fn reach(world: &PhysicsWorld) -> (Vec3, Vec3) {
     ((low - 3.0).max(-far), (high + 3.0).min(far))
 }
 
-fn id(target: HitTarget) -> ColliderId {
+fn id(target: HitTarget) -> Whose {
     let HitTarget::Static(id) = target else { panic!("no bodies here") };
-    id
+    Whose::Static(id)
 }
 
 /// How many of `asked` questions had an answer.
@@ -135,8 +135,8 @@ fn holds(world: &PhysicsWorld, name: &str) -> Answered {
                 let hit = world.cast_ray_tallied(at, along, 12.0, &filter, &mut theirs);
                 assert_eq!(ours, theirs, "{what}: no more work");
                 assert_eq!(
-                    touch.map(|t| (t.point, t.normal, t.distance, t.starts_inside, t.collider)),
-                    hit.map(|h| (h.point, h.normal, h.distance, h.distance == 0.0, id(h.target))),
+                    touch.map(|t| (t.point, t.normal, t.distance, t.starts_inside, t.whose, t.velocity)),
+                    hit.map(|h| (h.point, h.normal, h.distance, h.distance == 0.0, id(h.target), Vec3::ZERO)),
                     "{what}"
                 );
                 answered.rays += u32::from(hit.is_some());
@@ -145,7 +145,7 @@ fn holds(world: &PhysicsWorld, name: &str) -> Answered {
                 let touch = ground.sweep(purpose, 0.25, at, along, 6.0);
                 let hit = world.cast_shape(&ball, Pose::at(at), along, 6.0, &filter);
                 assert_eq!(
-                    touch.map(|t| (t.point, t.normal, t.distance, t.starts_inside, t.collider)),
+                    touch.map(|t| (t.point, t.normal, t.distance, t.starts_inside, t.whose)),
                     hit.map(|h| (h.point, h.normal, h.distance, h.started_overlapping, id(h.target))),
                     "{what}"
                 );
@@ -162,13 +162,16 @@ fn holds(world: &PhysicsWorld, name: &str) -> Answered {
             let found = world.overlap(&shape, pose, &filter, &mut hits);
             assert_eq!(met.found, found.found, "{what}");
             assert!(
-                met.colliders().iter().copied().eq(hits[..found.written].iter().map(|&hit| id(hit))),
+                met.whose().iter().copied().eq(hits[..found.written].iter().map(|&hit| id(hit))),
                 "{what}"
             );
             answered.overlaps += u32::from(met.found > 0);
 
             let (mut ours, mut theirs) = (Vec::new(), Vec::new());
-            ground.near(purpose, at - 2.0, at + 2.0, |view| ours.push(view.id));
+            ground.near(purpose, at - 2.0, at + 2.0, |near| match near {
+                Near::Static(view) => ours.push(view.id),
+                Near::Prop(prop) => panic!("no props here, but {prop:?}"),
+            });
             world.statics_meeting(at - 2.0, at + 2.0, |view| {
                 if filter.groups.intersects(view.memberships)
                     && !filter.exclude_colliders.intersects(view.memberships)
@@ -209,9 +212,9 @@ fn terrain_ice_and_blockers_are_met_as_each_purpose_says() {
     let ground = Ground::on(&world);
     let under = |purpose, x, z| {
         let touch = ground.ray(purpose, Vec3::new(x, 8.0, z), Vec3::NEG_Y, 20.0, &mut RayTally::default());
-        touch.map(|touch| touch.collider)
+        touch.map(|touch| touch.whose)
     };
-    let [terrain, ice, camera, climbable] = [0, 1, 2, 4].map(|id| Some(ColliderId(id)));
+    let [terrain, ice, camera, climbable] = [0, 1, 2, 4].map(|id| Some(Whose::Static(ColliderId(id))));
     for (purpose, _) in PURPOSES {
         assert_eq!(
             under(purpose, 4.0, 2.0),

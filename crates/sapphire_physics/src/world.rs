@@ -562,13 +562,19 @@ impl PhysicsWorld {
     /// not copied, until one of the two is edited.
     #[must_use]
     pub fn statics_copy(&self) -> Self {
+        self.statics_with_room(0)
+    }
+
+    /// The same, with room for `body_capacity` bodies, which a world is only given as it's made.
+    #[must_use]
+    pub fn statics_with_room(&self, body_capacity: usize) -> Self {
         Self {
             statics: Arc::clone(&self.statics),
-            bodies: Vec::new(),
+            bodies: Vec::with_capacity(body_capacity),
             body_index: BodyIndex::default(),
             rigid: None,
             counters: Counters::default(),
-            body_capacity: 0,
+            body_capacity,
         }
     }
 

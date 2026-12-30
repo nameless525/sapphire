@@ -7,12 +7,14 @@
 //!   feet are, what to look at and how hard, what the hands hold.
 //! - **Casts run in the character's job,** after sampling, which is the only place a foot's place is
 //!   known. A frame's jobs share the one ground; a test below holds that they can.
-//! - **No ground of its own.** Each solve is given the frame's. The driver keeps only which scenery it last
+//! - **No ground of its own.** Each solve is given the frame's. The driver keeps which scenery it last
 //!   stood on, and its feet start over on another, so nobody has to tell it of a zone trip or an edit of the
-//!   terrain.
+//!   terrain. It keeps how it was where the feet's rays went too, so a held pose is solved again when a prop comes
+//!   under a foot or leaves it.
 //! - **Its own key.** A position that repeats skips a pose's evaluation, at no cost. IK adds what else
 //!   can move a pose ([`IkDriver::wants_evaluation`]). Under a clock that ran, that's a control or the
-//!   character's place changing, or a solve still settling, so a target moving under a held position
+//!   character's place changing, a prop under its feet, or a solve still settling, so a target moving under a held
+//!   position
 //!   is followed. Under a frozen clock it's only what takes effect with no time passing, a grip: a
 //!   look's rate limit and the feet's easing run on the owner's clock, so they can't move, and however
 //!   a target moves a frozen character costs nothing and holds its bytes (`IkInput::frozen_key`).
@@ -23,12 +25,14 @@
 //!   match, in the look-dev square, with the character standing where the controller's capsule would
 //!   ([`IkGround::stand`]), so a slope's round-foot gap is there to close.
 
+use std::cell::Cell;
+
 use sapphire_anim::{
     BodyTuning, CharacterIk, CharacterMotion, CharacterPose, FeetInput, FootContact, FootProbe, FootSettings,
     GroundHit, HeldFace, HeldWeapon, IkInput, IkRig, LookInput, SpringFloor,
 };
 use sapphire_gameplay::body::HandsAim;
-use sapphire_ground::{Ground, Purpose, RayTally, Touch};
+use sapphire_ground::{Ground, Purpose, RayTally, Seen, Touch};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_physics::{Group, PhysicsWorld, Pose, QueryFilter, Shape, StaticCollider, StaticShape};
 use sapphire_time::TICK_HZ;
@@ -226,6 +230,8 @@ pub struct IkDriver {
     ik: CharacterIk,
     /// Which scenery it last solved on ([`Ground::scenery_revision`]): `None` before the first.
     stood_on: Option<u64>,
+    /// How it was round the feet's rays on the last solve: `None` if they cast none.
+    felt: Option<Seen>,
     controls: IkControls,
     foot_contact: FootContact,
     /// How much of the feet shows on the ground, which a graph takes back in the air.
@@ -274,6 +280,7 @@ impl IkDriver {
         Self {
             ik,
             stood_on: None,
+            felt: None,
             controls,
             foot_contact: FootContact::default(),
             feet_weight: motion.feet_weight,
@@ -374,7 +381,11 @@ impl IkDriver {
         if self.dt == 0.0 {
             return controls.weapon != self.controls.weapon;
         }
-        controls != self.controls || place != transform || self.edited || !self.ik.is_settled()
+        controls != self.controls
+            || place != transform
+            || self.edited
+            || !self.ik.is_settled()
+            || self.felt.is_some_and(|seen| ground.moved_since(&seen))
     }
 
     /// Its clock is now at `ticks`: the next solve takes the time since it was last told.
@@ -422,6 +433,8 @@ impl IkDriver {
         let world_from_model = Affine3A::from_mat4(transform);
         let shown = if self.resting { 0.0 } else { 1.0 };
         let dt = self.dt;
+        // The box round the feet's rays.
+        let felt = Cell::new(None);
         self.ik.solve_on_ground(
             pose,
             IkInput {
@@ -433,8 +446,14 @@ impl IkDriver {
             },
             contact.unwrap_or(self.foot_contact),
             head_look_weight,
-            |at, settings| ground_under(ground, at, settings),
+            |at, settings| {
+                let ends = (at - Vec3::Y * settings.reach_down, at + Vec3::Y * settings.reach_up);
+                let (low, high) = felt.get().unwrap_or(ends);
+                felt.set(Some((ends.0.min(low), ends.1.max(high))));
+                ground_under(ground, at, settings)
+            },
         );
+        self.felt = felt.get().map(|(low, high)| ground.look(Purpose::Foot, low, high));
         // Hands and feet on a face it climbs (M6 A16b), after the feet, which a climb has let go.
         let mut tally = RayTally::default();
         let face = self.face.filter(|_| !self.resting);
@@ -1025,6 +1044,55 @@ mod tests {
         assert!(!driver.wants_evaluation(121.0, Mat4::IDENTITY, &there), "it stands where it stood");
         there.stand_on(&IkGround::Step.world());
         assert!(driver.wants_evaluation(121.0, Mat4::IDENTITY, &there), "the ground changed under it");
+    }
+
+    /// A character that holds still is solved again when a prop comes under a foot or leaves it, and for no prop else.
+    #[test]
+    fn a_prop_under_a_foot_solves_a_held_pose_again() {
+        use sapphire_ground::{GroundProp, PropNumber, Weight};
+        let mut ground = Ground::on(&world_from(vec![floor()]));
+        let (mut pose, rig) = character();
+        let (controls, motion, body) =
+            (IkControls::default(), CharacterMotion::shipped(), BodyTuning::shipped());
+        let mut driver = IkDriver::new(rig, controls, motion, body);
+        let board = |x| GroundProp {
+            number: PropNumber(1),
+            shape: Shape::Box { half_extents: Vec3::new(0.5, 0.05, 0.5) },
+            pose: Pose::at(Vec3::new(x, 0.05, 0.0)),
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            weight: Weight::Heavy,
+        };
+        let put = |ground: &mut Ground, x| {
+            ground.place_props(|props| props.put(&board(x)).expect("there's room"));
+        };
+        let mut ticks = 0.0;
+        // Solves while it asks for it, and says how often that was and how high the left ankle came to be.
+        let mut settle = |ground: &Ground| {
+            let mut solves = 0;
+            while driver.wants_evaluation(ticks, Mat4::IDENTITY, ground) {
+                pose.reset();
+                driver.solve(&mut pose, Mat4::IDENTITY, ground);
+                pose.finish();
+                (ticks, solves) = (ticks + 1.0, solves + 1);
+                assert!(solves < 600, "it never settled");
+            }
+            ticks += 1.0;
+            (solves, pose.model()[FEET[0]].translation.y)
+        };
+        put(&mut ground, 5.0);
+        let (_, low) = settle(&ground);
+        put(&mut ground, 4.0);
+        assert_eq!(settle(&ground), (0, low), "over there it's nobody's");
+        put(&mut ground, 0.55);
+        let (solves, high) = settle(&ground);
+        assert!(
+            solves > 1 && (high - low - 0.1).abs() < 5e-3,
+            "the left foot's on the board: {high} from {low}"
+        );
+        put(&mut ground, 5.0);
+        let (solves, back) = settle(&ground);
+        assert!(solves > 1 && (back - low).abs() < 1e-3, "and off it: {back} from {low}");
     }
 
     /// Casting from `evaluate_all`'s jobs needs this; a test rather than a comment, since a `Cell` in a

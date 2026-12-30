@@ -85,10 +85,13 @@ symbols = ["compiler_builtins::math::libm_math::arch::x86::fma::*"]
 
 # Nothing here sees who calls these. What keeps the simulation from them, but for `fmod`, which is Rust's `%`:
 #
-# - Rust: the bans in its crates' clippy.toml.
+# - Rust: the bans in its crates' clippy.toml. `sapphire_body_pose`'s `PoseMath::Legacy` is let past them, for
+#   presentation, so the image has C's maths inside the simulation's functions. A fight is kept off it only by a value
+#   set at run time: `FixedGraphHistory::try_new` takes `PoseMath::Pinned`.
 # - Luau: `sapphire_script` gives scripts `det`'s maths, and `sapphire_bytecode`'s scan refuses the instructions that
 #   ask for C's. A script that raises a text to a power (`"1.1" ^ 2`) still gets `pow`.
-# - Jolt: `sapphire_jolt_sys`' tests read what its library asks for.
+# - Jolt: `sapphire_jolt_sys`' tests read what its library asks for, on arm64 macOS and Linux alone. For x86-64
+#   somebody read who calls these in Windows' image, on 2026-12-30: nothing of Jolt's does.
 [system.windows-c-runtime]
 reason = "Microsoft's maths, which picks its instructions by the processor, so the simulation calls none of it but `fmod`, whose result is exact either way"
 symbols = [

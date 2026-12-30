@@ -1,6 +1,10 @@
 //! No fused operation is anywhere in the built library on arm64, whose compilers fuse `a * b + c` by default.
-//! x86-64 has none to emit: the build gives it no `-mfma`, and refuses one (`build/flags.rs`). Nor does the library
-//! ask the system's C library for maths, which rounds as each system likes and on Windows by the processor.
+//! x86-64 has none to emit: the build gives it no `-mfma`, and refuses one (`build/flags.rs`).
+//!
+//! Nor does the library ask the system's C library for maths, which rounds as each system likes and on Windows by the
+//! processor. That's read in a Mach-O or ELF archive for arm64 and in no other: Windows' objects give this test no
+//! calls, and x86-64 doesn't run it. The callers in Windows' x86-64 game were read by hand on 2026-12-30, and Jolt
+//! was none of them, but for `fmodf`, whose result is exact.
 //!
 //! It reads the instructions themselves, every word of code of the archive that was linked. The flag that turns
 //! fusing off isn't enough: a pragma of Jolt's turns it back on for one constructor under Clang

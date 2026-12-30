@@ -1,0 +1,139 @@
+//! Poses several bodies in contact at once: from the pose that each member's clip gives and what should meet what, to
+//! the nearest poses in which it does. A hand reaches a hand, the feet stay where they stand, and the hips and backs
+//! give as much as their joints' weights say.
+//!
+//! # Owns
+//!
+//! - **The question** ([`Problem`]): who may move and from where ([`Member`], [`Free`]), and what is asked ([`Goal`],
+//!   between two [`Site`]s).
+//! - **The answer** ([`Solution`]): each member's pose and what it adds to its target, how each goal came out ([`Met`]),
+//!   and what a caller may make of the whole ([`Report`]).
+//! - **How firmly a contact holds.** Of two that can't both be met, a support beats a grip and a grip a touch, and
+//!   none pulls a joint past its limit.
+//!
+//! # Does not own
+//!
+//! - **Which contacts there are,** their weights and their ramps (`sapphire_contact`), and what a body is
+//!   (`sapphire_body`). A [`Goal`] carries what it takes from a contact.
+//! - **What an answer means.** Whether a gap is close enough, whether to let go or look for a better pose, and how fast
+//!   what is drawn may follow: the group's (`sapphire_interaction`, M7 I5, to come). It reads the contact's tolerance,
+//!   [`REQUIRED`](sapphire_contact::ContactFlags::REQUIRED) and
+//!   [`LOAD_BEARING`](sapphire_contact::ContactFlags::LOAD_BEARING), which this ignores.
+//! - **Time.** A solve has no velocity, no mass and no tick. A push is `sapphire_response`'s, to come.
+//! - **Finding the ground,** and fingers.
+//!
+//! # Use
+//!
+//! Make a [`Scratch`] and a [`Solution`] once, for the largest group they'll see. After that nothing allocates.
+//!
+//! ```
+//! use sapphire_body::{Body, Frame, SegmentId};
+//! use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
+//! use sapphire_contact_solver::{
+//!     Free, Goal, Member, Place, Problem, Room, Scratch, Site, Solution, Unsolved, solve,
+//! };
+//! use sapphire_math::Vec3;
+//!
+//! /// Lays a right hand on a place in the group's frame, and says how far off it ended.
+//! fn reach(body: &Body, clip: &[Frame], to: Vec3) -> Result<f32, Unsolved> {
+//!     let palm = Place { point: Vec3::new(0.0, -0.08, 0.0), normal: Vec3::NEG_X, tangent: Vec3::NEG_Y };
+//!     let there = Place { point: to, normal: Vec3::Y, tangent: Vec3::Z };
+//!     let goal = Goal {
+//!         ends: [Site::On { member: 0, segment: SegmentId::RightHand, place: palm }, Site::At(there)],
+//!         kind: ContactKind::Touch,
+//!         flags: ContactFlags::ALIGN_NORMAL,
+//!         gap: 0.0,
+//!         weight: ContactLoad::FULL,
+//!         key: 1,
+//!     };
+//!     let members = [Member { body, target: clip, free: Free::ALL }];
+//!     let problem = Problem { members: &members, goals: &[goal], iterations: 8 };
+//!
+//!     // A caller that solves each tick keeps these two.
+//!     let (mut scratch, mut out) = (Scratch::new(Room::SIX), Solution::new(Room::SIX));
+//!     let report = solve(&problem, &mut scratch, &mut out)?;
+//!     // `out.pose(0)` goes to `Body::joints_from_segments`, settled or not: it's the best there is by now.
+//!     let _ = (report.settled, out.pose(0));
+//!     Ok(out.goal(0).gap)
+//! }
+//! # assert!(reach as usize != 0);
+//! ```
+//!
+//! A goal that can't be met is no error: the pose goes as near as it may, and [`Met::gap`] says how near. Only a
+//! question that can't be read is refused ([`Unsolved`]), and then the last answer stays.
+//!
+//! # How it works
+//!
+//! The pose sought is the one that costs least: the square of each joint's turn from its clip, by the joint's weight,
+//! and of what each contact leaves open, by its softness. Each iteration works on the last one's pose:
+//!
+//! 1. **Rows** (`rows`, `limits`). Each contact is three numbers that should be zero, two or three more if it asks for a
+//!    facing, and each joint near its limit is one that shouldn't be below zero. A row is kept as the push that changes it:
+//!    one force and torque on a segment.
+//! 2. **Stiffness** (`curvature`). A pulled arm swings on an arc, so its joints are stiffened a little, by how hard the
+//!    last step pulled.
+//! 3. **The matrix** (`spread`, `matrix`, `factor`). How far a pull along one row moves another's number comes from one
+//!    6×6 matrix where the two rows' ways through a body part. Planted legs are folded in first, and what's left is a
+//!    few rows a member, solved for all of them at once. Limits that would pull are let go and those that break are
+//!    taken up, until none is wrong (`solve`).
+//! 4. **The step** (`sweeps`, `figure`). The pulls go through each body once, from the tips in, and give every joint's
+//!    turn. How much of it is taken depends on how it agrees with the last.
+//!
+//! It stops when every row is met and the pose stands still, or when it has had its iterations. Every number that was
+//! chosen is in `tuning`, with its unit and its reason. Everything is written over a number type (`real`), so that a test
+//! can count what a solve costs with the code that runs.
+//!
+//! **To add a kind of row,** see the page of `rows`.
+//!
+//! # Not built yet (M7 I4's next steps)
+//!
+//! - **Nothing keeps bodies apart.** A hug's arms go through its backs. A goal of kind
+//!   [`KeepOut`](sapphire_contact::ContactKind::KeepOut) is refused.
+//! - **Every goal is a pin.** A contact's room to slide isn't in [`Goal`] yet.
+//! - **Every solve begins at the clips.** A group's tick will go on from the last one's pose, which takes fewer
+//!   iterations.
+//! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight
+//!   partial sums.
+//!
+//! # Determinism
+//!
+//! An answer depends on the problem alone: not on what the scratch solved before, on the order of the goals, or on the
+//! thread. Angles go through `sapphire_math::det`. `[simulation]` in `xtask/layers.toml` forbids it to the simulation all
+//! the same, as poses are what is drawn.
+
+#![forbid(unsafe_code)]
+
+mod curvature;
+mod factor;
+mod figure;
+mod limits;
+mod maths;
+mod matrix;
+mod problem;
+mod real;
+mod report;
+mod rows;
+mod solve;
+mod spread;
+mod straight;
+mod sweeps;
+mod tuning;
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+mod operations;
+
+pub use problem::{Free, Goal, Member, Place, Problem, Site};
+pub use report::{Met, Report, Room, Scratch, Solution, Unsolved};
+
+/// Solves `problem` and writes the poses to `out`. It allocates nothing.
+///
+/// A goal that can't be met is no error: `out` has its gap.
+pub fn solve(problem: &Problem<'_>, scratch: &mut Scratch, out: &mut Solution) -> Result<Report, Unsolved> {
+    let work = &mut scratch.work;
+    let ended = work.solve(problem)?;
+    out.fill(work);
+    Ok(Report::of(&ended, work))
+}

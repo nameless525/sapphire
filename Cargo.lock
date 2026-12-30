@@ -4343,6 +4343,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sapphire_contact_solver"
+version = "0.3.0"
+dependencies = [
+ "sapphire_body",
+ "sapphire_contact",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_serialize",
+]
+
+[[package]]
 name = "sapphire_controls"
 version = "0.3.0"
 dependencies = [
@@ -4800,6 +4811,8 @@ dependencies = [
  "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
+ "sapphire_contact",
+ "sapphire_contact_solver",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_document",

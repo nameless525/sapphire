@@ -87,6 +87,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L3 | `sapphire_tod` | Time of day's keys, timelines and how they blend into the look |
 | L3 | `sapphire_body_pose` | CPU pose evaluation (sampling, blending, IK) shared by simulation and presentation |
 | L3 | `sapphire_anim` | Presentation animation: jobs, secondary motion, and what ragdolls are made from |
+| L3 | `sapphire_contact_solver` | From contacts to poses: several bodies posed at once, so that hands meet and feet stay (nothing uses it yet) |
 | L3 | `sapphire_physics` | The collision world, its statics in Jolt: kinematic bodies, move-and-collide, queries. And jointed figures, each in a Jolt world of its own |
 | L3 | `sapphire_nav` | Path search over a navmesh inside the fixed step |
 | L3 | `sapphire_input` | Action mapping (contexts, triggers, modifiers) |

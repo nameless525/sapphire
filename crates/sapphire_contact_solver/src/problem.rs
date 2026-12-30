@@ -1,0 +1,107 @@
+//! What is asked: who may move, from where, and what should meet what.
+
+use sapphire_body::{Body, Frame, SegmentId};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
+use sapphire_math::Vec3;
+
+/// A point with its outward normal and a direction along the surface, in metres. The two directions are unit vectors
+/// at right angles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub tangent: Vec3,
+}
+
+/// Where an end of a [`Goal`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Site {
+    /// On a member, in that segment's own space, as `sapphire_body::BodyAnchor` has it. A prop that a hand carries is
+    /// `On` the hand.
+    On { member: u8, segment: SegmentId, place: Place },
+    /// On what this solve doesn't move, in the group's frame.
+    At(Place),
+}
+
+/// What's asked of two ends.
+///
+/// A goal **pins** its first end to its second, [`Self::gap`] away along the second's normal. With
+/// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
+/// two tangents run alongside besides. Two normals that point the same way to begin with have no nearer way round, so
+/// turn the target first.
+///
+/// [`ContactFlags::REQUIRED`] and [`ContactFlags::LOAD_BEARING`] say what the caller makes of an answer. The solver
+/// ignores them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Goal {
+    /// `[what acts, the surface]`.
+    pub ends: [Site; 2],
+    /// How firmly it holds: a support before a grip before a touch.
+    pub kind: ContactKind,
+    pub flags: ContactFlags,
+    /// How far apart the ends should be along the surface's normal, in metres. Negative presses together.
+    pub gap: f32,
+    /// How much it counts, as a hold ramps in and out: at half, about half the way is closed. At
+    /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
+    pub weight: ContactLoad,
+    /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.
+    pub key: u64,
+}
+
+/// Which of a member's joints may turn, and whether its root may move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Free(u32);
+
+impl Free {
+    /// Everything moves.
+    pub const ALL: Self = Self(u32::MAX);
+    /// Nothing moves: somebody whose pose is settled elsewhere, to be touched as they stand.
+    pub const NONE: Self = Self(0);
+
+    /// The bit past the segments'.
+    const ROOT_MOVES: u32 = 1 << SegmentId::COUNT;
+
+    /// It, with the joint that `segment` hangs from held as the target has it. The pelvis's is the whole body's lean.
+    #[must_use]
+    pub const fn holding(self, segment: SegmentId) -> Self {
+        Self(self.0 & !(1 << segment.index()))
+    }
+
+    /// It, with the root held at its place. It may still lean.
+    #[must_use]
+    pub const fn holding_root(self) -> Self {
+        Self(self.0 & !Self::ROOT_MOVES)
+    }
+
+    /// Whether the joint that `segment` hangs from may turn.
+    #[must_use]
+    pub const fn turns(self, segment: SegmentId) -> bool {
+        self.0 >> segment.index() & 1 != 0
+    }
+
+    #[must_use]
+    pub const fn root_moves(self) -> bool {
+        self.0 & Self::ROOT_MOVES != 0
+    }
+}
+
+/// Somebody in the problem.
+#[derive(Clone, Copy, Debug)]
+pub struct Member<'a> {
+    pub body: &'a Body,
+    /// The pose to stay near, a frame a segment under its parent as [`Body::segments_from_joints`] gives it, with the
+    /// pelvis's in the group's frame.
+    pub target: &'a [Frame],
+    pub free: Free,
+}
+
+/// One tick of one group, whole. Everything is in metres in the group's own frame, which the caller keeps near the
+/// members: past some hundred metres `f32` has no room left for [`Report::settled`](crate::Report::settled)'s 0.05 mm.
+#[derive(Clone, Copy, Debug)]
+pub struct Problem<'a> {
+    pub members: &'a [Member<'a>],
+    pub goals: &'a [Goal],
+    /// The most iterations. Eight are enough for one or two members in a tick and four from three members on, 12 for a
+    /// repair, and up to 200 for a cold start that has the time.
+    pub iterations: u8,
+}

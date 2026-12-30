@@ -24,7 +24,7 @@
 //!
 //! A reader makes a [`Body`] once, when it has a mesh's profile and skeleton, and keeps it. Making one gives an
 //! `Option`, since a mesh can have no body. After that nothing is missing, nothing is worked out twice, and what is
-//! asked every frame allocates nothing. Of these only the cook is built.
+//! asked every frame allocates nothing. Of these the cook is built, and the first part of the contacts.
 //!
 //! | Who | Asks | Gets |
 //! |---|---|---|

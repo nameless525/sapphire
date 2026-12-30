@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use sapphire_body::{Body, Frame, SegmentId};
 use sapphire_contact::{
-    BatchError, ContactEnd, ContactId, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS, GroupClock,
-    GroupKey, GroupTick, LeftOut, MemberKey, Request, Row, Source,
+    BatchError, ContactEnd, ContactId, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS,
+    GroupClock, GroupKey, GroupTick, LeftOut, MemberKey, Request, Row, Source,
 };
 use sapphire_contact_solver::{Free, Goal, Member, Problem, Room, Scratch, Solution, check_target, solve};
 use sapphire_math::Vec3;
@@ -157,6 +157,10 @@ impl Seat {
     fn may_be_asked(&self) -> bool {
         matches!(self.standing, Standing::New { .. } | Standing::In)
     }
+}
+
+pub(crate) fn key_of(group: GroupKey, spec: &ContactSpec) -> ContactKey {
+    ContactKey { group, contact: spec.id, generation: spec.generation }
 }
 
 /// Whether a contact has ended: it's listed for one more tick, at a weight of zero.
@@ -326,7 +330,7 @@ impl Group {
         self.clock = interval.end();
     }
 
-    /// One tick's contacts. A wish that can't be had and won't be left out is dropped, and holds up nobody else's.
+    /// One tick's contacts. A mandatory wish that can't be had is asked for as an optional one, and holds up nobody else's.
     fn tick(&mut self, tick: GroupTick) {
         let Self { key, contacts, before, wishes, holds, events, .. } = self;
         let mut say = |what| events.push(GroupEvent { group: *key, tick: tick.number(), what });
@@ -336,8 +340,11 @@ impl Group {
             let proposal = match contacts.propose(tick, &wishes.batch()) {
                 Ok(proposal) => proposal,
                 Err(BatchError::Mandatory { contact, why }) => {
-                    wishes.drop_refused(contact.contact);
-                    say(What::Refused(contact.contact, Refusal::Mandatory(why)));
+                    let (source, is_news) =
+                        wishes.make_optional(contact).expect("only what's mandatory refuses a batch");
+                    if is_news {
+                        say(What::Refused(contact, source, Refusal::Mandatory(why)));
+                    }
                     continue;
                 }
                 Err(error) => {
@@ -648,8 +655,8 @@ impl Group {
                 _ => true,
             })
         };
-        wishes.want(source, contacts, is_here, |contact| {
-            let what = What::Refused(contact, Refusal::NotHere);
+        wishes.want(source, contacts, is_here, |spec| {
+            let what = What::Refused(key_of(*key, spec), source, Refusal::NotHere);
             events.push(GroupEvent { group: *key, tick: clock.tick(), what });
         })
     }

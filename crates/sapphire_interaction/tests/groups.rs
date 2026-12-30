@@ -220,27 +220,139 @@ fn a_hold_that_goes_on_under_another_number_never_loosens() {
     assert!(stage.happened(What::Met(key(group, &other))));
 }
 
+/// `request`, which must be had.
+fn must(request: Request) -> Request {
+    but(request, |spec| spec.flags = spec.flags | ContactFlags::REQUIRED)
+}
+
 #[test]
 fn a_refused_wish_doesnt_hold_up_the_rest() {
     let (mut stage, group, members) = Stage::pair(0.75);
-    let hands = handshake(members);
-    let must = |request| but(request, |spec| spec.flags = spec.flags | ContactFlags::REQUIRED);
+    let hands = must(handshake(members));
     // The same hand is told to be in two places, and both say they must be had.
-    let other = grip(2, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0);
+    let other = must(grip(2, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0));
     let left = grip(3, (members[0], "palm_l"), (members[1], "shoulder_top_r"), 0);
-    let contacts = [must(hands), must(other), left];
-    stage.want(group, &contacts);
-    stage.frames(80);
-    let refused = What::Refused(id(2), Refusal::Mandatory(LeftOut::Outranked { by: id(1) }));
-    assert_eq!(stage.when(refused).len(), 1, "said once, and dropped");
+    let contacts = [hands, other, left];
+    let why = Refusal::Mandatory(LeftOut::Outranked { by: id(1) });
+    let refused = What::Refused(key(group, &other), Source::Authored, why);
+    for _ in 0..2 {
+        stage.want(group, &contacts);
+        stage.frames(60);
+        assert_eq!(stage.when(refused), [1], "said once, also if the same list comes again");
+    }
     for met in [&hands, &left] {
         assert!(stage.happened(What::Met(key(group, met))), "{:?}", stage.events);
     }
-    // Asked for again it's refused again.
-    stage.want(group, &contacts);
-    stage.frames(2);
+    // It comes in by itself once nothing is in its way, and is refused anew once something is.
+    stage.want(group, &[other, left]);
+    stage.until("met", |stage| stage.happened(What::Met(key(group, &other))));
+    let again = but(hands, |spec| spec.generation = 1);
+    stage.want(group, &[again, other, left]);
+    stage.frames(80);
     assert_eq!(stage.when(refused).len(), 2);
+    assert_eq!(stage.when(What::Ended(key(group, &other), Why::GaveWay)).len(), 1);
     assert!(stage.hands() < HELD);
+}
+
+#[test]
+fn a_mandatory_hold_comes_back_like_an_optional_one() {
+    // The game takes a hand elsewhere that the scene has, for so many ticks.
+    let run = |ticks: usize, flags: fn(Request) -> Request| {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let hands = flags(handshake(members));
+        stage.want(group, &[hands]);
+        stage.frames(40);
+        let elsewhere = flags(grip(2, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0));
+        stage.groups.want(group, Source::Runtime, &[elsewhere]).expect("a list");
+        stage.frames(ticks);
+        stage.groups.want(group, Source::Runtime, &[]).expect("a list");
+        let mut drawn = Vec::new();
+        for _ in 0..100 {
+            stage.frame(TICK);
+            drawn.push(stage.actors[0].drawn);
+        }
+        assert!(stage.hands() < HELD, "after {ticks} ticks: {} m", stage.hands());
+        let is_said = |event: &&GroupEvent| matches!(event.what, What::Refused(..));
+        let refused = stage.events.iter().filter(is_said).count();
+        stage.events.retain(|event| !is_said(&event));
+        (drawn, stage.events, refused)
+    };
+    for ticks in [1, 40] {
+        let (optional, mandatory) = (run(ticks, |request| request), run(ticks, must));
+        assert!(optional.0 == mandatory.0, "{ticks} ticks: the same poses, to the bit");
+        assert_eq!(optional.1, mandatory.1, "{ticks} ticks");
+        assert_eq!((optional.2, mandatory.2), (0, 1), "but that it can't be had is said once");
+    }
+}
+
+#[test]
+fn a_refused_wish_is_the_same_in_frames_of_one_and_of_four_ticks() {
+    let run = |ticks: u64| {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let other = must(grip(2, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0));
+        let mut drawn = Vec::new();
+        for tick in (0..96).step_by(ticks as usize) {
+            match tick {
+                0 => stage.want(group, &[must(handshake(members)), other]),
+                40 => stage.want(group, &[other]),
+                _ => {}
+            }
+            stage.frame(ticks * TICK);
+            if (tick + ticks).is_multiple_of(4) {
+                drawn.push([stage.actors[0].drawn, stage.actors[1].drawn]);
+            }
+        }
+        drawn
+    };
+    assert!(run(1) == run(4));
+}
+
+#[test]
+fn a_number_is_one_sources() {
+    let (mut stage, group, members, hands) = holding(0.75);
+    let own = |generation| {
+        but(grip(1, (members[0], "palm_l"), (members[0], "sternum"), 0), |spec| spec.generation = generation)
+    };
+    let taken = Err(GroupError::AnothersNumber { contact: id(1), of: Source::Authored });
+    let next = stage.groups.next_generation(group, id(1)).expect("a number");
+    for request in [hands, own(0), own(next), own(next + 5)] {
+        for source in [Source::Runtime, Source::Automatic] {
+            assert_eq!(stage.groups.want(group, source, &[request]), taken);
+        }
+    }
+    stage.frames(40);
+    assert!(stage.hands() < HELD);
+    // Handed from one to the other between two frames, it's the same hold all along.
+    stage.want(group, &[]);
+    stage.groups.want(group, Source::Runtime, &[hands]).expect("it's free");
+    for _ in 0..20 {
+        stage.frame(TICK);
+        assert!(stage.hands() < HELD);
+    }
+    assert!(!stage.events.iter().any(|event| matches!(event.what, What::Ended(..))));
+}
+
+#[test]
+fn a_refusal_says_which_wish_and_whose() {
+    let (mut stage, group, members) = Stage::pair(0.75);
+    // Two uses of one number. The set goes by the later one.
+    let hands = must(handshake(members));
+    let elsewhere = |generation| {
+        let other = grip(2, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0);
+        must(but(other, |spec| spec.generation = generation))
+    };
+    let both = [elsewhere(0), elsewhere(1)];
+    stage.want(group, &[hands]);
+    stage.groups.want(group, Source::Automatic, &both).expect("a list");
+    stage.frames(3);
+    let refused = |wish: Request, why| What::Refused(key(group, &wish), Source::Automatic, why);
+    let why = Refusal::Mandatory(LeftOut::Outranked { by: id(1) });
+    assert_eq!(both.map(|wish| stage.when(refused(wish, why)).len()), [0, 1]);
+    stage.groups.tear(who(1), Torn::Moved);
+    stage.frame(TICK);
+    assert_eq!(both.map(|wish| stage.when(refused(wish, Refusal::NotHere)).len()), [1, 1]);
+    let whats: Vec<_> = stage.events.iter().map(|event| event.what).collect();
+    assert!(whats.contains(&What::Refused(key(group, &hands), Source::Authored, Refusal::NotHere)));
 }
 
 #[test]
@@ -500,13 +612,13 @@ fn no_wish_names_a_ghost() {
     stage.frame(TICK);
     stage.groups.tear(who(1), Torn::Fell);
     stage.frame(TICK);
-    let refused = |number| What::Refused(id(number), Refusal::NotHere);
-    assert_eq!([1, 2, 3].map(|number| stage.when(refused(number)).len()), [1, 1, 0]);
+    let refused = |hold: Request| What::Refused(key(group, &hold), Source::Authored, Refusal::NotHere);
+    assert_eq!([hands, waits, own].map(|hold| stage.when(refused(hold)).len()), [1, 1, 0]);
     // Asked for later, while the ghost is there and afterwards.
     for times in 2..4 {
         stage.want(group, &[hands, waits, own]);
         stage.frames(20);
-        assert_eq!([1, 2, 3].map(|number| stage.when(refused(number)).len()), [times, times, 0]);
+        assert_eq!([hands, waits, own].map(|hold| stage.when(refused(hold)).len()), [times, times, 0]);
     }
     stage.frames(40);
     assert!(stage.happened(What::Met(key(group, &own))), "and it held up nothing else");
@@ -751,7 +863,8 @@ fn an_old_runs_key_is_stale() {
     stage.join(group, 0);
     stage.want(group, &[hands]);
     stage.frame(TICK);
-    assert!(stage.happened(What::Refused(id(1), Refusal::NotHere)));
+    let refused = What::Refused(key(group, &hands), Source::Authored, Refusal::NotHere);
+    assert!(stage.happened(refused));
 }
 
 #[test]
@@ -787,12 +900,11 @@ fn what_no_group_can_hold_is_refused_by_name() {
         assert_eq!(stage.groups.want(group, Source::Automatic, &[fine]), Ok(()));
     }
     stage.groups.want(group, Source::Automatic, &[]).expect("a list");
-    // One generation is one contact, whoever asks.
+    // One generation is one contact.
     let other = but(hands, |spec| spec.priority = 3);
-    for (source, list) in [(Source::Runtime, vec![other]), (Source::Authored, vec![hands, other])] {
-        assert_eq!(stage.groups.want(group, source, &list), Err(GroupError::AskedTwice(id(1))));
-    }
-    assert_eq!(stage.groups.want(group, Source::Runtime, &[hands]), Ok(()));
+    let twice = stage.groups.want(group, Source::Authored, &[hands, other]);
+    assert_eq!(twice, Err(GroupError::AskedTwice(id(1))));
+    assert_eq!(stage.groups.want(group, Source::Authored, &[hands, hands]), Ok(()));
     // Through all of it the old lists stood.
     stage.frames(40);
     assert!(stage.hands() < HELD);

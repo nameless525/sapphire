@@ -133,11 +133,19 @@ fn some<T: Copy>(random: &mut Pcg32, of: &[T]) -> Option<T> {
 }
 
 /// A list of wishes on `keys`, some of which may be old ones.
-fn wishes(random: &mut Pcg32, groups: &Groups, group: GroupKey, keys: &[MemberKey]) -> Vec<Request> {
+fn wishes(
+    random: &mut Pcg32,
+    groups: &Groups,
+    group: GroupKey,
+    source: Source,
+    keys: &[MemberKey],
+) -> Vec<Request> {
     const HANDS: [&str; 2] = ["palm_l", "palm_r"];
     const PARTS: [&str; 6] = ["palm_l", "palm_r", "shoulder_top_l", "shoulder_top_r", "sternum", "mid_back"];
     let mut list = Vec::new();
-    for number in 1..=6 {
+    // Each has numbers of its own, but now and then one takes another's.
+    let of = if random.below(8) == 0 { random.below(3) as u16 } else { source as u16 };
+    for number in 6 * of + 1..=6 * of + 6 {
         let (Some(a), Some(b)) = (some(random, keys), some(random, keys)) else { break };
         let (hand, part) = (some(random, &HANDS).expect("two"), some(random, &PARTS).expect("six"));
         if random.below(2) == 0 || (a == b && hand == part) {
@@ -194,7 +202,7 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
                             group.map_or(Vec::new(), |group| group.members().map(|(key, _)| key).collect())
                         };
                         let of = if old { keys.clone() } else { there(&mut stage.groups) };
-                        let list = wishes(random, &stage.groups, group, &of);
+                        let list = wishes(random, &stage.groups, group, source, &of);
                         let _ = stage.groups.want(group, source, &list);
                     }
                 }

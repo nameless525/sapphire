@@ -8,7 +8,7 @@ use sapphire_math::det::{quat_angle_between, quat_conjugate, quat_mul, quat_norm
 use sapphire_math::{Quat, Vec3};
 
 use crate::event::{GroupEvent, Refusal, What, Who, Why};
-use crate::group::{Group, Standing, has_let_go};
+use crate::group::{Group, Standing, has_let_go, key_of};
 use crate::wishes::names;
 
 /// A pose: a frame a segment under its parent's, and the pelvis's in the character's own space.
@@ -226,8 +226,8 @@ impl Group {
     fn drop_wishes(&mut self, member: MemberKey) {
         let (group, tick) = (self.key, self.clock.tick());
         let Self { wishes, events, .. } = self;
-        wishes.drop_on(member, |contact| {
-            let what = What::Refused(contact, Refusal::NotHere);
+        wishes.drop_on(member, |source, spec| {
+            let what = What::Refused(key_of(group, spec), source, Refusal::NotHere);
             events.push(GroupEvent { group, tick, what });
         });
     }

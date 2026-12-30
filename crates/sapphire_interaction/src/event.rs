@@ -25,8 +25,8 @@ pub enum What {
     /// Somebody new can't be posed with the others yet, so nothing that's wanted of them begins. It's tried again, and
     /// said once.
     Waits(MemberKey),
-    /// A wish was dropped, and does nothing until it's asked for again.
-    Refused(ContactId, Refusal),
+    /// A wish of this source's can't be had.
+    Refused(ContactKey, Source, Refusal),
     /// It's held, and as close as it should be. Said once until it ends.
     Met(ContactKey),
     /// It was in force, and has let go. For good, but for [`Why::GaveWay`].
@@ -38,12 +38,14 @@ pub enum What {
     GroupEnded,
 }
 
-/// Why a wish was dropped.
+/// Why a wish can't be had.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// It's on somebody who isn't in the group, or who's on the way out.
+    /// It's on somebody who isn't in the group, or who's on the way out. It was dropped, and does nothing until it's asked
+    /// for again.
     NotHere,
-    /// It's mandatory and can't be had, for this reason.
+    /// It's mandatory, and other mandatory ones keep it out. It stays on its list, and comes in once it can. Said once
+    /// until then.
     Mandatory(LeftOut),
 }
 
@@ -82,6 +84,9 @@ pub enum GroupError {
     TooMany(Source),
     #[error("one generation of contact {} is asked for twice, differently", .0.number())]
     AskedTwice(ContactId),
+    /// Whatever the generation. It's free again once the other's list hasn't got it any more.
+    #[error("contact {} is another source's: {of:?}'s", contact.number())]
+    AnothersNumber { contact: ContactId, of: Source },
     #[error("contact {} can't be asked of a group: {why}", contact.number())]
     CantHold { contact: ContactId, why: Unfit },
 }

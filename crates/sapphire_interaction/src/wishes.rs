@@ -2,9 +2,12 @@
 //!
 //! A list stands until its source hands over another. What it no longer has is let go by the `ContactSet`, at the pace it
 //! was asked with last, so nothing here remembers what's in force.
+//!
+//! A mandatory wish that can't be had stays on its list. It's asked for as if it were optional until it can be had, so it
+//! comes back like any other once what's in its way is gone.
 
 use sapphire_contact::{
-    Batch, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSet, ContactSpec,
+    Batch, ContactEnd, ContactFlags, ContactKey, ContactKind, ContactLoad, ContactSet, ContactSpec,
     DEFAULT_RAMP_TICKS, MemberKey, Motion, Request, Source,
 };
 
@@ -56,22 +59,29 @@ pub(crate) struct Wishes {
     lists: [Vec<Request>; SOURCES.len()],
     /// What this frame's ticks ask for: the wishes on those who are in, with their ramps.
     asked: [Vec<Request>; SOURCES.len()],
+    /// The wishes that a batch was refused for this frame, and in the last one that had a tick.
+    refused: Vec<ContactKey>,
+    refused_before: Vec<ContactKey>,
 }
 
 impl Wishes {
     pub(crate) fn new() -> Self {
         let room = || std::array::from_fn(|_| Vec::with_capacity(ContactSet::MAX_ROWS));
-        Self { lists: room(), asked: room() }
+        let refused = || Vec::with_capacity(ContactSet::MAX_ROWS * SOURCES.len());
+        Self { lists: room(), asked: room(), refused: refused(), refused_before: refused() }
     }
 
     /// Puts `contacts` in place of what `source` wanted. Those that `is_here` turns down are left out and named to
     /// `refused`. With an error the old list stands.
+    ///
+    /// A contact's number is one source's for as long as it's on that one's list. The `ContactSet` has one contact a number, so
+    /// a second source's generation would end the first one's hold, and nobody would hear why.
     pub(crate) fn want(
         &mut self,
         source: Source,
         contacts: &[Request],
         is_here: impl Fn(&ContactSpec) -> bool,
-        mut refused: impl FnMut(ContactId),
+        mut refused: impl FnMut(&ContactSpec),
     ) -> Result<(), GroupError> {
         if contacts.len() > ContactSet::MAX_ROWS {
             return Err(GroupError::TooMany(source));
@@ -81,13 +91,16 @@ impl Wishes {
             if let Some(why) = unfit(request) {
                 return Err(GroupError::CantHold { contact: spec.id, why });
             }
+            let has_it = |list: &[Request]| list.iter().any(|other| other.contact.spec().id == spec.id);
             let others = SOURCES.iter().zip(&self.lists).filter(|&(&other, _)| other != source);
-            let asked_already = contacts[..place].iter().chain(others.flat_map(|(_, list)| list));
+            if let Some((&of, _)) = others.into_iter().find(|(_, list)| has_it(list)) {
+                return Err(GroupError::AnothersNumber { contact: spec.id, of });
+            }
             let differs = |other: &Request| {
                 let named = other.contact.spec();
                 (named.id, named.generation) == (spec.id, spec.generation) && other != request
             };
-            if asked_already.into_iter().any(differs) {
+            if contacts[..place].iter().any(differs) {
                 return Err(GroupError::AskedTwice(spec.id));
             }
         }
@@ -95,19 +108,19 @@ impl Wishes {
         list.clear();
         for request in contacts {
             let spec = request.contact.spec();
-            if is_here(spec) { list.push(*request) } else { refused(spec.id) }
+            if is_here(spec) { list.push(*request) } else { refused(spec) }
         }
         Ok(())
     }
 
     /// Drops every wish on `member`, and names each to `refused`.
-    pub(crate) fn drop_on(&mut self, member: MemberKey, mut refused: impl FnMut(ContactId)) {
-        for list in &mut self.lists {
+    pub(crate) fn drop_on(&mut self, member: MemberKey, mut refused: impl FnMut(Source, &ContactSpec)) {
+        for (&source, list) in SOURCES.iter().zip(&mut self.lists) {
             list.retain(|request| {
                 let spec = request.contact.spec();
                 let stays = !names(spec, member);
                 if !stays {
-                    refused(spec.id);
+                    refused(source, spec);
                 }
                 stays
             });
@@ -117,6 +130,8 @@ impl Wishes {
     /// Makes up what this frame's ticks ask for: the wishes that `is_in` lets through, each with a ramp as long as its
     /// `way`. A ramp that has begun keeps the length it began with, whatever is said here from then on.
     pub(crate) fn gather(&mut self, is_in: impl Fn(&ContactSpec) -> bool, way: impl Fn(&ContactSpec) -> f32) {
+        std::mem::swap(&mut self.refused, &mut self.refused_before);
+        self.refused.clear();
         for (asked, list) in self.asked.iter_mut().zip(&self.lists) {
             asked.clear();
             asked.extend(list.iter().filter(|request| is_in(request.contact.spec())).map(|request| {
@@ -135,22 +150,24 @@ impl Wishes {
         Batch { runtime, authored, automatic }
     }
 
-    /// Drops the wish that a batch was refused for: the last generation of `contact` that's asked for, as the
-    /// `ContactSet` goes by no other. Whoever asked for it as well loses it too.
-    pub(crate) fn drop_refused(&mut self, contact: ContactId) {
-        let holds = self.asked.iter().flatten().filter(|request| request.motion != Motion::Release);
-        let last = holds
-            .map(|request| request.contact.spec())
-            .filter(|spec| spec.id == contact && spec.weight > ContactLoad::ZERO)
-            .map(|spec| spec.generation)
-            .max();
-        debug_assert!(last.is_some(), "a refused contact was asked for");
-        for list in self.lists.iter_mut().chain(&mut self.asked) {
-            list.retain(|request| {
-                let spec = request.contact.spec();
-                spec.id != contact || Some(spec.generation) != last
-            });
+    /// Asks for the wish that a batch was refused for as if it were optional, for the rest of the frame. Says whose it is,
+    /// and whether it's news: it could be had in the last frame. None if nothing was changed, so asking again is no use.
+    pub(crate) fn make_optional(&mut self, contact: ContactKey) -> Option<(Source, bool)> {
+        let is_it = |request: &&mut Request| {
+            let spec = request.contact.spec();
+            (spec.id, spec.generation) == (contact.contact, contact.generation)
+        };
+        let mut whose = None;
+        for (&source, asked) in SOURCES.iter().zip(&mut self.asked) {
+            for request in asked.iter_mut().filter(is_it) {
+                let optional = request.as_optional();
+                if optional != std::mem::replace(request, optional) {
+                    whose = Some(source);
+                }
+            }
         }
+        self.refused.push(contact);
+        whose.map(|source| (source, !self.refused_before.contains(&contact)))
     }
 
     /// Everything that's wanted, whoever wants it.

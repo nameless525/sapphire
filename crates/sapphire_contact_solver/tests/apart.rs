@@ -227,6 +227,26 @@ fn a_crowd_of_six_goes_through_nobody_without_a_word() {
     }
 }
 
+/// Five who each hold both neighbours' shoulders, 70 and 80 cm apart, keep out of each other from tick to tick in their
+/// room. With a matrix of 5,400 numbers they don't.
+#[test]
+fn five_who_hold_each_other_keep_apart() {
+    let mut bench = Bench::with(Room::SIX);
+    for apart in [0.7, 0.8] {
+        let mut scene = huddle(5, apart, 0.0);
+        for hand in scene.goals.iter_mut().filter(|goal| goal.kind == ContactKind::Touch) {
+            (hand.kind, hand.flags, hand.slide) = (ContactKind::Grip, ContactFlags::ALIGN_NORMAL, 0.0);
+        }
+        let mut starts = Vec::new();
+        for tick in 0..40 {
+            let mut now = Scene { starts, ..playing(&scene, tick) };
+            let report = bench.tick(&mut now, 4);
+            assert!(!report.gave_up && report.deepest < 0.01, "{apart}, {tick}: {report:?}");
+            starts = now.starts;
+        }
+    }
+}
+
 /// A row as close as people stand fits the room of its size, and a report says so of each solve of it.
 #[test]
 fn a_row_fits_its_room() {

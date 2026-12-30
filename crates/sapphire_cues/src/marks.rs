@@ -261,7 +261,7 @@ pub fn named_phases(sim: &Simulation) -> impl Iterator<Item = ActorId> + '_ {
         mind.is_some_and(|mind| mind.phases().iter().any(|phase| phase.name() == Some(cue)))
     };
     sim.cues().filter_map(move |cue| {
-        let CueFrom::Actor(actor) = cue.from;
+        let actor = cue.from.actor()?;
         (cue.about == About::Nothing && is_phase(actor, cue.cue)).then_some(actor)
     })
 }

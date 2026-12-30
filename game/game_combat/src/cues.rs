@@ -34,7 +34,7 @@ use sapphire_cues::{
     Underfoot, actor_emitter, contacts_of, emitter_of, music_phases, owner_of,
 };
 use sapphire_ecs::prelude::WorldClock;
-use sapphire_gameplay::{About, ActorId, ActorView, CueEvent, CueFrom, HitCue, RunKey, Simulation};
+use sapphire_gameplay::{About, ActorId, ActorView, CueEvent, HitCue, RunKey, Simulation};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_physics::RayTally;
 use sapphire_platform::{GamepadId, Platform};
@@ -256,8 +256,7 @@ const FOOTED: usize = 16;
 /// presentation plays and judged a foot's markers this frame, so its plants are heard from those. A fixed body is
 /// never footed.
 fn plays(cue: &CueEvent, footed: &[ActorId]) -> bool {
-    let CueFrom::Actor(actor) = cue.from;
-    cue.cue != Name::new(STEP) || !footed.contains(&actor)
+    cue.cue != Name::new(STEP) || !cue.from.actor().is_some_and(|actor| footed.contains(&actor))
 }
 
 /// The requested dev loads, independent of which optional names the current library can resolve.
@@ -1185,6 +1184,8 @@ fn on_stage(event: CueEvent, sim: &Simulation, stand: Vec3) -> CueEvent {
         About::Nothing => About::Nothing,
         About::Hit(hit) => About::Hit(moved(hit)),
         About::Outcome(hit) => About::Outcome(moved(hit)),
+        // The one character's stage has no props.
+        about @ (About::PropHit(_) | About::PropLanded(_)) => about,
     };
     CueEvent { about, ..event }
 }
@@ -1220,7 +1221,7 @@ fn lay_on(
 #[cfg(test)]
 mod tests {
     use sapphire_cues::Side;
-    use sapphire_gameplay::HitOutcome;
+    use sapphire_gameplay::{CueFrom, HitOutcome};
     use sapphire_moves::Weight;
     use sapphire_stage::audio::RUNNING;
     use sapphire_time::{SimDuration, SimTime};
@@ -2121,7 +2122,7 @@ mod tests {
             let mut frame = VfxFrame::default();
             show.write(&mut frame, 1.0);
             for cue in sim.cues().filter(|cue| cue.about.hit_behind().is_some()) {
-                let CueFrom::Actor(by) = cue.from;
+                let by = cue.from.actor().expect("an actor's");
                 let tint = elements.tint(sim, by);
                 let in_it =
                     |color: Vec3| color.length() > 0.0 && color.normalize().dot(tint.normalize()) > 0.9999;
@@ -2166,7 +2167,7 @@ mod tests {
                 let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
                 let mut on = [false; 2];
                 for cue in sim.cues() {
-                    let CueFrom::Actor(by) = cue.from;
+                    let by = cue.from.actor().expect("an actor's");
                     let hit = cue.about.hit_behind();
                     let subject = hit.map_or(by, |hit| hit.target);
                     let theirs = usize::from(Elements::side(sim, subject) != Some(Side::Ours));
@@ -2248,7 +2249,7 @@ mod tests {
                 false
             });
             for cue in sim.cues().filter(|cue| cue.cue == Name::new("telegraph")) {
-                let CueFrom::Actor(by) = cue.from;
+                let by = cue.from.actor().expect("an actor's");
                 if let Some(current) = sim.actor(by).and_then(|view| view.moves.current) {
                     winding.push((by, current.serial, false));
                 }

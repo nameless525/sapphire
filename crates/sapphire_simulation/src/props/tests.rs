@@ -9,6 +9,7 @@ use super::*;
 use crate::actions::{ActorActions, Buttons, Stick, TickActions};
 use crate::actors::ActorTable;
 use crate::controller::{CharacterController, PhysicsWorldError, actor_body};
+use crate::cues::{About, CueEvent, CueFrom, CueQueue, PropHitCue, PropLandedCue};
 use crate::fixtures::slice;
 use crate::resolve::{Fighter, counter_scale};
 use crate::zone::{ZoneEntry, ZoneGround};
@@ -23,6 +24,9 @@ const CONFIG: SimConfig = SimConfig {
     physics_budget: crate::PHYSICS_BUDGET_DESKTOP_LOW,
 };
 const HZ: f32 = 60.0;
+
+#[path = "impact_tests.rs"]
+mod impact_tests;
 
 fn cube(size: f32) -> Shape {
     Shape::Box { half_extents: Vec3::splat(size * 0.5) }
@@ -793,7 +797,7 @@ fn swing_until_it_hits(sim: &mut Simulation, actor: ActorId) {
 }
 
 /// Another prop in the place of one that's gone is hit anew by the same swing, and one taken out leaves no trace in the
-/// checksum.
+/// checksum but how many cues there have been.
 #[test]
 fn a_slot_used_again_is_another_prop() {
     let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
@@ -821,6 +825,10 @@ fn a_slot_used_again_is_another_prop() {
     assert!(other.remove_prop(hit));
     wait(&mut other, 1);
     wait(&mut without, 1);
+    assert_ne!(other.checksum(), without.checksum(), "the blow was told of, and those are counted");
+    for sim in [&mut other, &mut without] {
+        *sim.ecs_mut().world_mut().resource_mut::<CueQueue>() = CueQueue::default();
+    }
     assert_eq!(other.checksum(), without.checksum());
 }
 

@@ -48,6 +48,12 @@
 //! speed than that, and a light one no more, though the momentum would give 3 kg twenty times as much. Several blows on one
 //! in a tick add up, where a person takes the strongest. A prop takes no damage, stops no clock and is nobody's target.
 //!
+//! # What presentation hears of
+//!
+//! A blow, a kick or a shove that sends a prop off and a prop's landing are cues of that prop's
+//! ([`CueFrom::Prop`](crate::CueFrom::Prop)), the strongest eight of each a step. How fast one slides or rolls over what it
+//! lies on is with where it is ([`Prop::slides`], [`Prop::rolls`]). The `props::impacts` module works them out.
+//!
 //! # What isn't kept
 //!
 //! [`Simulation::checksum`](crate::Simulation::checksum) has every prop's place, speed and whether it's awake, in every zone
@@ -71,8 +77,10 @@ use sapphire_zone::{ArchivedZone, PropShape};
 
 use crate::controller::CharacterWorld;
 
+mod impacts;
 mod table;
 
+pub(crate) use impacts::{Impacts, publish_prop_cues};
 pub use table::{Prop, PropError, PropId};
 pub(crate) use table::{PropMaker, Props, note_props};
 
@@ -271,6 +279,10 @@ impl CharacterWorld {
                 let stepped = self.physics_mut().step(seconds / steps);
                 debug_assert!(stepped.is_ok(), "{stepped:?}");
             }
+            let (physics, props, impacts) = self.felt_props();
+            impacts::feel(physics, props, impacts, steps as u32, seconds / steps);
+        } else {
+            self.physics_and_props().1.hold_still();
         }
         let floor = self.physics().lowest_static().unwrap_or(0.0) - LOST_UNDER;
         let lost = self.physics_mut().remove_rigid_under(floor);
@@ -298,6 +310,11 @@ impl CharacterWorld {
         for met in met.iter().flatten() {
             let Some(body) = self.physics().rigid_body(met.prop) else { continue };
             if let Some((impulse, point)) = push.on(body, met) {
+                let mass = body.desc.mass;
+                let (_, props, impacts) = self.felt_props();
+                if let Some(prop) = props.holder(met.prop) {
+                    impacts.pushed(character, prop, met.point, impulse.length(), mass);
+                }
                 let pushed = self.physics_mut().push_rigid(met.prop, impulse, point);
                 debug_assert!(pushed.is_ok(), "{pushed:?}");
             }

@@ -106,6 +106,14 @@ pub struct RunKey {
     generation: u64,
 }
 
+impl RunKey {
+    /// How many times its simulation has started over: what tells its runs apart, for who only follows one simulation.
+    #[must_use]
+    pub const fn generation(self) -> u64 {
+        self.generation
+    }
+}
+
 /// Runs after every step, outside its time and its allocation count, for what belongs at a tick boundary
 /// and isn't simulation: a script VM's collector (M3 L3). Whatever steps a simulation, a game or a replay's
 /// runner, runs it, since [`Simulation::step`] does. Nothing here may change simulated state.
@@ -286,7 +294,10 @@ impl Simulation {
                     .in_set(CombatSet::Resolve),
             )
             .add_systems(FixedCombat, resolve::apply_time.in_set(CombatSet::TimeScale))
-            .add_systems(FixedCombat, resolve::publish_hit_cues.in_set(CombatSet::Cues))
+            .add_systems(
+                FixedCombat,
+                (resolve::publish_hit_cues, props::publish_prop_cues).chain().in_set(CombatSet::Cues),
+            )
             .add_systems(FixedPost, (actors::resolve_actor_requests, props::note_props).chain());
         ecs.startup();
 

@@ -708,7 +708,7 @@ pub fn queue_damage(hud: &mut FightHud, sim: &Simulation) {
     for cue in sim.cues() {
         // What a broken guard or a defeat publishes after a hit's own cue doesn't land it again.
         let Some(hit) = cue.about.landed() else { continue };
-        let CueFrom::Actor(attacker) = cue.from;
+        let CueFrom::Actor(attacker) = cue.from else { continue };
         hud.queue_hit(hit.damage, hit.point, hit.weight);
         // So a run on a device can be read from its log, as the HUD's buttons are.
         tracing::info!(

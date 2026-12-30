@@ -1895,7 +1895,7 @@ impl ArenaActors {
         attacker: impl Fn(ActorId) -> Option<Vec3>,
     ) {
         for cue in cues {
-            let CueFrom::Actor(by) = cue.from;
+            let CueFrom::Actor(by) = cue.from else { continue };
             let Some(hit) = cue.about.landed() else { continue };
             let Some(place) = self.place_of(hit.target) else { continue };
             let Some(target) = &self.seen[place] else { continue };

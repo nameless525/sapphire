@@ -7,8 +7,8 @@
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
-use sapphire_math::Vec3;
-use sapphire_physics::{PhysicsWorld, Pose, RigidBody, RigidDesc, RigidId, RigidLimits, WorldError};
+use sapphire_math::{Vec3, det};
+use sapphire_physics::{PhysicsWorld, Pose, RigidBody, RigidDesc, RigidId, RigidLimits, Shape, WorldError};
 use sapphire_zone::props::MAX_PROPS;
 
 use super::{PropDesc, is_heavy};
@@ -53,6 +53,11 @@ impl PropId {
     pub(crate) const fn for_tests(slot: u32, serial: u32) -> Self {
         Self { zone: None, slot, serial }
     }
+
+    #[cfg(test)]
+    pub(crate) const fn in_zone(self, zone: ZoneId) -> Self {
+        Self { zone: Some(zone), ..self }
+    }
 }
 
 /// A prop as the latest step left it, and as the one before did.
@@ -63,6 +68,9 @@ pub struct Prop {
     pub name: Option<Name>,
     /// [`PropDesc::light`]: characters walk through it.
     pub light: bool,
+    pub shape: Shape,
+    /// kg.
+    pub mass: f32,
     /// Where it was a step before [`Self::now`], to draw it on the way from there. None for one that has only just come to
     /// be where it is, which is drawn there: one added, put back by a restart, or whose zone was entered, until its next
     /// step.
@@ -72,6 +80,10 @@ pub struct Prop {
     pub velocity: Vec3,
     /// rad/s, about each axis of the world.
     pub spin: Vec3,
+    /// m/s, how fast its underside slips over what it lies on: a crate that's shoved along. 0 in the air and at rest.
+    pub slides: f32,
+    /// m/s, how fast it rolls over what it lies on: a barrel on its side. A box tumbles, and rolls never.
+    pub rolls: f32,
     /// It lay at rest after both steps, so it's where it was, and nothing that follows from that needs working out again.
     pub slept: bool,
     /// It lies at rest now.
@@ -79,15 +91,31 @@ pub struct Prop {
 }
 
 impl Prop {
+    /// Where to draw it `alpha` of the way from [`Self::before`] to [`Self::now`]: the one way anyone does.
+    #[must_use]
+    pub fn drawn(&self, alpha: f32) -> Pose {
+        match self.before {
+            Some(before) if !self.slept => Pose::new(
+                before.position.lerp(self.now.position, alpha),
+                det::quat_slerp(before.rotation, self.now.rotation, alpha),
+            ),
+            _ => self.now,
+        }
+    }
+
     fn new(id: PropId, name: Option<Name>, body: &RigidBody) -> Self {
         Self {
             id,
             name,
             light: !is_heavy(body.desc.groups),
+            shape: body.desc.shape,
+            mass: body.desc.mass,
             before: None,
             now: place(body),
             velocity: body.state.velocity,
             spin: body.state.spin,
+            slides: 0.0,
+            rolls: 0.0,
             slept: false,
             asleep: !body.state.awake,
         }
@@ -157,8 +185,26 @@ impl Props {
         self.holders.iter().flatten().count()
     }
 
+    /// None slides or rolls, in a step that moved none.
+    pub(super) fn hold_still(&mut self) {
+        for prop in &mut self.there {
+            (prop.slides, prop.rolls) = (0.0, 0.0);
+        }
+    }
+
+    /// Each as it was noted last, with its body as it now is.
+    pub(super) fn with_bodies<'a>(
+        &'a mut self,
+        physics: &'a PhysicsWorld,
+    ) -> impl Iterator<Item = (&'a mut Prop, &'a RigidBody)> {
+        // Both are by slot, and those that are there are the bodies.
+        self.there.iter_mut().zip(physics.rigid_bodies()).inspect(|(prop, body)| {
+            debug_assert_eq!(prop.id.slot(), body.id);
+        })
+    }
+
     /// Notes where each now is, a step after the last time, and lets go of those that fell out of the world.
-    fn step(&mut self, physics: &PhysicsWorld) {
+    pub(super) fn step(&mut self, physics: &PhysicsWorld) {
         let bodies = physics.rigid_bodies();
         let mut at = 0;
         // Both are by slot, and a step adds none.
@@ -171,6 +217,8 @@ impl Props {
             *prop = Prop {
                 before: Some(prop.now),
                 slept: prop.asleep && asleep,
+                slides: prop.slides,
+                rolls: prop.rolls,
                 ..Prop::new(prop.id, prop.name, body)
             };
             true

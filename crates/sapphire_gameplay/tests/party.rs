@@ -136,7 +136,7 @@ impl Fight {
 
     fn cues(&self) -> Vec<(ActorId, Name)> {
         let by = |cue: CueEvent| {
-            let CueFrom::Actor(by) = cue.from;
+            let by = cue.from.actor().expect("an actor's");
             (by, cue.cue)
         };
         self.sim.cues().map(by).collect()
@@ -1089,7 +1089,7 @@ fn a_scripted_fight_does_what_its_comments_say() {
         let actions = scripted(tick, cast, &sim);
         sim.step(&actions);
         for cue in sim.cues() {
-            let CueFrom::Actor(by) = cue.from;
+            let by = cue.from.actor().expect("an actor's");
             if cue.cue == PARTY_SWAP {
                 swaps.push((sim.tick(), by));
             }
@@ -1276,7 +1276,7 @@ fn the_recorded_fight_does_what_its_script_says() {
     while player.step() {
         let sim = player.simulation();
         for cue in sim.cues() {
-            let CueFrom::Actor(by) = cue.from;
+            let by = cue.from.actor().expect("an actor's");
             if cue.cue == PARTY_SWAP {
                 swaps.push((sim.tick(), by));
             }
@@ -1338,7 +1338,7 @@ fn the_two_kinds_fight_does_what_its_script_says() {
     while player.step() {
         let sim = player.simulation();
         for cue in sim.cues() {
-            let CueFrom::Actor(by) = cue.from;
+            let by = cue.from.actor().expect("an actor's");
             if cue.cue == PARTY_SWAP {
                 swaps.push((sim.tick(), by));
             }
@@ -1398,7 +1398,7 @@ fn the_three_kinds_fight_does_what_its_script_says() {
     while player.step() {
         let sim = player.simulation();
         for cue in sim.cues() {
-            let CueFrom::Actor(by) = cue.from;
+            let by = cue.from.actor().expect("an actor's");
             if cue.cue == PARTY_SWAP {
                 swaps.push((sim.tick(), by));
             }

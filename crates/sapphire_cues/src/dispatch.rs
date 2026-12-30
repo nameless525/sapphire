@@ -496,7 +496,8 @@ impl CueDispatcher {
     }
 
     pub(crate) fn fire(&mut self, event: &CueEvent, step: &mut CueStep<'_>) {
-        let CueFrom::Actor(actor) = event.from;
+        // A prop's play nothing yet.
+        let CueFrom::Actor(actor) = event.from else { return };
         // An outcome's row plays where its hit landed, as the hit's own does.
         self.fire_on(event.cue, Site::Actor { actor, hit: event.about.hit_behind() }, step);
     }

@@ -248,6 +248,46 @@ fn a_place_that_is_none_counts_without_a_new_pose_too() {
 }
 
 #[test]
+fn nothing_is_met_with_who_has_left() {
+    let is_in_order = |stage: &Stage, group, member, hands: &Request, why| {
+        let place = |what| stage.events.iter().position(|event| event.what == what);
+        let left = place(What::Left(member, who(1), Some(why))).expect("torn out");
+        assert!(left < place(What::Ended(key(group, hands), Why::Torn)).expect("over"));
+        let met = place(What::Met(key(group, hands)));
+        assert!(met.is_none_or(|met| met < left), "{:?}", stage.events);
+        met.is_some()
+    };
+    // By the group itself, at each tick about the one at which the hold is met.
+    let by_itself = |unread_from: i32| {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let hands = handshake(members);
+        stage.want(group, &[hands]);
+        for tick in 1..50 {
+            stage.actors[1].clip = if tick < unread_from { standing(1.0) } else { unreadable() };
+            stage.frame(TICK);
+        }
+        is_in_order(&stage, group, members[1], &hands, Torn::Unread)
+    };
+    let met = (1..14).filter(|&from| by_itself(from)).count();
+    assert!((1..13).contains(&met), "met in some and not in others: {met}");
+    // Or when they're told to, with a frame after it that owes no tick yet.
+    let told_to = |at: usize| {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let hands = handshake(members);
+        stage.want(group, &[hands]);
+        stage.frames(at);
+        stage.frame(TICK / 2);
+        stage.groups.tear(who(1), Torn::Gone);
+        stage.frame(TICK / 4);
+        stage.frame(TICK / 4 - 1);
+        stage.frames(30);
+        is_in_order(&stage, group, members[1], &hands, Torn::Gone)
+    };
+    let met = (15..30).filter(|&at| told_to(at)).count();
+    assert!((1..15).contains(&met), "met in some and not in others: {met}");
+}
+
+#[test]
 fn no_hand_jumps_when_a_partner_is_torn_out() {
     let most = |palms: &[[f32; 2]]| palms.iter().map(|both| both[0]).fold(0.0, f32::max);
     let calm = most(&palms(60, |_, _| ()));

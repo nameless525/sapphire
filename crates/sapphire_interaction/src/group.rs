@@ -236,7 +236,8 @@ impl Group {
         let lost = self.place(work);
         self.run(work);
         let solved = self.pose_all(work);
-        self.judge(work, &solved, lost);
+        self.judge(work, &solved);
+        self.let_the_lost_go(lost);
         self.show(work, &solved);
     }
 
@@ -423,9 +424,8 @@ impl Group {
     }
 
     /// Step 4: who's in, what's met, and what's let go from the next tick on.
-    fn judge(&mut self, work: &Work, solved: &Solved, lost: Lost) {
+    fn judge(&mut self, work: &Work, solved: &Solved) {
         let now = self.clock.tick();
-        self.let_the_lost_go(lost);
         if solved.tried != 0 && solved.answer != Answer::Good {
             self.wait(work, solved.tried);
             return;
@@ -449,7 +449,9 @@ impl Group {
         }
         let mut is_open = [false; ContactSet::MAX_ROWS * 2];
         for (place, asked) in work.asked.iter().enumerate() {
-            let gap = asked.is_full.then(|| work.solution.goal(place).gap);
+            // Until a tick is owed what holds a new ghost is still full, and nothing is met with who has left.
+            let gap =
+                (asked.is_full && !self.is_on_a_ghost(asked.key)).then(|| work.solution.goal(place).gap);
             match self.holds.judge(asked.key, now, gap, asked.tolerance) {
                 Finding::Nothing => {}
                 Finding::Met => self.say(What::Met(asked.key)),
@@ -463,6 +465,12 @@ impl Group {
             };
             self.let_go(work, is_open, Why::Open);
         }
+    }
+
+    fn is_on_a_ghost(&self, contact: ContactKey) -> bool {
+        let mut ghosts = self.seats.iter().flatten().filter(|seat| seat.is_ghost());
+        let row = self.contacts.rows().iter().find(|row| row.key() == contact);
+        row.is_some_and(|row| ghosts.any(|ghost| names(row.contact().spec(), ghost.key)))
     }
 
     /// Whoever can't be read waits if they're new, and is torn out if they were in and it has been so for too long. The

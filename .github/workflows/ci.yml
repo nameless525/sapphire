@@ -1170,8 +1170,10 @@ jobs:
     runs-on: ubuntu-24.04
     # 18 to 31 minutes with every dependency compiled (M3's last runs), about 11 with them cached. By M6
     # line 49 the build alone took 18.5 minutes on main and 27 to 37.5 on a PR whose crates the cache
-    # held old, and the cook 10 to 11 more: one PR run passed 45 still cooking (2026-12-14).
-    timeout-minutes: 60
+    # held old, and the cook 10 to 11 more: one PR run passed 45 still cooking (2026-12-14). On 2026-12-30 one
+    # passed 60 still cooking: 13 minutes for the game's options, 4 for the playtest and QA games, 26 for the
+    # tests, and over 15 for the cook, 11 of them building it.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs

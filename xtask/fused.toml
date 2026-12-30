@@ -86,7 +86,7 @@ reason = "cryptography on whole numbers: what reads as one is its authors' names
 symbols = ["ring_core_"]
 
 [system.compiler-builtins]
-reason = "Rust's own `fma` and `fmaf`: x86-64's instruction where the processor has it, and the same single rounding worked out where it hasn't, so every machine gets the same bits"
+reason = "Rust's own `fma` and `fmaf`: x86-64's instruction where the processor has it, else the same worked out, one bit off for some `fmaf` results below the smallest normal number. Who calls them is judged there"
 symbols = ["compiler_builtins::math::libm_math::arch::x86::fma::*"]
 
 # The functions on x86-64 that fuse for whoever calls them, with why the game has one. Who calls it is judged above.

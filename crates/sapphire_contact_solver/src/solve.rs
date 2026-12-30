@@ -55,6 +55,8 @@ pub(crate) struct Work<R> {
     wrong: Vec<u16>,
     /// How many rounds the rest of the solve may take to put them right.
     spare: usize,
+    /// How much work the whole solve may do: [`Room::work`].
+    work: usize,
     /// What to move by, and each member's last step with how much of it was taken: none where there's none to go by.
     step: Vec<Moves<R>>,
     last: Vec<Option<(Moves<R>, R)>>,
@@ -81,6 +83,7 @@ impl<R: Real> Work<R> {
             wanted: Vec::with_capacity(rows),
             wrong: Vec::with_capacity(rows),
             spare: 0,
+            work: 0,
             step: Vec::with_capacity(members),
             last: Vec::with_capacity(members),
             going_on: 0,
@@ -135,6 +138,7 @@ impl<R: Real> Work<R> {
         }
         self.spare =
             SPARE_ROUNDS + ROUNDS_A_STEP * usize::from(problem.iterations) + ROUNDS_A_MEMBER * members.len();
+        self.work = self.room.work.saturating_mul(usize::from(problem.iterations.div_ceil(8)));
         self.go_on(members);
         Ok(())
     }
@@ -197,7 +201,7 @@ impl<R: Real> Work<R> {
             } else {
                 ended.settled = stands_still(omega, went, before) && self.rows.met();
             }
-            if ended.settled || ended.gave_up || ended.iterations == iterations {
+            if ended.settled || ended.gave_up || ended.iterations == iterations || self.has_spent_all() {
                 return ended;
             }
             before = went;
@@ -248,7 +252,9 @@ impl<R: Real> Work<R> {
             {
                 break (omega, went);
             }
-            if tries == 0 {
+            if tries == 0 || self.has_spent_all() {
+                // Of a step that was cut short the less deep pose is given, as after any that ends a solve.
+                ended.gave_up = tries > 0;
                 ended.crossing = true;
                 break (omega, went);
             }
@@ -275,6 +281,11 @@ impl<R: Real> Work<R> {
         self.last.extend(self.step.iter().map(|step| Some((*step, gone.0))));
         self.rows.keep_pulls();
         Some(gone)
+    }
+
+    /// Whether the solve has done all the work it may.
+    fn has_spent_all(&self) -> bool {
+        self.matrix.work() >= self.work
     }
 
     /// Everybody back to where the step began.
@@ -349,7 +360,7 @@ impl<R: Real> Work<R> {
     /// after many rounds it's that.
     ///
     /// People who stand in one place can take thousands of rounds. So the whole solve has a stock of them
-    /// ([`SPARE_ROUNDS`]), and where that's used up it ends.
+    /// ([`SPARE_ROUNDS`]), and so much work that they may take ([`Room::work`]). Where either is used up it ends.
     fn press(&mut self) -> bool {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
         let mut round = 0;
@@ -367,7 +378,7 @@ impl<R: Real> Work<R> {
                     && if row.on { row.pull < least } else { brings(row) < R::of(-TAKE_UP) }
             }));
             let Some(last) = self.wrong.len().checked_sub(1) else { return true };
-            if self.spare == 0 {
+            if self.spare == 0 || self.has_spent_all() {
                 return false;
             }
             self.spare -= 1;

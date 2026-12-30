@@ -53,6 +53,8 @@ pub(crate) struct Factor<R> {
     answer: Vec<R>,
     /// By line, while one is taken out: how much it meets of what comes back, and how that changes the numbers below.
     back: Vec<[R; 2]>,
+    /// How many numbers were taken times another and off a third, since it was last set to none. Clearing keeps it.
+    pub work: usize,
 }
 
 impl<R: Real> Factor<R> {
@@ -63,6 +65,7 @@ impl<R: Real> Factor<R> {
             numbers: Vec::with_capacity(numbers + 1),
             answer: Vec::with_capacity(lines),
             back: Vec::with_capacity(lines),
+            work: 0,
         }
     }
 
@@ -123,6 +126,7 @@ impl<R: Real> Factor<R> {
             // Both lines have numbers from here on, up to `before` itself.
             let shared = before.first().max(first);
             let theirs = &done[before.start() + shared - before.first()..][..first + k - shared];
+            self.work += theirs.len();
             line[k] = line[k] - dot(&line[shared - first..k], theirs);
         }
         let (mut pivot, mut value) = (own, value);
@@ -155,6 +159,8 @@ impl<R: Real> Factor<R> {
             let (first, start) = (line.first(), line.start());
             let mut meets = R::ZERO;
             let kept = line.kept as usize;
+            // Two for each of its numbers, at most.
+            self.work += 2 * (at - first);
             self.numbers.copy_within(start - kept..start, to);
             to += kept;
             line.start = to as u32;

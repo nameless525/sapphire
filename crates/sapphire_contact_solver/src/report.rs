@@ -33,9 +33,18 @@ pub struct Room {
     pub numbers: usize,
     /// 64 at most.
     pub obstacles: usize,
-    /// Pairs of capsules, or of one and an obstacle, that are near each other, four bytes each. With fewer the list goes
-    /// less far, and is made more often.
+    /// Pairs of capsules, or of one and an obstacle, that are near each other, four bytes each. With fewer the list
+    /// goes less far, and is made more often. Give it a few hundred at least: with 50 even two within 3 cm may not be
+    /// on it, and then one can creep through the other with only [`Report::left_out`] to tell.
     pub pairs: usize,
+    /// How much work a solve may put into taking the matrix apart, in numbers of it that are taken times another: so much
+    /// for up to eight iterations, and as much again for each eight more. It's counted, never timed, so a solve ends in the
+    /// same place on every machine. One that has spent it hands out the pose it has, and gives up if that comes from no
+    /// solution: see [`Report::iterations`] and [`Report::gave_up`].
+    ///
+    /// In eight iterations the closest huddles and rows of six shipped bodies took 1.3 million for four, 1.6 for six and
+    /// 4.8 for eight.
+    pub work: usize,
 }
 
 impl Room {
@@ -53,20 +62,21 @@ impl Room {
         numbers: 9_000,
         obstacles: 16,
         pairs: 1_150,
+        work: 7_000_000,
     };
-    /// For up to six: with every heel and ball planted, some 25 more goals of that kind, from the 20th on without all limits.
+    /// For up to six: with every heel and ball planted, some 25 more goals of that kind, from the 19th on without all limits.
     ///
     /// Five who each lay both hands on others fill a matrix of 5,400 numbers, and could then stand in each other for
     /// 172 ticks. With 8,000 the longest was 10.
     pub const SIX: Self =
-        Self { members: 6, goals: 72, rows: 260, numbers: 8_000, obstacles: 16, pairs: 800 };
+        Self { members: 6, goals: 72, rows: 260, numbers: 8_000, obstacles: 16, pairs: 800, work: 5_000_000 };
     /// For up to four, the most in a group on a phone, with some 22 more goals of that kind, from the 17th on without
     /// all limits.
     ///
-    /// The closest groups that shipped bodies stood in fit it. Four who each lay both hands on others don't always, and do no
-    /// better in a larger one: some limits wait, and nobody stands in anybody for longer.
+    /// The closest groups that shipped bodies stood in fit it. Four who each lay both hands on others don't always, and do
+    /// hardly better in a larger one: some limits wait, and nobody stands in anybody for much longer.
     pub const FOUR: Self =
-        Self { members: 4, goals: 40, rows: 210, numbers: 6_500, obstacles: 16, pairs: 600 };
+        Self { members: 4, goals: 40, rows: 210, numbers: 6_500, obstacles: 16, pairs: 600, work: 3_000_000 };
 
     /// What a [`Scratch`] and a [`Solution`] of it take together, in bytes. They're allocated as they are made, and never
     /// grow.
@@ -218,6 +228,8 @@ fn way_for<R: Real>(aim: &Aim<R>, m: usize, way: Vector<R>) -> Option<Vector<R>>
 /// How a solve went.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Report {
+    /// How many steps it took. Fewer than asked, and neither settled nor given up, is one that had spent its work
+    /// ([`Room::work`]) when a step was done: its pose is as good as one that was asked for so many.
     pub iterations: u8,
     /// Whether the pose stands still with every row met within 0.05 mm and 0.05°: the last step was under 0.2 mm, and
     /// the way that's left is under a millimetre if the next ones go on shrinking as that one did. A contact that pulls
@@ -239,18 +251,20 @@ pub struct Report {
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
     /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
-    /// Whether a step still took two into or through each other after it had been worked out again as often as it may be. A
-    /// limb can then be on the wrong side of another, and going on from there doesn't bring it back.
+    /// Whether a step still took two into or through each other after it had been worked out again as often as it may
+    /// be, or as the solve's work allowed. A limb can then be on the wrong side of another, and going on from there
+    /// doesn't bring it back.
     pub crossing: bool,
-    /// The most limits and pairs that a step left out for want of room: those with the most room left before they press.
-    /// What a step would then have taken through each other gets the place of another, so a limb is on the wrong side of
-    /// one only with [`Self::crossing`] or [`Self::gave_up`]. It can still end past a limit or in somebody, which
-    /// [`Self::past_limit`] and [`Self::deepest`] tell.
+    /// The most limits and pairs that a step left out for want of room: those with the most room left before they
+    /// press. What a step would then have taken through each other gets the place of another, so a limb is on the wrong
+    /// side of one only with [`Self::crossing`] or [`Self::gave_up`], but for a room with too few [`Room::pairs`]. It
+    /// can still end past a limit or in somebody, which [`Self::past_limit`] and [`Self::deepest`] tell.
     pub left_out: u16,
-    /// Whether it ended because it couldn't find which limits and pairs press, or had a step that was none. People who
-    /// stand deep in each other or on one spot come to that, and now and then a crowd that has more rows than room. What
-    /// it hands out is as finite as any other pose and not one to show: of the last two the one where nobody is as deep in
-    /// anybody. The same solve again would end there too, and one that goes on from its [`Start`]s often gets further.
+    /// Whether it ended because it couldn't find which limits and pairs press within its rounds and its work, or had a
+    /// step that was none. People who stand deep in each other or on one spot come to that, and now and then a crowd
+    /// that has more rows than room. What it hands out is as finite as any other pose and not one to show: of the last
+    /// two the one where nobody is as deep in anybody. The same solve again would end there too, and one that goes on
+    /// from its [`Start`]s often gets further.
     pub gave_up: bool,
 }
 

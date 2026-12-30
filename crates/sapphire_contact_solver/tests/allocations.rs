@@ -23,7 +23,15 @@ fn a_solve_allocates_nothing() {
         return;
     }
     let cases = cases();
-    let tight = Room { members: 8, goals: 46, rows: 150, numbers: 3000, obstacles: 2, pairs: 400 };
+    let tight = Room {
+        members: 8,
+        goals: 46,
+        rows: 150,
+        numbers: 3000,
+        obstacles: 2,
+        pairs: 400,
+        work: Room::SIX.work,
+    };
     for room in [Room::EIGHT, tight] {
         let (mut scratch, mut out) = (Scratch::new(room), Solution::new(room));
         for (name, _, scene) in &cases {
@@ -78,7 +86,8 @@ fn a_start_from_a_larger_room_allocates_nothing() {
     let mut scene = heap(&mut Dice(3), 3, 0.2, 0.3);
     Bench::new().tick(&mut scene, 4);
     scene.goals.clear();
-    let small = Room { members: 3, goals: 1, rows: 4, numbers: 100, obstacles: 1, pairs: 300 };
+    let small =
+        Room { members: 3, goals: 1, rows: 4, numbers: 100, obstacles: 1, pairs: 300, work: Room::SIX.work };
     let (mut scratch, mut out) = (Scratch::new(small), Solution::new(small));
     scene.problem(4, |problem| {
         let (report, made) = alloc::count_in_scope(|| solve(problem, &mut scratch, &mut out));
@@ -119,7 +128,7 @@ fn a_room_is_as_small_as_was_planned() {
         assert!(used.bytes <= most * 1024, "{} members: {} bytes", room.members, used.bytes);
     }
     let two_have_left = [Room { members: 6, ..Room::FOUR }, Room { members: 8, goals: 120, ..Room::SIX }];
-    let odd = Room { members: 3, goals: 7, rows: 31, numbers: 211, obstacles: 5, pairs: 13 };
+    let odd = Room { members: 3, goals: 7, rows: 31, numbers: 211, obstacles: 5, pairs: 13, work: 1 };
     for room in [Room::EIGHT, Room::SIX, Room::FOUR, odd].into_iter().chain(two_have_left) {
         let (_made, used) = alloc::count_in_scope(|| (Scratch::new(room), Solution::new(room)));
         let own = size_of::<Scratch>() + size_of::<Solution>();

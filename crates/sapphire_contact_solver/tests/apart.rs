@@ -227,6 +227,47 @@ fn a_crowd_of_six_goes_through_nobody_without_a_word() {
     }
 }
 
+/// A solve may do only so much work. One that spends it before it knows what presses gives up, as people packed close do. No
+/// limb goes through another in it without a word.
+#[test]
+fn a_solve_that_has_spent_its_work_gives_up() {
+    let [mut bench, mut whole] =
+        [100_000, Room::SIX.work].map(|work| Bench::with(Room { work, ..Room::SIX }));
+    let mut gave_up = 0;
+    for off in [0.4, 0.5, 0.6, 0.7] {
+        for tick in (0..60).step_by(6) {
+            let scene = playing(&huddle(6, off, 0.3), tick);
+            let (_, _, two) = go_through(&mut bench, &scene);
+            assert_eq!(two, None, "at {off}, {tick}");
+            let report = bench.solve(&scene, 4);
+            assert!(report.cost.is_finite(), "at {off}, {tick}: {report:?}");
+            gave_up += usize::from(report.gave_up && !whole.solve(&scene, 4).gave_up);
+        }
+    }
+    assert!(gave_up > 20, "only {gave_up} gave up");
+}
+
+/// One that spends it with a step done takes no more, and hands out what it would if it were asked for no more.
+#[test]
+fn a_solve_that_has_spent_its_work_takes_fewer_steps() {
+    let mut whole = Bench::new();
+    let mut fewer = 0;
+    for (name, _, scene) in cases() {
+        for work in [30, 100] {
+            let mut bench = Bench::with(Room { work, ..Room::EIGHT });
+            let report = bench.solve(&scene, 8);
+            if report.gave_up || report.settled {
+                continue;
+            }
+            assert!(report.iterations < 8, "{name} with {work}: {report:?}");
+            assert_eq!(report, whole.solve(&scene, report.iterations), "{name} with {work}");
+            assert_eq!(bench.poses(&scene), whole.poses(&scene), "{name} with {work}");
+            fewer += 1;
+        }
+    }
+    assert_eq!(fewer, 3);
+}
+
 /// Five who each hold both neighbours' shoulders, 70 and 80 cm apart, keep out of each other from tick to tick in their
 /// room. With a matrix of 5,400 numbers they don't.
 #[test]

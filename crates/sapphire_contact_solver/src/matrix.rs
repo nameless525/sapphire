@@ -178,10 +178,16 @@ impl<R: Real> Matrix<R> {
             + members * size_of::<[Spread<R>; SEGMENTS]>()
     }
 
-    /// Makes ready for that many members.
+    /// Makes ready for a solve of that many members.
     pub fn make_room(&mut self, members: usize) {
+        self.factor.work = 0;
         self.spreads.clear();
         self.spreads.resize(members, [Spread::default(); SEGMENTS]);
+    }
+
+    /// How much taking it apart has cost this solve so far: see [`Room::work`](crate::Room::work).
+    pub fn work(&self) -> usize {
+        self.factor.work
     }
 
     /// Everybody stands elsewhere, or is as stiff as they weren't: nothing in it holds any more.

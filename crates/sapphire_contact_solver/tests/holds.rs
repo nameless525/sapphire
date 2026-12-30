@@ -600,7 +600,15 @@ fn a_full_room_leaves_out_the_farthest_limits() {
     let whole = bench.solve(&scene, 200);
     assert_eq!(whole.left_out, 0);
     // The feet's four places are twelve rows, six of each leg's own.
-    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15, obstacles: 0, pairs: 200 };
+    let goals = Room {
+        members: 1,
+        goals: 4,
+        rows: 12,
+        numbers: 2 * 15,
+        obstacles: 0,
+        pairs: 200,
+        work: Room::FOUR.work,
+    };
     let mut last = usize::from(u16::MAX);
     for more in [0, 3, 8] {
         let mut small = Bench::with(Room { rows: goals.rows + more, ..Room { numbers: 400, ..goals } });

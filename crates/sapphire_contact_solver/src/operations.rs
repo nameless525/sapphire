@@ -106,8 +106,8 @@ impl Real for Counted {
 }
 
 /// How many operations and comparisons `scene` takes, and how many iterations.
-fn price(scene: &Scene, iterations: u8) -> ([u64; 2], Ended) {
-    let mut work = Work::<Counted>::new(Room::EIGHT);
+fn price(scene: &Scene, iterations: u8, room: Room) -> ([u64; 2], Ended) {
+    let mut work = Work::<Counted>::new(room);
     DONE.set(0);
     COMPARED.set(0);
     let ended = scene.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
@@ -142,7 +142,7 @@ const CEILINGS: [(&str, [u64; 2]); 10] = [
 fn no_case_costs_more_than_it_did() {
     for ((name, iterations, scene), (named, most)) in cases().iter().zip(CEILINGS) {
         assert_eq!(*name, named);
-        let (counts, ended) = price(scene, *iterations);
+        let (counts, ended) = price(scene, *iterations, Room::EIGHT);
         let each = counts.map(|count| count.div_ceil(scene.targets.len() as u64).div_ceil(1000));
         let [operations, compared] = each;
         eprintln!(
@@ -198,19 +198,25 @@ fn no_tick_costs_more_than_it_did() {
 }
 
 /// The dearest solve that a caller can ask for has an end: people who stand in one place, all eight iterations. What it can't
-/// go past is a number of rounds, not of operations: eight people share 192, and each try of a step is one solve of its rows
-/// more, so 264 at most. Of 13,000 such heaps the dearest took 101 million operations, one of two people 10, and most of them
-/// go into matrices as large as the room has. For six in a room of their own it was 81 million and for four 28. Without a
-/// stock of rounds for the whole solve one took 248 million, in a room two thirds as large.
+/// go past is [`Room::work`], and what comes on top of that is for its rounds and its pairs. Of 20,000 such heaps, each in
+/// the room for its size, the dearest took 31 million operations in [`Room::EIGHT`], 23 in [`Room::SIX`] and 15 in
+/// [`Room::FOUR`]. With a stock of rounds alone it was 101, 81 and 28 million: that holds 264 solves of the matrix at most,
+/// and one is anything from 20 thousand operations to over a million.
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;
-    for (people, heaps, most) in [(2, 30, [10, 1]), (3, 20, [22, 1]), (5, 4, [50, 4]), (8, 3, [75, 11])] {
+    let rooms = [
+        (2, 30, Room::FOUR, [8, 1]),
+        (4, 12, Room::FOUR, [14, 2]),
+        (6, 6, Room::SIX, [20, 3]),
+        (8, 4, Room::EIGHT, [28, 4]),
+    ];
+    for (people, heaps, room, most) in rooms {
         let mut dearest = [0; 2];
         for (wide, bent) in [(0.02, 0.0), (0.2, 0.3)] {
             let mut dice = Dice(5);
             for _ in 0..heaps {
-                let (counts, ended) = price(&heap(&mut dice, people, wide, bent), 8);
+                let (counts, ended) = price(&heap(&mut dice, people, wide, bent), 8, room);
                 gave_up += usize::from(ended.gave_up);
                 dearest = [0, 1].map(|at| counts[at].max(dearest[at]));
             }
@@ -220,5 +226,5 @@ fn nobody_can_ask_for_an_endless_solve() {
         assert!(operations < most[0].into(), "{people} in a heap: {operations} million operations");
         assert!(compared < most[1].into(), "{people} in a heap: {compared} million comparisons");
     }
-    assert!(gave_up > 10, "only {gave_up} ran out of rounds, so nothing is shown");
+    assert!(gave_up > 10, "only {gave_up} gave up, so nothing is shown");
 }

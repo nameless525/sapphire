@@ -199,7 +199,7 @@ fn a_kind_that_doesnt_read_or_fit_its_mesh_is_refused_by_the_prop_that_names_it(
     // It isn't a mesh of its own: its sidecar cooks none.
     refused(&kind(BLOCK, "Box(half_extents: (1.0, 1.0, 1.0))", ""), &["`props[1].kind`", "static mesh"]);
     let tall = kind(KEG, "Box(half_extents: (0.5, 0.6, 0.5))", "");
-    refused(&tall, &["`props[1].kind`", "keg.prop.ron", "0.600 m", "0.500 m", "−Y"]);
+    refused(&tall, &["`props[1].kind`", "keg.prop.ron", "600.0 mm", "500.0 mm", "−Y"]);
 
     fs::remove_file(tree.content().join("props/keg.prop.ron")).unwrap();
     refusal(&tree, &props, &["`props[1].kind`", "keg.prop.ron", "can't be read"]);
@@ -209,7 +209,7 @@ fn a_kind_that_doesnt_read_or_fit_its_mesh_is_refused_by_the_prop_that_names_it(
     tree.cook();
     draw(&tree, "keg", KEG, 1.2);
     let text = chain(&tree.try_cook(false).expect_err("a mesh grown alone"));
-    assert!(text.contains("`props[1].kind`") && text.contains("0.600 m"), "`{text}`");
+    assert!(text.contains("`props[1].kind`") && text.contains("600.0 mm"), "`{text}`");
 }
 
 /// Frozen water bears a prop, as it bears a body, and water that isn't doesn't.

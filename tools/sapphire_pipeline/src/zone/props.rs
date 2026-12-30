@@ -156,10 +156,11 @@ fn fits(shape: PropShape, mesh: &[[Vec3; 3]]) -> Result<(), String> {
         for (side, drawn) in [("−", -low[axis]), ("+", high[axis])] {
             let fit = FIT.min(reach[axis] * FIT_SHARE);
             if (drawn - reach[axis]).abs() > fit {
+                // To a tenth of a millimetre, since something thin may be off by less than one.
+                let [shape, mesh, fit] = [reach[axis], drawn, fit].map(|metres| metres * 1000.0);
                 return Err(format!(
-                    "is a shape that ends {:.3} m from its middle at {side}{name}, where its mesh ends at {drawn:.3} \
-                     m: they have to agree to {fit:.3} m, and the mesh's origin is the shape's middle",
-                    reach[axis]
+                    "is a shape that ends {shape:.1} mm from its middle at {side}{name}, where its mesh ends at \
+                     {mesh:.1} mm: they have to agree to {fit:.1} mm, and the mesh's origin is the shape's middle"
                 ));
             }
         }
@@ -620,7 +621,7 @@ mod tests {
         let cup = drawn([-0.025; 3], [0.025; 3]);
         assert_eq!(fits(PropShape::Box { half_extents: [0.027; 3] }, &cup), Ok(()));
         let problem = fits(PropShape::Box { half_extents: [0.029; 3] }, &cup).expect_err("a tenth off");
-        assert!(problem.contains("0.003 m"), "{problem}");
+        assert!(problem.contains("29.0 mm") && problem.contains("agree to 2.9 mm"), "{problem}");
         let barrel = PropShape::Capsule { half_height: 0.2, radius: 0.3 };
         assert_eq!(fits(barrel, &drawn([-0.3, -0.5, -0.3], [0.3, 0.5, 0.3])), Ok(()));
     }

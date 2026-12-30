@@ -2,7 +2,7 @@
 //! Distances are measured from the solved support, with the gameplay root free to keep moving.
 
 use sapphire_math::ease::smoothstep;
-use sapphire_math::{Affine3A, Quat, Vec3};
+use sapphire_math::{Affine3A, Quat, Vec3, det};
 
 use super::feet::FootContact;
 use super::gather::SoleHistory;
@@ -158,7 +158,7 @@ impl Footwork {
                 // The controller supplies metres, the available reach and local targets use model units.
                 let remaining = remaining / scale;
                 let speed = speed / scale;
-                let from_world = frame.inverse();
+                let from_world = det::affine3a_inverse(frame);
                 let retained = initial[support].sole;
                 let anchor = from_world.transform_point3(retained.point(retained.low_pivot()));
                 let incoming = initial[lead].sole;
@@ -271,7 +271,7 @@ impl Footwork {
         };
         // The front heel already bears weight. Let the hips travel toward it after the rear shoe
         // has lifted, then finish the authored move into guard.
-        let ahead = frame.inverse().transform_point3(heel).z - hips.z;
+        let ahead = det::affine3a_inverse(frame).transform_point3(heel).z - hips.z;
         let room = (ahead - 0.14).clamp(0.0, 0.066);
         let over_heel = smoothstep(transfer + 1.4, transfer + 3.3, self.elapsed);
         let settle = smoothstep(17.0, 12.0, self.elapsed);

@@ -99,6 +99,7 @@ impl Small {
                 far: Vec::new(),
                 froxels: None,
                 far_trees: None,
+                props: Vec::new(),
             },
         };
         let encounter = format!(

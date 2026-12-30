@@ -94,6 +94,11 @@ pub fn flat(side: u32, spacing: f32) -> Held {
     Held::field(&field, &heights, &vec![0; (side * side).div_ceil(32) as usize]).unwrap()
 }
 
+/// Room for `count` solids and none that's only driven, the statics numbered after them.
+pub fn falling_only(count: u32) -> Room {
+    Room { falling: count, first_static: count, driven: 0 }
+}
+
 /// A world of solids, and what [`Solids::moved`] last said.
 pub struct Solids {
     pub world: World,
@@ -103,7 +108,7 @@ pub struct Solids {
 impl Solids {
     pub fn try_new(
         config: &WorldConfig,
-        count: u32,
+        room: &Room,
         statics: &[(&Held, Place, u32)],
     ) -> Result<Self, Status> {
         let world = World::try_new(config)?;
@@ -111,15 +116,15 @@ impl Solids {
             .iter()
             .map(|&(shape, place, memberships)| Entry { shape: shape.0, place, memberships })
             .collect();
-        // SAFETY: as many entries as the count says, whose shapes are borrowed for the call.
-        match unsafe { sj_solids_create(world.0, count, entries.as_ptr(), entries.len() as u32) } {
-            Status::OK => Ok(Self { world, count }),
+        // SAFETY: a room, and as many entries as the count says, whose shapes are borrowed for the call.
+        match unsafe { sj_solids_create(world.0, room, entries.as_ptr(), entries.len() as u32) } {
+            Status::OK => Ok(Self { world, count: room.falling + room.driven }),
             status => Err(status),
         }
     }
 
     pub fn new(count: u32, statics: &[(&Held, Place, u32)]) -> Self {
-        Self::try_new(&config(count + statics.len() as u32), count, statics).unwrap()
+        Self::try_new(&config(count + statics.len() as u32), &falling_only(count), statics).unwrap()
     }
 
     pub fn set_static(&self, number: u32, (shape, place, memberships): (&Held, Place, u32)) -> Status {

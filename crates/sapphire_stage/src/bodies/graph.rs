@@ -194,7 +194,7 @@ impl GraphDriver {
     #[must_use]
     #[track_caller]
     pub fn pose_to_fit(&self) -> &CharacterPose {
-        super::midway::assert_settled();
+        super::midway::assert_settled(super::midway::POSE_READ);
         self.player.pose()
     }
 

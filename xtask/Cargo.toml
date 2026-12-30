@@ -25,5 +25,9 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 
+# Reads Luau as MSVC does, for the test that nothing in it asks for fast maths (M7 ED12).
+[target.'cfg(target_env = "msvc")'.dev-dependencies]
+cc.workspace = true
+
 [lints]
 workspace = true

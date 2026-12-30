@@ -54,7 +54,9 @@ struct GroupTable
     }
 
     JPH::Array<Groups> groups;
-    JPH::ObjectLayer first_static = 0; // from here on they stand still
+    // Those from the one to the other stand still.
+    JPH::ObjectLayer first_static = 0;
+    JPH::ObjectLayer past_statics = 0;
 };
 
 // What another file adds to a world, which owns it. It goes before the world's bodies do.
@@ -68,6 +70,8 @@ public:
     explicit WorldPart(EKind kind) : mKind(kind) { }
     virtual ~WorldPart() = default;
     EKind GetKind() const { return mKind; }
+    // The world is about to go on a step of so many seconds.
+    virtual void OnStep(float) { }
     // The world has moved on a step.
     virtual void OnStepped() { }
     // What it's made of, for the state's bytes.

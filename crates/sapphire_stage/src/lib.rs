@@ -146,7 +146,7 @@ pub use material_overrides::MaterialOverrides;
 pub use playable::{HeldWeapon, PlayableLook, WornPart};
 pub use readback::Readback;
 pub use scene::Scene;
-pub use show::{ContentChanges, SceneShow};
+pub use show::{ContentChanges, Placing, SceneShow};
 pub use showcase::{InsetShot, Showcased};
 pub use startup::AppStartup;
 pub use terrain::ZoneGround;

@@ -9,7 +9,7 @@
 // sees the sky only through its open front, beside an open one. Each box is the space its probe stands in.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [

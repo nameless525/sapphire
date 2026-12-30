@@ -535,7 +535,7 @@ mod tests {
         write(
             "z/yard.zone.ron",
             &format!(
-                r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), placements: [
+                r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 16.0), placements: [
                     (id: "a", prefab: "{placed}", at: (0.0, 0.0, 0.0)),
                     (id: "b", prefab: "{mirrored}", at: (2.0, 0.0, 0.0), scale: (-1.0, 1.0, 1.0)),
                 ]))"#

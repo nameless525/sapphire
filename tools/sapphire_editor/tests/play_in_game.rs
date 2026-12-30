@@ -491,7 +491,7 @@ fn hills(dir: &Path, cell_size: f32) -> Editor {
         "hills.zone.ron",
         Some(ZONE),
         format!(
-            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: {cell_size:?}), terrain: Some("{TERRAIN}")))"#
+            r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: {cell_size:?}), terrain: Some("{TERRAIN}")))"#
         ),
     );
     let layer = r#"(name: "grass", albedo: "7e44a1b0-0000-4000-8000-0000000000b1", normal: "7e44a1b0-0000-4000-8000-0000000000b2", tiling: 4.0)"#;

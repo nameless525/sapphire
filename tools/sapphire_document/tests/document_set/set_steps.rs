@@ -249,7 +249,7 @@ fn zone_and_colliders(dir: &TestDir) -> (DocumentSet, AssetId, PathBuf) {
         &format!(
             r#"(
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [

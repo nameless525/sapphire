@@ -416,7 +416,6 @@ impl Flags<'_> {
             } else {
                 fight.load_fight_ground(&place, content, renderer, gpu)?
             };
-            let world = ground.share();
             let enemy = fight.load_enemy(content, renderer, gpu)?;
             let held = fight.held_enemy(content)?;
             let in_zone = place.zone.filter(|_| !options.zone_blocks || options.zone_open);
@@ -463,9 +462,8 @@ impl Flags<'_> {
                     .with_springs_on(options.springs != Some(false));
                 if let Some(ik) = &options.ik {
                     let look = ik.look.map(|look| (look, 0.0));
-                    let solver = scene
-                        .ik_on(world.clone(), look, content, player.pose_to_fit())
-                        .map_err(AppInitError::msg)?;
+                    let solver =
+                        scene.ik_on(look, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
                     player = player.with_ik(solver);
                 }
                 scene.play_clip(player);
@@ -476,10 +474,8 @@ impl Flags<'_> {
                 fight.load_enemy_graph(content, renderer, gpu)?;
                 let player = sapphire_stage::lookdev::graph_driver(content, playable.kind)
                     .map_err(AppInitError::msg)?;
-                let solver = scene
-                    .ik_on(world.clone(), None, content, player.pose_to_fit())
-                    .map_err(AppInitError::msg)?;
-                let enemy = fight.enemy_driver(content, world)?;
+                let solver = scene.ik_on(None, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
+                let enemy = fight.enemy_driver(content)?;
                 fight.set_defeat_burst(&options.defeat_burst);
                 fight.set_powered_reactions(!options.powered_reactions_off);
                 fight.play_fighters(

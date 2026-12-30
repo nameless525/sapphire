@@ -1,0 +1,153 @@
+//! What is asked: who may move, from where, and what should meet what.
+
+use sapphire_body::{Body, Frame, SegmentId};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
+use sapphire_math::Vec3;
+
+/// A point with its outward normal and a direction along the surface, in metres. The two directions are unit vectors
+/// at right angles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub tangent: Vec3,
+}
+
+/// Where an end of a [`Goal`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Site {
+    /// On a member, in that segment's own space, as `sapphire_body::BodyAnchor` has it. A prop that a hand carries is
+    /// `On` the hand.
+    On { member: u8, segment: SegmentId, place: Place },
+    /// On what this solve doesn't move, in the group's frame.
+    At(Place),
+}
+
+/// What's asked of two ends.
+///
+/// A goal **pins** its first end to its second, [`Self::gap`] away along the second's normal, or lets it
+/// [slide](Self::slide) about there. With
+/// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
+/// two tangents run alongside besides, however far round that is: from a half turn off, the first end goes about its own
+/// tangent. The place comes first. A facing pulls with a quarter of a grip at most, so one that the joints can't give, or
+/// only by turning far from the target, stays open. By then it may have drawn the end some millimetres off its place,
+/// seldom centimetres.
+///
+/// A [`ContactKind::KeepOut`] asks for no place. It says how near any capsule of one segment may come to any of the
+/// other: [`Self::gap`] in place of what the two would keep by themselves, as far as its weight goes. Above zero they
+/// stay that far apart, below it one may be that deep in the other. Its places, its flags and its room say nothing, and
+/// both ends are on members. All other pairs keep out of each other without a goal ([`Problem::keep_out`]).
+///
+/// [`ContactFlags::REQUIRED`] and [`ContactFlags::LOAD_BEARING`] say what the caller makes of an answer. The solver
+/// ignores them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Goal {
+    /// `[what acts, the surface]`.
+    pub ends: [Site; 2],
+    /// How firmly it holds: a support before a grip before a touch.
+    pub kind: ContactKind,
+    pub flags: ContactFlags,
+    /// How far apart the ends should be along the surface's normal, in metres. Negative presses together.
+    pub gap: f32,
+    /// How far the first end may slide from there over the second's surface, in metres. It's a room, not a wish: the end
+    /// stays where in it the clip has it, and stops at the edge. Whoever wants it at the place pins it, as less than a
+    /// millimetre and [`ContactFlags::PIN_TANGENT`] do. A place on a member lies on the segment's nearest capsule, as
+    /// deep in it as it is, so that a hand which slides round a back stays on it. Any other surface is flat.
+    pub slide: f32,
+    /// How much it counts, as a hold ramps in and out: at half, about half the way is closed, and half the turn. Two
+    /// goals that carry one foot help each other and close more, and a body that others hold back closes less. **Go through
+    /// a part weight, don't stay at one:** with a facing, a goal that isn't at full weight has no cost behind it. A few
+    /// have two poses at one weight, and one asked from over a metre away and far askew can circle and never settle. At
+    /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
+    pub weight: ContactLoad,
+    /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.
+    pub key: u64,
+}
+
+/// Which of a member's joints may turn, and whether its root may move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Free(u32);
+
+impl Free {
+    /// Everything moves.
+    pub const ALL: Self = Self(u32::MAX);
+    /// Nothing moves: somebody whose pose is settled elsewhere, to be touched as they stand.
+    pub const NONE: Self = Self(0);
+
+    /// The bit past the segments'.
+    const ROOT_MOVES: u32 = 1 << SegmentId::COUNT;
+
+    /// It, with the joint that `segment` hangs from held as the target has it. The pelvis's is the whole body's lean.
+    #[must_use]
+    pub const fn holding(self, segment: SegmentId) -> Self {
+        Self(self.0 & !(1 << segment.index()))
+    }
+
+    /// It, with the root held at its place. It may still lean.
+    #[must_use]
+    pub const fn holding_root(self) -> Self {
+        Self(self.0 & !Self::ROOT_MOVES)
+    }
+
+    /// Whether the joint that `segment` hangs from may turn.
+    #[must_use]
+    pub const fn turns(self, segment: SegmentId) -> bool {
+        self.0 >> segment.index() & 1 != 0
+    }
+
+    #[must_use]
+    pub const fn root_moves(self) -> bool {
+        self.0 & Self::ROOT_MOVES != 0
+    }
+}
+
+/// Somebody in the problem.
+#[derive(Clone, Copy, Debug)]
+pub struct Member<'a> {
+    pub body: &'a Body,
+    /// The pose to stay near, a frame a segment under its parent as [`Body::segments_from_joints`] gives it, with the
+    /// pelvis's in the group's frame.
+    pub target: &'a [Frame],
+    pub free: Free,
+}
+
+/// Something in the world that bodies keep out of. Nothing pushes it.
+///
+/// What a contact lays on one is told as with a body: a goal whose [`Site::At`] is on its surface or within 2 cm of it
+/// joins the capsule that acts with it. All of the body's others still keep out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Obstacle {
+    pub shape: Solid,
+    /// Where it is in the group's frame.
+    pub at: Frame,
+    /// Unique in its problem, such as its collider's. Obstacles are taken in the order of their keys.
+    pub key: u64,
+}
+
+/// An [`Obstacle`]'s shape, in metres, round its middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Solid {
+    /// Along its own y, `half` each way to the middles of its two ends. A ball has none.
+    Capsule { half: f32, radius: f32 },
+    /// Half its size along each of its own axes.
+    Box { half: Vec3 },
+}
+
+/// One tick of one group, whole. Everything is in metres in a frame of the group's own, whose origin stays near its
+/// members wherever they are in the world. At 256 m `f32` has hardly room left for
+/// [`Report::settled`](crate::Report::settled)'s 0.05 mm, and what's farther is refused.
+#[derive(Clone, Copy, Debug)]
+pub struct Problem<'a> {
+    pub members: &'a [Member<'a>],
+    pub goals: &'a [Goal],
+    pub obstacles: &'a [Obstacle],
+    /// Whether bodies keep out of each other, of themselves and of obstacles, but for how deep their flesh gives. What a
+    /// contact joins doesn't, as far as its weight goes: what acts, and the surface with all within 2 cm of its place. One
+    /// body's own capsules may be as deep in each other as its target has them. Off only to look for a better start.
+    pub keep_out: bool,
+    /// The most iterations. Eight are enough for a frame's solve, 12 for a repair, and up to 200 for a cold start that has
+    /// the time. With four, a hand that has a way to go can stop short of what it could reach, as the groups' crate
+    /// found when this kept nobody apart yet. With none the targets come back as they are, and how far off each goal is
+    /// there.
+    pub iterations: u8,
+}

@@ -96,6 +96,7 @@ struct TooFar {
     clip: String,
     tick: u16,
     part: &'static str,
+    /// Past a half turn where the bound it's nearest to is on round through one.
     angle: f64,
     limit: f64,
 }

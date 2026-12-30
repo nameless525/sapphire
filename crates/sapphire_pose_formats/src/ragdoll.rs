@@ -236,10 +236,16 @@ pub struct BodyOverride {
 }
 
 impl RagdollOverride {
-    /// Reads a document and checks what it can say by itself.
+    /// Reads a document and checks what it can say by itself. One of 0.3.0's that sets `joints` is told where they went.
     pub fn parse(text: &str) -> Result<Self, RagdollAssetError> {
-        let document: Self = sapphire_serialize::from_ron(text)
-            .map_err(|error| RagdollAssetError::Document(Box::new(error)))?;
+        let document: Self =
+            sapphire_serialize::from_ron(text).map_err(|error| match error.unknown_field() {
+                Some(field @ "joints") => invalid(
+                    field,
+                    "how far a joint goes is its mesh's body's to say: set `limits` in `<name>.body.ron`",
+                ),
+                _ => RagdollAssetError::Document(Box::new(error)),
+            })?;
         document.check()?;
         Ok(document)
     }
@@ -382,7 +388,7 @@ mod tests {
         let text =
             DOCUMENT.replacen("bodies:", "joints: {Head: ConeTwist(swing: 30.0, twist: 40.0)}, bodies:", 1);
         let error = RagdollOverride::parse(&text).expect_err("a joint's limits are its body's").to_string();
-        assert!(error.contains("joints"), "{error}");
+        assert!(error.contains("`joints`") && error.contains("`limits` in `<name>.body.ron`"), "{error}");
         let text = DOCUMENT.replacen("Chest:", "Tail:", 1);
         assert!(RagdollOverride::parse(&text).is_err(), "nor a bone no humanoid has");
     }

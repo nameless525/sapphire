@@ -9,6 +9,7 @@
 //! This is plain logic an app's development tools call, so a shipping app, which calls none of it,
 //! links none of it.
 
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::{MoveSet, MoveSetDocument, MoveSetError};
 
 use super::play::RunStart;
@@ -35,6 +36,7 @@ pub struct LiveSet {
 /// needs no cook, and is the bytes a cook of it makes. With no `running`, or for a new move or path, the
 /// issue says only a cook can bake it, and its `.smoves` comes through a pack.
 pub fn compile_document(text: &str, running: Option<&MoveSet>) -> Result<LiveSet, MoveSetError> {
+    let _floats = DefaultFloats::hold();
     let document = MoveSetDocument::parse(text)?;
     let set = match running {
         Some(running) => document.compile_over(running)?,

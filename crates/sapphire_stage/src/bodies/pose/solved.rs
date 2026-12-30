@@ -5,6 +5,7 @@
 use sapphire_anim::graph::BodyReadSpan;
 use sapphire_anim::{BodySample, ClipSource, FaceLayer};
 use sapphire_gameplay::{ActorId, Simulation};
+use sapphire_ground::Ground;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
 
@@ -152,13 +153,14 @@ impl FixedBodyRenderer {
         assert_eq!(versions, self.character_versions, "fixed body rig binding changed");
     }
 
-    /// Shows the body read for this frame where it's `listed`, with its `springs` over it.
+    /// Shows the body read for this frame where it's `listed`, with its `springs` over it, on `ground`.
     pub fn publish(
         &mut self,
         driver: &mut GraphDriver,
         drawn: &mut Drawn<'_>,
         listed: &Listed,
         springs: SpringTurn,
+        ground: &Ground,
     ) -> Outcome {
         assert!(self.ready, "presenting requires a body read");
         driver.grounded = self.sample.grounded();
@@ -203,7 +205,7 @@ impl FixedBodyRenderer {
             torso_contact: grounded,
         };
         let mut outcome = Outcome { evaluated: pose_moved, ..Outcome::default() };
-        outcome.finished(finish(driver.body(), drawn, &listed.root, &input));
+        outcome.finished(finish(driver.body(), drawn, &listed.root, &input, ground));
         assert!(
             self.sample.protected_matches_with_morph(driver.player.pose(), self.cosmetic_morph),
             "cosmetics changed the authoritative contact body"

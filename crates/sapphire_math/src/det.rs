@@ -55,7 +55,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+use glam::{Affine3, Affine3A, Mat3, Mat3A, Mat4, Quat, Vec2, Vec3};
 
 /// Sine of `x` radians.
 #[inline]
@@ -415,6 +415,37 @@ pub fn mat4_inverse(m: &Mat4) -> Mat4 {
     let products: [f32; 4] = std::array::from_fn(|k| [m00, m01, m02, m03][k] * inverse[k][0]);
     let scale = 1.0 / ((products[0] + products[2]) + (products[1] + products[3]));
     Mat4::from_cols_array_2d(&inverse.map(|column| column.map(|value| value * scale)))
+}
+
+/// The inverse of `m`, whatever its scale and shear, with the bits glam's `Mat3A::inverse` has on
+/// x86-64 on every architecture.
+///
+/// Both of glam's backends divide the columns' cross products by the determinant, but NEON's
+/// `Vec3A::cross` fuses. [`Mat3`] is scalar and does the same sums in SSE2's order.
+///
+/// It's as exact as NEON's. On the test characters' joints every entry is within 3e-7 of the inverse's
+/// largest, and the error grows as `m` flattens: 5e-6 where one axis is a hundredth of the others.
+/// Taking `m` for a rotation and one scale and transposing it is less work, but was off by up to
+/// 1.3e-5 on the same joints: down a chain, products of `f32` rotations drift from being one.
+///
+/// A flat `m` has no inverse, and there's no telling from the result: it's infinities and NaNs, or,
+/// where rounding leaves a little determinant, finite entries that mean nothing, as glam's are. One
+/// whose determinant is under about 3e-39 (a scale of 1e-13) gives infinities and NaNs. One whose
+/// determinant overflows gives zeros, and NaNs from a scale of about 1e20, where the cross products
+/// overflow as well.
+#[inline]
+#[must_use]
+pub fn mat3a_inverse(m: &Mat3A) -> Mat3A {
+    Mat3A::from(Mat3::from(*m).inverse())
+}
+
+/// The inverse of `m`, such as a character's place in the world, with the bits glam's
+/// `Affine3A::inverse` has on x86-64 on every architecture. [`mat3a_inverse`] says how exact it is and
+/// what an `m` with no inverse gives.
+#[inline]
+#[must_use]
+pub fn affine3a_inverse(m: &Affine3A) -> Affine3A {
+    Affine3A::from(Affine3::from(*m).inverse())
 }
 
 /// The lesser of `a` and `b`, −0 counting as less than 0, and a NaN ignored (IEEE 754-2019's
@@ -834,6 +865,75 @@ mod tests {
         if cfg!(target_arch = "aarch64") {
             assert_ne!(ours, bits(inverted()[0].inverse()), "this matrix can't tell NEON from SSE2");
         }
+    }
+
+    /// Places a body's solve inverts, and awkward ones: a character's (turned, scaled, moved), a tiny
+    /// one, a sheared one and one nearly flat.
+    fn places() -> [Affine3A; 4] {
+        let turn = quat_from_axis_angle(Vec3::new(0.48, 0.6, 0.64), 1.1);
+        let other = quat_from_axis_angle(Vec3::new(0.8, 0.0, -0.6), -0.7);
+        let at = Vec3::new(4.3, 2.1, -3.7);
+        let scaled = |scale| Affine3A::from_scale_rotation_translation(scale, turn, at);
+        [
+            scaled(Vec3::splat(0.83)),
+            scaled(Vec3::splat(1e-6)),
+            scaled(Vec3::new(0.4, 1.0, 2.1)) * Affine3A::from_quat(other),
+            scaled(Vec3::new(1.0, 1.0, 1e-3)) * Affine3A::from_quat(other),
+        ]
+    }
+
+    /// [`affine3a_inverse`]'s bits for the first of [`places`], the same on every target.
+    const GOLDEN_PLACE: [u32; 12] = [
+        0x3f32_bbc6,
+        0xbefe_c57c,
+        0x3f58_b306,
+        0x3f60_756a,
+        0x3f48_932f,
+        0xbe86_73e4,
+        0xbee2_4f46,
+        0x3f44_a82c,
+        0x3f50_ef18,
+        0xc0cf_52e1,
+        0x4055_8ba4,
+        0xbd8c_9bc0,
+    ];
+
+    #[test]
+    fn affine3a_inverse_has_x86_64s_bits_on_every_architecture() {
+        let bits = |m: Affine3A| m.to_cols_array().map(f32::to_bits);
+        let ours = bits(affine3a_inverse(&places()[0]));
+        assert_eq!(ours, GOLDEN_PLACE, "{ours:#010x?}");
+        for m in places() {
+            let whole = affine3a_inverse(&m);
+            assert_eq!(whole.matrix3, mat3a_inverse(&m.matrix3), "{m}");
+            if cfg!(target_arch = "x86_64") {
+                assert_eq!(bits(whole), bits(m.inverse()), "{m}");
+            }
+        }
+        if cfg!(target_arch = "aarch64") {
+            assert_ne!(ours, bits(places()[0].inverse()), "this place can't tell NEON from SSE2");
+        }
+    }
+
+    /// Against the inverse in `f64`, as a share of its largest entry.
+    #[test]
+    fn affine3a_inverse_is_as_exact_as_its_docs_say() {
+        for (m, within) in places().into_iter().zip([3e-7, 3e-7, 4e-7, 6e-5]) {
+            let exact = m.matrix3.as_dmat3().inverse().to_cols_array();
+            let largest = exact.iter().fold(0.0f64, |most, x| most.max(x.abs()));
+            let ours = affine3a_inverse(&m).matrix3.as_dmat3().to_cols_array();
+            let off = ours.iter().zip(exact).fold(0.0f64, |most, (x, y)| most.max((x - y).abs())) / largest;
+            assert!(off < within, "{off:e} for {m}");
+        }
+    }
+
+    #[test]
+    fn a_matrix_with_no_inverse_gives_what_the_docs_say() {
+        let scaled = |scale| affine3a_inverse(&Affine3A::from_scale(scale));
+        assert!(!scaled(Vec3::new(1.0, 1.0, 0.0)).is_finite());
+        assert!(!scaled(Vec3::splat(1e-13)).is_finite());
+        assert!(scaled(Vec3::splat(1e-12)).is_finite());
+        assert_eq!(scaled(Vec3::splat(1e13)).matrix3, Mat3A::ZERO);
     }
 
     /// [`quat_rotate`] is glam's `quat * vec` on x86-64, and not on AArch64, whose `Vec3A::cross` fuses

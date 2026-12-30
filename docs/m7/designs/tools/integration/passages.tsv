@@ -2,7 +2,7 @@ design	packages	first	last
 D1	I6	- **Velocity through a switch.**	-
 D1	I8	- <a id="swivel"></a>**Move early	-
 D1	I4 I11 I18 I19	- **Swept props & tight stretching/translating	-
-D1	I1 I4 I11	- **Pass B — Priority-band graph-colored	-
+D1	I1 I4 I11	- **The step:** One pass	-
 D1	I4 I8 I11	- *Short-path scalar unroll & trig-free	-
 D1	I10	- **What grounding proves.** An acyclic	-
 D1	I18	- Post-`D6`/`I8` proximal-to-distal	-

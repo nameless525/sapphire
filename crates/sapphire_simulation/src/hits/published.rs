@@ -13,6 +13,7 @@ use crate::actors::ActorId;
 use crate::faction::Faction;
 use crate::movement::ActorTransform;
 use crate::moves::{ActiveVolume, MoveLibrary, MoveOutput, MoveRunner};
+use crate::props::Props;
 
 /// A move's shape as a query takes it: the same volume, on the same local +Y. A capsule too short for
 /// the physics world to call a capsule is the sphere it nearly is.
@@ -74,12 +75,12 @@ impl HitQuery {
         library: &MoveLibrary,
         moves: &PublishedMoves<'_>,
     ) {
-        self.sweep_timed(world, library, moves, false);
+        self.sweep_timed((world, &Props::default()), library, moves, false);
     }
 
     pub(super) fn sweep_timed(
         &mut self,
-        world: &PhysicsWorld,
+        world: (&PhysicsWorld, &Props),
         library: &MoveLibrary,
         moves: &PublishedMoves<'_>,
         legacy: bool,

@@ -348,7 +348,7 @@ mod tests {
 
     fn zone(plan: &str) -> ZoneDocument {
         let text = format!(
-            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), weather_plan: Some({plan}),
+            r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 16.0), weather_plan: Some({plan}),
                 volumes: [(id: "cave", name: "cave", position: (0.0, 1.0, 40.0), shape: Sphere(radius: 4.0), look: "../looks/cave_day.ron", blend: 1.0)]))"#
         );
         ZoneDocument::from_ron(&text).expect("a zone")

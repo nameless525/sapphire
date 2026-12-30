@@ -104,6 +104,11 @@ impl Ramp {
         ContactLoad(self.to as u32)
     }
 
+    /// Whichever of the two has fewer ticks to go: this one if they have as many.
+    pub(crate) const fn sooner(self, other: Self) -> Self {
+        if other.ticks - other.done < self.ticks - self.done { other } else { self }
+    }
+
     /// Takes one tick, and says the weight it comes to. A finished ramp stays where it ended.
     pub(crate) fn step(&mut self) -> ContactLoad {
         self.done = self.done.saturating_add(1).min(self.ticks);

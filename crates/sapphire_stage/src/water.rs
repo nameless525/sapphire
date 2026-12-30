@@ -40,8 +40,7 @@
 //!   renderer as `FramePacket::underwater`, whose fog draws the water around the camera. Over a river's fall the eye is
 //!   in its sheet, in no water behind the curtain, or at or under its foot's level in the pool; where bodies overlap,
 //!   the highest surface over the eye answers first, past one whose floor stands over the eye or whose surface lies
-//!   under ground, by the stage's ground's rays ([`GroundFloor`]: the zone's statics the stage stands on, which a trip
-//!   hands it, or IK's ground, as a fight's stand gives it). A body's look from inside is its material's
+//!   under ground, by the rays of the scene's ground ([`GroundFloor`]). A body's look from inside is its material's
 //!   ([`UnderLook`]), and whether it's ice, under which the renderer takes no dive pass and the picture doesn't wobble
 //!   (after M6 Z3's review). With no ground on the stage (a capture's walk) it reads the bodies' shapes alone: a camera
 //!   in a cellar under a lake's column would read as in the lake, and a sea covers every column, so ground lower than a
@@ -53,9 +52,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use sapphire_assets::material::{WaterMaterial, WaterParams};
+use sapphire_ground::Ground;
 use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState, ShoreMap, ShoreTrain};
 use sapphire_math::{Vec2, Vec3};
-use sapphire_physics::PhysicsWorld;
 use sapphire_zone::water::{FLOOR_REACH, Floor, MAX_BODIES, WaterColumn, WaterShape};
 
 /// A water body as the twin reads it: its shape, W2's, which the swim reads too (the zone's own volume), its
@@ -131,23 +130,19 @@ pub struct UnderSample {
     pub frozen: bool,
 }
 
-/// The stage's ground as the twin's floor (after M6 Z3's review): the zone's statics the stage stands on
-/// (`Scene::stand_on` and `Scene::ik_on`, presentation's copy), asked with the simulation's rays
-/// (`PhysicsWorld::floor_below` and `ground_over`), or none, which finds no floor under any surface and no ground over
-/// one.
+/// The scene's ground as the twin's floor (after M6 Z3's review), asked with the simulation's rays
+/// ([`Ground::floor_below`] and [`Ground::ground_over`]). An empty one has no floor under any surface and no ground
+/// over one.
 #[derive(Clone, Copy, Debug)]
-pub struct GroundFloor<'a>(pub Option<&'a PhysicsWorld>);
+pub struct GroundFloor<'a>(pub &'a Ground);
 
 impl Floor for GroundFloor<'_> {
-    /// Kept out of the ground's own counters, as the floaters' queries are: presentation's, between fixed steps.
     fn below(&self, x: f32, from_y: f32, z: f32, reach: f32) -> Option<f32> {
-        let at = Vec3::new(x, from_y, z);
-        self.0?.uncounted_for_presentation(|ground| ground.floor_below(at, reach))
+        self.0.floor_below(Vec3::new(x, from_y, z), reach)
     }
 
     fn ground_over(&self, x: f32, y: f32, z: f32, reach: f32) -> bool {
-        let at = Vec3::new(x, y, z);
-        self.0.is_some_and(|ground| ground.uncounted_for_presentation(|ground| ground.ground_over(at, reach)))
+        self.0.ground_over(Vec3::new(x, y, z), reach)
     }
 }
 
@@ -713,8 +708,9 @@ mod tests {
         assert!(crest.2 > 0.2 && trough.2 < -0.2, "a storm's crest and trough: {crest:?} {trough:?}");
         twin.take_evaluations();
 
-        let at =
-            |(x, z, _): (f32, f32, f32), y: f32| twin.under(Vec3::new(x, y, z), seconds, GroundFloor(None));
+        let at = |(x, z, _): (f32, f32, f32), y: f32| {
+            twin.under(Vec3::new(x, y, z), seconds, GroundFloor(&Ground::default()))
+        };
         // Above the crest by more than the reach: out of the water.
         assert_eq!(at(crest, 1.0 + crest.2 + UNDER_REACH + 0.01), None, "over the crest's reach");
         // Over the rest surface but under the crest: in it, its surface the crest's.
@@ -729,9 +725,15 @@ mod tests {
         // Deep under: in it.
         assert_eq!(at(crest, -3.0).map(|under| under.look), Some(look));
         // Past the lake, the sea's, flat at its height.
-        let out = twin.under(Vec3::new(30.0, -20.0, 0.0), seconds, GroundFloor(None)).expect("in the sea");
+        let out = twin
+            .under(Vec3::new(30.0, -20.0, 0.0), seconds, GroundFloor(&Ground::default()))
+            .expect("in the sea");
         assert_eq!(out, UnderSample { surface_y: -14.0, look: UnderLook::default(), frozen: false });
-        assert_eq!(twin.under(Vec3::new(30.0, -13.0, 0.0), seconds, GroundFloor(None)), None, "over the sea");
+        assert_eq!(
+            twin.under(Vec3::new(30.0, -13.0, 0.0), seconds, GroundFloor(&Ground::default())),
+            None,
+            "over the sea"
+        );
         assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
     }
 
@@ -773,15 +775,24 @@ mod tests {
         let eye = |(x, z): (f32, f32), y: f32| Vec3::new(x, y, z);
         let in_breaker = eye(surf, swell_at(surf) + UNDER_REACH + 0.5 * breaker);
         let over_shallows = eye(land, -14.0 + UNDER_REACH + 0.5 * crest);
-        let under = twin.under(in_breaker, seconds, GroundFloor(None)).expect("under the breaker");
+        let under =
+            twin.under(in_breaker, seconds, GroundFloor(&Ground::default())).expect("under the breaker");
         let wanted = -14.0 + twin.height(surf.0, surf.1, seconds);
         assert_eq!(under.surface_y, wanted);
-        assert_eq!(twin.under(over_shallows, seconds, GroundFloor(None)), None, "over the shallows at rest");
+        assert_eq!(
+            twin.under(over_shallows, seconds, GroundFloor(&Ground::default())),
+            None,
+            "over the shallows at rest"
+        );
         twin.take_evaluations();
         twin.follow_coast(false);
-        assert_eq!(twin.under(in_breaker, seconds, GroundFloor(None)), None, "over the open swell's reach");
+        assert_eq!(
+            twin.under(in_breaker, seconds, GroundFloor(&Ground::default())),
+            None,
+            "over the open swell's reach"
+        );
         assert!(
-            twin.under(over_shallows, seconds, GroundFloor(None)).is_some(),
+            twin.under(over_shallows, seconds, GroundFloor(&Ground::default())).is_some(),
             "under the open swell's crest"
         );
         assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
@@ -815,9 +826,17 @@ mod tests {
         }
         assert_eq!(twin.column(30.0, 0.0), Some((2.0, Vec2::ZERO)), "a frozen river carries nothing");
         let eye = |y| Vec3::new(1.0, y, 2.0);
-        assert_eq!(twin.under(eye(1.3), seconds, GroundFloor(None)), None, "0.3 m over the ice");
-        assert_eq!(twin.under(eye(1.0 + 1e-3), seconds, GroundFloor(None)), None, "just over the ice");
-        let diver = twin.under(eye(0.5), seconds, GroundFloor(None));
+        assert_eq!(
+            twin.under(eye(1.3), seconds, GroundFloor(&Ground::default())),
+            None,
+            "0.3 m over the ice"
+        );
+        assert_eq!(
+            twin.under(eye(1.0 + 1e-3), seconds, GroundFloor(&Ground::default())),
+            None,
+            "just over the ice"
+        );
+        let diver = twin.under(eye(0.5), seconds, GroundFloor(&Ground::default()));
         assert_eq!(
             diver,
             Some(UnderSample { surface_y: 1.0, look: UnderLook::default(), frozen: true }),
@@ -831,7 +850,7 @@ mod tests {
         assert_ne!(thawed.column(30.0, 0.0).map(|(_, flow)| flow), Some(Vec2::ZERO));
         thawed.follow(0.0, MAX_WAVES, MAX_WAVES);
         assert!(
-            thawed.under(eye(1.3), seconds, GroundFloor(None)).is_some(),
+            thawed.under(eye(1.3), seconds, GroundFloor(&Ground::default())).is_some(),
             "in reach over calm open water"
         );
     }
@@ -891,7 +910,8 @@ mod tests {
         let kept = kept(&[shape]);
         let volumes = WaterVolumes::over(&kept, |_: f32, _: f32, _: f32, _: f32| None::<f32>);
         let under = |x: f32, y: f32| {
-            twin.under(Vec3::new(x, y, 0.0), 0.0, GroundFloor(None)).map(|under| under.surface_y)
+            twin.under(Vec3::new(x, y, 0.0), 0.0, GroundFloor(&Ground::default()))
+                .map(|under| under.surface_y)
         };
         // Near the lip the surface is at 4.5 m and the sheet reaches 0.4 × √26 = 2.04 m under it, to 2.46 m.
         assert_eq!(under(0.1, 1.5), None, "behind the curtain, over the foot");
@@ -1017,7 +1037,9 @@ mod tests {
         for y in [3.0, -1.0] {
             let wanted = volumes.at(0.0, y, 0.0).map(|sample| sample.surface_y);
             assert_eq!(wanted, Some(5.0), "the simulation's at {y}");
-            let got = twin.under(Vec3::new(0.0, y, 0.0), 0.0, GroundFloor(None)).map(|under| under.surface_y);
+            let got = twin
+                .under(Vec3::new(0.0, y, 0.0), 0.0, GroundFloor(&Ground::default()))
+                .map(|under| under.surface_y);
             assert_eq!(got, wanted, "the twin's at {y}");
         }
         // The aqueduct's bed 1 m under its surface, the lake's 3 m under its own: under the bed, the lake or none.

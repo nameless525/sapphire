@@ -25,7 +25,7 @@ use sapphire_look::{StampShape, VfxStamp};
 use sapphire_math::{Quat, Vec3};
 use sapphire_render::ShelterMap;
 use sapphire_world::weather::{Precipitation, PrecipitationKind, Temperature};
-use sapphire_zone::{Ground, Print, Refill};
+use sapphire_zone::{GroundKind, Print, Refill};
 
 /// How far from the camera a foot may land and print, in metres.
 pub const REACH: f32 = 48.0;
@@ -59,7 +59,7 @@ impl Footfall {
     /// A foot landing on `ground` at `at`, pointing `yaw`, where its normal is `normal`: none on ground no row
     /// names, or on a kind with no print.
     #[must_use]
-    pub fn on(ground: Option<&Ground>, at: Vec3, yaw: f32, normal: Vec3) -> Option<Self> {
+    pub fn on(ground: Option<&GroundKind>, at: Vec3, yaw: f32, normal: Vec3) -> Option<Self> {
         let ground = ground?;
         Some(Self { at, yaw, normal, terrain: ground.terrain, print: ground.print? })
     }
@@ -426,12 +426,12 @@ mod tests {
 
     #[test]
     fn only_ground_with_a_print_and_feet_within_reach_lay_one() {
-        let grass = Ground { terrain: false, name: Name::new("grass"), print: None };
-        let snow = Ground { terrain: false, name: Name::new("snow"), print: Some(SNOW) };
+        let grass = GroundKind { terrain: false, name: Name::new("grass"), print: None };
+        let snow = GroundKind { terrain: false, name: Name::new("snow"), print: Some(SNOW) };
         assert_eq!(Footfall::on(Some(&grass), Vec3::ZERO, 0.0, Vec3::Y), None, "a kind with no print");
         assert_eq!(Footfall::on(None, Vec3::ZERO, 0.0, Vec3::Y), None, "ground no row names");
         assert_eq!(Footfall::on(Some(&snow), Vec3::ZERO, 0.0, Vec3::Y), Some(footfall(0.0)));
-        let field = Ground { terrain: true, ..snow };
+        let field = GroundKind { terrain: true, ..snow };
         let on_field = Footfall::on(Some(&field), Vec3::ZERO, 0.0, Vec3::Y).unwrap();
         assert!(stamp(&on_field, 1.0).terrain);
         assert!(!stamp(&footfall(0.0), 1.0).terrain);

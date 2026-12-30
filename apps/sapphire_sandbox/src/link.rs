@@ -107,7 +107,7 @@ pub(crate) struct Link {
     /// Terrain pushes taken (M6 W14b), with the tiles they gave the renderer and the colliders they swapped.
     terrain: TerrainApplied,
     terrain_pushes: u32,
-    /// The colliders the arena's own world swapped, for pushes and for held tiles, the times a fight or an arena
+    /// The colliders the arena's ground swapped, for pushes and for held tiles, the times a fight or an arena
     /// took the stage's held tiles, and the grass chunks pushes placed again: the fight's and the stage's counts,
     /// read each frame (M6 W14d).
     terrain_arena: u32,
@@ -483,7 +483,7 @@ impl Link {
 /// A frame of a brush's strokes, pushed (M6 W14b): the zone on stage's tiles as the renderer draws them, each
 /// written alone from the next frame on, then the fight's collision world, between steps, so the next step meets
 /// the new ground, and the arena's own, which feet, the camera, footsteps and falls read (M6 W14d): returns what it
-/// answers, and the colliders the arena's world swapped (the fight counts them too). A replay refuses before
+/// answers, and the colliders the arena's ground swapped (the fight counts them too). A replay refuses before
 /// anything changes: it plays what it recorded. A recording ends its file at the edit. The zone's grass places
 /// again where the push changed it, and footsteps' layers and a zone walk's prints read it (M6 W14c); navigation
 /// keeps the cook's ground.

@@ -42,13 +42,12 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
     falls::Mold { profile, limits: with_body().1.into(), pose }
 }
 
-/// The warriors' falls stocked on `scene`, as many as its tier holds, the arena's ground under them.
+/// The warriors' falls stocked on `scene`, as many as its tier holds, with the arena's ground under everyone.
 pub(super) fn stock(scene: &mut Staged) {
     let arena = scene.show.arena.as_ref().expect("built");
-    let ground = arena.ground();
     let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").pose_to_fit().clone();
-    scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize, None);
-    scene.show.falls.stock(0, Some((test_mold(pose), ground)), None).expect("a valid ragdoll");
+    scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize);
+    scene.show.falls.stock(0, Some(test_mold(pose)), None).expect("a valid ragdoll");
 }
 
 /// `scenario`'s fight on Desktop-High, its falls stocked, after its first step.
@@ -80,7 +79,7 @@ fn burst(scene: &mut Staged, sim: &mut Simulation, cast: &[sapphire_gameplay::Ac
     scene.show.set_defeat_burst(&[sim.tick() + 1]);
     step(scene, sim, cast, &table);
     let stats = scene.anim_stats();
-    (scene.show.falls.worlds().count(), stats.ragdolls, stats.ragdolls_refused)
+    (scene.show.falls.made(), stats.ragdolls, stats.ragdolls_refused)
 }
 
 /// Each kind has as many falls as the tier holds. A change to a tier that holds more makes the rest as it's heard, from
@@ -93,12 +92,10 @@ fn a_tiers_change_makes_the_falls_it_lacks_and_keeps_the_rest() {
     for (from, to) in TierId::ALL.into_iter().flat_map(|from| TierId::ALL.map(|to| (from, to))) {
         let (mut scene, mut sim, cast) = crowd_on(from, &table, "crowd-15");
         let (had, has) = (ragdoll_cap(from) as usize, ragdoll_cap(to));
-        assert_eq!(scene.show.falls.worlds().count(), had, "{from:?}");
-        let ground = Arc::clone(scene.show.falls.worlds().next().expect("one"));
+        assert_eq!(scene.show.falls.made(), had, "{from:?}");
 
         scene.scene.set_motion_tier(to);
         scene.show.tier_changed(&mut scene.scene, to, StreamSettings::DESKTOP);
-        assert!(scene.show.falls.worlds().all(|world| Arc::ptr_eq(world, &ground)), "{from:?} to {to:?}");
         let arena = scene.show.arena.as_ref().expect("built");
         let enemies = arena.fighter_count() as u32 - 1;
         let kept = had.max(has as usize);
@@ -127,15 +124,14 @@ fn a_kind_keeps_the_falls_there_is_room_for() {
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     let (mut scene, _, _) = crowd_on(TierId::MobileLow, &table, "crowd-15");
     let arena = scene.show.arena.as_ref().expect("built");
-    let ground = arena.ground();
     let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").pose_to_fit().clone();
-    let mold = || Some((test_mold(pose.clone()), Arc::clone(&ground)));
+    let mold = || Some(test_mold(pose.clone()));
 
     // Every world there is, then two given back.
     let mut others = Vec::new();
     loop {
         let mut one = falls::Falls::default();
-        one.hold(1, None);
+        one.hold(1);
         if one.stock(0, mold(), None).is_err() {
             break;
         }
@@ -143,14 +139,14 @@ fn a_kind_keeps_the_falls_there_is_room_for() {
     }
     let falls = &mut scene.show.falls;
     others.truncate(others.len() - 2);
-    falls.hold(4, Some(&ground));
-    assert_eq!(falls.worlds().count(), 3, "one, and the two there was room for");
+    falls.hold(4);
+    assert_eq!(falls.made(), 3, "one, and the two there was room for");
     assert!(falls.stock(0, mold(), None).is_err());
-    assert_eq!(falls.worlds().count(), 3, "a new version's");
-    falls.arrive(&mut RagdollSlots::new(4), &ground);
+    assert_eq!(falls.made(), 3, "a new version's");
+    falls.arrive(&mut RagdollSlots::new(4));
     others.clear();
-    falls.hold(4, Some(&ground));
-    assert_eq!(falls.worlds().count(), 4, "the rest");
+    falls.hold(4);
+    assert_eq!(falls.made(), 4, "the rest");
 }
 
 /// A cap raised with nothing told of it, so with fewer falls than slots: a fall and a powered reaction with none free are
@@ -328,10 +324,9 @@ fn a_fallen_warriors_blade_stays_in_its_hand() {
     assert!(fell > 5, "its hand moved on {fell} frames of the fall");
 }
 
-/// A zone trip stands every ragdoll up, its slot given back, and has each gather its ground from the new
-/// zone's world from then on.
+/// A zone trip stands every ragdoll up, its slot given back.
 #[test]
-fn a_zone_trip_stands_every_ragdoll_on_the_new_ground() {
+fn a_zone_trip_stands_every_ragdoll_up() {
     let bytes = clip().to_cooked().expect("cooked");
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
@@ -341,11 +336,10 @@ fn a_zone_trip_stands_every_ragdoll_on_the_new_ground() {
     let arena = show.arena.as_deref_mut().expect("built");
     show.falls.ask_all(arena, [false, false], (true, 1.0), &mut slots);
     assert_eq!(slots.held(), 1);
-    let zone = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-    show.falls.arrive(&mut slots, &zone);
+    show.falls.arrive(&mut slots);
     assert_eq!(slots.held(), 0);
     assert_eq!(show.falls.held().count(), 0);
-    assert_eq!(show.falls.worlds().filter(|world| Arc::ptr_eq(world, &zone)).count(), 4);
+    assert_eq!(show.falls.made(), 4);
 }
 
 /// On Mobile-Low, whose cap is one: the first fall comes to rest, gives its slot back and lies as it fell,

@@ -50,6 +50,7 @@ use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState, UntypedHandle};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
+use sapphire_ground::Ground;
 use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_render::quality::TierId;
 use sapphire_render::{MeshHandle, Renderer};
@@ -916,11 +917,11 @@ struct AmbientJob<'w> {
 }
 
 impl AmbientJob<'_> {
-    fn run(&mut self) {
+    fn run(&mut self, ground: &Ground) {
         if let Some(first) = &self.first {
-            self.evaluation.start_from(first, self.clips);
+            self.evaluation.start_from(first, self.clips, ground);
         }
-        self.evaluation.run(self.clips);
+        self.evaluation.run(self.clips, ground);
     }
 }
 
@@ -1210,10 +1211,12 @@ impl Scene {
         }
         (crowd.stats.in_view, crowd.stats.middle_band, crowd.stats.far_band) = (in_view, bands[1], bands[2]);
         let stats = &mut crowd.anim;
+        let ground = everyone.ground();
+        let run = |job: &mut AmbientJob<'_>| job.run(ground);
         if jobs_on && work.len() >= JOBS_FROM {
-            stats.jobs = u32::try_from(evaluate_all(&mut work, AmbientJob::run)).unwrap_or(u32::MAX);
+            stats.jobs = u32::try_from(evaluate_all(&mut work, run)).unwrap_or(u32::MAX);
         } else {
-            work.iter_mut().for_each(AmbientJob::run);
+            work.iter_mut().for_each(run);
         }
         for AmbientJob { entity, evaluation, .. } in work.drain(..) {
             everyone.note(entity, evaluation.outcome());

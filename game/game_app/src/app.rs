@@ -378,7 +378,7 @@ impl App for GameApp {
             {
                 tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load");
             }
-            audio.update(dt, platform, stage.scene.sound(), stage.show.cue_sounds());
+            audio.update(dt, platform, stage.scene.sound(), stage.show.cue_sounds(&stage.scene));
         }
         // The voice's mouth, read where the mixer has the voice (M5 C6), and the lines it started, which the
         // captions last by (M6 U14): with no audio, every mouth's shut and every caption up for an unheard line.

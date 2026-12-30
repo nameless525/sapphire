@@ -1,0 +1,24 @@
+// Fitted to where `content/zones/coopers_yard/` puts things, and `crates/sapphire_gameplay/tests/coopers_yard.rs` says what
+// each leg must do.
+(
+    type: "sapphire::gameplay::InputsDocument",
+    version: 1,
+    data: (
+        about: "the player runs north through the baskets, pushes the crate, swings at the stack, and rolls one barrel into the other",
+        ticks: 540,
+        tracks: [
+            (
+                presses: [
+                    (at: [(232, [Light])]),
+                ],
+                stick: Legs([
+                    (stick: (0, 127), ticks: 180),
+                    (stick: (127, 0), ticks: 50),
+                    (stick: (0, 0), ticks: 60),
+                    (stick: (-127, 0), ticks: 97),
+                    (stick: (0, 127), ticks: 153),
+                ]),
+            ),
+        ],
+    ),
+)

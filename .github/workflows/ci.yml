@@ -417,6 +417,8 @@ jobs:
   # Captures still run in separate sandbox processes, with all deadlines and diagnostics.
   # This graph targets repeated compiler/cooker work; measure its artifact barrier separately
   # from render time before claiming a critical-path speedup.
+  # What one job leaves for another is kept a week, here and in every workflow: a Mac can take over a day to come
+  # free, and what has expired by then fails the job that reads it, however often it's run again.
   golden-build-linux:
     name: Prepare golden inputs (vulkan-lavapipe)
     runs-on: ubuntu-24.04
@@ -477,7 +479,7 @@ jobs:
           path: ${{ runner.temp }}/golden-bundle.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   golden-build-windows:
     name: Prepare golden inputs (dx12-warp)
@@ -539,7 +541,7 @@ jobs:
           path: ${{ runner.temp }}/golden-bundle.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # Reuse the cooked district and WARP after packaging. These tests rebuild the sandbox with dev. They come
       # after the upload, so a failure here still lets the shards and the cook comparison run.
       - name: Live move, cue and terrain edits on WARP
@@ -972,7 +974,7 @@ jobs:
           path: target/bench/ci/with-content/desktop/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Upload the mobile cook
         id: mobile_cook
         if: ${{ always() && matrix.shard == 2 && (steps.golden.outcome == 'success' || hashFiles('target/content/mobile/release.smanifest') != '') }}
@@ -982,7 +984,7 @@ jobs:
           path: target/content/mobile/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # The GPU tests, `#[ignore]`d in the Test job because it has no GPU: the renderer's invariants
   # that the goldens' final frames don't show, such as the pipelines a shader edit rebuilds,
@@ -1012,9 +1014,10 @@ jobs:
     runs-on: ubuntu-24.04
     # The build took 17.8 minutes with no cache restored on a runner 1.3 to 1.5 times slower than main's
     # (the stack's run, 2026-11-16), 14.9 on main's, 6.9 with the cache warm. Setting up takes under 1 and
-    # packing and uploading about 2, as on WARP: a cold build on a slow runner ends at about 21, under two
-    # thirds of 35.
-    timeout-minutes: 35
+    # packing and uploading about 2, as on WARP: a cold build on a slow runner ended at about 21. M7's branches
+    # build most of it again, as main's cache matches them only in part: on 2026-12-30 one had built for 28.3 minutes
+    # and passed every test when 35 ended it in the last step, which builds the watcher without its backend.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs
@@ -1052,7 +1055,7 @@ jobs:
           path: ${{ runner.temp }}/gpu-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # The plain (not ignored) library tests of these four packages with `dev`, which no other job runs: the
       # shards run only ignored tests and `test-fast` builds without `dev`, so two packages once broke them unseen.
       # Among them the sandbox app's size, since the app is moved through `Result`s on a phone's 1 MiB start
@@ -1129,11 +1132,12 @@ jobs:
             apps/sapphire_sandbox crates/sapphire_stage game/game_combat game/game_ui
 
   # The one check to read: a cancelled or skipped shard is not a pass. It keeps the single job's name, so
-  # nothing that reads the check changes.
+  # nothing that reads the check changes. A run that was cancelled as a whole doesn't wait for it: with `always()` such a
+  # run lived on until a machine was free for this job, hours at times, and held up the pull request's next run.
   gpu-tests-summary:
     name: GPU tests (vulkan-lavapipe)
     needs: [gpu-tests-build, gpu-tests]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1166,8 +1170,10 @@ jobs:
     runs-on: ubuntu-24.04
     # 18 to 31 minutes with every dependency compiled (M3's last runs), about 11 with them cached. By M6
     # line 49 the build alone took 18.5 minutes on main and 27 to 37.5 on a PR whose crates the cache
-    # held old, and the cook 10 to 11 more: one PR run passed 45 still cooking (2026-12-14).
-    timeout-minutes: 60
+    # held old, and the cook 10 to 11 more: one PR run passed 45 still cooking (2026-12-14). On 2026-12-30 one
+    # passed 60 still cooking: 13 minutes for the game's options, 4 for the playtest and QA games, 26 for the
+    # tests, and over 15 for the cook, 11 of them building it.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs
@@ -1236,7 +1242,7 @@ jobs:
           path: ${{ runner.temp }}/rest/app-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Upload app test inputs for the walk, replay and flash lanes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1244,7 +1250,7 @@ jobs:
           path: ${{ runner.temp }}/shared/app-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   app-tests:
     name: App tests (vulkan-lavapipe, ${{ matrix.lane }})
@@ -1405,8 +1411,8 @@ jobs:
       - name: A voice language fetched and deleted
         if: matrix.lane == 'the-rest'
         run: python3 .github/scripts/app_tests_bundle.py run voice_packs -- --ignored
-      # A zone trip under the game's wipe: every frame it covers is the same picture, and the zone changes
-      # only under it (M3 W4).
+      # A zone trip under the game's wipe: every frame it covers is the same picture, but for how far the load has
+      # got once it takes long, and the zone changes only under it (M3 W4).
       - name: A zone trip in the game
         if: matrix.lane == 'the-rest'
         run: python3 .github/scripts/app_tests_bundle.py run zone_trip -- --ignored
@@ -1943,7 +1949,7 @@ jobs:
           path: target/content/mobile/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # The game's APK from the same project, with its own identity and its own Gradle outputs. The
       # engine's crates and the cook are built by now, so this adds the game's crates and a Gradle run.
       - name: Bundle the game's APK

@@ -11,8 +11,8 @@ use sapphire_zone::ZoneError;
 use crate::zone::{ZoneEntry, ZoneEntryError, ZoneGround, ZoneId, ZoneLoadError};
 use crate::{
     ActorId, ActorSpawn, ControllerProfile, Faction, MoveSetId, PARTY_SLOTS, Party, PartyError, PartyTuning,
-    PhysicsWorldError, Place, ProfileError, ProfileId, SimConfig, Simulation, SpawnError, ZoneCast,
-    ZoneStartError,
+    PhysicsWorldError, Place, ProfileError, ProfileId, PropError, SimConfig, Simulation, SpawnError,
+    ZoneCast, ZoneStartError,
 };
 
 /// Why a scenario couldn't set its world up, as with a replay that asks for too small a pool.
@@ -30,6 +30,8 @@ pub enum ScenarioError {
     Patrol(#[from] crate::patrol::PatrolError),
     #[error(transparent)]
     World(#[from] PhysicsWorldError),
+    #[error(transparent)]
+    Prop(#[from] PropError),
     #[error(transparent)]
     Profile(#[from] ProfileError),
     #[error(transparent)]

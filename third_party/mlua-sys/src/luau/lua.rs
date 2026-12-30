@@ -106,6 +106,12 @@ pub const fn luau_version() -> Option<&'static str> {
     option_env!("LUAU_VERSION")
 }
 
+#[cfg(target_env = "msvc")]
+unsafe extern "C" {
+    /// Sapphire's: 1, and there only if `build/msvc/sapphire_luau_math.h` was forced into Luau's files.
+    pub safe static sapphire_luau_math_is_precise: c_int;
+}
+
 unsafe extern "C-unwind" {
     //
     // State manipulation

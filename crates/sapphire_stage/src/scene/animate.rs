@@ -1,13 +1,16 @@
 //! A frame's poses: everyone's, in the one order [`crate::bodies`] gives, for the stage's own characters, the
 //! show's and the crowd.
 
+use std::sync::Arc;
+
 use sapphire_anim::GraphPlayer;
 use sapphire_ecs::prelude::*;
+use sapphire_ground::{Ground, Placing};
 use sapphire_time::TICK_HZ;
 
 use super::Scene;
 use crate::animate::SpringAir;
-use crate::bodies::{Finished, List, Midway, Posed, Posing};
+use crate::bodies::{Finished, List, Listed, Midway, Posed, Posing};
 use crate::content::Content;
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::show::SceneShow;
@@ -33,6 +36,7 @@ impl Scene {
         let graphs = plays_graph.then(|| content.character_clips());
         self.pose_frame(
             show,
+            |show, props| show.place_props(alpha, props),
             |scene, show, list| {
                 if plays_clip || plays_graph {
                     scene.list_own(list, clip, plays_graph, alpha);
@@ -58,18 +62,21 @@ impl Scene {
     }
 
     /// One frame of everyone `list` lists, whom `pose` then poses and `read` reads, each given `with`: the order of
-    /// a frame, for [`Self::animate`] and for whoever poses their characters with nobody else about.
+    /// a frame, for [`Self::animate`] and for whoever poses their characters with nobody else about. Before any of
+    /// them `place` puts every prop where it's drawn ([`Ground::place_props`]), so all of them find it there.
     pub fn pose_frame<W: ?Sized>(
         &mut self,
         with: &mut W,
+        place: impl FnOnce(&mut W, &mut Placing<'_>),
         list: impl FnOnce(&mut Self, &mut W, &mut List),
         pose: impl FnOnce(&mut Self, &mut W, &mut Posing),
         read: impl FnOnce(&mut Self, &mut W, &Finished),
     ) {
         // The last frame ends here: nobody's pose can be read until it's what's drawn again, once it's finished.
-        let mut everyone = std::mem::take(self.kept_list());
+        let lines = std::mem::take(self.kept_lines());
         self.finished = None;
-        everyone.clear();
+        self.ground_to_change().place_props(|props| place(with, props));
+        let mut everyone = List::new(lines, Arc::clone(&self.ground));
         let midway = Midway::start();
         list(self, with, &mut everyone);
         let mut listed = Posing::new(everyone);
@@ -93,22 +100,22 @@ impl Scene {
         self.finished()?.graph(self.ecs.world(), entity)
     }
 
-    /// The world, with the last frame posed: what a [`SceneShow`] places its characters by in
-    /// [`SceneShow::present`]. `None` as [`Self::finished`] is.
-    pub fn world_and_finished(&mut self) -> (&mut World, Option<&Finished>) {
-        (self.ecs.world_mut(), self.finished.as_ref())
+    /// The world, with the last frame posed and the ground it's on: what a [`SceneShow`] places its characters and aims
+    /// its camera by in [`SceneShow::present`]. The frame is `None` as [`Self::finished`] is.
+    pub fn to_present(&mut self) -> (&mut World, Option<&Finished>, &Ground) {
+        (self.ecs.world_mut(), self.finished.as_ref(), &self.ground)
     }
 
-    /// The list between frames, with the room it has made.
-    fn kept_list(&mut self) -> &mut List {
-        self.finished.as_mut().map_or(&mut self.list, Finished::list_mut)
+    /// The list's lines between frames, with the room they've made.
+    fn kept_lines(&mut self) -> &mut Vec<Listed> {
+        self.finished.as_mut().map_or(&mut self.lines, Finished::lines_mut)
     }
 
     /// Makes room to list `fighters` of a show's own besides the most of a crowd a zone may stand, before they're
     /// here, so whoever comes on in play takes nothing from the heap.
     pub fn make_room_to_list(&mut self, fighters: usize) {
         let crowd = self.ambient.most();
-        self.kept_list().reserve(1 + fighters + crowd);
+        self.kept_lines().reserve(1 + fighters + crowd);
     }
 
     /// Takes the air the springs lean into this frame (M6 Y3): the last packet's wind field, which the packet

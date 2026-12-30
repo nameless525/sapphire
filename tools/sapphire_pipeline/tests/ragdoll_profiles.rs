@@ -569,10 +569,8 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
 }
 
 /// The cooked bytes are pinned: a cook on any architecture writes these (CI's x86-64 holds the AArch64 pins).
-/// On AArch64 every rest rotation the generator read is the one the run time's pose normalizes, so each profile
-/// is the one the run-time generator made there before M6 A13, and Metal's ragdoll goldens hold. On x86-64 the
-/// look-dev character's differs from the old run-time one in the head's last bits (SSE2 sums the rotation's
-/// squares in another order); the enemies' keep their bytes.
+/// On AArch64 every rest rotation the generator read is the one the run time's pose normalizes. On x86-64 the
+/// look-dev character's isn't, in its last bits: SSE2 sums the rotation's squares in another order.
 #[test]
 fn the_cooked_profiles_are_the_same_bytes_everywhere() {
     let pins = [

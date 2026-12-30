@@ -101,7 +101,9 @@ use sapphire_stage::bodies::{Finished, List, Posing};
 use sapphire_stage::lookdev;
 use sapphire_stage::scene::{LaidOut, Scene, TownLook};
 use sapphire_stage::vfx::EffectAt;
-use sapphire_stage::{CaptureTextures, Content, ContentChanges, FrameLaps, SceneShow, Stage, StageDesc};
+use sapphire_stage::{
+    CaptureTextures, Content, ContentChanges, FrameLaps, Placing, SceneShow, Stage, StageDesc,
+};
 use sapphire_time::{FixedStepConfig, FixedStepDriver, Stopwatch};
 use sapphire_timeline::{CameraKey, FocusOn, Timeline};
 use sapphire_ui::Atlas;
@@ -627,6 +629,10 @@ impl SceneShow for ViewShow {
         self.fight.follow_content(scene, content, changes);
     }
 
+    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
+        self.fight.place_props(alpha, props);
+    }
+
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.fight.list(scene, list, content, alpha);
     }
@@ -681,7 +687,7 @@ impl SceneShow for ViewShow {
         }
     }
 
-    fn draw_debug(&mut self) {
+    fn draw_debug(&mut self, scene: &Scene) {
         self.drawn = draw_zone(
             self.marks.as_ref(),
             self.gizmo.as_ref(),
@@ -692,7 +698,7 @@ impl SceneShow for ViewShow {
         if let Some(shot) = &self.shot {
             shot.draw();
         }
-        self.fight.draw_debug();
+        self.fight.draw_debug(scene);
     }
 }
 

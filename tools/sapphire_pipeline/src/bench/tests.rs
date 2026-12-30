@@ -86,7 +86,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cast/enemy_00", "ebbd68bc1694cba4cd88ed102a59daf2735ecb5926cec53629b857ac68c60b16"),
         // The hero's VRM carries the skirt's doubleSided flag.
         ("cast/hero_00", "b5befe9338d77f7381f8ddc3acf5a57f3af92b8ff01d14eef00aef15d1e64efa"),
-        ("course", "f7118b494967a64162033f769992748acc340b12f12b2f44469bd3c85fb6b66d"),
+        ("course", "05a6e0fdede64f4eba7c6365ef1182daa98d234bec4296d573c97c9fa27c35a7"),
         ("cover/bush", "be5476eac91f4580fe8d766685160b5f5411a3b87a02182e6a23f5c23e91d629"),
         ("cover/daisy", "42ba6a2e0e922ca7f5a12b3ecacfd57e8b2dec424b1a764f1a8cab76d2ed8724"),
         ("cover/fern", "7ad725465fbc6f6b35f07af8f0ecdd23dc0c8da18ec62166eab00cc09dc08af4"),
@@ -96,12 +96,12 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cover/starflower", "be4ecd392c57afba158531d0c8054b9e885bd243a5a529a8ecd0a359adea4550"),
         ("cover/tall_grass", "1f0b91a2b3516d1dd2b5285e388bcc8a1be7f37dadd2a81c7b45dcba9b6acd17"),
         ("cover/vine", "7ff32853695f208c5862396dd744c261bf9bb33d97e6309b1514fbea0c9efa2a"),
-        ("district", "34ebc871b8ce26c375498bfbfc94269870b648285bfe6fed401daa234a691b44"),
+        ("district", "e194250ade4594fd96092babb7a687968339b67bf54deb1b1e60042f14642059"),
         ("district/buildings", "0575b459c177bfd94b694449ec8bc21709637d67415af940d34389e2e01b42b6"),
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "578d611dda83cdaf66ba1c352db07356a432bf87b2c004cc79db5b374e009cfc"),
+        ("nature", "551a0d18e300bdb30b7cefd1af2bd122b8ac1ba1f90b46f1263e7cea42867608"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
         ("nature/ground", "e250a8d22f0c8ea506aacfb4ddc30f8e2038e1efd42c80bbaa8d5a3830abf144"),
@@ -139,7 +139,8 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and cover are integer
 /// hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A package that fills one of
 /// its areas moves them on purpose (m6-plan, W1): pin them again then, and the orchestrator re-baselines the units the
-/// change moves. Both presets now use linear leaf and petal tints and omit 40 collapsed triangles per island.
+/// change moves. Its document is a version 3 zone, which moved its hashes and nothing in it (M7 D3b). Both presets now
+/// use linear leaf and petal tints and omit 40 collapsed triangles per island.
 /// Earlier changes include W16d's `ridge` rail, after Z3's closed hollow under the falls' reach (the cliff's step
 /// at the lip, and its two outcrops moved down the river with it), after W25's `overlook_turn` rail (the zone
 /// document's splines alone), after W22b's scale cues (the ruins, the fences and the worn path), the rocks' keep-offs
@@ -154,13 +155,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "249168db3ddeaff74cdcdfbc4c3809663817dd391d4734023880e42583980b53 \
-             f4a645b426ef4a5dcc53ac6cc61bc1256a44186c0c42531a2c8de1428bf7457f",
+            "85833678040f50cb11de9cbbc401bc6c1a4156906a3c1cfac309ffaff75c32ac \
+             7f742d84b3282061b3fc033cb42048280dde9fde97d4decfefce3c4db6f3d44f",
         ),
         (
             Preset::Budget,
-            "8f68559f47c2a57a333ace50f6110a18b2e966810bff992c91a80c16d292f6d6 \
-             2395cdc9227035e006367fc98d2ea5059c36745a5ef0f6be588b39515aa6b7a2",
+            "957d11b7be004938874e07f1db64ee716e7130f0ff022b78dfd6841040a7e583 \
+             272332dce7d1673408287762c7827b026c7d7617f0c0933c191b0a61e76207dc",
         ),
     ];
     let mut found = Vec::new();

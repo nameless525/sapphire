@@ -31,7 +31,7 @@ NEW_VERSIONS = {73: "2", 82: "2", 88: "2", 92: "3.1", 95: "2"}
 
 # Architecture and D25 list named descriptors. Physique has a separate
 # optional writer after its core version. D20 lists both migration endpoints.
-DESCRIPTOR = re.compile(r"`(\d+) (\w+) \((\.\w+) v(\d+(?:\.\d+)?)(?:→(\d+(?:\.\d+)?(?:/\d+)?))?(?: [^)`]*)?\)`")
+DESCRIPTOR = re.compile(r"`(\d+) (\w+) \((\.\w+) v(\d+(?:\.\d+)?)(?:→(\d+(?:\.\d+)?(?:/\d+)*))?(?: [^)`]*)?\)`")
 MIGRATION = re.compile(r"`(\w+)\((\.\w+)(?:,(\d+))?\) (\d+)->(\d+(?:\.\d+)?)`")
 ASSIGNMENT = re.compile(r"`(\d+)=(\.\w+)(?: (v[\d.]+|\(v[\d.]+\)))?`")
 

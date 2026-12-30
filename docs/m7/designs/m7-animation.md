@@ -2,7 +2,7 @@
 
 [Master plan](m7-plan.md#track-ak) · [Acceptance register](m7-acceptance.md#animation-tests) · [Capacity](m7-capacity.md#animation-admission) · [Delivery schedule](m7-schedule.md#exit-calendar)
 
-**Required for M7. Qualification is open.** Extend AK0–AK10 and the ST4 editor (AK11) in place under **Sapphire AnimCore v2** (`0-ULP` ARM64↔x86-64 determinism with mandatory `-C llvm-args=-fp-contract=off` on ALL targets, `#![forbid(unsafe_code)]`, `0` FMA, `0` host `libm`, strictly `1` ML/MH compute PSO `L6_SKINNING`, zero new L3 peer edges). Keep S30, S31 and G1–G10. Each workstream requires its tools, libraries, engine integration and playable content. Synthetic clips, viewers and isolated searches can support the tests but cannot close them.
+**Required for M7. Qualification is open.** Extend AK0–AK10 and the ST4 editor (AK11) in place under **Sapphire AnimCore v2** (`0-ULP` ARM64↔x86-64 determinism under the [rounding rules](m7-architecture.md#rounding-built) on ALL targets, `#![forbid(unsafe_code)]`, `0` FMA, `0` host `libm`, strictly `1` ML/MH compute PSO `L6_SKINNING`, zero new L3 peer edges). Keep S30, S31 and G1–G10. Each workstream requires its tools, libraries, engine integration and playable content. Synthetic clips, viewers and isolated searches can support the tests but cannot close them.
 
 [AnimCore v2](#animcore-v2) · [Stage.anim v5.9](#stage-anim-v51) · [Production](#production) · [Playable sequence](#ak20) · [Recovery trials](#recovery-comparisons) · [Evidence checks](#checking-the-integrated-evidence)
 
@@ -25,8 +25,8 @@ Step 3–4 (Pose Generation, Warping & Rigging — Dual-Mode Native SoA):
   │     -> AK1c Modular SSA Control Rig (RigOp16, RigRegFile1K, checked in G3) + AK13b Pole-Safe TwoBone & Spine Quats (K5 standalone lock < 0.5 mm, separate constrained PBIK <= 2.0 mm)
   │     -> Register-Resident BFS FK -> Direct RNE Scaled CompactBone16 GPU Write, or D4 Sim32/Affine48 for an actor with a scale track (work about -38% in K1, 0 intermediate local-pose DRAM)
   └── Path B [Contact Groups, 1..=6 actors]:
-        AK8 Decode + 4×4 SIMD Register Transpose -> MemberSoA8
-        -> Q2/Q3/Q12/AK3b -> Step 5 I4 Coupled Solve (Skyline L_f32/D_f64 + mandatory f64 PCG + Normalized Frame-Matched Cayley XPBD + TwoBoneSoA8 + Stretching-Safe Sagitta)
+        AK8 Decode, 4 joints at once as in Path A -> each member's joints -> its 19 segments (Body::segments_from_joints)
+        -> Q2/Q3/Q12/AK3b -> Step 5 I4 Coupled Solve (one solve for every row: contacts, limits and pairs of capsules; skyline LDLt in f32, normalized Cayley steps)
         -> Step 6 D5/D6 / AK16b L5-Only Active Ragdoll (Semi-Implicit PD + 256 B 16-Pose Pelvis Get-Up Matcher, 0 AK5a search budget) -> I8 Repair -> I18 Fingers -> I19 DetailChains (Bishop RMF)
 
 Step 8 (Atomic Commit & Cadence Latch):

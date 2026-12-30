@@ -2185,6 +2185,7 @@ mod tests {
             [crates]
             [solvers]
             crates = []
+            forbidden = []
             [simulation]
             crates = ["listed"]
             runners = []

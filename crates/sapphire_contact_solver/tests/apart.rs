@@ -505,6 +505,24 @@ fn a_member_who_is_gone_keeps_out_of_nothing() {
     assert!(there > 0.05 && gone < 1e-5, "{there}, {gone}");
 }
 
+/// Nor does somebody who is gone hold up a step that goes farther than a list with room for few pairs.
+#[test]
+fn a_long_step_goes_through_a_member_who_is_gone() {
+    let mut bench = Bench::with(Room { pairs: 60, ..Room::FOUR });
+    let mut reach = |x: f32, z: f32, gone: u8| {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (x, z, 0.0)]);
+        scene.goals.retain(|goal| matches!(goal.ends[0], Site::On { member: 0, .. }));
+        (scene.free[1], scene.gone) = (Free::NONE, gone);
+        let there = Place { point: Vec3::new(0.2, 1.3, 0.9), normal: Vec3::Z, tangent: Vec3::Y };
+        scene.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Left), Site::At(there)]));
+        bench.solve(&scene, 1);
+        bench.poses(&scene)[0]
+    };
+    let free = reach(4.0, 0.0, 0b00);
+    let [there, gone] = [0b00, 0b10].map(|gone| apart(&free, &reach(0.0, 0.45, gone)));
+    assert!(there > 0.2 && gone < 1e-5, "{there}, {gone}");
+}
+
 /// What a clip has of its own body stays as it is, however deep an arm is in the side.
 #[test]
 fn a_clip_may_touch_itself() {

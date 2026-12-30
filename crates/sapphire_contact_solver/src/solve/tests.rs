@@ -11,7 +11,7 @@ use sapphire_math::det::quat_from_axis_angle;
 use super::*;
 use crate::common::{
     Dice, Scene, Side, apart, cases, fingers, foot_under_way, goal, hand_on_a_shin, hand_slides, hand_turned,
-    handshake, heap, mirrored, on, palm_turned, ring_of_six, turn,
+    handshake, heap, huddle, mirrored, on, palm_turned, playing, ring_of_six, turn,
 };
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit, Why};
@@ -424,6 +424,34 @@ fn what_makes_way_for_a_crossed_pair_is_counted() {
     let rows = after(&scene, 0).rows.list.len();
     let [wide, tight] = [rows + 250, rows].map(|rows| with_rows(&scene, rows, 1).1);
     assert!(wide.left_out == 0 && tight.left_out > 0, "{wide:?} and {tight:?}");
+}
+
+/// Whoever goes on is as stiff in the first step as at the end of the last solve, also when that step is taken back for what
+/// it would take through each other. Only where somebody comes from their clip is it worked out anew by then.
+#[test]
+fn a_first_step_taken_back_leaves_who_goes_on_as_stiff() {
+    let scene = huddle(4, 0.6, 0.3);
+    let stiff = |work: &Work<f64>| -> Vec<_> {
+        work.eases.iter().map(|eases| (eases.root.to_bits(), eases.turns.map(f64::to_bits))).collect()
+    };
+    let mut taken_back = 0;
+    for tick in (0..60).step_by(5) {
+        let mut work = after(&scene, 8);
+        let starts = (0..4).map(|m| Some(work.start(m))).collect();
+        // Clips that go so far in one tick make for a long step.
+        Scene { starts, ..playing(&scene, tick) }.problem(1, |problem| {
+            work.take(problem).expect("it's taken in");
+            let before = stiff(&work);
+            work.run(0);
+            let listed = work.rows.list.len();
+            work.take(problem).expect("it's taken in");
+            work.run(1);
+            assert_eq!(stiff(&work), before, "{tick}");
+            // What it would take through each other has got rows.
+            taken_back += usize::from(work.rows.list.len() > listed);
+        });
+    }
+    assert!(taken_back > 2, "only {taken_back} were taken back");
 }
 
 /// The list of pairs is made anew as bodies go: two who come together half a centimetre at a time from beyond it are found,

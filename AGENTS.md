@@ -93,6 +93,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L3 | `sapphire_vfx` | Effects documents and CPU simulation (sparks, trails, dust) |
 | L3 | `sapphire_ui` | The retained UI tree, touch zones, the HUD's quads |
 | L3 | `sapphire_text` | Fonts, shaping, the glyph atlas |
+| L4 | `sapphire_ground` | What presentation asks about surfaces: the scenery and the props, by purpose (presentation, outside the checksum) |
 | L4 | `sapphire_ragdoll` | Ragdolls: death falls and powered reactions, on the physics crate's solver (presentation, outside the checksum) |
 | L4 | `sapphire_world` | Time of day at runtime, light rigs, screen effects, zone streaming |
 | L4 | `sapphire_simulation` | The headless simulation: moves, controller, hits, brains, party, checksums |

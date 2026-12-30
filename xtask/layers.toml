@@ -354,10 +354,12 @@ sapphire_jolt_sys = ["sapphire_physics"]
 
 # Crates that each solve one thing, and never see each other (ADR 0006): none may reach another through normal
 # or build dependencies, directly or through others, whatever [allow] says. A solver takes plain data and gives
-# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does. The
-# table itself has to be here.
+# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does.
+# `forbidden`: what no solver may reach either. The ground is asked by whoever runs one, who hands it the shapes. The
+# table and both lists have to be here.
 [solvers]
 crates = ["sapphire_ragdoll"]
+forbidden = ["sapphire_ground"]
 
 # Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
 # optional ones, each on the list and nothing else on it. To add a dependency to one of these, ask first whether

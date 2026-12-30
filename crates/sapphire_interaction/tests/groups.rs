@@ -207,6 +207,24 @@ fn whoever_is_gone_is_in_nobodys_way_at_rest() {
         assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
         assert!(off(&stage) < 0.0005, "{} m", off(&stage));
     }
+    // Whom the group itself takes out, in the middle of a solve that still had them.
+    type Lose = fn(&mut Actor);
+    let ways: [(Torn, Lose); 3] = [
+        (Torn::TooFar, |actor| actor.root.translation.x = 300.0),
+        (Torn::Unread, |actor| actor.root.translation.x = f32::NAN),
+        (Torn::Unread, |actor| actor.clip = unreadable()),
+    ];
+    for (why, lose) in ways {
+        let (mut stage, _, members) = Stage::pair(0.2);
+        stage.frames(5);
+        lose(&mut stage.actors[1]);
+        stage.actors[0].is_still = true;
+        let left = What::Left(members[1], who(1), Some(why));
+        stage.until("lost", |stage| stage.happened(left));
+        assert!(off(&stage) > 0.005, "{why:?}: {} m", off(&stage));
+        assert_eq!(solved_by_time_alone(&mut stage, 5), 1, "{why:?}");
+        assert!(off(&stage) < 0.0005, "{why:?}: {} m", off(&stage));
+    }
 }
 
 #[test]

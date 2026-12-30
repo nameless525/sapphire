@@ -232,10 +232,12 @@ impl Group {
             return;
         }
         let solved = self.pose_all(work);
+        // Whatever comes from here on is for the next solve.
+        self.is_stale = false;
         self.judge(work, &solved);
         self.let_the_lost_go(lost);
         self.show(work, &solved);
-        self.is_stale = self.before != self.contacts.rows() || self.is_counting();
+        self.is_stale |= self.before != self.contacts.rows() || self.is_counting();
     }
 
     /// Whether something will come of it that nothing changes: whoever is new is tried again, and what's bad is borne for

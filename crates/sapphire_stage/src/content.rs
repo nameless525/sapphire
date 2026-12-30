@@ -9976,7 +9976,7 @@ pub(crate) mod tests {
     /// The stage makes a playable's ragdoll one way, and it's held to the playable's own body.
     #[test]
     fn a_playables_ragdoll_is_held_to_its_body() {
-        use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+        use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
         use sapphire_body::{Physique, SegmentId};
 
         let (skeleton_id, mesh) = (AssetId::from_bytes([0x74; 16]), AssetId::from_bytes([0x75; 16]));
@@ -10006,11 +10006,6 @@ pub(crate) mod tests {
                 child: 1,
                 anchor_in_parent: Vec3::Y * 0.1,
                 anchor_in_child: Vec3::ZERO,
-                axis_in_parent: Vec3::Y,
-                axis_in_child: Vec3::Y,
-                reference_in_parent: Vec3::Z,
-                reference_in_child: Vec3::Z,
-                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             }],
         };
         let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);

@@ -2,7 +2,7 @@
 //! refused and counted, the fixed bodies never falling, and a zone trip standing every ragdoll up on the
 //! new zone's ground.
 
-use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
 use sapphire_anim::{Clip, GraphProgram, PackedRotation, VectorRange};
 use sapphire_gameplay::TickActions;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
@@ -37,11 +37,6 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
             child: 1,
             anchor_in_parent: Vec3::new(0.0, 0.4, 0.0),
             anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
-            axis_in_parent: Vec3::Y,
-            axis_in_child: Vec3::Y,
-            reference_in_parent: Vec3::Z,
-            reference_in_child: Vec3::Z,
-            limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
         }],
     };
     falls::Mold { profile, limits: with_body().1.into(), pose }

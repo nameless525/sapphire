@@ -6422,7 +6422,7 @@ mod tests {
 
         /// The test skeleton's hips and spine as a ragdoll of two bodies (M6 A10).
         fn ragdoll(world: Arc<PhysicsWorld>) -> RagdollDriver {
-            use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+            use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
             let profile = sapphire_anim::RagdollProfile {
                 bodies: vec![
                     RagdollBody {
@@ -6445,11 +6445,6 @@ mod tests {
                     child: 1,
                     anchor_in_parent: Vec3::new(0.0, 0.4, 0.0),
                     anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
-                    axis_in_parent: Vec3::Y,
-                    axis_in_child: Vec3::Y,
-                    reference_in_parent: Vec3::Z,
-                    reference_in_child: Vec3::Z,
-                    limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
                 }],
             };
             RagdollDriver::new(&profile, with_body().1.into(), &skeleton_pose_rest(), world)

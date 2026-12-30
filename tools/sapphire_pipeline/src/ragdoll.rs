@@ -41,7 +41,7 @@ use crate::sources::Sources;
 pub const IMPORTER: Stage = Stage { name: "ragdoll override", version: 1 };
 /// The generator and the `.sragdoll` writer. Bump it whenever they write other bytes for the same skeleton,
 /// map and document.
-pub const COOKER: Stage = Stage { name: "sragdoll", version: 3 };
+pub const COOKER: Stage = Stage { name: "sragdoll", version: 4 };
 
 /// A skeleton's ragdoll profile, beside it.
 pub const RECIPE: Recipe = Recipe {

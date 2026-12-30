@@ -51,8 +51,7 @@ pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
 pub use maths::{Frame, held, spin, unit};
 pub use profile::{
-    BodyShape, JointLimit, MAX_RAGDOLL_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
-    rest_frames,
+    BodyShape, MAX_RAGDOLL_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile, rest_frames,
 };
 pub use reactions::{ComingBack, RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 pub use rig::{RagdollMotion, RagdollRest, RagdollRig, RagdollStart};

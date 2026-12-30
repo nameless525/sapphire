@@ -3,8 +3,8 @@
 //! skeleton's rest, and the override document a source may have beside it for the rest.
 //!
 //! - **[`CookedRagdoll`]** is `sapphire_anim::ragdoll::RagdollProfile` as plain arrays: each body's joint,
-//!   shape, mass and place on its bone, and each joint's bodies, anchors, axes, references and limits, as the
-//!   skeleton rests. The pipeline cooks one beside every skinned source's skeleton whose humanoid map names
+//!   shape, mass and place on its bone, and each joint's bodies and anchors, as the skeleton rests. How far
+//!   a joint goes is its character's body's to say ([`crate::physique`]). The pipeline cooks one beside every skinned source's skeleton whose humanoid map names
 //!   every bone a ragdoll needs (a VRM's rig, a glTF's or an FBX's sidecar's `clips.humanoid`); its ID derives
 //!   from that skeleton's ([`CookedRagdoll::id`]), so whatever wears the skeleton, its own mesh or one sharing
 //!   it, finds its ragdoll by the skeleton its skin names, and no mesh, skeleton or enemy format changes.
@@ -82,15 +82,8 @@ pub struct CookedBody {
     pub turn: [f32; 4],
 }
 
-/// How far a joint lets its child turn, in radians.
-#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-#[rkyv(derive(Debug))]
-pub enum CookedLimit {
-    ConeTwist { swing: f32, twist_min: f32, twist_max: f32 },
-    Hinge { min: f32, max: f32 },
-}
-
-/// A joint between two bodies by their indices, its anchors, axes and references in each body's frame.
+/// Where two bodies meet, by their indices in [`CookedRagdoll::bodies`]: a point in each body's own frame, one and the same
+/// as the skeleton rests. How far one turns from the other is said by the character's body ([`crate::physique`]).
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct CookedJoint {
@@ -98,11 +91,6 @@ pub struct CookedJoint {
     pub child: u16,
     pub anchor_in_parent: [f32; 3],
     pub anchor_in_child: [f32; 3],
-    pub axis_in_parent: [f32; 3],
-    pub axis_in_child: [f32; 3],
-    pub reference_in_parent: [f32; 3],
-    pub reference_in_child: [f32; 3],
-    pub limit: CookedLimit,
 }
 
 /// A cooked ragdoll profile. See the [module docs](self).
@@ -117,8 +105,8 @@ pub struct CookedRagdoll {
 }
 
 impl Versioned for CookedRagdoll {
-    /// 1: M6 A13.
-    const VERSION: u32 = 1;
+    /// 1: M6 A13. 2: its joints say nothing of how far they go.
+    const VERSION: u32 = 2;
 }
 
 /// A ragdoll profile or its override document that can't be read.
@@ -202,20 +190,7 @@ impl ArchivedCookedRagdoll {
             if usize::from(joint.parent) >= count || usize::from(joint.child) >= count {
                 return Err(format!("joint {index} joins a body that isn't there"));
             }
-            let limit = match joint.limit {
-                CookedLimit::ConeTwist { swing, twist_min, twist_max } => [swing, twist_min, twist_max],
-                CookedLimit::Hinge { min, max } => [min, max, 0.0],
-            };
-            let numbers: [&[f32]; 7] = [
-                &joint.anchor_in_parent,
-                &joint.anchor_in_child,
-                &joint.axis_in_parent,
-                &joint.axis_in_child,
-                &joint.reference_in_parent,
-                &joint.reference_in_child,
-                &limit,
-            ];
-            if !finite(&numbers) {
+            if !finite(&[&joint.anchor_in_parent, &joint.anchor_in_child]) {
                 return Err(format!("joint {index} has a number that isn't finite"));
             }
         }
@@ -338,11 +313,6 @@ mod tests {
                 child: 1,
                 anchor_in_parent: [0.0, 0.1, 0.0],
                 anchor_in_child: [0.0, -0.2, 0.0],
-                axis_in_parent: [0.0, 1.0, 0.0],
-                axis_in_child: [0.0, 1.0, 0.0],
-                reference_in_parent: [0.0, 0.0, 1.0],
-                reference_in_child: [0.0, 0.0, 1.0],
-                limit: CookedLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             }],
         }
     }
@@ -378,8 +348,7 @@ mod tests {
             |p| p.bodies[1].mass = f32::NAN,
             |p| p.bodies[0].shape = CookedShape::Box { half_extents: [0.1, f32::INFINITY, 0.1] },
             |p| p.joints[0].child = 2,
-            |p| p.joints[0].axis_in_child[1] = f32::NAN,
-            |p| p.joints[0].limit = CookedLimit::Hinge { min: 0.0, max: f32::NAN },
+            |p| p.joints[0].anchor_in_child[1] = f32::NAN,
         ];
         for spoil in cases {
             let mut profile = profile();

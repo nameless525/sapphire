@@ -468,7 +468,7 @@ class ReleaseReviewTests(unittest.TestCase):
         result = self.report("--candidate", "HEAD", "--check", status=1)
         self.assertCountEqual(result["review_writer_versions"], ["Mesh", "Material", "Zone"])
         writers = {r["name"]: r["reserved_writer"] for r in result["observations"] if "reserved_writer" in r}
-        self.assertEqual(len(writers), 24)
+        self.assertEqual(len(writers), 25)
         self.assertEqual(writers["Zone"], 34)
 
     def test_line_77_reservations_follow_the_line_46_formats(self):

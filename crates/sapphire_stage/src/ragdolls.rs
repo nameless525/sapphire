@@ -1381,7 +1381,7 @@ mod tests {
     /// A character (its hips a metre up, its spine 40 cm above them) and its ragdoll of two bodies, on the look-dev bed's
     /// floor.
     fn two_bodies() -> (CharacterPose, RagdollDriver) {
-        use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+        use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
         let at = |y: f32| JointTransform { translation: [0.0, y, 0.0], ..JointTransform::IDENTITY };
         let (skeleton, body) = crate::limbed::limbed(vec![
             Joint { name: "hips".to_owned(), parent: None, rest: at(1.0) },
@@ -1412,11 +1412,6 @@ mod tests {
                 child: 1,
                 anchor_in_parent: Vec3::new(0.0, 0.4, 0.0),
                 anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
-                axis_in_parent: Vec3::Y,
-                axis_in_child: Vec3::Y,
-                reference_in_parent: Vec3::Z,
-                reference_in_child: Vec3::Z,
-                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             }],
         };
         let world = Arc::new(RagdollBed::Floor.world());

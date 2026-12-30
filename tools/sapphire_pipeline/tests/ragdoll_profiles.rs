@@ -573,15 +573,15 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
 #[test]
 fn the_cooked_profiles_are_the_same_bytes_everywhere() {
     let pins = [
-        ("warrior", "010a7bea20a87719d0755a74ef08a570778ca20c19fd8c37fe662f509de0e5ab"),
-        ("lancer", "faca75612972b3daf247c251c4232a78764534a996da5c366144e7ae05d0ea7a"),
+        ("warrior", "aedb68525e55aa210ec47710cbba9cd0965e03a1ce13985ece41987fb2d0f686"),
+        ("lancer", "424c29cfe6e2c016393849f57118770725ef9c7b3eac0890c4366da6d87b9c38"),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "b33967600087adb9394b2203d89218017a2e46b4ecb416aac7585764173438dd",
+            "0a20e6aae6062a6f3e86c32f42590201e48a8cc0cd1108856c4f64b0f4e69889",
         ),
-        ("look-dev character", "09bd729cc3117d04fc3aa7b256a4420001331642cb342911875dbfb234ec808b"),
-        ("hero", "b7ae809dff9f8ce7f5f4ee4d084cc20a7d1e77d243516cf488ae86ea77419c39"),
-        ("wren", "e6b32b73cf979a95e16350a1100f7058653f6f41bc2b3656de8be75bdbe0d93f"),
+        ("look-dev character", "2fd785120b79f14b1c786a4d5043d7724dec6fa3b9e9d0e11d7f7c46883f0fec"),
+        ("hero", "b489fd4740881259caddb5ca944c3aef19be9761078179bb5e7a38ab5b2204c1"),
+        ("wren", "ff296028d4dc426ed24ecd966535c52e628abebba24b7de2206a5c68627c0547"),
     ];
     for (name, pin) in pins {
         let cooked = shipped().iter().find(|cooked| cooked.name == name).unwrap_or_else(|| panic!("{name}"));

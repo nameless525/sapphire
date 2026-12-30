@@ -129,7 +129,7 @@ fn enemy_ragdoll_id() -> AssetId {
 /// A ragdoll profile of the enemy's skeleton as a cook writes it: `bodies` boxes from its pelvis up, each joined to the
 /// one below, for any skeleton with as many joints.
 fn enemy_ragdoll(bodies: usize) -> Vec<u8> {
-    use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+    use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
     let profile = sapphire_anim::RagdollProfile {
         bodies: (1..=bodies)
             .map(|joint| RagdollBody {
@@ -146,11 +146,6 @@ fn enemy_ragdoll(bodies: usize) -> Vec<u8> {
                 child: child as u16,
                 anchor_in_parent: Vec3::new(0.0, 0.1, 0.0),
                 anchor_in_child: Vec3::ZERO,
-                axis_in_parent: Vec3::Y,
-                axis_in_child: Vec3::Y,
-                reference_in_parent: Vec3::Z,
-                reference_in_child: Vec3::Z,
-                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             })
             .collect(),
     };

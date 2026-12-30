@@ -2,9 +2,7 @@
 //! what an override document changes.
 
 use sapphire_anim::Skeleton;
-use sapphire_anim::ragdoll::{
-    BodyShape, CookedRagdoll, JointLimit, RagdollError, RagdollOverride, RagdollProfile,
-};
+use sapphire_anim::ragdoll::{BodyShape, CookedRagdoll, RagdollError, RagdollOverride, RagdollProfile};
 use sapphire_assets::ragdoll::BodyOverride;
 use sapphire_assets::rig::HumanBone;
 
@@ -29,10 +27,7 @@ fn a_profile_that_isnt_a_tree_is_refused() {
         refused(&|profile| profile.bodies[1].joint = profile.bodies[0].joint),
         RagdollError::SameJoint(0, 1)
     );
-    assert_eq!(
-        refused(&|profile| profile.joints[1].limit = JointLimit::Hinge { min: 1.0, max: 0.0 }),
-        RagdollError::BadJoint(1)
-    );
+    assert_eq!(refused(&|profile| profile.joints[1].anchor_in_child.y = f32::NAN), RagdollError::BadJoint(1));
     // A skeleton that stops short of the last joint a body rides.
     let (body, joint) =
         whole.bodies.iter().map(|body| body.joint).enumerate().max_by_key(|&(_, joint)| joint).unwrap();

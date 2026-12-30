@@ -92,7 +92,7 @@ WaterMesh = { kind = 36, file = "crates/sapphire_zone/src/water/drawn.rs", const
 Variant = { kind = 37, file = "crates/sapphire_assets/src/variant.rs", constant = "Variant::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "L3" }] }
 TerrainTile = { kind = 38, file = "crates/sapphire_zone/src/terrain/tile.rs", constant = "TerrainTile::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "BI4" }] }
 TerrainLayers = { kind = 39, file = "crates/sapphire_zone/src/terrain.rs", constant = "TerrainLayers::VERSION", pin = 3, tag = 5 }
-Ragdoll = { kind = 40, file = "crates/sapphire_assets/src/ragdoll.rs", constant = "CookedRagdoll::VERSION", pin = 1, tag = 1 }
+Ragdoll = { kind = 40, file = "crates/sapphire_assets/src/ragdoll.rs", constant = "CookedRagdoll::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "D4", written = true }] }
 Shelter = { kind = 41, file = "crates/sapphire_zone/src/shelter.rs", constant = "ShelterTile::VERSION", pin = 1, tag = 1 }
 Ambience = { kind = 42, file = "crates/sapphire_zone/src/ambience.rs", constant = "Ambience::VERSION", pin = 1, tag = 1 }
 # The rest of docs/m7-handoff.md's table: documents, packs, the link, replays and saves.

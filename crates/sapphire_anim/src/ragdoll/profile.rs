@@ -6,13 +6,12 @@
 use std::f32::consts::PI;
 
 use sapphire_assets::ragdoll::{
-    ArchivedCookedRagdoll, BodyOverride, CookedBody, CookedJoint, CookedLimit, CookedRagdoll, CookedShape,
-    RagdollOverride,
+    ArchivedCookedRagdoll, BodyOverride, CookedBody, CookedJoint, CookedRagdoll, CookedShape, RagdollOverride,
 };
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_math::det::{
-    quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_normalize_as_neon, quat_rotate,
+    quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_normalize_as_neon,
 };
 use sapphire_math::{Quat, Transform, Vec3};
 
@@ -76,32 +75,14 @@ pub struct RagdollBody {
     pub turn: Quat,
 }
 
-/// How far a joint lets its child body turn from where it rests against its parent.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum JointLimit {
-    /// A ball joint: the child's axis within `swing` radians of the parent's, and its turn about that
-    /// axis from `twist_min` to `twist_max`. A hip, a shoulder, the spine, the neck, an ankle.
-    ConeTwist { swing: f32, twist_min: f32, twist_max: f32 },
-    /// A hinge about the axis, from `min` to `max` radians, 0 where it rests and more toward the way
-    /// the reference turns about the axis by the right hand. A knee, an elbow.
-    Hinge { min: f32, max: f32 },
-}
-
-/// A joint between two bodies, by their indices in [`RagdollProfile::bodies`]. Its anchor, axis and
-/// reference (a direction at right angles to the axis) are in each body's own frame, as they lie when
-/// the skeleton rests.
+/// Where two bodies meet, by their indices in [`RagdollProfile::bodies`]: a point in each body's own frame, one and the
+/// same as the skeleton rests. How far the child turns from its parent is said by the character's body, not here.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RagdollJoint {
     pub parent: u16,
     pub child: u16,
     pub anchor_in_parent: Vec3,
     pub anchor_in_child: Vec3,
-    /// A cone-twist's twist axis (along the child's bone), or a hinge's axis.
-    pub axis_in_parent: Vec3,
-    pub axis_in_child: Vec3,
-    pub reference_in_parent: Vec3,
-    pub reference_in_child: Vec3,
-    pub limit: JointLimit,
 }
 
 /// A ragdoll's bodies and joints: plain data (spec §5.13, M6 A10). The first body is the root, which
@@ -131,7 +112,7 @@ pub enum RagdollError {
     NotATree(usize),
     #[error("{0} bodies are joined to nothing")]
     Unjoined(usize),
-    #[error("joint {0}'s anchors, axes, references or limits aren't finite, unit or in order")]
+    #[error("joint {0}'s anchors aren't finite")]
     BadJoint(usize),
     #[error("the humanoid has no {} bone", .0.name())]
     MissingBone(HumanBone),
@@ -184,32 +165,7 @@ impl RagdollProfile {
                 return Err(RagdollError::NotATree(index));
             }
             joined[child] = true;
-            let unit_ok = |v: Vec3| v.is_finite() && (v.length_squared() - 1.0).abs() < 1e-3;
-            let at_right_angles = joint.axis_in_parent.dot(joint.reference_in_parent).abs() < 1e-3
-                && joint.axis_in_child.dot(joint.reference_in_child).abs() < 1e-3;
-            let limit_ok = match joint.limit {
-                JointLimit::ConeTwist { swing, twist_min, twist_max } => {
-                    swing > 0.0
-                        && swing <= PI
-                        && twist_min <= twist_max
-                        && twist_min >= -PI
-                        && twist_max <= PI
-                }
-                JointLimit::Hinge { min, max } => min <= max && min >= -PI && max <= PI,
-            };
-            let anchors_ok = joint.anchor_in_parent.is_finite() && joint.anchor_in_child.is_finite();
-            if !(anchors_ok
-                && [
-                    joint.axis_in_parent,
-                    joint.axis_in_child,
-                    joint.reference_in_parent,
-                    joint.reference_in_child,
-                ]
-                .into_iter()
-                .all(unit_ok)
-                && at_right_angles
-                && limit_ok)
-            {
+            if !(joint.anchor_in_parent.is_finite() && joint.anchor_in_child.is_finite()) {
                 return Err(RagdollError::BadJoint(index));
             }
         }
@@ -222,9 +178,8 @@ impl RagdollProfile {
     /// A ragdoll for a humanoid, from `skeleton`'s rest and `bones`, which says which joint is which
     /// humanoid bone (as [`IkRig::new`](sapphire_body_pose::IkRig::new) takes it): a box for the hips,
     /// a capsule for the spine, a box for the chest (when the humanoid has one), a capsule each for the
-    /// head, the upper and lower arms and legs, and a box for each foot; ball joints at the spine, neck,
-    /// shoulders, hips and ankles, hinges at the elbows and knees. Sizes follow the legs' length,
-    /// masses add to about 63 kg, and limits rest at the rest pose, a T-pose facing +Z. Hands and
+    /// head, the upper and lower arms and legs, and a box for each foot, joined where the
+    /// skeleton's joints lie as it rests. Sizes follow the legs' length and masses add to about 63 kg. Hands and
     /// fingers, eyes, toes and shoulders ride the bodies above them. Every bone of [`HumanBone::REQUIRED`] must be
     /// mapped. Each bone and joint can occur only once, even for optional markers like the toes.
     /// A vertical toe gives the foot box the same direction and length as a missing toe.
@@ -362,75 +317,30 @@ impl RagdollProfile {
             legs[side] = [count - 3, count - 2, count - 1];
         }
 
-        let degrees = |degrees: f32| degrees * (PI / 180.0);
-        let cone = |swing: f32, twist: f32| JointLimit::ConeTwist {
-            swing: degrees(swing),
-            twist_min: -degrees(twist),
-            twist_max: degrees(twist),
-        };
-        let mut join = |parent: usize, child: usize, axis: Vec3, limit: JointLimit, bend: Vec3| {
+        let mut join = |parent: usize, child: usize| {
             let (parent_body, child_body) = (&profile.bodies[parent], &profile.bodies[child]);
             let pivot = at(usize::from(child_body.joint));
-            let (from_parent, from_child) =
-                (body_frame(&rest, parent_body).inverse(), body_frame(&rest, child_body).inverse());
-            // A hinge turns about the axis from the bone toward `bend`; a ball joint twists about the bone.
-            let (axis, reference) = match limit {
-                JointLimit::Hinge { .. } => (unit(axis.cross(bend)).unwrap_or(Vec3::X), axis),
-                JointLimit::ConeTwist { .. } => {
-                    let across = if axis.dot(Vec3::Z).abs() < 0.9 { Vec3::Z } else { Vec3::Y };
-                    (axis, unit(across - axis * axis.dot(across)).unwrap_or(Vec3::X))
-                }
-            };
-            let in_frame = |frame: &Frame, v: Vec3| quat_rotate(frame.rotation, v);
+            let anchor = |body: &RagdollBody| body_frame(&rest, body).inverse().point(pivot);
             profile.joints.push(RagdollJoint {
                 parent: parent as u16,
                 child: child as u16,
-                anchor_in_parent: from_parent.point(pivot),
-                anchor_in_child: from_child.point(pivot),
-                axis_in_parent: in_frame(&from_parent, axis),
-                axis_in_child: in_frame(&from_child, axis),
-                reference_in_parent: in_frame(&from_parent, reference),
-                reference_in_child: in_frame(&from_child, reference),
-                limit,
+                anchor_in_parent: anchor(parent_body),
+                anchor_in_child: anchor(child_body),
             });
         };
-        let bone_of = |from: usize, to: Vec3| unit(to - at(from)).unwrap_or(Vec3::Y);
-        join(0, 1, bone_of(spine, torso_top), cone(30.0, 25.0), Vec3::ZERO);
+        join(0, 1);
         if torso == 2 {
-            join(1, 2, bone_of(chest.unwrap_or(spine), top), cone(30.0, 25.0), Vec3::ZERO);
+            join(1, 2);
         }
-        join(torso, head_body, Vec3::Y, cone(45.0, 60.0), Vec3::ZERO);
-        for side in 0..2 {
-            let [upper, lower] = arms[side];
-            join(
-                torso,
-                upper,
-                bone_of(upper_arms[side], at(lower_arms[side])),
-                cone(100.0, 80.0),
-                Vec3::ZERO,
-            );
-            let forearm = bone_of(lower_arms[side], at(hands[side]));
-            join(
-                upper,
-                lower,
-                forearm,
-                JointLimit::Hinge { min: degrees(-5.0), max: degrees(145.0) },
-                Vec3::Z,
-            );
+        join(torso, head_body);
+        for [upper, lower] in arms {
+            join(torso, upper);
+            join(upper, lower);
         }
-        for side in 0..2 {
-            let [upper, lower, foot] = legs[side];
-            join(0, upper, bone_of(upper_legs[side], at(lower_legs[side])), cone(80.0, 35.0), Vec3::ZERO);
-            let shin = bone_of(lower_legs[side], at(feet[side]));
-            join(
-                upper,
-                lower,
-                shin,
-                JointLimit::Hinge { min: degrees(-5.0), max: degrees(150.0) },
-                Vec3::NEG_Z,
-            );
-            let toward = toes[side].map_or(Vec3::Z, |toes| bone_of(feet[side], at(toes)));
-            join(lower, foot, toward, cone(35.0, 15.0), Vec3::ZERO);
+        for [upper, lower, foot] in legs {
+            join(0, upper);
+            join(upper, lower);
+            join(lower, foot);
         }
         profile.check(joints)?;
         Ok(profile)
@@ -535,16 +445,6 @@ impl RagdollProfile {
                 child: joint.child,
                 anchor_in_parent: joint.anchor_in_parent.to_array(),
                 anchor_in_child: joint.anchor_in_child.to_array(),
-                axis_in_parent: joint.axis_in_parent.to_array(),
-                axis_in_child: joint.axis_in_child.to_array(),
-                reference_in_parent: joint.reference_in_parent.to_array(),
-                reference_in_child: joint.reference_in_child.to_array(),
-                limit: match joint.limit {
-                    JointLimit::ConeTwist { swing, twist_min, twist_max } => {
-                        CookedLimit::ConeTwist { swing, twist_min, twist_max }
-                    }
-                    JointLimit::Hinge { min, max } => CookedLimit::Hinge { min, max },
-                },
             })
             .collect();
         CookedRagdoll { bodies, joints }
@@ -579,16 +479,6 @@ impl RagdollProfile {
                     child: joint.child,
                     anchor_in_parent: Vec3::from(joint.anchor_in_parent),
                     anchor_in_child: Vec3::from(joint.anchor_in_child),
-                    axis_in_parent: Vec3::from(joint.axis_in_parent),
-                    axis_in_child: Vec3::from(joint.axis_in_child),
-                    reference_in_parent: Vec3::from(joint.reference_in_parent),
-                    reference_in_child: Vec3::from(joint.reference_in_child),
-                    limit: match joint.limit {
-                        CookedLimit::ConeTwist { swing, twist_min, twist_max } => {
-                            JointLimit::ConeTwist { swing, twist_min, twist_max }
-                        }
-                        CookedLimit::Hinge { min, max } => JointLimit::Hinge { min, max },
-                    },
                 })
                 .collect(),
         };

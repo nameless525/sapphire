@@ -609,6 +609,8 @@ fn a_start_forgets_what_came_before() {
     // Other falls on other grounds, left moving, in contact and mid-air.
     for steps in [3, 90, 200] {
         fall(&world, 0.3, steps);
+        let limit = [-0.1, 0.1, -0.1, 0.1, 0.0, 0.0];
+        assert_eq!(world.hold(2, &Joint { limit, ..joints()[2] }), Status::OK);
         assert_eq!(world.ground(&[floor()]), Status::OK);
         fall(&world, 0.2, steps);
         assert_eq!(world.ground(&ground), Status::OK);
@@ -699,10 +701,11 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
     let mut states = rest.clone();
     assert_eq!(world.move_figure(&STEP, &mut states).0, Status::NO_FIGURE);
     assert_eq!(world.ground(&[]), Status::NO_FIGURE);
+    assert_eq!(world.hold(0, &good_joints[0]), Status::NO_FIGURE);
     assert_eq!(world.start(&figure(&good_parts, &good_joints), &rest), Status::NO_FIGURE);
 
     type Change = fn(&mut Vec<Part>, &mut Vec<Joint>, &mut Vec<PartState>, &mut Figure);
-    let bad: [(&str, Change); 18] = [
+    let bad: [(&str, Change); 19] = [
         ("no mass", |p, _, _, _| p[1].mass = 0.0),
         ("no inertia about an axis", |p, _, _, _| p[1].inertia[2] = 0.0),
         ("an inertia Jolt would replace", |p, _, _, _| p[1].inertia = [5e-7; 3]),
@@ -713,8 +716,9 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
         ("a joint to no part", |_, j, _, _| j[0].child = LINKS as u32),
         ("an axis that isn't a unit", |_, j, _, _| j[0].axis[1] = [0.0, 2.0, 0.0]),
         ("a reference along its axis", |_, j, _, _| j[0].reference[0] = j[0].axis[0]),
-        ("limits the wrong way round", |_, j, _, _| j[1].limit = [1.0, 0.0, 0.0, 0.0, 0.0]),
-        ("a hinge with a loose one's limits", |_, j, _, _| j[1].limit = [0.0, 1.0, 0.1, 0.0, 0.0]),
+        ("limits the wrong way round", |_, j, _, _| j[1].limit = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ("a swing that leaves out straight on", |_, j, _, _| j[0].limit[0] = 0.1),
+        ("a hinge with a loose one's limits", |_, j, _, _| j[1].limit = [0.0, 1.0, 0.1, 0.0, 0.0, 0.0]),
         ("a loose hinge that isn't loose", |_, j, _, _| j[1].kind = JOINT_LOOSE_HINGE),
         ("no such joint", |_, j, _, _| j[0].kind = 3),
         ("a state that isn't a number", |_, _, s, _| s[2].linear[1] = f32::NAN),
@@ -740,6 +744,16 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
     }
 
     let before = world.state();
+    let held: [(&str, u32, Joint); 5] = [
+        ("no such joint", LINKS as u32 - 1, good_joints[4]),
+        ("another two parts", 0, good_joints[2]),
+        ("a kind it wasn't made with", 0, Joint { kind: JOINT_HINGE, limit: [0.0; 6], ..good_joints[0] }),
+        ("limits the wrong way round", 1, Joint { limit: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], ..good_joints[1] }),
+        ("an anchor that isn't a number", 0, Joint { anchor: [[f32::NAN; 3]; 2], ..good_joints[0] }),
+    ];
+    for (name, index, joint) in held {
+        assert_eq!(world.hold(index, &joint), Status::INVALID_VALUE, "{name}");
+    }
     let pieces = [
         piece(SHAPE_PLANE, &[0.0, 2.0, 0.0, 0.0]),
         piece(SHAPE_BOX, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0]),
@@ -833,6 +847,7 @@ fn a_null_pointer_is_refused() {
         assert_eq!(sj_figure_start(world.0, &no_parts, states.as_ptr()), Status::NULL_POINTER);
         let no_joints = Figure { joints: null(), ..desc };
         assert_eq!(sj_figure_start(world.0, &no_joints, states.as_ptr()), Status::NULL_POINTER);
+        assert_eq!(sj_figure_joint(world.0, 0, null()), Status::NULL_POINTER);
         assert_eq!(sj_figure_ground(world.0, null(), 1), Status::NULL_POINTER);
         assert_eq!(sj_figure_step(world.0, null(), states.as_mut_ptr(), &mut report), Status::NULL_POINTER);
         assert_eq!(sj_figure_step(world.0, &STEP, null_mut(), &mut report), Status::NULL_POINTER);

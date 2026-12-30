@@ -8,7 +8,7 @@
 //!   the ground and each other, but not a part they're jointed to, nor one they overlap in the pose they're made in.
 //! - **It doesn't** damp, drive or put anything to sleep. The caller has every part's velocity between steps, and
 //!   changes it as it likes.
-//! - **Nothing allocates** after [`Figure::new`] (rule R6): not a start, new ground or a step.
+//! - **Nothing allocates** after [`Figure::new`] (rule R6): not a start, new ground, new limits or a step.
 //! - **The same calls give the same bits**, per architecture, whatever the figure did before its last start.
 //! - A figure may move between threads. Making one starts Jolt, as a world does.
 
@@ -43,8 +43,11 @@ pub struct Part {
 /// How far a joint lets its child turn against its parent, in radians within ±π.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JointLimit {
-    /// The child's axis within `swing` of the parent's, and its turn about it from `twist_min` to `twist_max`.
-    Cone { swing: f32, twist_min: f32, twist_max: f32 },
+    /// A shoulder: the child turns about its axis by `twist`, least and most, and then swings. The swing's rotation vector
+    /// has a part about the reference and one about axis × reference, and `swing` has the least and the most of the first,
+    /// then of the second, each pair either side of 0. Between two axes it stops at the ellipse through their bounds, so
+    /// four equal ones are a cone. A swing bound under 0.6° is taken for that much.
+    Ball { swing: [f32; 4], twist: [f32; 2] },
     /// A turn about the axis from `min` to `max`, by the right hand.
     Hinge { min: f32, max: f32 },
     /// An elbow: a hinge that gives a little and lets its child turn about its own length. The child lies along its
@@ -188,6 +191,14 @@ impl Figure {
     /// Starts it afresh from `states`. `desc` is what it was made with, though perhaps of other sizes.
     pub fn start(&mut self, desc: &FigureDesc<'_>, states: &[PartState]) -> Result<(), FigureError> {
         self.native.start(desc, states)
+    }
+
+    /// Holds it to `joints`, those it was made with but for their limits, axes, references and anchors, from the next step
+    /// on. No part moves for it. Only a joint that differs from what it holds is made anew, and only that one forgets what
+    /// the solver kept for it. Returns how many did. One that isn't right leaves every joint as it was: other parts, another
+    /// number of them, or another kind of limit.
+    pub fn set_joints(&mut self, joints: &[Joint]) -> Result<u32, FigureError> {
+        self.native.set_joints(joints)
     }
 
     /// The ground, in place of what it was: at most [`MAX_GROUND_PIECES`].

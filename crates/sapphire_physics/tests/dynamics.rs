@@ -7,7 +7,7 @@ use chain::{Chain, FLOOR, sheet, step};
 use glam::{Quat, Vec3};
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    Figure, FigureError, FigureStep, FigureWork, GroundPiece, MAX_PARTS, PartState,
+    Figure, FigureError, FigureStep, FigureWork, GroundPiece, JointLimit, MAX_PARTS, PartState,
 };
 
 /// Steps `figure` from `chain`'s start, damped so that it comes to rest, and returns the last step's work.
@@ -144,6 +144,49 @@ fn new_ground_starts_with_no_friction_from_the_old() {
     };
     let (never, shoved) = (slid(0), slid(5));
     assert!((never - shoved).abs() < 1e-4, "{never} m/s, and after shoves {shoved} m/s");
+}
+
+/// A figure held to what already holds it goes on as if nobody asked, to the bit. Held to something else, only the joints
+/// that differ are made anew, and a start gives it back what the start says.
+#[test]
+fn only_a_joint_whose_limits_change_is_made_anew() {
+    let mut chain = Chain::new(1.0);
+    let made = chain.joints.clone();
+    let mut states = chain.states.clone();
+    let mut figure = Figure::new(&chain.desc(), &states).unwrap();
+    figure.set_ground([FLOOR].into_iter()).unwrap();
+    let mut played = |figure: &mut Figure, chain: &Chain, hold: &[usize]| {
+        states.copy_from_slice(&chain.states);
+        figure.start(&chain.desc(), &states).unwrap();
+        for number in 0..120 {
+            if number % 4 == 1 {
+                let mut joints = chain.joints.clone();
+                for &joint in hold {
+                    if number == 61 {
+                        joints[joint].anchor[0].y += 1e-3;
+                    }
+                }
+                // Changed at one step and back at the next time it's asked.
+                let differ = if number == 61 || number == 65 { hold.len() as u32 } else { 0 };
+                assert_eq!(figure.set_joints(&joints), Ok(differ), "at {number}");
+            }
+            figure.step(&step(None), &mut states).unwrap();
+        }
+        states.clone()
+    };
+    let alone = played(&mut figure, &chain, &[]);
+    let held = played(&mut figure, &chain, &[1, 4]);
+    assert_ne!(alone, held);
+    assert_eq!(played(&mut figure, &chain, &[]), alone, "a start forgets it");
+
+    // A wrong one leaves them all, those before it too.
+    chain.joints[0].limit = JointLimit::Ball { swing: [-0.1, 0.1, -0.1, 0.1], twist: [0.0, 0.0] };
+    let mut wrong = chain.joints.clone();
+    wrong[2].limit = JointLimit::Hinge { min: 0.0, max: 1.0 };
+    assert_eq!(figure.set_joints(&wrong), Err(FigureError::Invalid), "another kind");
+    assert_eq!(figure.set_joints(&chain.joints[1..]), Err(FigureError::Invalid), "one too few");
+    assert_eq!(figure.set_joints(&made), Ok(0));
+    assert_eq!(figure.set_joints(&chain.joints), Ok(1));
 }
 
 #[test]

@@ -575,7 +575,7 @@ impl Limbs {
             Part { shape: Shape::Sphere { radius: 1.0 }, mass: 1.0, inertia: Vec3::ONE },
             |limit| match limit {
                 JointLimit::ConeTwist { swing, twist_min, twist_max } => {
-                    Limit::Cone { swing, twist_min, twist_max }
+                    Limit::Ball { swing: [-swing, swing, -swing, swing], twist: [twist_min, twist_max] }
                 }
                 JointLimit::Hinge { min, max } => Limit::Hinge { min, max },
             },

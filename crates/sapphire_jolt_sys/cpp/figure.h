@@ -24,7 +24,7 @@ typedef struct SjPart
     float inertia[3]; // kg m² about the part's own axes, each above 0 and together over 1e-6
 } SjPart;
 
-enum { SJ_CONE = 0, SJ_HINGE = 1, SJ_LOOSE_HINGE = 2 };
+enum { SJ_BALL = 0, SJ_HINGE = 1, SJ_LOOSE_HINGE = 2 };
 
 // Holds two parts together at a point. Anchors, axes and references are in each part's own space. An axis and its
 // reference are unit vectors at right angles.
@@ -32,17 +32,20 @@ typedef struct SjJoint
 {
     uint32_t parent;
     uint32_t child;
-    uint32_t kind; // SJ_CONE...
+    uint32_t kind; // SJ_BALL...
     float anchor[2][3]; // the parent's, then the child's
     float axis[2][3];
     float reference[2][3];
     // Radians, within ±π.
-    //   cone:        how far the child's axis may swing from the parent's, its least and greatest turn about it, and 0s
+    //   ball:        the child turns about its axis and then swings. The swing's rotation vector has a part about the
+    //                reference and one about axis × reference: the least and greatest of the first, then of the second,
+    //                each pair either side of 0, then the least and greatest turn about the axis. Between two axes a
+    //                swing stops at the ellipse through their bounds. A bound under 0.01 is taken for that much
     //   hinge:       the least and greatest turn about the axis, and 0s
     //   loose hinge: those of the hinge, then how far the child's reference may stray toward the axis, either way, above
     //                0 and under a quarter turn, then the child's least and greatest turn about its own reference. The
     //                child turns about its reference first, strays next and turns about the parent's axis last
-    float limit[5];
+    float limit[6];
 } SjJoint;
 
 typedef struct SjFigure
@@ -109,6 +112,9 @@ SjStatus sj_figure_create(uint64_t world, const SjFigure *figure, const SjPartSt
 // Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and joints
 // it was made with, though perhaps of other sizes.
 SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartState *states) noexcept;
+// Holds one of its joints to `joint`, the same two parts by the same kind of limit, from the next step on. The parts stay
+// as they are, and so does all the solver has kept for the other joints. A start makes every joint anew.
+SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) noexcept;
 // The ground, in place of what it was. At most SJ_MAX_PIECES.
 SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count) noexcept;
 // Moves the figure on. `states` holds each part's velocity to begin with, though a held part's isn't read, and gets how

@@ -26,12 +26,15 @@ pub struct Part {
     pub inertia: [f32; 3],
 }
 
-/// [`Joint::limit`]: how far the child's axis may swing from the parent's, its least and greatest turn about it, and 0s.
-pub const JOINT_CONE: u32 = 0;
+/// [`Joint::limit`]: the child turns about its axis and then swings. The swing's rotation vector has a part about the
+/// reference and one about axis × reference: the least and greatest of the first, then of the second, each pair either
+/// side of 0, then the least and greatest turn about the axis. Between two axes a swing stops at the ellipse through their
+/// bounds. A bound under 0.01 is taken for that much.
+pub const JOINT_BALL: u32 = 0;
 /// [`Joint::limit`]: the least and greatest turn about the axis, and 0s.
 pub const JOINT_HINGE: u32 = 1;
 /// [`Joint::limit`]: the least and greatest turn about the parent's axis, how far the child's reference may stray toward
-/// that axis, either way, above 0 and under a quarter turn, and the child's least and greatest turn about its reference.
+/// that axis, either way, above 0 and under a quarter turn, the child's least and greatest turn about its reference, and 0.
 /// The child turns about its reference first, strays next and turns about the parent's axis last.
 pub const JOINT_LOOSE_HINGE: u32 = 2;
 
@@ -41,7 +44,7 @@ pub const JOINT_LOOSE_HINGE: u32 = 2;
 pub struct Joint {
     pub parent: u32,
     pub child: u32,
-    /// [`JOINT_CONE`], [`JOINT_HINGE`] or [`JOINT_LOOSE_HINGE`].
+    /// [`JOINT_BALL`], [`JOINT_HINGE`] or [`JOINT_LOOSE_HINGE`].
     pub kind: u32,
     pub anchor: [[f32; 3]; 2],
     /// Unit vectors.
@@ -49,7 +52,7 @@ pub struct Joint {
     /// Unit vectors at right angles to the axes.
     pub reference: [[f32; 3]; 2],
     /// Radians, within ±π.
-    pub limit: [f32; 5],
+    pub limit: [f32; 6],
 }
 
 #[repr(C)]
@@ -132,7 +135,7 @@ pub struct FigureReport {
 // `cpp/figure.cpp` holds its own to the same sizes.
 const _: () = {
     assert!(size_of::<Part>() == 32);
-    assert!(size_of::<Joint>() == 104);
+    assert!(size_of::<Joint>() == 108);
     assert!(size_of::<Figure>() == 48);
     assert!(size_of::<PartState>() == 52);
     assert!(size_of::<Piece>() == 44);
@@ -149,6 +152,9 @@ unsafe extern "C" {
     /// Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and
     /// joints it was made with, though perhaps of other sizes.
     pub fn sj_figure_start(world: u64, figure: *const Figure, states: *const PartState) -> Status;
+    /// Holds one of its joints to `joint`, the same two parts by the same kind of limit, from the next step on. The parts
+    /// stay as they are, and so does all the solver has kept for the other joints. A start makes every joint anew.
+    pub fn sj_figure_joint(world: u64, index: u32, joint: *const Joint) -> Status;
     /// The ground, in place of what it was. At most [`MAX_PIECES`].
     pub fn sj_figure_ground(world: u64, pieces: *const Piece, count: u32) -> Status;
     /// Moves the figure on. `states` holds each part's velocity to begin with, though a held part's isn't read, and gets

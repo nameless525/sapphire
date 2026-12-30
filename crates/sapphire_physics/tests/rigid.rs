@@ -755,7 +755,7 @@ fn a_light_ball_leaves_a_corner_too() {
 /// the prop's way along the wall, and the character stood in it for good.
 #[test]
 fn a_light_prop_goes_along_a_wall_of_flush_boxes() {
-    let corners = [(2.0, true, false), (1.0, true, false), (1.0, true, true)];
+    let corners = [(2.0, true, false), (1.0, true, false), (0.5, true, false), (1.0, true, true)];
     for (wide, corner, ball) in corners.into_iter().chain([(0.25, false, false), (0.25, false, true)]) {
         for speed in [2.0, 8.0] {
             let mut rng = Rng(5);
@@ -942,13 +942,39 @@ fn light_crates_in_a_row_at_a_wall_go_along_it() {
     }
 }
 
-/// The search for what holds a row reaches the wall behind a long one. Past it a crate was thrown up to 10 m up.
+/// A crate that's pushed at one shoves it along if that's the lighter. The cylinder doesn't slow for what weighs more: it
+/// drove the crate up on that, so it goes past.
+#[test]
+fn a_light_crate_shoves_a_lighter_one_along_and_goes_past_a_heavier() {
+    for speed in [2.0, 4.0, 8.0] {
+        for (ahead, along) in [(2.0, true), (4.9, true), (5.0, false), (12.0, false)] {
+            let mut world = on_the_slab();
+            for (id, x, mass) in [(0, 1.0, 5.0), (1, 1.65, ahead)] {
+                let shape = Shape::Box { half_extents: Vec3::splat(0.3) };
+                world.add_rigid(RigidId(id), &prop(shape, Vec3::new(x, 0.3, 0.02), light(), mass)).unwrap();
+            }
+            settle(&mut world);
+            add_player(&mut world, Vec3::ZERO);
+            let mut most = 0.0_f32;
+            for _ in 0..(3.0 / speed / DT) as u32 {
+                walk(&mut world, Vec3::X * speed);
+                most = world.rigid_bodies().iter().map(bottom).fold(most, f32::max);
+            }
+            let (first, player) = (at(&world, 0), world.body_pose(PLAYER).unwrap().position);
+            let before = first.x > player.x + 0.3 && first.z.abs() < 0.3;
+            assert!(before == along && most < 0.1, "at {speed} m/s, {ahead} kg: {first}, {most} m up");
+        }
+    }
+}
+
+/// The search for what holds a row reaches the wall behind a long one. Past it a crate was thrown up to 10 m up. Where the
+/// first shoved the others along whatever they weighed, one went 2.6 m up at 8 m/s.
 #[test]
 fn a_long_row_of_light_crates_at_a_wall_isnt_thrown() {
     let mut rng = Rng(5);
-    for speed in [2.0, 4.0] {
+    for speed in [2.0, 4.0, 8.0] {
         let mut most = 0.0_f32;
-        for _ in 0..50 {
+        for _ in 0..200 {
             let wall = Shape::Box { half_extents: Vec3::new(0.5, 2.0, 20.0) };
             let wall = fixed(1, StaticShape::Convex(wall), Vec3::new(30.5, 2.0, 0.0), Group::World.mask());
             let mut world = world(vec![slab(), wall]);
@@ -958,7 +984,7 @@ fn a_long_row_of_light_crates_at_a_wall_isnt_thrown() {
                 from -= 1.1 * half + rng.range(0.0, 0.1);
                 let shape = Shape::Box { half_extents: Vec3::splat(half) };
                 let place = Vec3::new(from, half, rng.range(-0.1, 0.1));
-                let mut desc = prop(shape, place, light(), 3.0);
+                let mut desc = prop(shape, place, light(), rng.range(2.0, 8.0));
                 desc.pose.rotation = turned(Vec4::new(0.0, rng.range(-0.05, 0.05), 0.0, 1.0));
                 world.add_rigid(RigidId(id), &desc).unwrap();
                 from -= 1.1 * half;
@@ -972,6 +998,52 @@ fn a_long_row_of_light_crates_at_a_wall_isnt_thrown() {
         }
         assert!(most < 0.3, "at {speed} m/s: {most} m up");
     }
+}
+
+/// Twenty props in a heap at a wall.
+fn heap(rng: &mut Rng) -> PhysicsWorld {
+    let mut world = world(vec![slab(), wall_at(20.0)]);
+    for id in 0..20_u8 {
+        let half = rng.range(0.1, 0.4);
+        let shape = match id % 3 {
+            0 => Shape::Box { half_extents: Vec3::splat(half) },
+            1 => Shape::Capsule { half_height: 0.8 * half, radius: 0.7 * half },
+            _ => Shape::Sphere { radius: 0.9 * half },
+        };
+        let [x, y, z] = [id % 7 / 2, id / 7, id % 7 % 2].map(f32::from);
+        let place = Vec3::new(19.5 - 0.62 * x, 0.45 + 0.9 * y, 0.75 * z - 0.6);
+        let near = Vec3::new(rng.range(-0.05, 0.05), 0.0, rng.range(-0.05, 0.05));
+        let mut desc = prop(shape, place + near, light(), rng.range(2.0, 8.0));
+        desc.pose.rotation = turned(Vec4::new(0.0, rng.range(-1.0, 1.0), 0.0, 1.0));
+        desc.spin_damping = 1.0;
+        world.add_rigid(RigidId(id.into()), &desc).unwrap();
+    }
+    run(&mut world, 180);
+    world
+}
+
+/// Heavier ones stop a prop only until the character is over its middle. After that it can't go past, and it was waded
+/// through for up to a quarter of a second.
+#[test]
+fn a_heap_is_waded_through_quickly() {
+    let mut rng = Rng(5);
+    let mut longest = 0;
+    for _ in 0..100 {
+        let mut world = heap(&mut rng);
+        add_player(&mut world, Vec3::X * 15.0);
+        let mut stay = [0; 20];
+        for _ in 0..(5.0 / 2.0 / DT) as u32 {
+            walk(&mut world, Vec3::X * 2.0);
+            let player = world.body_pose(PLAYER).unwrap().position;
+            for (body, stay) in world.rigid_bodies().iter().zip(&mut stay) {
+                let off = (body.state.position.as_vec3() - player).with_y(0.0).length();
+                let within = off < 0.35 && body.state.position.y < 1.8;
+                *stay = if within { *stay + 1 } else { 0 };
+                longest = longest.max(*stay);
+            }
+        }
+    }
+    assert!(longest < 8, "{longest} steps on end");
 }
 
 /// Neither of two characters gives way to the other's crate. It goes aside from between them, where it was pressed right into

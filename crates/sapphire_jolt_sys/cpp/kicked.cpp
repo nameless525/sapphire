@@ -48,20 +48,29 @@ public:
             off -= up.Dot(off) * up;
             // What it's hardly to one side of doesn't say which side is the nearest.
             Vec3 way = (down < cUnder ? down * up - axis : off).NormalizedOr(mAt.GetAxisX());
+            // By what it's in the cylinder already, and what the cylinder does in this step.
+            float far = hit.mPenetrationDepth + max(0.0f, mCylinder.GetLinearVelocity().Dot(way)) * mStep;
+            // Once the cylinder is over its middle there's no going past it.
+            bool weigh = off.LengthSq() >= Square(mRadius);
             Stand stand;
-            Vec3 wall, along = way;
-            bool held = IsPressed(hit, way) && IsHeld(stand, way, up, wall);
-            if (held && Clear(up, stand, along))
-                held = IsHeld(stand, along, up, wall);
+            Met by;
+            if (IsPressed(hit, way))
+                by = Stop(stand, way, up, far, weigh);
+            Vec3 along = way;
+            if (by.body != nullptr && Clear(up, stand, along))
+                by = Stop(stand, along, up, far, weigh);
+            bool held = by.body != nullptr;
             if (held)
             {
-                way = (off - off.Dot(wall) * wall).NormalizedOr(up.Cross(wall));
-                if (!HasRoom(hit, stand, way, up))
-                {
-                    way = -way;
-                    if (!HasRoom(hit, stand, way, up))
-                        return;
-                }
+                Vec3 beside = (off - off.Dot(by.off) * by.off).NormalizedOr(up.Cross(by.off));
+                if (HasRoom(hit, stand, beside, up))
+                    way = beside;
+                else if (HasRoom(hit, stand, -beside, up))
+                    way = -beside;
+                else if (by.light && Stop(stand, along, up, far, false).body == nullptr)
+                    held = false; // so it goes on, and shoves them along
+                else
+                    return;
             }
             if (under || held)
                 mTo.AddHit(Aside(hit, way));
@@ -86,8 +95,9 @@ private:
     // As a cosine. By less, a cylinder as wide as a character goes past having clipped a corner by under 2 cm, which is what
     // the solver leaves bodies in each other.
     static constexpr float cGlance = 0.3f;
-    // Light bodies in a row that are looked through for what holds the last. A longer row is pushed as if it could go, and
-    // what can't is thrown: with 8, one of nine crates at a wall went over 10 m up. Only a long row costs anything.
+    // Light bodies in a row that are looked through for what holds the last. What outweighs so many together is pushed as if it
+    // could go, and what can't is thrown: with 8, one of nine crates at a wall went over 10 m up. Only a long row costs
+    // anything.
     static constexpr int cRow = 32;
 
     // Whether the cylinder drives the body along `way` in this step, or is in it already. Jolt also tells of one that's near.
@@ -191,48 +201,52 @@ private:
         }
     }
 
-    // Whether what the cylinder doesn't push is in the body's way, or in that of the light ones before it, and the way off it.
-    // The body is asked about as it stands, and the others where they are.
-    bool IsHeld(Stand stand, Vec3Arg way, Vec3Arg up, Vec3 &wall) const
-    {
-        const Body *body = &mBody;
-        for (int i = 0; i < cRow && body != nullptr; ++i)
-        {
-            Met met = Next(*body, stand, way, up, false, cNear);
-            wall = met.off;
-            if (met.body != nullptr)
-                return true;
-            body = Next(*body, stand, way, up, true, cNear).body;
-            stand = {};
-        }
-        return false;
-    }
-
-    // Whether the body can go all of the way it takes to clear the cylinder, with the light ones it shoves along. By the next
-    // few centimetres alone it would swing in a corner: what it went out of the corner is room to go back.
-    bool HasRoom(const CollideShapeResult &hit, Stand stand, Vec3Arg way, Vec3Arg up) const
-    {
-        const Body *body = &mBody;
-        float left = max(cNear, Aside(hit, way).mPenetrationDepth);
-        for (int i = 0; i < cRow && body != nullptr && left > 0.0f; ++i)
-        {
-            if (Next(*body, stand, way, up, false, left).body != nullptr)
-                return false;
-            Met next = Next(*body, stand, way, up, true, left);
-            body = next.body;
-            left -= next.gap;
-            stand = {};
-        }
-        return true;
-    }
-
     // What's in a body's way.
     struct Met
     {
         const Body *body = nullptr;
         float gap = 0.0f; // to it
         Vec3 off = Vec3::sZero(); // the way off it, level
+        bool light = false; // the cylinder pushes it too
     };
+
+    // What stops the body if it's pushed `far` along `way` with the light ones it shoves along, gaps and all: what the
+    // cylinder doesn't push, in its way or in that of the last of them. The body is asked about as it stands, and the others
+    // where they are.
+    //
+    // With `weigh`, light ones that weigh as much as it does stop it too. The cylinder has no mass that they could slow, so
+    // it drives the first of a row at its full speed into the rest, which stand still: one of them trips, the first climbs
+    // on it, and the cylinder drives it on up. What's lighter than the body gives way before that.
+    Met Stop(Stand stand, Vec3Arg way, Vec3Arg up, float far, bool weigh) const
+    {
+        const Body *body = &mBody;
+        float left = max(cNear, far), ahead = 0.0f;
+        for (int i = 0; i < cRow && left > 0.0f; ++i)
+        {
+            Met met = Next(*body, stand, way, up, false, left);
+            if (met.body != nullptr)
+                return met;
+            met = Next(*body, stand, way, up, true, left);
+            if (met.body == nullptr)
+                break;
+            ahead += Mass(*met.body);
+            if (weigh && ahead >= Mass(mBody))
+                return met;
+            left -= met.gap;
+            body = met.body;
+            stand = {};
+        }
+        return {};
+    }
+
+    // Whether the body can go all of the way it takes to clear the cylinder. By the next few centimetres alone it would swing
+    // in a corner: what it went out of the corner is room to go back.
+    bool HasRoom(const CollideShapeResult &hit, const Stand &stand, Vec3Arg way, Vec3Arg up) const
+    {
+        return Stop(stand, way, up, Aside(hit, way).mPenetrationDepth, false).body == nullptr;
+    }
+
+    static float Mass(const Body &body) { return 1.0f / body.GetMotionProperties()->GetInverseMass(); }
 
     // What's in the body's way within `reach` and too steep to go up, of what the cylinder pushes or doesn't.
     Met Next(const Body &body, const Stand &stand, Vec3Arg way, Vec3Arg up, bool pushed, float reach) const
@@ -251,7 +265,7 @@ private:
             return {};
         Vec3 into = hit->mPenetrationAxis;
         Vec3 off = (up.Dot(into) * up - into).Normalized();
-        return { mSystem.GetBodyLockInterfaceNoLock().TryGetBody(hit->mBodyID2), hit->mFraction * reach, off };
+        return { mSystem.GetBodyLockInterfaceNoLock().TryGetBody(hit->mBodyID2), hit->mFraction * reach, off, pushed };
     }
 
     // As far over the body's middle as under it, all along its side, so that it isn't tipped. A round one has no side, and

@@ -56,14 +56,14 @@ fn a_full_room_allocates_nothing() {
     }
 }
 
-/// The room for eight is 210 KiB and the one for six 142, the answer's in it.
+/// The room for eight is 196 KiB and the one for six 138, the answer's in it.
 #[test]
 fn a_room_is_as_small_as_was_planned() {
     assert!(alloc::is_installed());
     if !PER_THREAD_COUNTS {
         return;
     }
-    for (room, most) in [(Room::EIGHT, 210), (Room::SIX, 142)] {
+    for (room, most) in [(Room::EIGHT, 196), (Room::SIX, 138)] {
         let (_made, used) = alloc::count_in_scope(|| (Scratch::new(room), Solution::new(room)));
         eprintln!("{} members: {} KiB", room.members, used.bytes.div_ceil(1024));
         assert!(used.bytes <= most * 1024, "{} members: {} bytes", room.members, used.bytes);

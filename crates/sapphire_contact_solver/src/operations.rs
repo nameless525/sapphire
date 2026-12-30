@@ -99,21 +99,20 @@ fn price(scene: &Scene, iterations: u8) -> (u64, u8) {
 /// The most that each of [`cases`] may cost, in thousands of operations a member: what it costs now, and 3 % for a
 /// change that means no harm. A dearer one says why.
 ///
-/// The aim is 120 a tick. These begin at the clips, which takes more iterations than going on from the last tick will, and
-/// the matrix is made anew each time a limit comes or goes. A goal that's under way costs 5 more: its rows ask of each
-/// entry how it was before the legs were folded.
+/// The aim is 120 a tick. These begin at the clips, which takes more iterations than going on from the last tick will. A
+/// goal that's under way costs 5 more: its rows ask of each entry how it was before the legs were folded.
 ///
 /// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross.
 const CEILINGS: [(&str, u64); 9] = [
-    ("a handshake", 245),
-    ("a handshake at half weight", 176),
-    ("a handshake out of reach", 308),
-    ("a palm on their own chest", 387),
-    ("one alone on low ground", 194),
-    ("two back to back", 101),
-    ("a ring of six", 788),
-    ("five hold one", 587),
-    ("seven hold one", 1135),
+    ("a handshake", 236),
+    ("a handshake at half weight", 164),
+    ("a handshake out of reach", 315),
+    ("a palm on their own chest", 309),
+    ("one alone on low ground", 182),
+    ("two back to back", 95),
+    ("a ring of six", 571),
+    ("five hold one", 385),
+    ("seven hold one", 548),
 ];
 
 #[test]

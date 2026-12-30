@@ -21,7 +21,8 @@ pub struct Room {
     /// Eight at most.
     pub members: usize,
     pub goals: usize,
-    /// Three a goal, or four where it may slide, two more for facing or three for a whole frame, and one for each limit that a joint is near.
+    /// Three a goal, or four where it may slide, two more for facing or three for a whole frame, and one for each limit
+    /// that a joint is near.
     pub rows: usize,
     /// The numbers in the matrix.
     pub numbers: usize,
@@ -32,12 +33,12 @@ pub struct Room {
 
 impl Room {
     /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: the
-    /// matrix is full first. With every heel and ball planted it holds some 26 more goals between two members whose
+    /// matrix is full first. With every heel and ball planted it holds some 21 more goals between two members whose
     /// normals should meet, and the limits of joints and what keeps bodies apart share it.
     pub const EIGHT: Self =
-        Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 320, numbers: 9_000, pairs: 1_600 };
-    /// For up to six: with every heel and ball planted, some 18 more goals of that kind.
-    pub const SIX: Self = Self { members: 6, goals: 72, rows: 200, numbers: 4_300, pairs: 1_400 };
+        Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 280, numbers: 6_000, pairs: 1_600 };
+    /// For up to six: with every heel and ball planted, some 16 more goals of that kind.
+    pub const SIX: Self = Self { members: 6, goals: 72, rows: 180, numbers: 3_500, pairs: 1_400 };
 }
 
 /// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads.

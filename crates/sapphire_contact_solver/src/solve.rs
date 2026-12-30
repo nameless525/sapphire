@@ -146,13 +146,13 @@ impl<R: Real> Work<R> {
     /// long it is. None where it's no step: a number that isn't one is none either, and the pose stays the last one that
     /// was a pose.
     ///
-    /// What the step would take through each other gets a row, and it's solved again from where it began.
+    /// What the step would take through each other gets a row, and the same step is solved again with those.
     fn go(&mut self, omega: R, mut left_out: usize, ended: &mut Ended) -> Option<(R, R)> {
         self.before.clear();
         self.before.extend(self.figures.iter().map(Figure::pose));
+        self.set_out();
         let mut tries = MOST_CROSSINGS;
         let gone = loop {
-            self.set_out();
             ended.gave_up = ended.gave_up.saturating_add(u8::from(!self.press()));
             ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
             let went = self.length(R::of(SETTLED_ARM));
@@ -166,9 +166,16 @@ impl<R: Real> Work<R> {
             if tries == 0 || !self.pairs.find_crossed(&self.figures, |pair| self.rows.has(pair)) {
                 break (omega, went);
             }
-            self.go_back();
             tries -= 1;
-            left_out += self.rows.add_crossed(&self.figures, &self.pairs, &mut self.matrix.spreads);
+            self.go_back();
+            left_out +=
+                self.rows.add_crossed(&self.figures, &self.eases, &self.pairs, &mut self.matrix.spreads);
+            if ended.iterations == 0 {
+                // Nothing had pulled yet. Now it's known how stiff that makes everybody, and it's as good as a step more.
+                self.set_out();
+            } else {
+                self.want();
+            }
         };
         self.pairs.arrive();
         // One that was cut short is kept too: two of them to and fro would never be damped otherwise.
@@ -193,7 +200,6 @@ impl<R: Real> Work<R> {
 
     /// Works out how stiff each joint is this time, and what each row wants.
     fn set_out(&mut self) {
-        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
         for (m, figure) in self.figures.iter().enumerate() {
             let eases = stiffened(figure, m, &self.rows.list);
             let offset = figure.offset();
@@ -207,12 +213,21 @@ impl<R: Real> Work<R> {
                     back.turns[s] = offset.turns[s].times(-(eases.turns[s] / figure.eases.turns[s]));
                 }
             }
-            motion[m] = motions(figure, back, self.rows.carrying[m]);
             self.eases[m] = eases;
         }
+        self.matrix.forget();
         self.wanted.clear();
-        let back = &self.back;
-        self.wanted.extend(self.rows.list.iter().map(|row| -row.error - row.push.change(&motion, back)));
+        self.want();
+    }
+
+    /// Works out what each row wants that it isn't known of yet.
+    fn want(&mut self) {
+        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+        for (m, figure) in self.figures.iter().enumerate() {
+            motion[m] = motions(figure, &self.back[m], self.rows.carrying[m]);
+        }
+        let new = &self.rows.list[self.wanted.len()..];
+        self.wanted.extend(new.iter().map(|row| -row.error - row.push.change(&motion, &self.back)));
     }
 
     /// Finds which rows that only push are in force, with every goal in force: solves, lets go of those that would pull, takes up those that

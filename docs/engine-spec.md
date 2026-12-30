@@ -3842,7 +3842,7 @@ At runtime, dynamic resolution adjusts the render scale from GPU timings and the
   - **Where one was:** `Simulation::props()` has the last two ticks' places. One that was just added, started over or come back to by a zone change has no place before, and is drawn where it is.
   - **In the tick:** `CombatSet::Movement` runs `props::step_props` after root motion and before the controller, by the world clock's time of this tick. Characters then move against where props are, and tell the solver the velocity they have left. Hits find props too, and `resolve::knock_props` pushes them.
   - **Pushing:** a heavy prop is ground and a wall. What runs into it pushes it with up to `ControllerProfile::push_force` (450 N by default), so 60 kg goes at a third of a runner's speed and 300 kg stays. No document can name that number yet.
-  - **Checksum:** step checksums hold the props of the zone the simulation is in and of those on the shelf, and nothing with none. The room is in `tables_hash`.
+  - **Checksum:** step checksums hold the props of the zone the simulation is in and of those on the shelf, and nothing with none. No room, for props or for actors, changes what the solver does, so none is in `tables_hash`.
 - **Step:** none for a world without rigid bodies. A move or a new pose applies at once, so queries later in the same tick read it, and `FixedPhysics` has nothing to do.
 - **Hit detection is not rigid-body physics.** `HitQuery` uses this crate's shapes and casts:
   - Hitboxes are spheres, capsules or oriented boxes that follow bones through tables baked at cook time, so the simulation runs headless and never reads a pose. During a blend the visible bone can differ slightly from its volume, which the debug view shows.

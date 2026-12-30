@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import arm_limits
+import hero_reactions
 import locomotion
 import moves
 from elbow import (
@@ -39,6 +40,7 @@ class ElbowTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             cls.attacks = [build() for build in moves.MOVES]
             posed = [moves.dash_attack()] + [move for move, _ in locomotion.built()]
+            posed += [build() for build in hero_reactions.BUILDERS.values()]
         cls.pairs = [(move, settle(move)) for move in posed]
 
     def test_no_arm_turns_further_than_a_clip_may(self):

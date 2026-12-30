@@ -391,7 +391,7 @@ fn six_held_still_are_still() {
         let (mut sum, mut count, mut widest) = (0.0, 0, 0.0_f32);
         for number in 0..seconds(13.0) {
             if changes && number % 2 == 0 {
-                group.figure.change_ground(ground(number).into_iter()).unwrap();
+                group.figure.set_ground(ground(number).into_iter()).unwrap();
             }
             group.step(DOWN);
             if number >= seconds(3.0) {
@@ -407,7 +407,7 @@ fn six_held_still_are_still() {
             state.position += by;
         }
         let ground = GroundPiece::Sphere { center: by + Vec3::X * 3.0, radius: 0.2 };
-        group.figure.change_ground([FLOOR, ground].into_iter()).unwrap();
+        group.figure.set_ground([FLOOR, ground].into_iter()).unwrap();
         let mut shifted = 0.0_f32;
         for _ in 0..seconds(1.0) {
             group.step(DOWN);

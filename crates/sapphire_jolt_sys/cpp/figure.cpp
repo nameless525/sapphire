@@ -616,19 +616,9 @@ public:
         return true;
     }
 
+    // Forgets the contacts with a piece that isn't the one of its number before, and no other. Jolt knows a contact by that
+    // number, and would begin the next step with the friction of whatever had it.
     void SetGround(const SjPiece *pieces, uint count)
-    {
-        if (mGround.IsMadeOf(pieces, count))
-            return;
-        mGround.Set(pieces, count);
-        // Jolt knows a contact by its piece's number, and would begin the next step with the friction of whatever had
-        // that number before.
-        Nothing nothing(EStateRecorderState::Contacts);
-        mSystem.RestoreState(nothing);
-    }
-
-    // As SetGround, but only a contact with another piece than before is forgotten.
-    void ChangeGround(const SjPiece *pieces, uint count)
     {
         if (mGround.IsMadeOf(pieces, count))
             return;
@@ -1046,17 +1036,17 @@ SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) n
     });
 }
 
-SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count, uint32_t keeps) noexcept
+SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count) noexcept
 {
     if (pieces == nullptr && count != 0)
         return SJ_NULL_POINTER;
-    if (count > SJ_MAX_PIECES || keeps > 1)
+    if (count > SJ_MAX_PIECES)
         return SJ_INVALID_VALUE;
     for (uint i = 0; i < count; ++i)
         if (!Ground::IsValid(pieces[i]))
             return SJ_INVALID_VALUE;
     return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
-        keeps != 0 ? in.ChangeGround(pieces, count) : in.SetGround(pieces, count);
+        in.SetGround(pieces, count);
         return SJ_OK;
     });
 }

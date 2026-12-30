@@ -475,8 +475,8 @@ fn the_same_ground_again_is_no_new_ground() {
     }
 }
 
-/// A heavy stack, solved in few passes, stands by what it knows from the step before. A ball that rolls past takes that
-/// from it only if the ground is set anew.
+/// A heavy stack, solved in few passes, stands by what it knows from the step before. A ball that rolls past
+/// takes nothing of that from it. If all were forgotten at each tick, its top would sink by a metre.
 #[test]
 fn ground_that_changes_elsewhere_is_forgotten_by_nobody() {
     let mut stack = Crowd::new(0, 0);
@@ -499,10 +499,9 @@ fn ground_that_changes_elsewhere_is_forgotten_by_nobody() {
         }
         stack.states[3].position.distance(states[3].position)
     };
-    let kept = sinks(|figure, pieces| figure.change_ground(pieces.into_iter()).unwrap());
-    let still = sinks(|figure, _| figure.change_ground([FLOOR].into_iter()).unwrap());
-    let forgotten = sinks(|figure, pieces| figure.set_ground(pieces.into_iter()).unwrap());
-    assert!(kept < 1.1 * still && forgotten > 0.5, "{kept} m, {still} m on ground that stays, {forgotten} m");
+    let still = sinks(|figure, _| figure.set_ground([FLOOR].into_iter()).unwrap());
+    let kept = sinks(|figure, pieces| figure.set_ground(pieces.into_iter()).unwrap());
+    assert!(kept < 1.1 * still && still < 0.002, "{kept} m, and {still} m on ground that stays");
 }
 
 /// A ball that closes in by 5 cm in a step on one 2.5 cm away is too slow to be swept. It's stopped if the step reaches that
@@ -546,8 +545,12 @@ fn another_piece_in_a_place_is_new_to_all() {
         }
         all
     };
-    let kept = rolls(|figure, piece| figure.change_ground([piece].into_iter()).unwrap());
-    assert!(kept == rolls(|figure, piece| figure.set_ground([piece].into_iter()).unwrap()));
+    let changed = rolls(|figure, piece| figure.set_ground([piece].into_iter()).unwrap());
+    let anew = rolls(|figure, piece| {
+        figure.set_ground([].into_iter()).unwrap();
+        figure.set_ground([piece].into_iter()).unwrap();
+    });
+    assert!(changed == anew);
 }
 
 #[test]

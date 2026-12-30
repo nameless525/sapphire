@@ -326,11 +326,7 @@ impl NativeFigure {
         checked(unsafe { sys::sj_figure_joint(self.world, index as u32, &joint(to)) })
     }
 
-    pub(crate) fn set_ground(
-        &mut self,
-        from: impl Iterator<Item = GroundPiece>,
-        keeps: bool,
-    ) -> Result<(), FigureError> {
+    pub(crate) fn set_ground(&mut self, from: impl Iterator<Item = GroundPiece>) -> Result<(), FigureError> {
         let mut pieces = [sys::Piece::default(); MAX_GROUND_PIECES];
         let mut count = 0;
         for from in from {
@@ -338,7 +334,7 @@ impl NativeFigure {
             count += 1;
         }
         // SAFETY: as many pieces as the count says, valid for the call.
-        checked(unsafe { sys::sj_figure_ground(self.world, pieces.as_ptr(), count as u32, u32::from(keeps)) })
+        checked(unsafe { sys::sj_figure_ground(self.world, pieces.as_ptr(), count as u32) })
     }
 
     pub(crate) fn step(

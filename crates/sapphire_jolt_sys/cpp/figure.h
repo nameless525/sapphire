@@ -161,10 +161,9 @@ SjStatus sj_figure_apart(uint64_t world, const uint32_t *apart) noexcept;
 // Holds one of its joints to `joint`, the same two parts by the same kind of limit, from the next step on. The parts stay
 // as they are, and so does all the solver has kept for the other joints. A start makes every joint anew.
 SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) noexcept;
-// The ground, in place of what it was. At most SJ_MAX_PIECES. Nothing happens if it's the same. Else the parts forget how they
-// pushed in the last step, each other too, or if `keeps` is 1, only how they pushed a piece that isn't the same as the one in
-// its place before.
-SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count, uint32_t keeps) noexcept;
+// The ground, in place of what it was. At most SJ_MAX_PIECES. The parts forget how they pushed a piece that isn't the same as
+// the one in its place before, and nothing else.
+SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count) noexcept;
 // Moves the figure on. `states` holds each part's velocity to begin with, though a led part's isn't read, and gets how
 // each part stands and moves after it. An empty place's stays as it was. SJ_STEP_OVERFLOW as in sj_world_step, with everything written.
 // `tell`, if there is one, hears of every push in this step. It hears of none if the step overflowed. Not in them: friction,

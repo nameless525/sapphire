@@ -122,7 +122,7 @@ statuses! {
 }
 
 /// The version of the functions and types here.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// How the library says it was built. Every flag is 0 or 1.
 #[repr(C)]

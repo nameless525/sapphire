@@ -112,6 +112,19 @@ fn a_hug_goes_round() {
     assert!(deepest(&scene, &bench.poses(&scene)) > 0.03 && report.deepest == 0.0, "{report:?}");
 }
 
+/// A list with room for fewer pairs goes less far and is made more often. It leaves none out, and the pose is the same.
+#[test]
+fn a_short_list_does_as_well() {
+    let scene = five_hold_one();
+    let [mut long, mut short] = [6000, 500].map(|pairs| Bench::with(Room { pairs, ..Room::EIGHT }));
+    let ended = [&mut long, &mut short].map(|bench| bench.solve(&scene, 200));
+    assert!(ended.iter().all(|report| report.settled && report.left_out == 0), "{ended:?}");
+    for (a, b) in long.poses(&scene).iter().zip(&short.poses(&scene)) {
+        let off = apart(a, b);
+        assert!(off < 1e-3, "{off} m");
+    }
+}
+
 /// Two whose clips have them in each other are moved apart, though nobody asked for anything.
 #[test]
 fn clips_that_overlap_are_moved_apart() {

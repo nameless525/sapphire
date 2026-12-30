@@ -110,9 +110,9 @@ const CEILINGS: [(&str, u64); 9] = [
     ("a palm on their own chest", 309),
     ("one alone on low ground", 182),
     ("two back to back", 95),
-    ("a ring of six", 571),
-    ("five hold one", 385),
-    ("seven hold one", 548),
+    ("a ring of six", 537),
+    ("five hold one", 330),
+    ("seven hold one", 498),
 ];
 
 #[test]

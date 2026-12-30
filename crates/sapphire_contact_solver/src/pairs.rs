@@ -71,7 +71,7 @@ impl Listed {
 /// the place it touches.
 #[derive(Clone, Copy, Debug)]
 struct Joined<R> {
-    acts: [Option<Name>; 2],
+    acts: [Name; 2],
     near: [u32; 2],
     weight: R,
 }
@@ -153,6 +153,8 @@ pub(crate) struct Pairs<R> {
     /// Whether anything is kept apart.
     keep_out: bool,
     joined: Vec<Joined<R>>,
+    /// Which capsules of each member act for a contact: a bit each.
+    acting: [u32; MEMBERS],
     pub kept: Vec<Kept<R>>,
     /// The capsules of each member's hands, left and right. One that holds or touches is as long as its palm: its
     /// fingers bend round what they meet, and that isn't this solver's.
@@ -205,6 +207,7 @@ impl<R: Real> Pairs<R> {
         let count = figures.len();
         self.keep_out = problem.keep_out;
         self.joined.clear();
+        self.acting = [0; MEMBERS];
         self.kept.clear();
         self.hands.clear();
         self.hands.extend(figures.iter().map(|figure| HANDS.map(|hand| figure.capsules[hand])));
@@ -297,18 +300,28 @@ impl<R: Real> Pairs<R> {
             }
             near
         });
-        self.joined.push(Joined { acts, near, weight });
+        // One with the world joins no two.
+        if let [Some(a), Some(b)] = acts {
+            for (member, c) in [a, b].map(whose) {
+                self.acting[member] |= 1 << c;
+            }
+            self.joined.push(Joined { acts: [a, b], near, weight });
+        }
     }
 
     /// How far a contact joins `pair`: nothing keeps it apart at 1.
     fn joined(&self, pair: [Name; 2]) -> R {
+        let acts = |(member, c): (usize, usize)| self.acting[member] >> c & 1 != 0;
+        if !pair.map(whose).into_iter().any(acts) {
+            return R::ZERO;
+        }
         let mut most = R::ZERO;
         for joined in &self.joined {
             for (end, acts) in joined.acts.into_iter().enumerate() {
+                let on = whose(joined.acts[1 - end]).0;
                 for (hand, other) in [(pair[0], pair[1]), (pair[1], pair[0])] {
-                    let on = joined.acts[1 - end].map(|on| whose(on).0);
                     let (member, c) = whose(other);
-                    if acts == Some(hand) && on == Some(member) && joined.near[end] >> c & 1 != 0 {
+                    if acts == hand && on == member && joined.near[end] >> c & 1 != 0 {
                         most = most.max(joined.weight);
                     }
                 }
@@ -345,20 +358,9 @@ impl<R: Real> Pairs<R> {
     }
 
     /// Lists every pair that has less than `reach` between it and being too near, from where the capsules are. With no
-    /// room for so many it goes less far.
+    /// room for so many it goes less far, and the farthest are taken off again.
     fn list(&mut self, figures: &[Figure<R>], reach: R) {
         self.reach = reach;
-        let mut left_out = self.list_within(figures);
-        while left_out > 0 && self.reach > R::of(CLOSE) {
-            self.reach = (self.reach * R::of(0.7)).max(R::of(CLOSE));
-            left_out = self.list_within(figures);
-        }
-        self.left_out = self.left_out.max(left_out);
-        self.moved.fill([R::ZERO; CAPSULES]);
-    }
-
-    /// Gives how many there was no room for.
-    fn list_within(&mut self, figures: &[Figure<R>]) -> usize {
         self.list.clear();
         let mut left_out = 0;
         // A box round each capsule and one round each member, and what moves each capsule.
@@ -372,43 +374,51 @@ impl<R: Real> Pairs<R> {
         }
         // A goal may ask for more room than the list goes.
         let most_asked = self.kept.iter().fold(R::ZERO, |most, kept| most.max(kept.gap));
-        // Nothing that these don't meet is as near as the list goes.
-        let wide = whole.map(|bounds| bounds.widened(self.reach + most_asked));
         let mut add = |this: &mut Self, m: usize, a: usize, n: usize, b: usize| {
             let pair = [name(m, a), name(n, b)];
             if movers[m][a] == movers[n][b] {
                 return;
             }
-            let joined = this.joined(pair);
+            // First what's far, which most are. No contact makes a pair's room less.
             let kept = this.kept(pair).next().is_some();
-            let asked = kept || joined > R::ZERO;
-            if joined > R::of(JOINED) || (m == n && beside(RIDDEN[a], RIDDEN[b]) && !kept) {
+            let room = boxes[m][a].apart(&boxes[n][b]) - this.wanted(pair, figures, kept);
+            if room >= this.reach || (m == n && beside(RIDDEN[a], RIDDEN[b]) && !kept) {
                 return;
             }
-            let room = boxes[m][a].apart(&boxes[n][b]) - this.wanted(pair, figures, asked);
+            let joined = this.joined(pair);
+            if joined > R::of(JOINED) {
+                return;
+            }
+            while this.list.len() == this.list.capacity() && this.reach > R::of(CLOSE) {
+                this.reach = (this.reach * R::of(0.7)).max(R::of(CLOSE));
+                let reach = this.reach;
+                this.list.retain(|listed| listed.room(R::ZERO) < reach);
+            }
             if room >= this.reach {
                 return;
             }
             if this.list.len() == this.list.capacity() {
                 left_out += 1;
             } else {
-                this.list.push(Listed::new(pair, room, R::ZERO, asked));
+                this.list.push(Listed::new(pair, room, R::ZERO, kept || joined > R::ZERO));
             }
         };
         for (m, boxes) in boxes.iter().enumerate().take(figures.len()) {
-            let first = self.list.len();
             for a in 0..CAPSULES {
                 let near = boxes[a].widened(self.reach + most_asked);
                 for b in (a + 1..CAPSULES).filter(|&b| near.meets(&boxes[b])) {
                     add(self, m, a, m, b);
                 }
             }
-            self.own[m] = first..self.list.len();
         }
-        let first = self.list.len();
         for m in 0..figures.len() {
-            for n in (m + 1..figures.len()).filter(|&n| wide[m].meets(&whole[n])) {
-                for a in (0..CAPSULES).filter(|&a| wide[n].meets(&boxes[m][a])) {
+            for n in m + 1..figures.len() {
+                // Nothing that this doesn't meet is as near as the list goes.
+                let wide = whole[n].widened(self.reach + most_asked);
+                if !wide.meets(&whole[m]) {
+                    continue;
+                }
+                for a in (0..CAPSULES).filter(|&a| wide.meets(&boxes[m][a])) {
                     let near = boxes[m][a].widened(self.reach + most_asked);
                     for b in (0..CAPSULES).filter(|&b| near.meets(&boxes[n][b])) {
                         add(self, m, a, n, b);
@@ -416,8 +426,16 @@ impl<R: Real> Pairs<R> {
                 }
             }
         }
-        self.shared = first..self.list.len();
-        left_out
+        let mut from = 0;
+        for (m, own) in self.own.iter_mut().enumerate().take(figures.len()) {
+            let is_own = |listed: &&Listed| listed.pair.iter().all(|&name| whose(name).0 == m);
+            let count = self.list[from..].iter().take_while(is_own).count();
+            *own = from..from + count;
+            from += count;
+        }
+        self.shared = from..self.list.len();
+        self.left_out = self.left_out.max(left_out);
+        self.moved.fill([R::ZERO; CAPSULES]);
     }
 
     /// Makes ready to measure, as the capsules are now. Whatever is asked after is by the same pose.

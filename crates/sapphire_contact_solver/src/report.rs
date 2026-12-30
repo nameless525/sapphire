@@ -47,8 +47,8 @@ pub struct Room {
     ///
     /// **It bounds the matrix, and not everything beside it.** The look for what a step takes through each other isn't
     /// counted, nor is any comparison. Of the dearest solves that a search found, the matrix was half to three quarters.
-    /// With 16 obstacles one took 35 million comparisons in [`Self::SIX`] and 67 in [`Self::EIGHT`]. Only the stock of
-    /// rounds, which every solve has, ends those.
+    /// With 16 obstacles one took 35 million comparisons in [`Self::SIX`] and 67 in [`Self::EIGHT`]. What ends those is
+    /// that each iteration looks nine times at most.
     pub work: usize,
 }
 

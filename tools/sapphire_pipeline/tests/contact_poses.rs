@@ -1,17 +1,22 @@
-//! Shipped people in contact (M7 I4): six bodies as they cook, two by two, in the pose their idle clip begins with, and
-//! the contact solver run until it settles. Its poses are held to those that the solver's prototype came to on the same
-//! bodies, in `contact_poses.txt` beside this, and what each answer costs to what it did. Where the prototype went
-//! another way, that file says why, and has the crate's own.
+//! Shipped people in contact (M7 I4): six bodies, two by two, in the pose their idle clip begins with, and the contact
+//! solver run until it settles. Its poses are held to those that the solver's prototype came to on the same bodies, in
+//! `contact_poses.txt` beside this, and what each answer costs to what it did. Where the prototype went another way, that
+//! file says why, and has the crate's own.
 //!
-//! **When a body or a clip changes,** so do these poses. Then `every_case_ends_where_it_did` fails, and names each case
-//! with how far off it is. If nothing but the body or the clip is why (the solver's own files are as they were), run
-//! this file's ignored test, which writes `contact_poses.txt` from the solver as it is, and say in the change that it
-//! did. The prototype isn't kept, so from then on the file holds the solver to itself, and `STOPS_SHORT` is empty.
+//! **The bodies are kept too,** in `contact_bodies.txt`: what the solver reads of each, and how it stands. A body's limits
+//! come from every clip on its skeleton, so the ones that ship change with any of those, and the record would with them.
+//! These don't, so only the solver can move a case.
+//!
+//! **When the solver changes on purpose,** `every_case_ends_where_it_did` fails and names each case with how far off it
+//! is. Run this file's ignored test, which writes `contact_poses.txt` from the solver as it is, and say in the change that
+//! it did. The prototype isn't kept, so from then on the file holds the solver to itself, and `STOPS_SHORT` is empty. For
+//! bodies as they ship now, delete `contact_bodies.txt` first: that test writes it if it isn't there.
 //!
 //! Each case is solved with bodies free to be in each other, and again with them kept apart. Three more are solved only
 //! kept apart: an embrace, a palm on one's own chest, and palms on a table.
 //!
-//! Huddles and rows of three to eight aren't held to a pose, only to [`Room`]: they fill it as nothing else does.
+//! Huddles and rows of three to eight aren't held to a pose, only to [`Room`]: they fill it as nothing else does. They
+//! are of the bodies as they ship, cooked here, since a room has to hold those.
 
 #![expect(clippy::print_stderr, reason = "how far off each case is, is the figure owed")]
 
@@ -34,10 +39,11 @@ use sapphire_pipeline::cook::{Cook, CookReport};
 
 #[path = "support/characters.rs"]
 mod characters;
+#[path = "support/kept_bodies.rs"]
+mod kept_bodies;
 
 use characters::{TestDir, aligned, characters, cook_tree};
-
-type Pose = [Frame; SegmentId::COUNT];
+use kept_bodies::Pose;
 
 /// The most that a place on a body may be from where the file has it, in millimetres.
 const NEAR: f32 = 0.1;
@@ -94,7 +100,33 @@ fn poses_file() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contact_poses.txt")
 }
 
-/// Everybody of [`PAIRS`], cooked once for the whole binary.
+fn bodies_file() -> PathBuf {
+    poses_file().with_file_name("contact_bodies.txt")
+}
+
+/// Everybody of [`PAIRS`] as they were when the record was begun.
+fn kept() -> Vec<Someone> {
+    let file = fs::read_to_string(bodies_file()).unwrap();
+    let bodies = kept_bodies::read(&file);
+    assert!(bodies.iter().map(|body| body.0).eq(PAIRS.iter().flatten().map(|&(name, _)| name)));
+    (PAIRS.iter().flatten().zip(bodies))
+        .map(|(&(name, _), (_, body, stands))| Someone { name, body, stands })
+        .collect()
+}
+
+/// What [`kept`] reads.
+fn written(everybody: &[Someone]) -> String {
+    let mut text = String::from(
+        "# The six bodies that `contact_poses.rs` solves for, and how each stands: what the contact solver reads of them.\n\
+         # `support/kept_bodies.rs` says what each line holds.\n",
+    );
+    for Someone { name, body, stands } in everybody {
+        kept_bodies::write(&mut text, name, body, stands);
+    }
+    text
+}
+
+/// Everybody of [`PAIRS`] as they ship, cooked once for the whole binary.
 fn everybody() -> &'static [Someone] {
     static EVERYBODY: OnceLock<Vec<Someone>> = OnceLock::new();
     EVERYBODY.get_or_init(|| {
@@ -411,11 +443,12 @@ fn read_poses(file: &str) -> Vec<Recorded<'_>> {
     recorded
 }
 
-/// Every case of every pair, by its name in the file, solved: what the solver says of it and its members' places.
+/// Every case of every pair of the [`kept`], by its name in the file, solved: what the solver says of it and its members'
+/// places.
 fn solved() -> Vec<(String, Report, Vec<Vec<Vec3>>)> {
     let (mut scratch, mut out) = (Scratch::new(Room::EIGHT), Solution::new(Room::EIGHT));
     let mut solved = Vec::new();
-    for pair in everybody().as_chunks::<2>().0 {
+    for pair in kept().as_chunks::<2>().0 {
         let pair = pair.each_ref();
         let apart =
             both_ways(pair).into_iter().chain(kept_apart(pair)).map(|case| Case { apart: true, ..case });
@@ -436,6 +469,11 @@ fn solved() -> Vec<(String, Report, Vec<Vec<Vec3>>)> {
         }
     }
     solved
+}
+
+#[test]
+fn the_kept_bodies_are_read_as_they_were_written() {
+    assert_eq!(written(&kept()), fs::read_to_string(bodies_file()).unwrap());
 }
 
 #[test]
@@ -491,8 +529,11 @@ fn close_groups_fit_their_rooms() {
 }
 
 #[test]
-#[ignore = "writes contact_poses.txt again; see the top of this file"]
+#[ignore = "writes contact_poses.txt again, and contact_bodies.txt if it isn't there; see the top of this file"]
 fn record_where_every_case_ends() {
+    if !bodies_file().exists() {
+        fs::write(bodies_file(), written(everybody())).unwrap();
+    }
     let mut text = String::from(
         "# Where the contact solver settled when `contact_poses.rs` last recorded it, by which that holds it: for each\n\
          # member, the pelvis, the head, the hands and the feet (left, right), each its joint and the place 0.1 m from it\n\

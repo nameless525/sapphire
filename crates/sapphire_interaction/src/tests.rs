@@ -120,10 +120,11 @@ fn check_closed(groups: &mut Groups, told: &mut Told) {
         inside.extend(group.members().map(|(member, who)| ((key, member), who)));
     }
     told.seen.extend(&now);
+    // One that takes over another's weight can be met and over within one frame, if its group ends in that.
+    told.seen.extend(&told.met);
     for key in &told.seen {
         assert_eq!(told.ended.contains(key), !now.contains(key), "{key:?}");
     }
-    assert!(told.met.is_subset(&told.seen));
     told.inside.extend(&inside);
     assert_eq!(told.inside, inside, "somebody went without a word");
 }

@@ -330,6 +330,55 @@ fn a_driven_solid_carries_and_lets_go() {
     assert_eq!(solids.moved()[0].awake, 1);
 }
 
+/// A stack that a walker pushes along on a platform keeps to it when it starts to go up or down.
+#[test]
+fn a_crate_that_is_pushed_on_a_platform_goes_up_and_down_with_it() {
+    for (rise, stacked) in [(3.0_f32, 1), (3.0, 3), (-3.0, 1), (-3.0, 3)] {
+        let solids = on_a_slab(5);
+        let platform = Solid {
+            shape: SHAPE_BOX,
+            size: [6.0, 0.1, 6.0],
+            friction: 0.5,
+            memberships: GROUND,
+            filter: !0,
+            ..character(at(0.0, 9.9, 0.0))
+        };
+        assert_eq!(solids.put(3, &platform), Status::OK);
+        for i in 0..stacked {
+            let there = at(-3.0, 10.2 + 0.4 * f64::from(i), 0.0);
+            assert_eq!(solids.put(i, &falling(SHAPE_BOX, [0.2; 3], there)), Status::OK);
+        }
+        let cylinder =
+            Solid { shape: SHAPE_CYLINDER, size: [0.8, 0.3, 0.0], ..character(at(-4.0, 10.81, 0.0)) };
+        assert_eq!(solids.put(4, &cylinder), Status::OK);
+        let (mut top, mut from) = (10.0, -4.0);
+        let (mut sunk, mut over) = (0.0_f64, 0.0_f64);
+        let mut last = Vec::new();
+        for step in 0..130 {
+            let up = if step < 30 { 0.0 } else { rise };
+            assert_eq!(solids.drive(3, &at(0.0, top - 0.1, 0.0), [0.0, up, 0.0]), Status::OK);
+            assert_eq!(solids.drive(4, &at(from, top + 0.81, 0.0), [2.0, up, 0.0]), Status::OK);
+            solids.world.step();
+            top += f64::from(up) / 60.0;
+            from += 2.0 / 60.0;
+            for solid in solids.moved() {
+                last.retain(|was: &Moved| was.number != solid.number);
+                let lies = top + 0.2 + if stacked > 1 { 0.4 * f64::from(solid.number) } else { 0.0 };
+                sunk = sunk.max(lies - height(&solid));
+                over = over.max(height(&solid) - lies);
+                last.push(solid);
+            }
+        }
+        // Down it's left behind at first, by as much as it falls while it gains the platform's speed.
+        let behind = if rise < 0.0 { 0.5 * f64::from(rise * rise) / 9.81 } else { 0.0 };
+        assert!(sunk < 0.05 && over < behind + 0.02, "{stacked} at {rise} m/s: {sunk} m in, {over} m over");
+        for solid in last {
+            let lies = 0.2 + if stacked > 1 { 0.4 * f64::from(solid.number) } else { 0.0 };
+            assert!((height(&solid) - top - lies).abs() < 0.05, "{stacked} at {rise} m/s: {solid:?}, {top}");
+        }
+    }
+}
+
 /// A driven cylinder pushes a crate all the way down its side, so it slides, and one that comes down on a crate pushes it
 /// aside. A capsule's round foot turns the first over and presses the second into the ground.
 #[test]

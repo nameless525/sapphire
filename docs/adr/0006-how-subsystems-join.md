@@ -46,7 +46,7 @@ M7's packages, by the names used here. Each links to its row in the plan, and be
  game          game_combat                         (who does what)
 ```
 
-- **A solver takes plain data and gives plain data.** It names no other solver, no entity, no asset server and no scene. Springs are a module of `sapphire_anim` and stay one. The ragdoll's profile, ground and rules move from there into `sapphire_ragdoll`, so that it no longer reaches the springs.
+- **A solver takes plain data and gives plain data.** It names no other solver, no entity, no asset server and no scene. Springs are a module of `sapphire_anim` and stay one. The ragdoll's profile, ground, reactions (`RagdollReactions`, `ComingBack`) and rules move from there into `sapphire_ragdoll`, so that it no longer reaches the springs.
 - **Two places give order:** the simulation's step and the frame's `bodies`. `sapphire_interaction` is one line of the second, and orders only what happens inside a group.
 - **One way.** The simulation reads nothing of presentation. A simulated prop that a group touches is an input to the group, which never pushes it.
 
@@ -231,7 +231,7 @@ Each step is a pull request of its own. The first four move no picture and no ch
 3. **Frame:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
 4. **Cues:** `from`, `about`, `RunKey`, the tables and tests.
 5. **Props** (D3b's part C): `PropId`, two states, `Ground`, drawn and heard.
-6. **The ragdoll from the body** (D4), and the cook's checks. Its limits are (built). Its shapes and its masses aren't yet. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
+6. **The ragdoll from the body** (D4), and the cook's checks. Its limits are (built). Its shapes and its masses aren't yet. The masses have one fault to mend: as a body lands on a light foot, the foot goes past its ankle's limit, by 11° for one frame on the warrior and 19° for 14 on the lancer. At three times the mass it's 7° and 9°. At ten more passes, 10° and 2°. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
 7. **The group's three crates,** in the order the plan's edges give:
    1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone.
    2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`.

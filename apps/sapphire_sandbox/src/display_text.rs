@@ -17,7 +17,7 @@ use sapphire_assets::font::{FONTS_PACK, Font, FontChains};
 use sapphire_platform::AppInitError;
 use sapphire_render::{PipelineInventory, Renderer, UiDrawList, UiPageState};
 use sapphire_rhi::GpuContext;
-use sapphire_stage::{Content, SceneShow};
+use sapphire_stage::{Content, Placing, SceneShow};
 use sapphire_text::{AtlasConfig, GlyphAtlas, TextStyle, TextSystem, family_list};
 
 /// `content/fonts/ui.fontchains.ron`'s ID.
@@ -112,6 +112,8 @@ impl DisplayText {
 }
 
 impl SceneShow for DisplayText {
+    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+
     fn declare_pipelines(&self, inventory: &mut PipelineInventory) {
         inventory.ui = true;
     }

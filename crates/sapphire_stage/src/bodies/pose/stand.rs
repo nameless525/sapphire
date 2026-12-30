@@ -2,6 +2,7 @@
 //! Its springs run every call, at settings of its own, since its camera is close and no view shares them out.
 
 use sapphire_anim::{ArchivedClip, ClearanceSchedule, ClearanceSearch, SpringEntry, SpringQuality, Substeps};
+use sapphire_ground::Ground;
 use sapphire_math::{Mat4, Vec3};
 
 use crate::bodies::clip::ClipPlayer;
@@ -84,7 +85,8 @@ impl ClipPlayer {
             on_ground: false,
             torso_contact: false,
         };
-        finish(self.body(), drawn, &world_from_model, &input);
+        // Its springs lie on no floor, so it needs no ground.
+        finish(self.body(), drawn, &world_from_model, &input, &Ground::default());
     }
 }
 

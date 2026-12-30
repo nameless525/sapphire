@@ -8,6 +8,7 @@
 //!
 //! `()` plays nothing, and costs nothing.
 
+pub use sapphire_ground::Placing;
 use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, PostParams, UiDrawList, UiPageState, VfxFrame};
 use sapphire_world::streaming::StreamSettings;
@@ -29,7 +30,9 @@ pub struct ContentChanges {
     pub ground: bool,
 }
 
-/// What a caller plays on a scene. Every method defaults to nothing, and each frame calls those after the first in this order.
+/// What a caller plays on a scene. Each frame calls those after the first in this order. Every method defaults to
+/// nothing but [`Self::place_props`]: a show whose props nobody placed would look right until something fell through
+/// one.
 pub trait SceneShow {
     /// Adds what it may draw through that no pack's table can say, for [`Scene::prewarm`]: asked when a renderer's
     /// made, not each frame, so it answers for what it may do, with what it can do now.
@@ -45,6 +48,11 @@ pub trait SceneShow {
 
     /// Takes in what this frame's loading changed, from inside [`Scene::follow_content`].
     fn follow_content(&mut self, _scene: &mut Scene, _content: &mut Content, _changes: ContentChanges) {}
+
+    /// Puts each prop it draws where that's drawn in a frame `alpha` of the way from the previous fixed step to the
+    /// latest, before anyone's listed: feet, falls, the camera and sounds find it there. One that isn't put has gone. A
+    /// show with no props puts none, and one that plays another passes it on.
+    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>);
 
     /// Lists the characters it plays, for a frame `alpha` of the way from the previous fixed step to the latest:
     /// where each stands, posed this frame or not, and how much of it is. The stage's own are on the list already.
@@ -63,7 +71,7 @@ pub trait SceneShow {
     /// since a new renderer holds none of what it placed. The scene can't say: it never sees the renderer.
     fn begin_interface(&mut self, _pages: UiPageState) {}
 
-    /// Places what it plays, where the frame it posed has it ([`Scene::world_and_finished`]), and aims the camera, at
+    /// Places what it plays, where the frame it posed has it ([`Scene::to_present`]), and aims the camera, at
     /// the head of [`Scene::frame_packet`]. With no `aspect` this frame draws nothing.
     fn present(&mut self, _scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {}
 
@@ -110,7 +118,7 @@ pub trait SceneShow {
     }
 
     /// Its debug draws, last in the frame, which go out with the packet.
-    fn draw_debug(&mut self) {}
+    fn draw_debug(&mut self, _scene: &Scene) {}
 
     /// The renderer changed to `tier`'s, at a pause or a wipe (M4 T3, [`crate::Stage::take_tier_change`]): what
     /// it sizes by the tier follows, presentation only (springs' quality, effects' budget), never the
@@ -119,4 +127,6 @@ pub trait SceneShow {
     fn tier_changed(&mut self, _scene: &mut Scene, _tier: TierId, _streaming: StreamSettings) {}
 }
 
-impl SceneShow for () {}
+impl SceneShow for () {
+    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+}

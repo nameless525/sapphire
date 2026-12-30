@@ -10,8 +10,9 @@ use common::{
     sweeping_look, walk_through,
 };
 use sapphire_camera::{CameraDirector, CameraPose, CameraTuning, Rig};
+use sapphire_ground::Ground;
 use sapphire_math::{Quat, Vec2, Vec3};
-use sapphire_physics::{PhysicsWorld, Shape};
+use sapphire_physics::Shape;
 
 const WALK_SPEED: f32 = 3.2;
 /// A tour of the committed arena's colliders: around the pillar, past the crate and the ball, and up and
@@ -109,7 +110,7 @@ fn looking_up_keeps_the_eye_above_the_ground() {
     }
 }
 
-fn pillar_world() -> PhysicsWorld {
+fn pillar_world() -> Ground {
     // Between a camera at yaw 0 and a player at the origin, at about the arm's middle.
     ground_with(&[(Shape::Capsule { half_height: 2.0, radius: 0.35 }, Vec3::new(0.0, 2.35, -2.5))])
 }
@@ -405,7 +406,7 @@ fn shot_from(eye: Vec3) -> CameraPose {
 }
 
 /// A wall along the view, 2 m to the side of a player at the origin, with the eye on the player's side.
-fn wall_beside() -> PhysicsWorld {
+fn wall_beside() -> Ground {
     ground_with(&[(Shape::Box { half_extents: Vec3::new(0.2, 5.0, 30.0) }, Vec3::new(2.0, 5.0, 0.0))])
 }
 
@@ -420,7 +421,7 @@ const TAKEOVER_SPEED: f32 = 40.0;
 /// many times it hopped and how fast it moved at most, in metres a second, on the other frames.
 fn clear_through(
     camera: &mut CameraDirector,
-    world: &PhysicsWorld,
+    world: &Ground,
     what: &str,
     times: (f32, f32),
     script: impl Fn(f32) -> Moment,

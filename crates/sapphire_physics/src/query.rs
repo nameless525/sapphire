@@ -302,13 +302,7 @@ impl PhysicsWorld {
             }
             tally.narrow_tests += 1;
             let reach = best.map_or(max_distance, |(_, distance, _)| distance);
-            let hit = if let Shape::Box { .. } = body.shape {
-                let hit = point(&start, direction, reach, selector).meet(&body.shape, &body.pose());
-                hit.map(|hit| (hit.distance, Some(hit.normal.into())))
-            } else {
-                ray.meet(&body.shape, &Place::from(&body.pose())).map(|met| (met.distance, met.normal))
-            };
-            if let Some((met, normal)) = hit
+            if let Some((met, normal)) = ray_on(body, &ray, &start, reach, selector)
                 && met <= max_distance
                 && best.is_none_or(|(_, distance, _)| met < distance)
             {
@@ -318,6 +312,34 @@ impl PhysicsWorld {
 
         best.map(|(target, distance, normal)| RayHit {
             target,
+            distance,
+            point: origin + direction * distance,
+            normal: normal.unwrap_or(-direction),
+        })
+    }
+
+    /// What [`Self::cast_ray_tallied`] would meet with body `id` alone in the world, whatever groups it's in: for a
+    /// caller with many bodies that knows which few the ray comes near, where that call tests each. Counted as a test,
+    /// and not as another ray. Allocates nothing.
+    pub fn cast_ray_on_body(
+        &self,
+        id: BodyId,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        tally: &mut RayTally,
+    ) -> Option<RayHit> {
+        if !origin.is_finite() || !valid_range(max_distance) {
+            return None;
+        }
+        let direction = direction.try_normalize()?;
+        let body = self.body(id)?;
+        tally.narrow_tests += 1;
+        let everything = Selector::Query(QueryFilter::new(GroupMask::ALL));
+        let (distance, normal) =
+            ray_on(body, &Ray::new(origin, direction), &Pose::at(origin), max_distance, everything)?;
+        (distance <= max_distance).then(|| RayHit {
+            target: HitTarget::Body(id),
             distance,
             point: origin + direction * distance,
             normal: normal.unwrap_or(-direction),
@@ -731,6 +753,22 @@ impl PhysicsWorld {
         }
         Counters::add(&self.counters.narrow_tests, tests);
         deepest
+    }
+}
+
+/// Where a ray meets a body, and the normal there, if it doesn't start inside: `start` is the ray's own.
+fn ray_on(
+    body: &BodyEntry,
+    ray: &Ray,
+    start: &Pose,
+    reach: f32,
+    selector: Selector,
+) -> Option<(f32, Option<Vec3>)> {
+    if let Shape::Box { .. } = body.shape {
+        let hit = point(start, ray.direction, reach, selector).meet(&body.shape, &body.pose());
+        hit.map(|hit| (hit.distance, Some(hit.normal.into())))
+    } else {
+        ray.meet(&body.shape, &Place::from(&body.pose())).map(|met| (met.distance, met.normal))
     }
 }
 

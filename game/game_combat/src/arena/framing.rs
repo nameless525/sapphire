@@ -1016,8 +1016,9 @@ fn run_fight(
     let grip = enemy::Grip { hand: 0, at: Mat4::IDENTITY };
     let sizes = enemy::Sizes::of(&enemy::Look::warrior());
     let parts = ArenaEnemy { warrior, blade: Some((blade, grip)), kind: 0, sizes };
-    let ground = ArenaGround::of_zone(colliders.ground.share(), spawns());
-    let mut actors = ArenaActors::new(player, parts, ArenaShot::Director, ground);
+    world.insert_resource(AloneOn(Ground::on(&colliders.ground.world)));
+    let place = ArenaPlace::at(spawns());
+    let mut actors = ArenaActors::new(player, parts, ArenaShot::Director, place);
     world.insert_resource(ArenaShot::Director.camera(spawns().player.position()));
     let director = actors.director().expect("this shot has one");
     director.set_tuning(tuning.clone()).expect("the tuning under test is valid");

@@ -1433,7 +1433,7 @@ fn closing_a_zone_clears_its_prints() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
     scene.zone_air.prints = true;
-    let grass = sapphire_zone::Ground {
+    let grass = sapphire_zone::GroundKind {
         terrain: false,
         name: sapphire_core::Name::new("grass"),
         print: Some(GRASS_PRINT),
@@ -2698,7 +2698,7 @@ fn a_camera_behind_the_nature_falls_is_in_no_water_where_the_land_closed_the_hol
     let simulation = &read.simulation;
     let statics = sapphire_gameplay::zone::zone_statics(None, simulation.terrain.as_ref(), &simulation.water)
         .expect("the statics");
-    walk.scene.stand_on(Arc::new(PhysicsWorld::new(statics, 0).expect("a world")));
+    walk.scene.stand_on(&PhysicsWorld::new(statics, 0).expect("a world"));
     walk.frame();
     walk.frame();
     // `s` metres down the river from the lip and `y` up, in the room: the reach's surface at 3.5 m, the sheet's at
@@ -5741,7 +5741,15 @@ fn a_walker_makes_way_for_where_the_player_was_drawn_last_frame() {
     struct Puts(Vec3);
 
     impl SceneShow for Puts {
-        fn list(&mut self, scene: &mut Scene, _list: &mut List, _content: &Content, _alpha: f32) {
+        fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
+        fn list(
+            &mut self,
+            scene: &mut Scene,
+            _list: &mut crate::bodies::List,
+            _content: &Content,
+            _alpha: f32,
+        ) {
             let player = scene.character;
             let world = scene.world_mut();
             world.get_mut::<RenderTransform>(player).expect("on stage").0 = Mat4::from_translation(self.0);

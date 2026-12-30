@@ -6,6 +6,7 @@
 
 use sapphire_anim::ArchivedClip;
 use sapphire_ecs::prelude::*;
+use sapphire_ground::Ground;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_time::Stopwatch;
@@ -67,15 +68,16 @@ impl<'a> ClipEvaluation<'a> {
 
     /// The character's whole frame: its pose, then what's drawn of it ([`super::super`]). Says what that did, and
     /// where a drop that's handed back has moved it. Allocates nothing.
-    pub(crate) fn run(&mut self, clip: &ArchivedClip) -> (Outcome, Option<Mat4>) {
-        let input = self.pose(clip);
-        self.outcome.finished(finish(self.player.body(), &mut self.drawn, &self.listed.root, &input));
+    pub(crate) fn run(&mut self, clip: &ArchivedClip, ground: &Ground) -> (Outcome, Option<Mat4>) {
+        let input = self.pose(clip, ground);
+        let (body, root) = (self.player.body(), &self.listed.root);
+        self.outcome.finished(finish(body, &mut self.drawn, root, &input, ground));
         (self.outcome, self.moved_to)
     }
 
     /// Samples `clip`, or steps the ragdoll that holds the pose instead, and says what the frame is finished with.
     /// Allocates nothing.
-    pub(in crate::bodies) fn pose(&mut self, clip: &ArchivedClip) -> FinishInput {
+    pub(in crate::bodies) fn pose(&mut self, clip: &ArchivedClip, ground: &Ground) -> FinishInput {
         let player = &mut *self.player;
         let mut pose = PoseChange::None;
         let was_held = player.ragdoll_holds();
@@ -90,7 +92,7 @@ impl<'a> ClipEvaluation<'a> {
         }
         // A new drop inherits this sample's travel, which the list has already. Once it starts, the fall's in control.
         let due = |ragdoll: &&mut RagdollDriver| {
-            ragdoll.is_due(&self.listed.root) && (fall_from.is_some() || !falls)
+            ragdoll.is_due(&self.listed.root, ground) && (fall_from.is_some() || !falls)
         };
         if let Some(ragdoll) = player.ragdoll.as_mut().filter(due) {
             let started = Stopwatch::start();
@@ -99,7 +101,7 @@ impl<'a> ClipEvaluation<'a> {
                 &mut player.pose,
                 posed,
                 self.ticks,
-                &self.listed.root,
+                (&self.listed.root, ground),
                 self.ragdoll_quality,
             );
             let outcome = &mut self.outcome;
@@ -124,7 +126,7 @@ impl<'a> ClipEvaluation<'a> {
             pose = PoseChange::Joints;
             player.pose.sample(clip, position);
             if let Some(ik) = &mut player.ik {
-                ik.solve(&mut player.pose, root);
+                ik.solve(&mut player.pose, root, ground);
             }
         }
         // A drop that starts samples the clip too, to fall from.

@@ -43,7 +43,7 @@ use sapphire_stage::FrameLaps;
 use sapphire_stage::bodies::{Finished, List, Posing};
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
-use sapphire_stage::{ContentChanges, SceneShow};
+use sapphire_stage::{ContentChanges, Placing, SceneShow};
 
 /// How the HUD runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -767,6 +767,10 @@ impl SceneShow for ShownFight {
         self.fight.follow_content(scene, content, changes);
     }
 
+    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
+        self.fight.place_props(alpha, props);
+    }
+
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.fight.list(scene, list, content, alpha);
     }
@@ -839,8 +843,8 @@ impl SceneShow for ShownFight {
         }
     }
 
-    fn draw_debug(&mut self) {
-        self.fight.draw_debug();
+    fn draw_debug(&mut self, scene: &Scene) {
+        self.fight.draw_debug(scene);
     }
 }
 

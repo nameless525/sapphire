@@ -131,7 +131,6 @@ use sapphire_livelink::protocol::PackOutcome;
 use sapphire_livelink::{LivePacks, PushedPack};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_moves::Playable;
-use sapphire_physics::PhysicsWorld;
 use sapphire_platform::{AppInitError, Host, IoFile, IoPriority, IoThread, Os, ReadError};
 use sapphire_render::quality::QualityTier;
 use sapphire_render::texture::GpuTexture;
@@ -4089,7 +4088,7 @@ impl Content {
 
     /// Each cell brushes pushed live onto the zone on stage's terrain, as the last push left it, as the collision
     /// world takes it (M6 W14d): the held tiles a fight that starts, restarts or enters the zone stands on, through
-    /// `Combat::edit_terrain` and the arena's own world. Empty with nothing pushed.
+    /// `Combat::edit_terrain` and the scene's ground. Empty with nothing pushed.
     #[cfg(feature = "dev")]
     pub fn live_terrain_cells(&self) -> Vec<sapphire_gameplay::TerrainCellEdit> {
         self.zone_terrain.as_ref().map_or_else(Vec::new, |terrain| terrain.pushed().cell_edits())
@@ -5962,18 +5961,17 @@ impl Content {
         self.server.get(self.held_playable(kind)?.skeleton.as_ref()?)
     }
 
-    /// A ragdoll of the playable kind `kind`, which [`Self::load_playable`] loaded, falling onto `ground`: by its
-    /// skeleton's cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile.
+    /// A ragdoll of the playable kind `kind`, which [`Self::load_playable`] loaded: by its skeleton's
+    /// cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile.
     pub(crate) fn ragdoll_of(
         &self,
         kind: AssetId,
         pose: &sapphire_anim::CharacterPose,
-        ground: Arc<PhysicsWorld>,
     ) -> Result<Option<RagdollDriver>, String> {
         let Some(held) = self.held_playable(kind) else { return Ok(None) };
         let cooked = held.ragdoll.as_ref().and_then(|ragdoll| self.server.get(ragdoll));
         let (Some(cooked), Some(skeleton)) = (cooked, &held.skeleton) else { return Ok(None) };
-        RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose, ground)
+        RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose)
     }
 
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
@@ -7879,20 +7877,23 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// IK on a ground stands the stage on it (after M6 Z3's review): a fight stood in its first zone hands its ground
-    /// to `Scene::ik_on` alone, and the floaters and the water twin's floor stand on it too, as a trip's
-    /// `Scene::stand_on` stands them.
+    /// The demonstration ground of `--ik on` stands the whole stage on it: the water twin's floor is it too.
     #[test]
     #[ignore = "needs a GPU"]
-    fn ik_on_a_ground_stands_the_stage_on_it() {
+    fn starting_ik_stands_the_stage_on_its_ground() {
+        use sapphire_zone::water::Floor;
+
         let mut stage = Stage::new();
         stage.content.load_clip(SWING, &mut stage.renderer, &stage.gpu).expect("the clip");
         let player = lookdev::player(&stage.content, KIND).expect("a player");
-        assert!(stage.scene.water_floor().0.is_none(), "no ground yet");
-        let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        stage.scene.ik_on(Arc::clone(&ground), None, &stage.content, player.pose_to_fit()).expect("IK");
-        let floor = stage.scene.water_floor().0.expect("the twin's floor");
-        assert!(std::ptr::eq(floor, &*ground), "the ground IK casts in");
+        let from = Vec3::new(0.0, 1.0, 0.0);
+        let floor = |stage: &Stage| Floor::below(&stage.scene.water_floor(), from.x, from.y, from.z, 2.0);
+        assert_eq!(floor(&stage), None, "no ground yet");
+        let block = MeshHandle::from_raw(0);
+        let options = crate::ik::IkOptions::default();
+        stage.scene.start_ik(&options, block, &stage.content, player.pose_to_fit()).expect("IK");
+        assert_eq!(floor(&stage), Some(0.0), "the ground its feet stand on");
+        assert_eq!(stage.scene.ground().floor_below(from, 2.0), Some(0.0));
     }
 
     /// A party's swap between two kinds on skeletons of their own, both with springs, back and forth (M5 C8),
@@ -7913,8 +7914,8 @@ pub(crate) mod tests {
         }
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
         assert!(driver.has_springs(), "the first kind has springs");
-        let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        let ik = stage.scene.ik_on(ground, None, &stage.content, driver.pose_to_fit()).expect("IK");
+        stage.scene.stand_on(&crate::ik::IkGround::Flat.world());
+        let ik = stage.scene.ik_on(None, &stage.content, driver.pose_to_fit()).expect("IK");
         stage.scene.play_graph(driver.with_ik(ik), GraphShow::new(GraphScript::Stand));
         stage.frame_on_character();
         let swung = |stage: &mut Stage, frames: usize| {
@@ -8111,6 +8112,8 @@ pub(crate) mod tests {
         #[derive(Default)]
         struct Heard(Option<(TierId, StreamSettings)>);
         impl crate::SceneShow for Heard {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn tier_changed(&mut self, _: &mut Scene, tier: TierId, streaming: StreamSettings) {
                 self.0 = Some((tier, streaming));
             }
@@ -9858,8 +9861,7 @@ pub(crate) mod tests {
             turn: Quat::IDENTITY,
         };
         let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
-        let ground = Arc::new(crate::ragdolls::RagdollBed::Floor.world());
-        let fall = RagdollDriver::new(&profile, driver.pose_to_fit(), ground).expect("valid");
+        let fall = RagdollDriver::new(&profile, driver.pose_to_fit()).expect("valid");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
         stage.scene.fall_on_defeat(fall);
         stage.frame();
@@ -10038,8 +10040,7 @@ pub(crate) mod tests {
         };
         let mut content = Content::over_server(server, MESH, character, SKY, live_packs);
         content.playables.push(playable);
-        let ground = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-        let driver = content.ragdoll_of(KIND, &pose, ground).expect("its own body").expect("a ragdoll");
+        let driver = content.ragdoll_of(KIND, &pose).expect("its own body").expect("a ragdoll");
         let held = driver.ragdoll().body().expect("its mesh has a body");
         assert_eq!(held.segment(SegmentId::Abdomen), &body.segments[SegmentId::Abdomen.index()]);
     }
@@ -10189,6 +10190,8 @@ pub(crate) mod tests {
         }
 
         impl SceneShow for Watching {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn list(&mut self, scene: &mut Scene, list: &mut List, _: &Content, _: f32) {
                 assert!(list.of(self.character).is_some(), "the stage lists its own first");
                 assert!(!self.has_moved(scene), "posed before everyone was listed");
@@ -10282,12 +10285,13 @@ pub(crate) mod tests {
         fn content_residency_at_generation_zero_invalidates_a_frozen_driver() {
             let mut cpu = Cpu::new(true);
             let mut driver = lookdev::graph_driver(&cpu.content, KIND).expect("driver");
+            let ground = sapphire_ground::Ground::default();
             let input = GraphInput { ticks: 5.0, ..GraphInput::default() };
             let before_revision = {
                 let before = cpu.content.character_clips();
                 assert!(before.clip(OTHER_SWING).is_none());
-                assert!(driver.pose_frame(&input, &before, Mat4::IDENTITY));
-                assert!(!driver.pose_frame(&input, &before, Mat4::IDENTITY));
+                assert!(driver.pose_frame(&input, &before, Mat4::IDENTITY, &ground));
+                assert!(!driver.pose_frame(&input, &before, Mat4::IDENTITY, &ground));
                 before.version()
             };
             cpu.finish_clips();
@@ -10298,8 +10302,11 @@ pub(crate) mod tests {
             assert!(after.version() > before_revision);
             assert_eq!(cpu.content.graph_versions(), revision);
             assert!(after.clip(OTHER_SWING).is_some());
-            assert!(driver.pose_frame(&input, &after, Mat4::IDENTITY), "same clock must see first residency");
-            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY));
+            assert!(
+                driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground),
+                "same clock must see first residency"
+            );
+            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground));
         }
 
         #[test]
@@ -10315,9 +10322,10 @@ pub(crate) mod tests {
             );
             assert!(cpu.content.take_graph_changed());
             let mut driver = lookdev::graph_driver(&cpu.content, KIND).expect("driver");
+            let ground = sapphire_ground::Ground::default();
             let input = GraphInput { ticks: 5.0, ..GraphInput::default() };
             let before_revision = cpu.content.character_clips().version();
-            assert!(driver.pose_frame(&input, &cpu.content.character_clips(), Mat4::IDENTITY));
+            assert!(driver.pose_frame(&input, &cpu.content.character_clips(), Mat4::IDENTITY, &ground));
             let before = driver.pose_to_fit().model()[1].translation.x;
             cpu.remount(4.0);
             cpu.content.graphs[0].1.clips.retain(|(id, _)| *id == SWING);
@@ -10326,13 +10334,14 @@ pub(crate) mod tests {
             assert!(cpu.content.take_graph_changed(), "graph_versions must not consume the change");
             assert!(!cpu.content.take_graph_changed());
             let after = cpu.content.character_clips();
-            assert!(driver.pose_frame(&input, &after, Mat4::IDENTITY));
-            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY));
+            assert!(driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground));
+            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground));
             for tick in 6..=35 {
                 assert!(driver.pose_frame(
                     &GraphInput { ticks: f64::from(tick), ..input },
                     &after,
-                    Mat4::IDENTITY
+                    Mat4::IDENTITY,
+                    &ground
                 ));
             }
             assert!(

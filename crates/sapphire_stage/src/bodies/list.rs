@@ -9,7 +9,10 @@
 //! is added to, a [`Posing`] is read, and noted in, while poses move, and a [`Finished`](super::Finished) is only
 //! read.
 
+use std::sync::Arc;
+
 use sapphire_ecs::prelude::*;
+use sapphire_ground::Ground;
 use sapphire_math::{Mat4, Vec3};
 
 use super::read::Outcome;
@@ -59,19 +62,31 @@ impl SpringTurn {
     pub const REST: Self = Self { run: false, floor: false, wind: Vec3::ZERO };
 }
 
-/// Everyone in a frame. Kept from one frame to the next, so listing allocates nothing once it has held them.
+/// Everyone in a frame, and the ground they're on. The lines' room is kept from one frame to the next, so listing
+/// allocates nothing once it has held them.
 #[derive(Debug, Default)]
-pub struct List(Vec<Listed>);
+pub struct List {
+    lines: Vec<Listed>,
+    /// The scene's own, shared for as long as anyone's listed or posed: it can't change under them.
+    ground: Arc<Ground>,
+}
 
 impl List {
-    /// Starts a frame, or ends one: nobody's listed.
-    pub(crate) fn clear(&mut self) {
-        self.0.clear();
+    /// Starts a frame on `ground` with nobody listed, in the room `lines` has.
+    pub(crate) fn new(mut lines: Vec<Listed>, ground: Arc<Ground>) -> Self {
+        lines.clear();
+        Self { lines, ground }
     }
 
-    /// Room for `more` without the heap.
-    pub(crate) fn reserve(&mut self, more: usize) {
-        self.0.reserve(more);
+    /// Everyone's lines, once they're posed: the ground is the scene's alone again.
+    pub(super) fn into_lines(self) -> Vec<Listed> {
+        self.lines
+    }
+
+    /// The ground everyone in the frame is on.
+    #[must_use]
+    pub fn ground(&self) -> &Ground {
+        &self.ground
     }
 
     /// Lists a character, by the pass that poses it. Nobody has two: the first stands, since a second would drop
@@ -80,7 +95,7 @@ impl List {
         let there = self.of(listed.entity);
         debug_assert!(there.is_none(), "listed twice, as {there:?} and as {listed:?}");
         if there.is_none() {
-            self.0.push(listed);
+            self.lines.push(listed);
         }
     }
 
@@ -89,7 +104,7 @@ impl List {
     pub fn stand(&mut self, entity: Entity, root: Mat4) {
         match self.of_mut(entity) {
             Some(listed) => listed.root = root,
-            None => self.0.push(Listed::standing(entity, root)),
+            None => self.lines.push(Listed::standing(entity, root)),
         }
     }
 
@@ -104,12 +119,17 @@ impl List {
     /// `entity`'s line: `None` for whoever isn't in the frame.
     #[must_use]
     pub fn of(&self, entity: Entity) -> Option<&Listed> {
-        self.0.iter().find(|listed| listed.entity == entity)
+        line_of(&self.lines, entity)
     }
 
     fn of_mut(&mut self, entity: Entity) -> Option<&mut Listed> {
-        self.0.iter_mut().find(|listed| listed.entity == entity)
+        self.lines.iter_mut().find(|listed| listed.entity == entity)
     }
+}
+
+/// `entity`'s line in `lines`.
+pub(super) fn line_of(lines: &[Listed], entity: Entity) -> Option<&Listed> {
+    lines.iter().find(|listed| listed.entity == entity)
 }
 
 /// Everyone in a frame while their poses move. Who's here and where each stands is settled: a pose is solved for a
@@ -131,6 +151,12 @@ impl Posing {
     #[must_use]
     pub fn of(&self, entity: Entity) -> Option<&Listed> {
         self.0.of(entity)
+    }
+
+    /// The ground everyone in the frame is on, whichever job asks.
+    #[must_use]
+    pub fn ground(&self) -> &Ground {
+        self.0.ground()
     }
 
     /// Notes what posing `entity` did, for whoever reads the frame once it's finished.
@@ -165,7 +191,7 @@ mod tests {
         list.add(first);
         let caught = catch_unwind(AssertUnwindSafe(|| list.add(second))).is_err();
         assert_eq!(caught, cfg!(debug_assertions));
-        let lines: Vec<_> = list.0.iter().map(|line| (line.entity, line.root, line.pace)).collect();
+        let lines: Vec<_> = list.lines.iter().map(|line| (line.entity, line.root, line.pace)).collect();
         assert_eq!(lines, [(entity, first.root, first.pace)]);
     }
 }

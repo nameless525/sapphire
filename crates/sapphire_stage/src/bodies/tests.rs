@@ -13,8 +13,8 @@ use sapphire_assets::clip::DEFAULT_RATE;
 use sapphire_assets::mesh::SkinBind;
 use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_ecs::prelude::*;
+use sapphire_ground::Ground;
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
-use sapphire_physics::PhysicsWorld;
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 
@@ -174,10 +174,10 @@ fn a_pose_finished_later_draws_what_one_finished_at_once_does() {
             let mut job = GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, &listed)
                 .with_springs(turn);
             if whole {
-                job.run(&table);
+                job.run(&table, &Ground::default());
                 return None;
             }
-            Some((entity, job.pose(&table)))
+            Some((entity, job.pose(&table, &Ground::default())))
         };
         posing(&mut world, &mut query, at_once, true);
         let waiting: Vec<(Entity, FinishInput)> = [later, other]
@@ -186,7 +186,7 @@ fn a_pose_finished_later_draws_what_one_finished_at_once_does() {
             .collect();
         for (entity, input) in waiting.iter().rev() {
             let (mut driver, render, figure, rig) = query.get_mut(&mut world, *entity).expect("spawned");
-            finish(driver.body(), &mut Drawn::new(render, figure, rig), &root, input);
+            finish(driver.body(), &mut Drawn::new(render, figure, rig), &root, input, &Ground::default());
         }
         let drawn = bits(&world, at_once);
         assert_eq!(bits(&world, later), drawn, "frame {frame}");
@@ -223,18 +223,18 @@ fn a_clip_finished_later_draws_what_one_finished_at_once_does() {
             let mut job =
                 ClipEvaluation::new(player, drawn, transform, listed, of, RagdollQuality::DESKTOP_HIGH);
             if entity == at_once {
-                let (did, moved_to) = job.run(clip);
+                let (did, moved_to) = job.run(clip, &Ground::default());
                 assert_eq!(
                     (did.evaluated, did.moved, moved_to),
                     (position.is_some(), position.is_some(), None)
                 );
             } else {
-                waiting = Some(job.pose(clip));
+                waiting = Some(job.pose(clip, &Ground::default()));
             }
         }
         let input = waiting.expect("posed");
         let (mut player, render, figure, rig, _) = query.get_mut(&mut world, later).expect("spawned");
-        finish(player.body(), &mut Drawn::new(render, figure, rig), &root, &input);
+        finish(player.body(), &mut Drawn::new(render, figure, rig), &root, &input, &Ground::default());
         assert_eq!(bits(&world, later), bits(&world, at_once), "frame {frame}");
         assert_eq!(world.get::<Figure>(later), world.get::<Figure>(at_once), "frame {frame}");
         let end = world.get::<RenderPose>(later).expect("drawn").palette()[STRAND_END];
@@ -261,9 +261,9 @@ fn a_root_moved_before_the_finish_is_the_one_springs_feel() {
             let listed = Listed::standing(entity, listed);
             let mut job = GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, &listed)
                 .with_springs(turn);
-            let input = job.pose(&table);
+            let input = job.pose(&table, &Ground::default());
             let (mut driver, render, figure, rig) = query.get_mut(&mut world, entity).expect("spawned");
-            finish(driver.body(), &mut Drawn::new(render, figure, rig), &there, &input);
+            finish(driver.body(), &mut Drawn::new(render, figure, rig), &there, &input, &Ground::default());
         }
         assert_eq!(bits(&world, moved_there), bits(&world, listed_there), "frame {frame}");
     }
@@ -284,14 +284,21 @@ fn a_pose_moved_before_its_finish_says_it_moved() {
         let (driver, render, figure, rig) = query.get_mut(&mut world, entity).expect("spawned");
         let still = GraphInput { ticks: 5.0, ..GraphInput::default() };
         let mut job = GraphEvaluation::new(driver, Drawn::new(render, figure, rig), still, &listed);
-        let mut input = job.pose(&table);
+        let mut input = job.pose(&table, &Ground::default());
         let mut did = job.outcome();
         assert_eq!(did.evaluated, !held);
         if solved {
             input.pose = PoseChange::Joints;
         }
         let (mut driver, render, figure, rig) = query.get_mut(&mut world, entity).expect("spawned");
-        did.finished(finish(driver.body(), &mut Drawn::new(render, figure, rig), &listed.root, &input));
+        let ground = Ground::default();
+        did.finished(finish(
+            driver.body(),
+            &mut Drawn::new(render, figure, rig),
+            &listed.root,
+            &input,
+            &ground,
+        ));
         assert_eq!((did.evaluated, did.moved), (!held, moved));
     }
 }
@@ -317,8 +324,7 @@ fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
     let shape = BodyShape::Box { half_extents: Vec3::splat(0.1) };
     let hips = RagdollBody { joint: 0, shape, mass: 8.0, offset: Vec3::ZERO, turn: Quat::IDENTITY };
     let profile = RagdollProfile { bodies: vec![hips], joints: Vec::new() };
-    let nothing = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-    let mut fall = RagdollDriver::new(&profile, &pose, nothing).expect("a valid ragdoll");
+    let mut fall = RagdollDriver::new(&profile, &pose).expect("a valid ragdoll");
     let mut slots = RagdollSlots::new(1);
     let mut from = None;
     let &(ticks, x, _) = frames.last().expect("a frame");
@@ -332,7 +338,7 @@ fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
         let (driver, render, figure, rig) = query.get_mut(&mut world, entity).expect("spawned");
         GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, &listed)
             .with_ragdoll(Some(&mut fall), RagdollQuality::MOBILE_LOW)
-            .run(&table);
+            .run(&table, &Ground::default());
         if fall.is_active() {
             let at = fall.ragdoll().bodies().next().expect("its hips").0.x;
             if let Some((start, then, x)) = from {

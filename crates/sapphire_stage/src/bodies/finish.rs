@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use sapphire_anim::{CharacterPose, FaceLayer, SpringBones, SpringFrame, SpringPace, SpringWork};
+use sapphire_ground::Ground;
 use sapphire_math::{Affine3A, Mat4, Vec3, Vec3A};
 use sapphire_time::Stopwatch;
 
@@ -52,7 +53,7 @@ pub(super) struct BodyParts<'a> {
     pub(super) pose: &'a mut CharacterPose,
     pub(super) joints: &'a FigureJoints,
     pub(super) springs: Option<&'a mut SpringBones>,
-    /// Finds the ground its springs lie on. Without it they have no floor.
+    /// Finds the floor its springs lie on. Without it they have no floor.
     pub(super) ik: Option<&'a IkDriver>,
     /// Drawn over the pose's morphs, on a clock of its own. A clip's character has none.
     pub(super) face: Option<&'a mut FaceLayer>,
@@ -67,12 +68,13 @@ pub(super) struct FinishWork {
     pub(super) spring_time: Duration,
 }
 
-/// Turns the final pose of a character standing at `root` into what's drawn of it. Allocates nothing.
+/// Turns the final pose of a character standing at `root` on `ground` into what's drawn of it. Allocates nothing.
 pub(super) fn finish(
     body: BodyParts<'_>,
     drawn: &mut Drawn<'_>,
     root: &Mat4,
     input: &FinishInput,
+    ground: &Ground,
 ) -> FinishWork {
     let BodyParts { pose, joints, springs, ik, mut face } = body;
     if input.pose == PoseChange::Joints {
@@ -90,7 +92,7 @@ pub(super) fn finish(
     } else if face_moved && let Some(face) = &face {
         drawn.figure.binds = face.binds();
     }
-    let place = (root, drawn.figure.head);
+    let place = (root, drawn.figure.head, ground);
     let (springs, spring_time) =
         springs.map_or_else(Default::default, |springs| run_springs(springs, pose, ik, place, input));
     // A face that moved on its own clock changes the morphs of a pose that stands still.
@@ -109,13 +111,13 @@ pub(super) fn finish(
     FinishWork { moved: posed, springs, spring_time }
 }
 
-/// Runs `springs` over the finished pose of a character standing at `root`, its head at `head` in its own space, and
-/// says what they did and how long it took.
+/// Runs `springs` over the finished pose of a character standing at `root` on `ground`, its head at `head` in its own
+/// space, and says what they did and how long it took.
 fn run_springs(
     springs: &mut SpringBones,
     pose: &mut CharacterPose,
     ik: Option<&IkDriver>,
-    (root, head): (&Mat4, Vec3),
+    (root, head, ground): (&Mat4, Vec3, &Ground),
     input: &FinishInput,
 ) -> (SpringWork, Duration) {
     let started = Stopwatch::start();
@@ -131,8 +133,8 @@ fn run_springs(
     // A waiting frame steps nothing, and a resting one does nothing, so they need no ground.
     let due = frame.pose_moved || springs.is_due(frame.ticks, &frame.world_from_model, frame.wind);
     if frame.active && due && springs.pace() != SpringPace::Wait {
-        let ground = ik.filter(|_| input.on_ground);
-        springs.set_floor(ground.and_then(|ik| ik.spring_floor(pose, *root)));
+        let feet = ik.filter(|_| input.on_ground);
+        springs.set_floor(feet.and_then(|ik| ik.spring_floor(pose, *root, ground)));
     }
     // Eased in as a fall lowers the head into the body's reach.
     let torso_contact = if input.torso_contact { ((0.70 - head.y) / 0.36).clamp(0.0, 1.0) } else { 0.0 };
@@ -201,7 +203,7 @@ mod tests {
             let mut drawn = Drawn::new(render, figure, rig);
             let body =
                 BodyParts { pose: &mut self.pose, joints: &self.joints, springs: None, ik: None, face: None };
-            finish(body, &mut drawn, &Mat4::IDENTITY, &input);
+            finish(body, &mut drawn, &Mat4::IDENTITY, &input, &Ground::default());
             [drawn.render.is_changed(), drawn.figure.is_changed(), drawn.rig.is_changed()]
         }
 

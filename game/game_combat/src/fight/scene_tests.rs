@@ -58,6 +58,7 @@ impl FightShow {
         self.sample_timeline(alpha);
         scene.pose_frame(
             self,
+            |_, _| {},
             |scene, show, list| show.list_fighters(scene, list, (player, enemies), alpha, None),
             |scene, show, listed| show.pose_fighters(scene, listed, (player, enemies), alpha, None),
             |scene, show, frame| show.read_fighters(scene, frame),
@@ -92,6 +93,7 @@ impl Staged {
             self.show.sample_timeline(at);
             self.scene.pose_frame(
                 &mut self.show,
+                |_, _| {},
                 |_, show, list| show.list_roots(list, at),
                 |_, _, _| {},
                 |_, _, _| {},
@@ -489,6 +491,7 @@ fn a_solved_body_is_listed_where_it_stands_and_wears_its_springs() {
     let clips = (&table, std::slice::from_ref(&table));
     scene.pose_frame(
         show,
+        |_, _| {},
         |scene, show, list| {
             show.list_fighters(scene, list, clips, 1.0, None);
             // The body's read already, with no simulation to read it from.
@@ -522,6 +525,7 @@ fn a_fighter_is_posed_at_the_pace_on_the_list() {
         let clips = (&table, std::slice::from_ref(&table));
         scene.pose_frame(
             show,
+            |_, _| {},
             |scene, show, list| {
                 show.list_fighters(scene, list, clips, 1.0, None);
                 if let Some(pace) = pace {
@@ -2910,18 +2914,18 @@ fn the_players_effect_settings_reach_the_worlds_effects() {
 }
 
 /// A boot's print that the snow fills, on ground called `grass` (M6 V7).
-fn grass() -> sapphire_zone::Ground {
+fn grass() -> sapphire_zone::GroundKind {
     let print = sapphire_zone::Print {
         shape: 0,
         shade: [0.8, 0.82, 0.76],
         lifetime: 90.0,
         refill: sapphire_zone::Refill::Snow,
     };
-    sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("grass"), print: Some(print) }
+    sapphire_zone::GroundKind { terrain: false, name: sapphire_core::Name::new("grass"), print: Some(print) }
 }
 
 /// A contact at `at`: a foot's where `foot`, else a clip's own event, on `ground`.
-fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapphire_cues::Contact {
+fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::GroundKind>) -> sapphire_cues::Contact {
     sapphire_cues::Contact {
         event: sapphire_core::Name::new("step"),
         actor: None,
@@ -2940,7 +2944,7 @@ fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapph
 #[test]
 fn a_foots_contact_on_ground_that_takes_a_print_lays_one() {
     let stone =
-        sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
+        sapphire_zone::GroundKind { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
     let printed = Vec3::new(0.5, 0.0, -1.0);
     let contacts = [
         contact(printed, true, Some(grass())),

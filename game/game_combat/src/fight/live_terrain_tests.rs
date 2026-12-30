@@ -1,17 +1,14 @@
 //! A fight on terrain a `dev` build's brushes change as it runs (M6 W14d), with no GPU: a push reaching the
-//! simulation the fighters move in and the arena's own world, which the feet, the camera, footsteps and falls read,
-//! and the stage's held tiles reaching a fight that starts over them.
+//! simulation the fighters move in and the scene's ground, which the feet, the camera, footsteps and falls ask, and
+//! the stage's held tiles reaching a fight that starts over them.
 
 use sapphire_anim::Clip;
-use sapphire_anim::{BodyTuning, CharacterMotion, IkRig};
 use sapphire_gameplay::TerrainCellEdit;
 use sapphire_gameplay::replay::RunStart;
 use sapphire_gameplay::{ActorActions, ActorId, Buttons, Stick, TickActions};
-use sapphire_stage::ik::{IkControls, IkDriver};
 use sapphire_synthetic_zone::nature::land;
 use sapphire_zone::terrain::hole_words;
 
-use super::falls_tests::stock;
 use super::scene_tests::{GRAPH_CLIP, Staged, clip, fighting};
 use super::*;
 use crate::arena::flat_terrain_ground;
@@ -29,132 +26,49 @@ fn raised(cell: [i32; 2], metres: u16, hole: Option<(u32, u32)>) -> TerrainCellE
     TerrainCellEdit { cell, heights: vec![metres * METRE; 17 * 17], holes }
 }
 
-/// The ground under world `(x, z)` in `world`, from 30 m up.
-fn floor(world: &PhysicsWorld, x: f32, z: f32) -> Option<f32> {
-    world.floor_below(Vec3::new(x, 30.0, z), 64.0)
-}
-
 /// [`raised`]'s height, in metres.
 fn metres(value: u16) -> f32 {
     sapphire_zone::terrain::metres(value * METRE, 0.0, 32.0)
 }
 
-/// The arena's own world takes a push (M6 W14d): unshared, in place, handing nothing back; shared, through a copy
-/// that becomes its world, the one it let go of handed back as it was, both met at the new height and through the
-/// new hole, and digesting alike. A cell past its terrain changes and copies nothing, and a refusal changes nothing.
+/// Stands `scene` and the arena in it on two flat cells of terrain ([`flat_terrain_ground`]).
+fn stand_on_flat_terrain(scene: &mut Scene, show: &mut FightShow) {
+    let place = flat_terrain_ground().stand(scene);
+    *show.arena.as_deref_mut().expect("built").place_mut() = place;
+}
+
+/// A push changes the scene's ground, which everyone asks (M6 W14d): it's met at the new height and through the new
+/// hole, the cell beside it as it was. A cell past its terrain and a refusal change nothing, so nobody's feet start
+/// over for them.
 #[test]
-fn a_push_reaches_the_arenas_world_in_place_or_by_a_copy() {
-    let edit = [raised([20, 20], 3, Some((8, 8)))];
-    let mut alone = flat_terrain_ground();
-    assert_eq!(floor(&alone.share(), 328.5, 324.5), Some(0.0));
-    assert!(!alone.took_live());
-    let (swapped, old) = alone.edit_terrain(&edit).expect("it takes the cell");
-    assert_eq!((swapped, old.is_none()), (1, true), "unshared: in place");
-    assert!(alone.took_live());
-    let world = alone.share();
-    assert!((floor(&world, 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3, "the new height");
-    assert_eq!(floor(&world, 328.5, 328.5), None, "through the hole");
-    assert_eq!(floor(&world, 340.5, 324.5), Some(0.0), "the other cell as it was");
+fn a_push_reaches_the_ground_everyone_is_on() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut staged, _, _) = fighting(&table);
+    let Staged { scene, show, .. } = &mut staged;
+    stand_on_flat_terrain(scene, show);
+    let took = |show: &FightShow| show.arena.as_ref().expect("built").ground_took_live();
+    let floor = |scene: &Scene, x, z| scene.ground().floor_below(Vec3::new(x, 30.0, z), 64.0);
+    assert_eq!((floor(scene, 328.5, 324.5), took(show)), (Some(0.0), false));
+    let before = scene.ground().scenery_revision();
 
-    let mut shared = flat_terrain_ground();
-    let held = shared.share();
-    let (swapped, old) = shared.edit_terrain(&edit).expect("it takes the cell");
-    assert_eq!(swapped, 1);
-    assert!(Arc::ptr_eq(&old.expect("shared: a copy"), &held), "the world it let go of");
-    assert_eq!(floor(&held, 328.5, 324.5), Some(0.0), "the old world as it was");
-    let copy = shared.share();
-    assert_eq!(copy.statics_digest(), world.statics_digest(), "a copy edited as the world in place");
-    assert_eq!(floor(&copy, 328.5, 328.5), None);
-    assert_eq!(shared.underfoot().world.statics_digest(), copy.statics_digest(), "footsteps' rays meet it");
-
-    let past = shared.edit_terrain(&[raised([5, 5], 3, None)]).expect("passed over");
-    assert_eq!((past.0, past.1.is_none()), (0, true), "nothing found, nothing copied");
-    assert!(Arc::ptr_eq(&shared.share(), &copy));
+    let past = show.edit_ground(scene, &[raised([5, 5], 3, None)]).expect("passed over");
+    assert_eq!((past, scene.ground().scenery_revision(), took(show)), (0, before, true), "nothing found");
     let torn = TerrainCellEdit { heights: vec![0; 3], ..raised([21, 20], 3, None) };
-    assert!(shared.edit_terrain(&[torn]).is_err());
-    assert!(Arc::ptr_eq(&shared.share(), &copy), "a refusal changes nothing");
-    assert_eq!(floor(&copy, 340.5, 324.5), Some(0.0));
-}
+    assert!(show.edit_ground(scene, &[raised([20, 20], 3, None), torn]).is_err());
+    assert_eq!(
+        (floor(scene, 328.5, 324.5), scene.ground().scenery_revision()),
+        (Some(0.0), before),
+        "refused"
+    );
 
-/// IK on `ground` for a driver posed as `pose`, with no bones: what holds a world, as a fighter's IK does.
-fn ik_on(pose: &sapphire_anim::CharacterPose, ground: &Arc<PhysicsWorld>) -> IkDriver {
-    let rig = IkRig::new(pose, &[], Vec3::ZERO, None, 0.0);
-    IkDriver::new(
-        rig,
-        Arc::clone(ground),
-        IkControls::default(),
-        CharacterMotion::shipped(),
-        BodyTuning::shipped(),
-    )
-}
-
-#[test]
-fn replacing_the_ground_reaches_a_hidden_spare_and_the_next_warrior_before_either_poses() {
-    let bytes = clip().to_cooked().expect("cooked");
-    let cooked = Clip::read(&bytes).expect("a valid clip");
-    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let (mut staged, _, _) = fighting(&table);
-    let Staged { scene, show, .. } = &mut staged;
-    let old = flat_terrain_ground().share();
-    let mut destination = flat_terrain_ground();
-    destination.edit_terrain(&[raised([20, 20], 3, None)]).expect("raised");
-    let ground = destination.share();
-    let stock = &mut show.stocks[0];
-    let driver = stock.driver.take().expect("stock");
-    let ik = ik_on(driver.pose_to_fit(), &old);
-    stock.driver = Some(driver.with_ik(ik));
-    let spare = stand_warrior(scene.world_mut(), stock, 0);
-    undraw(scene.world_mut(), spare);
-    show.spares.push(spare);
-
-    show.replace_ik_ground(scene, &old, &ground);
-    let arrival = stand_warrior(scene.world_mut(), &show.stocks[0], 0);
-    for body in [spare.body, arrival.body] {
-        let ik = scene.world().get::<GraphDriver>(body).and_then(GraphDriver::ik).expect("IK");
-        assert!((floor(ik.ground(), 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3);
-    }
-    assert_eq!(Arc::strong_count(&old), 1);
-}
-
-/// A fight's arena on terrain, its warriors' falls stocked on its world, takes a push by a copy and hands the copy to
-/// every holder of the old world: the falls (a ragdoll gathers its ground from it), the scene's IK (the stage's
-/// record and the posed enemy's graph driver's), the stocked warrior's driver's IK, and the camera director and
-/// footsteps, which read the arena's own. Nothing holds the old world after.
-#[test]
-fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
-    let bytes = clip().to_cooked().expect("cooked");
-    let cooked = Clip::read(&bytes).expect("a valid clip");
-    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let (mut staged, _, _) = fighting(&table);
-    *staged.show.arena.as_deref_mut().expect("built").ground_mut() = flat_terrain_ground();
-    stock(&mut staged);
-    let Staged { scene, show, .. } = &mut staged;
-    let old = show.arena.as_ref().expect("built").ground();
-    scene.stand_on(Arc::clone(&old));
-    assert!(show.falls.worlds().count() > 0);
-    assert!(show.falls.worlds().all(|world| Arc::ptr_eq(world, &old)));
-    // The posed enemy's graph driver and the stocked warrior's driver, each with IK on the old world.
-    let before = Arc::strong_count(&old);
-    let enemy = show.arena.as_ref().expect("built").entity(1);
-    let posed = scene.world_mut().entity_mut(enemy).take::<GraphDriver>().expect("posed");
-    let pose = posed.pose_to_fit().clone();
-    scene.world_mut().entity_mut(enemy).insert(posed.with_ik(ik_on(&pose, &old)));
-    let stocked = show.stocks[0].driver.take().expect("a stocked driver");
-    show.stocks[0].driver = Some(stocked.with_ik(ik_on(&pose, &old)));
-    assert_eq!(Arc::strong_count(&old), before + 2, "the two drivers' IK hold it too");
-
-    let swapped = show.edit_arena_ground(scene, &[raised([20, 20], 3, None)]).expect("it takes the cell");
-    assert_eq!(swapped, 1);
-    let arena = show.arena.as_ref().expect("built");
-    let new = arena.ground();
-    assert!(!Arc::ptr_eq(&new, &old), "shared, so a copy");
-    assert!(show.falls.worlds().all(|world| Arc::ptr_eq(world, &new)), "every fall gathers from the new one");
-    let posed = scene.world().get::<GraphDriver>(enemy).and_then(GraphDriver::ik).expect("its IK");
-    assert!(Arc::ptr_eq(posed.ground(), &new), "the posed enemy's IK casts in the new one");
-    let stocked = show.stocks[0].driver.as_ref().and_then(GraphDriver::ik).expect("its IK");
-    assert!(Arc::ptr_eq(stocked.ground(), &new), "the stocked driver's IK casts in the new one");
-    assert!((floor(arena.underfoot().world, 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3);
-    assert_eq!(Arc::strong_count(&old), 1, "nothing but this test holds the old world");
+    let edit = [raised([20, 20], 3, Some((8, 8)))];
+    assert_eq!(show.edit_ground(scene, &edit).expect("it takes the cell"), 1);
+    assert_ne!(scene.ground().scenery_revision(), before);
+    assert!((floor(scene, 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3, "the new height");
+    assert_eq!(floor(scene, 328.5, 328.5), None, "through the hole");
+    assert_eq!(floor(scene, 340.5, 324.5), Some(0.0), "the other cell as it was");
 }
 
 /// The benchmark nature zone's fight, a game's run kept nowhere (a `dev` build's zones code builds), after
@@ -413,10 +327,10 @@ fn a_fight_started_over_held_tiles_stands_on_them() {
     let (staged, _, _) = fighting(&table);
     let Staged { mut scene, show, .. } = staged;
     fight.show = show;
-    *fight.show.arena.as_deref_mut().expect("built").ground_mut() = flat_terrain_ground();
+    stand_on_flat_terrain(&mut scene, &mut fight.show);
     fight.take_live_terrain(&mut scene, Some(zone), || vec![raised([20, 20], 3, None)]);
-    let arena = fight.show.arena.as_ref().expect("built");
-    assert!((floor(&arena.ground(), 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3);
+    let height = scene.ground().floor_below(Vec3::new(328.5, 30.0, 324.5), 64.0).expect("ground");
+    assert!((height - metres(3)).abs() < 1e-3);
     assert_eq!(fight.live_terrain_stats(), LiveTerrainStats { arena_colliders: 1, held_taken: 3 });
     fight.take_live_terrain(&mut scene, Some(zone), || panic!("taken already"));
 }

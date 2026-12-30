@@ -5,10 +5,9 @@
 
 use sapphire_camera::{CameraDirector, CameraFrame, CameraPose, CameraTuning, Rig, Subject};
 use sapphire_colliders::{ColliderDocument, ColliderSet};
+use sapphire_ground::{Ground, Purpose};
 use sapphire_math::{Quat, Vec2, Vec3};
-use sapphire_physics::{
-    ColliderId, Group, PhysicsWorld, Pose, QueryFilter, Shape, StaticCollider, StaticShape,
-};
+use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 
 pub const ASPECT: f32 = 16.0 / 9.0;
 pub const RATES: [u32; 3] = [30, 60, 120];
@@ -17,11 +16,11 @@ const ARENA: &str = include_str!("../../../../content/physics/test_arena.collide
 
 /// The committed test arena: ground, a crate, a pillar, a ball and a ramp, with walls only characters
 /// meet.
-pub fn arena() -> PhysicsWorld {
+pub fn arena() -> Ground {
     let document = ColliderDocument::from_ron(ARENA).expect("the document reads");
     let bytes = document.cook().expect("it cooks").to_cooked().expect("it writes");
     let set = ColliderSet::read(&bytes).expect("the cooked set reads");
-    PhysicsWorld::from_cooked(set, 0).expect("the world builds")
+    Ground::on(&PhysicsWorld::from_cooked(set, 0).expect("the world builds"))
 }
 
 fn collider(id: u32, shape: Shape, position: Vec3) -> StaticCollider {
@@ -34,11 +33,11 @@ fn collider(id: u32, shape: Shape, position: Vec3) -> StaticCollider {
 }
 
 /// A ground wide enough never to leave, its top at y = 0, and `extra` boxes and capsules.
-pub fn ground_with(extra: &[(Shape, Vec3)]) -> PhysicsWorld {
+pub fn ground_with(extra: &[(Shape, Vec3)]) -> Ground {
     ground_with_at(extra, 0.0)
 }
 
-pub fn ground_with_at(extra: &[(Shape, Vec3)], height: f32) -> PhysicsWorld {
+pub fn ground_with_at(extra: &[(Shape, Vec3)], height: f32) -> Ground {
     let ground =
         (Shape::Box { half_extents: Vec3::new(400.0, 1.0, 400.0) }, Vec3::new(0.0, height - 1.0, 0.0));
     let colliders = std::iter::once(&ground)
@@ -46,10 +45,10 @@ pub fn ground_with_at(extra: &[(Shape, Vec3)], height: f32) -> PhysicsWorld {
         .enumerate()
         .map(|(id, (shape, position))| collider(id as u32, *shape, *position))
         .collect();
-    PhysicsWorld::new(colliders, 0).expect("the world builds")
+    Ground::on(&PhysicsWorld::new(colliders, 0).expect("the world builds"))
 }
 
-pub fn open_ground() -> PhysicsWorld {
+pub fn open_ground() -> Ground {
     ground_with(&[])
 }
 
@@ -133,7 +132,7 @@ pub fn without_clearing(mut camera: CameraDirector) -> CameraDirector {
 /// calls `each` with the time and pose of every frame.
 pub fn run(
     camera: &mut CameraDirector,
-    world: &PhysicsWorld,
+    world: &Ground,
     rate: u32,
     (from, to): (f32, f32),
     script: impl Fn(f32) -> Moment,
@@ -188,11 +187,10 @@ pub fn frame_use(pose: &CameraPose, subject: &Subject) -> Vec2 {
     worst
 }
 
-/// The filter and sphere the camera's own collision uses.
-pub fn eye_overlaps(world: &PhysicsWorld, pose: &CameraPose, radius: f32) -> Option<f32> {
+/// How deep the eye's sphere is in anything that stops a camera.
+pub fn eye_overlaps(world: &Ground, pose: &CameraPose, radius: f32) -> Option<f32> {
     assert_finite_pose(pose);
-    let filter = QueryFilter::new(Group::World.mask() | Group::CameraBlocker.mask());
-    world.penetration(&Shape::Sphere { radius }, Pose::at(pose.eye), &filter).map(|deep| deep.depth)
+    world.push_out(Purpose::Camera, radius, pose.eye).map(|deep| deep.depth)
 }
 
 /// How fast a pose is moving and how fast that's changing, from frame to frame. All per second, so
@@ -313,7 +311,7 @@ pub fn walk_through(points: &[Vec2], speed: f32, t: f32) -> Vec2 {
 /// Require each transition to take effect so its motion and allocation bounds are meaningful.
 pub fn crowded_traversal(
     camera: &mut CameraDirector,
-    world: &PhysicsWorld,
+    world: &Ground,
     rate: u32,
     mut visit: impl FnMut(u32, CameraPose),
 ) {

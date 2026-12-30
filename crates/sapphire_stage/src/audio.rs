@@ -60,8 +60,8 @@
 //!
 //! A voice on an emitter behind a block is closed by the mix's occlusion curve (M6 U6, [`occlusion`]): after the
 //! frame's fixed steps, each audible emitter's occlusion is measured, by the zone's rooms or by a budgeted ray
-//! through the fight's collision world ([`CueSounds::scenery`]) that the simulation's per-step tally never
-//! counts, and the mixer closes its voices toward it. The counts are [`AudioStats::occlusion`]'s.
+//! against the scene's ground ([`CueSounds::ground`]), and the mixer closes its voices toward it. The counts are
+//! [`AudioStats::occlusion`]'s.
 //!
 //! A zone on stage plays its ambience (M6 U7, [`ambience`]): its emitters, beds and scatterers chosen each frame by
 //! the hour, the weather and where the listener stands, and the frame's parameters set from the hour, the ground's
@@ -89,9 +89,9 @@ use sapphire_audio::{
 pub use sapphire_audio::{DynamicRange, MAX_OUTPUT_DELAY, Volumes};
 use sapphire_core::Name;
 use sapphire_core::target::FormFactor;
+use sapphire_ground::Ground;
 use sapphire_loc::LocaleSettings;
 use sapphire_math::Vec3;
-use sapphire_physics::PhysicsWorld;
 use sapphire_platform::{AppInitError, Platform};
 use sapphire_render::Renderer;
 use sapphire_render::quality::TierId;
@@ -166,9 +166,10 @@ pub struct CueSounds<'a> {
     pub boss_phase: Option<Name>,
     /// The game is paused (M6 U2): the mix's `pause` snapshot holds the world's sounds where they are.
     pub paused: bool,
-    /// The fight's collision world (M6 U6), read after the frame's steps: what occlusion's rays meet, its static
-    /// scenery alone. None closes nothing by a ray; rooms still do.
-    pub scenery: Option<&'a PhysicsWorld>,
+    /// The scene's ground (M6 U6): what occlusion's rays meet. None closes nothing by a ray; rooms still do. It's asked
+    /// before the frame's props are placed, so they're where the last frame drew them, and in the first frame after a
+    /// trip there are none.
+    pub ground: Option<&'a Ground>,
     /// The game's parameters this frame (M6 U4b), passed to the mixer as they are: what voices' curves read, and the
     /// parameter the score's stems follow (M6 U9, the score's `intensity`). The fight sets none yet.
     pub parameters: FrameParameters,
@@ -187,7 +188,7 @@ impl CueSounds<'_> {
         music_phase: None,
         boss_phase: None,
         paused: false,
-        scenery: None,
+        ground: None,
         parameters: FrameParameters::NONE,
     };
 
@@ -937,7 +938,7 @@ fn occlude<B: AudioBackend>(
         return;
     }
     let at = Measure {
-        world: fight.scenery,
+        ground: fight.ground,
         listener: scene.listener.position,
         rooms: scene.rooms(),
         budget: occlusion_rays(scene.tier),

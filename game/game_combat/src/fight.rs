@@ -38,7 +38,6 @@ use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
 use sapphire_gameplay::{RunKey, Simulation};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
-use sapphire_physics::PhysicsWorld;
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
@@ -97,7 +96,7 @@ use sapphire_stage::scene::{
     NearFade, Scene, ZoneShow, ZoneStanding, ZoneTarget, stream_settings,
 };
 use sapphire_stage::turntable::Turntable;
-use sapphire_stage::{ContentChanges, SceneShow};
+use sapphire_stage::{ContentChanges, Placing, SceneShow};
 
 /// Whose graph is the enemy's: the warrior's, and numbered for each other kind of enemy with a graph or a
 /// skeleton of its own ([`FightShow::load_kinds`]).
@@ -185,10 +184,6 @@ pub struct FightStand {
     tier: TierId,
     /// Whether the clearance is fitted off the frame, as a boot's is: a stand in one go fits it in place.
     off_frame: bool,
-    /// The arena's world, held across the stand's parts. Nothing hands it a copy if a live terrain push copies the
-    /// arena's world between parts (M6 W14d, `FightShow::edit_arena_ground`): only a boot stands over frames, and
-    /// it follows no content, so none can land between them.
-    world: Option<Arc<PhysicsWorld>>,
     fit: Option<lookdev::ClearanceFit>,
     part: StandPart,
 }
@@ -196,15 +191,7 @@ pub struct FightStand {
 impl FightStand {
     /// `combat`, prepared, to stand as `plan` says on `tier`, in one go.
     fn new(combat: Combat, plan: StandPlan, tier: TierId) -> Self {
-        Self {
-            combat: Some(combat),
-            plan,
-            tier,
-            off_frame: false,
-            world: None,
-            fit: None,
-            part: StandPart::Place,
-        }
+        Self { combat: Some(combat), plan, tier, off_frame: false, fit: None, part: StandPart::Place }
     }
 
     /// `combat`, prepared, to stand as `plan` says on `tier`, a part a frame, its fit off the frame.
@@ -713,12 +700,11 @@ impl FightShow {
         if self.arena.is_none() {
             return Ok(());
         }
-        let ground = self.arena.as_ref().map(|arena| arena.ground());
-        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
+        self.falls.hold(ragdoll_cap(tier) as usize);
         if self.assets.kinds.is_empty() || self.stocks.len() != self.assets.kinds.len() {
             return Err(AppInitError::msg("the warrior stands before any other kind of enemy can"));
         }
-        let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
+        let graphs = self.plays_graphs();
         let mut table = Vec::with_capacity(kinds.len());
         for kind in kinds {
             let place = match self.assets.kinds.iter().position(|loaded| loaded.id == kind.kind) {
@@ -727,7 +713,7 @@ impl FightShow {
                     let error = format!("a fight draws up to {MAX_KINDS} kinds of enemy, and this has more");
                     return Err(AppInitError::msg(error));
                 }
-                None => self.stand_by_kind(kind.kind, ground.clone(), content, renderer, gpu)?,
+                None => self.stand_by_kind(kind.kind, graphs, content, renderer, gpu)?,
             };
             table.push(StagedKind { set: kind.set, place, name: kind.name.clone(), boss: kind.boss });
         }
@@ -762,14 +748,11 @@ impl FightShow {
         }
     }
 
-    /// What the falls of the kind at `place` are made from and their ground, or why it has none.
-    fn falls_mold(
-        &self,
-        place: usize,
-        content: &Content,
-    ) -> Result<Option<(falls::Mold, Arc<PhysicsWorld>)>, String> {
-        let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
-        let ground = ground.ok_or("its fighters don't play graphs")?;
+    /// What the falls of the kind at `place` are made from, or why it has none.
+    fn falls_mold(&self, place: usize, content: &Content) -> Result<Option<falls::Mold>, String> {
+        if !self.plays_graphs() {
+            return Err("its fighters don't play graphs".to_owned());
+        }
         let kind = self.kind_assets(place).map_err(|error| error.to_string())?;
         let skin = content.mesh_copy(kind.look.mesh).and_then(|mesh| mesh.skin.as_ref());
         let skeleton = kind.skeleton.as_ref().and_then(|skeleton| content.read(skeleton));
@@ -784,7 +767,7 @@ impl FightShow {
             .map_or_else(|| Ok(BodyLimits::default()), |skeleton| kind.body.limits(skeleton, content));
         limits
             .and_then(|limits| Ok((limits, enemy::falls(skin, skeleton, cooked)?)))
-            .map(|(limits, made)| made.map(|(profile, pose)| (falls::Mold { profile, limits, pose }, ground)))
+            .map(|(limits, made)| made.map(|(profile, pose)| falls::Mold { profile, limits, pose }))
             .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 
@@ -813,12 +796,17 @@ impl FightShow {
         self.falls.set_powered(on);
     }
 
-    /// Loads the kind of enemy `id` and makes what stands its warriors, with a driver on `ground` if there's
-    /// one, and returns its place.
+    /// Whether an arena stands with fighters who play graphs.
+    fn plays_graphs(&self) -> bool {
+        self.fighters_posed && self.arena.is_some()
+    }
+
+    /// Loads the kind of enemy `id` and makes what stands its warriors, with a driver if `graphs`, and returns its
+    /// place.
     fn stand_by_kind(
         &mut self,
         id: AssetId,
-        ground: Option<Arc<PhysicsWorld>>,
+        graphs: bool,
         content: &mut Content,
         renderer: &mut Renderer,
         gpu: &GpuContext,
@@ -828,10 +816,10 @@ impl FightShow {
         let (meshes, owns_graph) = (kind.meshes, kind.graph_slot == place);
         self.assets.kinds.push(kind);
         let held = self.held_of(place, content)?;
-        if ground.is_some() && owns_graph {
+        if graphs && owns_graph {
             self.load_graph_of(place, content, renderer, gpu)?;
         }
-        let driver = ground.map(|ground| self.driver_of(place, content, ground)).transpose()?;
+        let driver = graphs.then(|| self.driver_of(place, content)).transpose()?;
         self.stocks.push(WarriorStock { meshes, held, driver });
         Ok(place)
     }
@@ -904,21 +892,12 @@ impl FightShow {
     }
 
     /// A graph driver for the enemy, from what [`Self::load_enemy`] and [`Self::load_enemy_graph`] loaded.
-    pub fn enemy_driver(
-        &self,
-        content: &Content,
-        ground: Arc<PhysicsWorld>,
-    ) -> Result<GraphDriver, AppInitError> {
-        self.driver_of(0, content, ground)
+    pub fn enemy_driver(&self, content: &Content) -> Result<GraphDriver, AppInitError> {
+        self.driver_of(0, content)
     }
 
     /// A graph driver for the kind at `place`.
-    fn driver_of(
-        &self,
-        place: usize,
-        content: &Content,
-        ground: Arc<PhysicsWorld>,
-    ) -> Result<GraphDriver, AppInitError> {
+    fn driver_of(&self, place: usize, content: &Content) -> Result<GraphDriver, AppInitError> {
         let binding = self.binding(place, content)?;
         let kind = self.kind_assets(place)?;
         let skin = content.mesh_copy(kind.look.mesh).and_then(|mesh| mesh.skin.as_ref());
@@ -927,7 +906,7 @@ impl FightShow {
             return Err(AppInitError::msg("the enemy isn't loaded"));
         };
         let (motion, body) = (content.character_motion(), content.body_tuning());
-        enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), ground, motion, body)
+        enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), motion, body)
             .map_err(|error| AppInitError::msg(format!("enemy {}: {error}", kind.id)))
     }
 
@@ -1126,7 +1105,8 @@ impl FightShow {
         self.spawn_enemy(scene, enemy, held);
         let enemy = arena_enemy(self.warriors[0], &stock);
         self.stocks = vec![stock];
-        self.arena = Some(Box::new(ArenaActors::new(character, enemy, shot, ground)));
+        let place = ground.stand(scene);
+        self.arena = Some(Box::new(ArenaActors::new(character, enemy, shot, place)));
     }
 
     /// Poses the arena's fighters by these graphs from now on, from what the simulation says of them
@@ -1146,18 +1126,6 @@ impl FightShow {
         }
         self.graph_players = Some(world.query());
         self.fighters_posed = true;
-    }
-
-    /// Rebinds active and spare fighters in the scene and the drivers that future waves will clone.
-    fn replace_ik_ground(&mut self, scene: &mut Scene, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
-        scene.ground_replaced(old, ground);
-        for stock in &mut self.stocks {
-            if let Some(ik) = stock.driver.as_mut().and_then(|driver| driver.ik_mut())
-                && Arc::ptr_eq(ik.ground(), old)
-            {
-                ik.set_ground(Arc::clone(ground));
-            }
-        }
     }
 
     fn follow_combat(&mut self, scene: &mut Scene, combat: &Combat) -> Followed {
@@ -2179,15 +2147,14 @@ impl FightShow {
     /// What a warrior of each kind on graph `slot` who comes on from here plays: the graph as it stands. What
     /// can't bind leaves what it had, with those already standing.
     fn renew_stock_drivers(&mut self, content: &Content, slot: usize) {
-        let Some(ground) = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground())
-        else {
+        if !self.plays_graphs() {
             return;
-        };
+        }
         for kind in 0..self.stocks.len() {
             if self.graph_slot(kind) != slot {
                 continue;
             }
-            match self.driver_of(kind, content, ground.clone()) {
+            match self.driver_of(kind, content) {
                 Ok(driver) => self.stocks[kind].driver = Some(driver),
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "the next warrior plays the graph the last one did")
@@ -2206,9 +2173,9 @@ impl FightShow {
         if let Err(error) = self.hold_graph_clips(scene, content) {
             tracing::warn!(target: LOG_TARGET, %error, "a fighter's graph lost a clip");
         }
-        let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
+        let graphs = self.plays_graphs();
         let fitted = self.held_of(place, content).and_then(|held| {
-            let driver = ground.map(|ground| self.driver_of(place, content, ground)).transpose()?;
+            let driver = graphs.then(|| self.driver_of(place, content)).transpose()?;
             Ok((held, driver))
         });
         let waits = fitted.is_err();
@@ -2777,8 +2744,7 @@ impl SceneShow for FightShow {
         if let Some(cues) = &mut self.cues {
             cues.set_budget(vfx::budget(tier));
         }
-        let ground = self.arena.as_ref().map(|arena| arena.ground());
-        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
+        self.falls.hold(ragdoll_cap(tier) as usize);
         // The zones a trip brings stream as the new tier's do, its proxies where it draws them (M6 Z3; they kept the
         // old tier's way).
         self.set_zone_streaming(streaming);
@@ -2836,6 +2802,8 @@ impl SceneShow for FightShow {
         }
     }
 
+    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.list_with_simulation(scene, list, (content, None), alpha);
     }
@@ -2859,8 +2827,7 @@ impl SceneShow for FightShow {
         let alpha = self.alpha_of_fighters(alpha);
         if let Some(arena) = &mut self.arena {
             let started = Stopwatch::start();
-            let (world, frame) = scene.world_and_finished();
-            arena.present(world, frame, alpha, aspect);
+            arena.present(scene.to_present(), alpha, aspect);
             self.camera_time = started.elapsed();
             // The last shot's focus fades with the view, whose share for this frame the director has only now: one
             // it cut home from would leave its blur a frame behind.
@@ -2917,11 +2884,11 @@ impl SceneShow for FightShow {
         }
     }
 
-    fn draw_debug(&mut self) {
+    fn draw_debug(&mut self, scene: &Scene) {
         if let Some(arena) = &self.arena
             && CombatViews::current().colliders
         {
-            arena.draw_colliders(&mut Facade);
+            arena.draw_colliders(scene.ground(), &mut Facade);
         }
     }
 
@@ -3250,21 +3217,15 @@ impl Fight {
 
     /// What the fight asks of an app's audio this frame: its cues' sounds ([`FightShow::cue_sounds`]), the
     /// open conversation's voice (M5 C6), `held` while a pause holds it, as the mix's pause snapshot then holds
-    /// the world's sounds (M6 U2), and the simulation's collision world for occlusion's rays (M6 U6).
+    /// the world's sounds (M6 U2), and `scene`'s ground for occlusion's rays (M6 U6), none with no fight.
     #[must_use]
-    pub fn cue_sounds(&self, held: bool) -> CueSounds<'_> {
+    pub fn cue_sounds<'a>(&'a self, held: bool, scene: &'a Scene) -> CueSounds<'a> {
         CueSounds {
             speech: self.dialogue.speech(held),
             paused: held,
-            scenery: self.scenery(),
+            ground: self.combat.is_some().then(|| scene.ground()),
             ..self.show.cue_sounds()
         }
-    }
-
-    /// The simulation's collision world, which occlusion's rays read between steps (M6 U6): none with no fight.
-    #[must_use]
-    pub fn scenery(&self) -> Option<&PhysicsWorld> {
-        self.combat.as_ref().map(|combat| combat.simulation().physics())
     }
 
     /// Tells the fight what the audio heard this frame, after the audio took [`Self::cue_sounds`]: the voice's
@@ -3397,7 +3358,6 @@ impl Fight {
                     stand.fit = Some(lookdev::ClearanceFit::start(content, kind).map_err(AppInitError::msg)?);
                 }
                 let ground = show.load_fight_ground(place, content, renderer, gpu)?;
-                stand.world = Some(ground.share());
                 let enemy = show.load_enemy(content, renderer, gpu)?;
                 let held = show.held_enemy(content)?;
                 let arena = ZoneArena { shot: ArenaShot::Director, ground, enemy, held };
@@ -3494,15 +3454,12 @@ impl Fight {
                     return Ok(None);
                 }
                 let combat = stand.combat.take().expect("a stand has its combat until it's attached");
-                let world = stand.world.take().expect("the ground stood in the first part");
                 let show = &mut self.show;
                 let kind = stand.plan.playable.kind;
                 let player = lookdev::graph_driver_fitted(content, kind, stand.fit.take())
                     .map_err(AppInitError::msg)?;
-                let solver = scene
-                    .ik_on(world.clone(), None, content, player.pose_to_fit())
-                    .map_err(AppInitError::msg)?;
-                let enemy = show.enemy_driver(content, world)?;
+                let solver = scene.ik_on(None, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
+                let enemy = show.enemy_driver(content)?;
                 show.play_fighters(scene, player.with_ik(solver), enemy);
                 show.load_kinds(&stand.plan.kinds, tier, content, renderer, gpu)?;
                 scene.set_motion_tier(tier);
@@ -3767,6 +3724,11 @@ impl SceneShow for Fight {
         }
     }
 
+    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
+        // The simulation's go here once it has some: each by its `PropId::serial()`, and heavy unless `Prop::light()`.
+        self.show.place_props(alpha, props);
+    }
+
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.show.dialogue_faces.begin(self.dialogue.first_line());
         self.show.follow_dialogue(self.dialogue.view().as_ref(), self.dialogue.lines_shown());
@@ -3818,8 +3780,8 @@ impl SceneShow for Fight {
         self.show.cutin_shot()
     }
 
-    fn draw_debug(&mut self) {
-        self.show.draw_debug();
+    fn draw_debug(&mut self, scene: &Scene) {
+        self.show.draw_debug(scene);
     }
 }
 

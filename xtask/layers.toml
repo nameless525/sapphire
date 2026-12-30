@@ -129,7 +129,11 @@ sapphire_gameplay = { kind = "runtime", layer = 4 }
 # and spec §4 has it in the framework; gameplay names nothing of it. `compile`: Luau's compiler, for a build
 # that takes edits; without it a build runs the bytecode baked under content/baked (M7 ED12).
 sapphire_script = { kind = "runtime", layer = 4, features = ["compile"] }
-# The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
+# What presentation asks about surfaces: the scenery round a scene, met as each of its purposes says. Above physics,
+# which answers, and below whatever asks. The simulation asks its own world and never names this one, so no filter or
+# prop of presentation's can reach a checksum.
+sapphire_ground = { kind = "runtime", layer = 4 }
+# The camera director (M2 G5). It asks the ground, by an edge in [allow], and stands beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app
 # turns its plain pose into a view.
@@ -230,6 +234,8 @@ edges = [
     ["sapphire_anim", "sapphire_body_pose"],
     # Hooks read gameplay's resources and write its queues; gameplay names nothing of Luau.
     ["sapphire_script", "sapphire_gameplay"],
+    # The camera asks what's in its way, and names no physics to ask past it.
+    ["sapphire_camera", "sapphire_ground"],
     # Project replay and arena setup compose the headless simulation.
     ["sapphire_gameplay", "sapphire_simulation"],
     # Formats store reflection's stable names and schema versions.
@@ -330,6 +336,7 @@ forbidden = [
     "sapphire_anim",
     "sapphire_audio",
     "sapphire_contact_solver",
+    "sapphire_ground",
     "sapphire_input",
     "sapphire_platform",
     "sapphire_ragdoll",
@@ -362,10 +369,12 @@ sapphire_jolt_sys = ["sapphire_physics"]
 
 # Crates that each solve one thing, and never see each other (ADR 0006): none may reach another through normal
 # or build dependencies, directly or through others, whatever [allow] says. A solver takes plain data and gives
-# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does. The
-# table itself has to be here.
+# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does.
+# `forbidden`: what no solver may reach either. The ground is asked by whoever runs one, who hands it the shapes. The
+# table and both lists have to be here.
 [solvers]
 crates = ["sapphire_contact_solver", "sapphire_ragdoll"]
+forbidden = ["sapphire_ground"]
 
 # Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
 # optional ones, each on the list and nothing else on it. To add a dependency to one of these, ask first whether
@@ -405,21 +414,23 @@ sapphire_gameplay = [
 ]
 sapphire_cues = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core", "sapphire_ecs",
-    "sapphire_gameplay", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_render",
+    "sapphire_gameplay", "sapphire_ground", "sapphire_math", "sapphire_moves", "sapphire_render",
     "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
+# Few, but listed: with physics on it a camera could be stopped by something no foot stands on.
+sapphire_camera = ["sapphire_ground", "sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 # `sapphire_body` (M7 I2): the stage loads a mesh's body, for its own characters and for the game's, and gives its
 # limits to their ragdolls (`ragdolls::MeshBody`), so the game names neither.
 sapphire_stage = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_body", "sapphire_camera", "sapphire_core",
-    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_jobs", "sapphire_loc", "sapphire_look",
-    "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
+    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground", "sapphire_jobs", "sapphire_loc",
+    "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
     "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",
     "sapphire_zone",
 ]
 game_combat = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_colliders",
-    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay",
+    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground",
     "sapphire_input", "sapphire_jobs", "sapphire_math", "sapphire_moves", "sapphire_physics",
     "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_script", "sapphire_sequencer",
     "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_ui", "sapphire_vfx",

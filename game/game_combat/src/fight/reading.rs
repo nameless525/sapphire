@@ -4,6 +4,7 @@
 //! All of it is read from a [`Finished`] frame, in the roster's order, on the frame's thread. A pose read any
 //! earlier may still move: its springs, and later whoever holds it, come after its graph.
 
+use sapphire_ground::RayTally;
 use sapphire_math::{Affine3A, Mat4};
 use sapphire_stage::bodies::{Finished, GraphDriver};
 use sapphire_stage::ik::IkDriver;
@@ -22,12 +23,12 @@ impl FightShow {
         let started = Stopwatch::start();
         let mut stats = std::mem::take(&mut self.posing_stats);
         let Self { arena: Some(arena), roster, cues, .. } = self else { return };
-        let world = scene.world();
+        let (world, ground) = (scene.world(), scene.ground());
         if let Some(cues) = cues.as_mut() {
             cues.forget_footed();
         }
-        // Footsteps' rays (M6 A6), on the ground's statics-only copy.
-        let mut rays = sapphire_physics::RayTally::default();
+        // Footsteps' rays (M6 A6).
+        let mut rays = RayTally::default();
         for (index, fighter) in roster.iter().enumerate() {
             let entity = arena.entity(index);
             let by_graph = fighter.plays == Plays::Graph;
@@ -70,7 +71,7 @@ impl FightShow {
             // What its pose passed this frame (M6 A6): its footsteps, at its feet.
             if let Some(cues) = cues.as_mut() {
                 let at = Affine3A::from_mat4(root);
-                cues.fire_contacts(player, at, arena.actor_of(index), arena.underfoot(), &mut rays);
+                cues.fire_contacts(player, at, arena.actor_of(index), arena.underfoot(ground), &mut rays);
             }
             // A stroke her pose passed (M6 A19), at her rendered root, for W5's rings.
             if player.sent(SWIM_STROKE) {

@@ -980,7 +980,7 @@ impl CueShow {
             music_phase: self.music_phase,
             boss_phase: self.boss_phase,
             paused: false,
-            scenery: None,
+            ground: None,
             parameters: sapphire_audio::FrameParameters::NONE,
         }
     }

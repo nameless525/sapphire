@@ -228,6 +228,19 @@ fn whoever_is_gone_is_in_nobodys_way_at_rest() {
 }
 
 #[test]
+fn a_ghosts_soles_are_free_in_the_next_frame() {
+    let (mut stage, ..) = holding(0.75);
+    solved_by_time_alone(&mut stage, 5);
+    stage.groups.tear(who(1), Torn::Forced);
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    // No tick is owed yet, so nobody has begun to let go.
+    stage.frame(TICK / 4);
+    let group = &mut stage.groups.groups()[0];
+    let (member, _) = group.members().next().expect("the other stays");
+    assert!(group.drawn(member).is_some());
+}
+
+#[test]
 fn a_place_that_is_no_number_moves_nobody_in_a_pause() {
     let (mut stage, _, members, _) = holding(0.75);
     stage.actors[1].root.translation.x = f32::NAN;

@@ -15,6 +15,7 @@
 mod baked;
 mod bench;
 mod bench_scale;
+mod check_wgsl;
 mod cli;
 mod content;
 mod counts;
@@ -56,7 +57,15 @@ Usage: cargo xtask [--locked] <command> [options]
 
 Commands:
   check-layers
-      Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8).
+      Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8), that solvers never
+      meet, what the crates that name many name, and how long the longest files are.
+  check-wgsl
+      Hold every program the renderer builds, in each variant, to M7's rules W-01 to W-06, and print each
+      break by program, file and line: one exit from a fragment entry point, no new `override`, no new
+      storage texture on the phone tiers, workgroups and values between the stages within every device's
+      limits, `f16` only in a program built in half. Runs those tests of sapphire_render, as CI's Test job does.
+  check-wgsl-const
+      Check that no program built in half leaves an `fma` for naga to fold, which rounds an `f16` one twice.
   verify-m6-handoff --tag v0.3.0
       Hold this checkout to what M7 takes from M6 (docs/m7/designs/m7-plan.md#m6-handoff): the release
       tag and what stood in it, read from Git's objects against xtask/m6_0_3_0_contract.lock, and the
@@ -429,6 +438,14 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         "check-layers" => {
             args.finish(false)?;
             layers::run()
+        }
+        "check-wgsl" => {
+            args.finish(false)?;
+            check_wgsl::run(check_wgsl::RULES)
+        }
+        "check-wgsl-const" => {
+            args.finish(false)?;
+            check_wgsl::run(check_wgsl::CONST)
         }
         "verify-m6-handoff" => {
             let tag = args.required::<String>("--tag")?;

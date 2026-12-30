@@ -248,6 +248,7 @@ cargo test-fast                                           # unit and integration
 cargo test --workspace --locked                           # what CI runs
 cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask check-layers                                  # crate layering, xtask/layers.toml
+cargo xtask check-wgsl                                    # M7's shader rules; check-wgsl-const for a half fma naga folds
 cargo deny check
 cargo xtask content --cook desktop                        # cook content/ into target/content/
 cargo xtask content-check                                 # what's wrong with content/, by document and field
@@ -300,7 +301,7 @@ What to know when resolving:
   export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
   ```
 
-- **`cargo xtask bundle` reports a minimum OS that doesn't match Info.plist.** The deployment targets in `.cargo/config.toml` (macOS 14.0, iOS 17.0) and `platform/{macos,ios}/Info.plist` have drifted apart. Change them together, then run `cargo clean -p sdl3-sys`, since SDL doesn't rebuild on its own.
+- **`cargo xtask bundle` reports a minimum OS that doesn't match Info.plist.** The deployment targets in `.cargo/config.toml` (macOS 14.0, iOS 26.0) and `platform/{macos,ios}/Info.plist` have drifted apart. Change them together, then clean SDL, which doesn't rebuild on its own: `cargo clean -p sdl3-sys` for the Mac's debug build, with `--target aarch64-apple-ios` or `--target aarch64-apple-ios-sim` for iOS, and again with `--release` or `--profile shipping` for those builds.
 - **SDL for Android still targets the old API level or NDK.** Run `cargo clean -p sdl3-sys --target aarch64-linux-android`.
 - **A package fails because `sdl3-src` fuses.** SDL was built before its flags changed, and doesn't rebuild for them. Run `cargo clean -p sdl3-sys --profile shipping` (for a phone, with its `--target`).
 - **`cargo xtask run --platform android` says the AVD is locked.** An emulator for `sapphire_api36` is starting, or still running without reaching adb. If none is running, delete the lock file the message names.

@@ -257,6 +257,12 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         }
         Target::Windows | Target::Linux => desktop_app(target, &app, &env, &content, &icons, &stage)?,
     };
+    // As soon as there's something to read, so whatever fails next, what each image holds has been said. One that's
+    // refused stays in `partial/`, but for a library unpacked from an AAB, until it's packaged again.
+    let again = format!("package --platform {target}{}", if dev { " --dev" } else { "" });
+    let read = read_modules(&made.modules, &stage, &unpacked, |image, symbols| {
+        fused::check(image, symbols, &again)
+    })?;
     if steam::ships_on_steam(target) {
         made.checks = steam::finish(target, &app, &build, &stage)?;
     }
@@ -288,11 +294,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     if target == Target::Windows {
         shipped.push(&symbols_dir);
     }
-    // The staged files are gone once this fails, so making the package again is what shows the table again.
-    let again = format!("package --platform {target}{}", if dev { " --dev" } else { "" });
-    let held = hold(&made.modules, &stage, &unpacked, &shipped, |image, symbols| {
-        fused::check(image, symbols, &again)
-    })?;
+    let held = hold(&read, &shipped)?;
     workspace::remove_dir_if_exists(&unpacked)?;
     eprintln!("neither the app nor its symbols hold this machine's paths");
     // Never publish a release assembled while the checkout changed. Dev builds can
@@ -309,26 +311,42 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
 /// That [`hold`] read all a package holds, which nothing else makes and [`publish`] asks for.
 struct Held(());
 
-/// Has `read` ([`fused::check`]) judge each module's code by its symbols and [`shipped::check`] all of `shipped`, the app
-/// first, and fails if the app has code that's no module's: nobody read that.
-fn hold(
+/// What [`read_modules`] read: each image, by its bytes, and why any of them can't ship.
+struct Read {
+    hashes: Vec<u64>,
+    refused: Vec<String>,
+}
+
+/// Has `read` ([`fused::check`]) judge each module's code by its symbols. One it refuses doesn't stop the next from being
+/// read, and is said at once: [`hold`] fails on it.
+fn read_modules(
     modules: &[serde_json::Value],
     stage: &Path,
     unpacked: &Path,
-    shipped: &[&Path],
     read: impl Fn(&Path, &Path) -> anyhow::Result<()>,
-) -> anyhow::Result<Held> {
-    let mut hashes = Vec::new();
+) -> anyhow::Result<Read> {
+    let (mut hashes, mut refused) = (Vec::new(), Vec::new());
     for module in modules {
         let (image, symbols) = module_files(module, stage, unpacked)?;
-        read(&image, &symbols)?;
+        if let Err(error) = read(&image, &symbols) {
+            let error = format!("{error:#}");
+            eprintln!("{error}");
+            refused.push(error);
+        }
         let bytes = fs::read(&image).with_context(|| format!("failed to read {}", image.display()))?;
         hashes.push(shipped::hash(&bytes));
     }
+    Ok(Read { hashes, refused })
+}
+
+/// Fails if any module was refused, if [`shipped::check`] refuses any of `shipped`, the app first, or if the app has code
+/// that's no module's: nobody read that.
+fn hold(read: &Read, shipped: &[&Path]) -> anyhow::Result<Held> {
+    ensure!(read.refused.is_empty(), "{}", read.refused.join("\n"));
     let code = shipped::check(shipped)?;
     let app = code.first().context("the app is first of what ships")?;
     let unread: Vec<&str> =
-        app.iter().filter(|code| !hashes.contains(&code.hash)).map(|code| code.file.as_str()).collect();
+        app.iter().filter(|code| !read.hashes.contains(&code.hash)).map(|code| code.file.as_str()).collect();
     ensure!(
         unread.is_empty(),
         "nobody read what fuses in {}: a package lists every executable and library in its `modules`, with the \
@@ -691,12 +709,13 @@ mod tests {
         let module = |name: &str| json!({ "shipped": format!("Game.app/Contents/MacOS/{name}"), "symbols": "symbols/s" });
         let hold = |modules: &[serde_json::Value], refused: &str| {
             let read = std::cell::RefCell::new(Vec::new());
-            let held = hold(modules, &root, &root.join("none"), &[&app, &symbols], |image, symbols| {
+            let modules = read_modules(modules, &root, &root.join("none"), |image, symbols| {
                 assert_eq!(symbols, root.join("symbols/s"));
                 read.borrow_mut().push(image.strip_prefix(&macos).unwrap().to_owned());
                 ensure!(!image.ends_with(refused), "it fuses");
                 Ok(())
             });
+            let held = hold(&modules.unwrap(), &[&app, &symbols]);
             (read.into_inner(), held.map(drop).map_err(|error| error.to_string()))
         };
         assert_eq!(hold(&[module("game_app")], "none"), (vec!["game_app".into()], Ok(())));
@@ -710,6 +729,11 @@ mod tests {
         assert!(unread.contains("fuses in Game.app/Contents/MacOS/helper.dylib:"), "{unread}");
         let both = [module("game_app"), module("helper.dylib")];
         assert_eq!(hold(&both, "none"), (vec!["game_app".into(), "helper.dylib".into()], Ok(())));
+        // The second is read whatever the first holds, so one run says what's in both.
+        assert_eq!(
+            hold(&both, "game_app"),
+            (vec!["game_app".into(), "helper.dylib".into()], Err("it fuses".into()))
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

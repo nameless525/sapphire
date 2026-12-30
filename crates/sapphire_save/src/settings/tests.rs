@@ -127,6 +127,48 @@ fn no_file_gives_the_defaults_and_writes_nothing() {
     assert!(dir.listing().is_empty());
 }
 
+/// Another version's file: whole, older, newer, cut short or not text at all, it gives what a load would and
+/// stays as it was, with nothing beside it.
+#[test]
+fn a_read_only_read_changes_nothing() {
+    let dir = TestDir::new("settings_read_only");
+    let file = file(&dir);
+    let whole = edited(&file, str::to_owned);
+    fs::remove_file(dir.path().join("settings.lock")).expect("the write's lock");
+    let newer = whole.replace("version: 2", "version: 9").replace("data: (", "data: (\n        shine: 3,");
+    assert_ne!(newer, whole);
+    let cut = whole[..whole.find("keys").expect("its third field")].to_owned();
+    let older = "(type: \"sapphire::save_test::Options\", version: 1, data: (loudness: 40))".to_owned();
+    let mut garbled = whole.clone().into_bytes();
+    garbled[whole.find("ja").expect("the language")] = 0xff;
+    for (name, bytes) in [
+        ("whole", whole.into_bytes()),
+        ("older", older.into_bytes()),
+        ("newer", newer.into_bytes()),
+        ("cut", cut.into_bytes()),
+        ("garbled", garbled),
+        ("empty", Vec::new()),
+    ] {
+        fs::write(file.path(), &bytes).expect("their file");
+        let read = SettingsFile::<Options>::read_only(file.path());
+        assert_eq!(fs::read(file.path()).expect("their file"), bytes, "{name}");
+        assert_eq!(dir.listing(), ["settings.ron"], "{name}");
+        let salvaged = matches!(read.outcome, SettingsOutcome::Salvaged { .. });
+        assert_eq!(salvaged, !matches!(name, "whole" | "older"), "{name}: {:?}", read.outcome);
+
+        let copy = TestDir::new("settings_read_only_copy");
+        fs::write(copy.path().join("settings.ron"), &bytes).expect("a copy");
+        assert_eq!(
+            read.value,
+            SettingsFile::<Options>::new(copy.path(), "settings", durable_replace).load().value
+        );
+    }
+    fs::remove_file(file.path()).expect("their file");
+    let read = SettingsFile::<Options>::read_only(file.path());
+    assert!(matches!(read.outcome, SettingsOutcome::Missing));
+    assert_eq!((read.value, dir.listing().len()), (Options::default(), 0));
+}
+
 #[test]
 fn settings_round_trip_as_readable_ron() {
     let dir = TestDir::new("settings_round");

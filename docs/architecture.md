@@ -4,7 +4,7 @@ A short map of how Sapphire fits together. It isn't the spec: each claim links t
 
 ## Crate layers
 
-Crates sit in layers ([spec §4.1](engine-spec.md#41-layer-map), [ADR 0001](adr/0001-crate-layering.md)). A crate depends only on lower layers, plus the same-layer edges [xtask/layers.toml](../xtask/layers.toml) lists under `[allow]`, and `cargo xtask check-layers` enforces it from `cargo metadata` ([xtask/src/layers.rs](../xtask/src/layers.rs)). The diagram shows the layers and a few edges that explain the shape, not every dependency.
+Crates sit in layers ([spec §4.1](engine-spec.md#41-layer-map), [ADR 0001](adr/0001-crate-layering.md)). A crate depends only on lower layers, plus the same-layer edges [xtask/layers.toml](../xtask/layers.toml) lists under `[allow]`, and `cargo xtask check-layers` enforces it from `cargo metadata` ([xtask/src/layers.rs](../xtask/src/layers.rs)). It also keeps the crates in `[solvers]` from reaching each other, lists which workspace crates a crate with many may name, and holds how long the scene, its content and the renderer's main file may be. The diagram shows the layers and a few edges that explain the shape, not every dependency.
 
 ```mermaid
 flowchart TB
@@ -100,6 +100,7 @@ What the shape buys:
 - **The simulation is headless.** The crates in `[simulation]` (gameplay, physics, moves, nav, timeline, script and their plain data) may never reach SDL, wgpu, the renderer, the world, animation, input or the platform, so a replay builds fast and runs with no window or GPU ([m2-plan.md](m2-plan.md) §3).
 - **The pipeline links no renderer.** `[cooker]` forbids render, world, physics and the mixers in `sapphire_pipeline`'s tree, so a shader edit doesn't rebuild the cooker and a cook reads only plain cooked formats ([spec §4.1's A8 note](engine-spec.md#41-layer-map)).
 - **Dev tools enter only through apps.** Dev-only crates (the overlay, hot reload, live link, the playtest recorder) are reached through an app's `dev` or `playtest` feature, so a store build can't link them (rule R8, [spec §1.4](engine-spec.md#14-engine-rules-enforced-in-review-and-ci)).
+- **Solvers never see each other** ([ADR 0006](adr/0006-how-subsystems-join.md)). A crate that solves one thing takes plain data and gives plain data, and what needs two of them sits above both. `check-layers` refuses any path between two crates in `[solvers]`. Only `sapphire_ragdoll` is there so far.
 - **Nothing depends on a tool** (rule R1). Tools run each other as processes: xtask runs the pipeline, the replay runner and the testkit.
 
 ## A frame
@@ -127,6 +128,17 @@ flowchart LR
 **Threads** ([spec §4.3](engine-spec.md#43-threading)): the main thread (SDL), one worker pool shared by `bevy_ecs` and the engine (`sapphire_jobs`), a warm-up pool that builds pipelines no frame waits on, an IO thread, the audio backend's callback, and, in a desktop build with crash capture (development and named QA builds of the game), a separate crash-monitor process.
 
 **Quality** ([spec §3.1](engine-spec.md#31-tiers)): the device picks a tier from [tiers.ron](../crates/sapphire_render/tiers.ron), capped per GPU family by [gpus.ron](../crates/sapphire_render/gpus.ron). Dynamic resolution moves the render scale down to the tier's floor, and a ladder of rungs sheds work in place when the device runs hot.
+
+### Where M7 takes the frame
+
+None of this is built yet, except the rules `check-layers` holds ([ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work). Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Four crates arrive with it, each when something first uses it:
+
+| Crate | Layer | Will hold |
+|---|---|---|
+| `sapphire_body` | L2 | What a body is: its segments' and anchors' ids, sizes, masses and limits, beside `sapphire_contact` (what touches what, M7 I3) |
+| `sapphire_contact_solver` | L3 | From contacts to poses |
+| `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
+| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers |
 
 ## The content pipeline
 

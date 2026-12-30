@@ -4,8 +4,9 @@
 //!
 //! Each tick the caller hands over everything that's wanted now ([`Batch`]), and [`ContactSet::propose`] works
 //! out what's in force: which contacts are new, which carry on, which are letting go, and how firm each is. The
-//! answer is a [`Proposal`]. Nothing about the group changes until it's committed, so a solve that fails can
-//! drop it and try again without anything moving twice.
+//! answer is a [`Proposal`]. Nothing about the group changes until it's committed, so what a tick works out
+//! from it moves nothing twice. A solve that fails doesn't take it back: contacts follow from time, so they're
+//! committed all the same (`docs/adr/0006-how-subsystems-join.md`, section 3).
 //!
 //! # The rules
 //!
@@ -535,7 +536,7 @@ impl ContactSet {
         }
     }
 
-    /// The number of the tick to propose next. After a failure partway through an interval, its ticks from
+    /// The number of the tick to propose next. After a refusal partway through an interval, its ticks from
     /// this one on are the ones still to run.
     #[must_use]
     pub const fn next_tick(&self) -> u64 {

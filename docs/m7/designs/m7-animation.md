@@ -30,7 +30,8 @@ Step 3–4 (Pose Generation, Warping & Rigging — Dual-Mode Native SoA):
         -> Step 6 D5/D6 / AK16b L5-Only Active Ragdoll (Semi-Implicit PD + 256 B 16-Pose Pelvis Get-Up Matcher, 0 AK5a search budget) -> I8 Repair -> I18 Fingers -> I19 DetailChains (Bishop RMF)
 
 Step 8 (Atomic Commit & Cadence Latch):
-  └── Commit uncheated pose, AK6 same-tick handoffs, AK1d per-group stepped PoseCadence latch, PartPoseHash (u64), BoneDirty256
+  ├── Each tick: commit contacts, offsets, events
+  └── After the last: uncheated drawn pose (blend, AK1d per-group stepped PoseCadence latch, pins), AK6 handoffs, PartPoseHash (u64), BoneDirty256
 
 Step 12 (Facial, Speech, Marks & Neural PSD):
   ├── L37 Penetration -> AK4 / AK4b 48->16 kHz 9-Tap FIR + Hann + 10-Pole LPC + Bilabial p/b/m + CSR PackedFACS4 (target < 12 µs/speaker in K7, <16.7 ms latency, 52-FACS)

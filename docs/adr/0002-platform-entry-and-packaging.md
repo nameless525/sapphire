@@ -33,7 +33,7 @@ M0 has to run the same app crate on macOS, Windows, Linux, iOS and Android. The 
    - iOS installs the panic hook. Native iOS crash capture remains open.
    - Since M7 ED13 the game has all of this in development and named QA builds alone. A store build links none of it and leaves a crash to the operating system ([spec §5.2](../engine-spec.md#52-sapphire_crash-l1)).
 6. **Apple build environment.**
-   - `.cargo/config.toml` forces `MACOSX_DEPLOYMENT_TARGET=14.0` and `IPHONEOS_DEPLOYMENT_TARGET=17.0` (spec §2) for every cargo invocation, and `xtask bundle` verifies the result against the Info.plist minimums.
+   - `.cargo/config.toml` forces `MACOSX_DEPLOYMENT_TARGET=14.0` and `IPHONEOS_DEPLOYMENT_TARGET=26.0` (spec §2; 17.0 until M7) for every cargo invocation, and `xtask bundle` verifies the result against the Info.plist minimums.
    - For macOS builds only, xtask sets `SDKROOT` from `xcrun` when the user hasn't. That works around Command Line Tools SDKs that are newer than the active Xcode's linker.
 7. **Verification never takes focus.**
    - `sapphire_platform::run_with` with `RunOptions { background: true }` keeps a process from becoming the foreground app. `headless: true` also skips SDL's video subsystem, so no display connection or AppKit setup happens at all (about 60 ms less at launch on macOS).

@@ -63,6 +63,7 @@ members = [
     # L5 what any game stands on
     "crates/sapphire_controls",
     "crates/sapphire_cues",
+    "crates/sapphire_interaction",
     "crates/sapphire_stage",
     # L6 the game
     "game/game_app",
@@ -170,6 +171,7 @@ sapphire_save = { path = "crates/sapphire_save" }
 sapphire_patch = { path = "crates/sapphire_patch" }
 sapphire_controls = { path = "crates/sapphire_controls" }
 sapphire_cues = { path = "crates/sapphire_cues" }
+sapphire_interaction = { path = "crates/sapphire_interaction" }
 sapphire_stage = { path = "crates/sapphire_stage" }
 game_combat = { path = "game/game_combat" }
 game_flow = { path = "game/game_flow" }

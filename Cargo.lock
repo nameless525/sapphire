@@ -4639,6 +4639,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sapphire_interaction"
+version = "0.3.0"
+dependencies = [
+ "sapphire_body",
+ "sapphire_contact",
+ "sapphire_contact_solver",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_serialize",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sapphire_jobs"
 version = "0.3.0"
 dependencies = [

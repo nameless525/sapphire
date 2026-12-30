@@ -11,7 +11,7 @@ use std::fs;
 use std::sync::{Arc, OnceLock};
 
 use characters::{TestDir, aligned, characters, content, cook_tree, files_under};
-use sapphire_anim::ragdoll::{CookedRagdoll, RagdollProfile, RagdollReactions, ReactionTiming};
+use sapphire_anim::ragdoll::{ComingBack, CookedRagdoll, RagdollProfile, RagdollReactions, ReactionTiming};
 use sapphire_anim::{
     CharacterPose, DeathFall, HitTaken, RagdollGround, RagdollShape, Transform, rest_pose, sample,
 };
@@ -127,50 +127,113 @@ impl Reaction {
 }
 
 /// The reactions that are handed back off their pose, as their count runs out: the clip, the worst part, and its degrees
-/// from the blow that leaves it furthest. No limit keeps one there: a ragdoll's open as far as its target goes. It's a
-/// warrior staggered from in front. The blow throws its head and chest 25 cm and 38° off as its clip moves on, and they're
-/// back 2 ticks too late.
-const LEFT: &[(&str, &str, f32)] = &[("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "head", 6.8)];
+/// from the blow that leaves it furthest. No limit keeps one there: a ragdoll's open as far as its target goes.
+///
+/// - A warrior staggered from in front. The blow throws its head and chest 25 cm and 38° off as its clip moves on, and
+///   they're back 2 ticks too late.
+/// - A boss staggered from in front, 57 mm and 4.6° off and a tick short of back. It's near its pose at tick 8 too,
+///   on its way out.
+const LEFT: &[(&str, &str, f32)] = &[
+    ("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "head", 6.8),
+    ("6c067cf8-3326-5673-a760-e33e31d4134f", "head", 4.6),
+];
+
+/// The blow whose hand-back the frame rate moves by more: the clip, a boss's, and where it came from. It reels out, comes
+/// within 2 mm of near at tick 8 and reels again. By how its frames fall it's back then or at tick 19. What shows from
+/// either stays near, as it has to for them all.
+const ON_THE_EDGE: (&str, Vec2) = ("6c067cf8-3326-5673-a760-e33e31d4134f", Vec2::NEG_X);
+
+/// How a reaction was handed back.
+struct HandedBack {
+    /// The tick of its clip, which the blow struck on its first.
+    tick: f64,
+    /// Whether it was back, or its count ran out.
+    back: bool,
+    /// How far its bodies were off, in metres and in radians.
+    off: (f32, f32),
+    /// The furthest any body then showed off its clip until the hand-back was over, as shares of near.
+    shows: f32,
+}
+
+/// A reaction struck from `from` on its clip's first tick and drawn every `ticks`, driven until it's back as the stage
+/// judges it ([`ComingBack`]) or its count runs out, and on while its clip is blended over it. `held` is its pose as it's
+/// handed back, beside `now`, its clip's.
+fn struck(
+    reaction: &Reaction,
+    ragdoll: &mut Ragdoll,
+    from: Vec2,
+    ticks: f64,
+    [now, held]: [&mut Vec<Transform>; 2],
+) -> HandedBack {
+    let reactions = RagdollReactions::shipped();
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: -5.0 });
+    let clip = Clip::read(&reaction.clip).unwrap();
+    let rest = rest_pose(reaction.skeleton());
+    // Moving as `keep_motion` has it: from the pose it holds, still.
+    sample(clip, 0.0, &rest, now);
+    ragdoll.start_powered((now, now, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY, reactions.drives());
+    let blow = reactions.strike(&HitTaken::new(from, None, 2, 0.0).unwrap(), &Mat4::IDENTITY);
+    ragdoll.strike(blow.velocity, blow.spin);
+    let ReactionTiming { least, count } = reactions.timing(reaction.lands.is_some());
+    let anchor = reaction.lands.unwrap_or(0);
+    let [least, count] = [anchor + least, anchor + count].map(f64::from);
+    let frame = |ragdoll: &mut Ragdoll, tick: f64, now: &mut Vec<Transform>| {
+        sample(clip, tick as f32, &rest, now);
+        ragdoll.drive_toward(now, &Mat4::IDENTITY);
+        ragdoll.update((ticks / 60.0) as f32, &ground, RagdollQuality::DESKTOP_HIGH);
+    };
+    let (mut coming, mut tick, mut back) = (ComingBack::default(), 0.0, false);
+    while !back && tick < count {
+        tick += ticks;
+        frame(ragdoll, tick, now);
+        back = coming.is_back(reactions, tick, ragdoll.off_targets()) && tick >= least;
+    }
+    held.clone_from(now);
+    ragdoll.write_pose(held);
+    let off = ragdoll.off_target();
+
+    let (mut shows, mut since, mut then) = (0.0_f32, 0.0, now.clone());
+    while since < f64::from(reactions.hand_back) {
+        let (far, turned) = ragdoll.off_target();
+        let share = (far / reactions.near).max(turned / reactions.near_degrees.to_radians());
+        // The blend takes away as much of it as has passed of the hand-back.
+        shows = shows.max(share * (1.0 - since as f32 / reactions.hand_back as f32));
+        since += ticks;
+        frame(ragdoll, tick + since, &mut then);
+    }
+    HandedBack { tick, back, off, shows }
+}
+
+const SIDES: [Vec2; 4] = [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X];
 
 #[test]
 fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
     let reactions = RagdollReactions::shipped();
-    let mut ground = RagdollGround::new();
-    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: -5.0 });
     let mut left = Vec::new();
     for reaction in shipped() {
         let skeleton = reaction.skeleton();
-        let clip = Clip::read(&reaction.clip).unwrap();
         let mut ragdoll = reaction.ragdoll();
-        let rest = rest_pose(skeleton);
-        let mut now = rest.clone();
-        let ReactionTiming { least, count } = reactions.timing(reaction.lands.is_some());
-        let anchor = reaction.lands.unwrap_or(0);
+        let [mut now, mut held] = [(); 2].map(|()| rest_pose(skeleton));
         let mut worst: Option<(f32, usize)> = None;
-        for from in [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X] {
-            // Struck on the clip's first tick, moving as `keep_motion` has it: from the pose it holds, still.
-            sample(clip, 0.0, &rest, &mut now);
-            ragdoll.start_powered((&now, &now, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY, reactions.drives());
-            let blow = reactions.strike(&HitTaken::new(from, None, 2, 0.0).unwrap(), &Mat4::IDENTITY);
-            ragdoll.strike(blow.velocity, blow.spin);
-            let back = (1..=anchor + count).find(|&tick| {
-                sample(clip, tick as f32, &rest, &mut now);
-                ragdoll.drive_toward(&now, &Mat4::IDENTITY);
-                ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
-                let (far, turned) = ragdoll.off_target();
-                let near = far <= reactions.near && turned.to_degrees() <= reactions.near_degrees;
-                tick >= anchor + least && near
-            });
-            if back.is_none() {
-                let mut held = now.clone();
-                ragdoll.write_pose(&mut held);
+        for from in SIDES {
+            let HandedBack { tick, back, off, shows } =
+                struck(reaction, &mut ragdoll, from, 1.0, [&mut now, &mut held]);
+            if !back {
                 let off = furthest_off(skeleton, &held, &now);
                 worst = Some(worst.map_or(off, |worst| if off.0 > worst.0 { off } else { worst }));
             }
-            eprintln!("{} from {from}: back {back:?}, landing {anchor}, count {count}", reaction.name);
+            eprintln!(
+                "{} from {from}: {} at {tick}, {:.0} mm of {} and {:.1}° of {} off, then {shows:.2} of that at most",
+                reaction.name,
+                if back { "back" } else { "out of time" },
+                1e3 * off.0,
+                1e3 * reactions.near,
+                off.1.to_degrees(),
+                reactions.near_degrees,
+            );
         }
         if let Some((degrees, joint)) = worst {
-            eprintln!("{}: {degrees}° off at {}", reaction.name, skeleton.names[joint]);
             left.push((reaction.clip_id.to_string(), skeleton.names[joint].to_string(), degrees));
         }
     }
@@ -179,6 +242,28 @@ fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
             (left.0.as_str(), left.1.as_str()) == (listed.0, listed.1) && (left.2 - listed.2).abs() < 1.0
         });
     assert!(as_listed, "these are left: {left:#?}");
+}
+
+/// A reaction is handed back at the same time at any frame rate, within 2 ticks, which is one frame at 30 a second. And one
+/// that's said to be back is: from there on it shows no further off its clip than near, however it goes on reeling.
+#[test]
+fn a_reaction_is_back_as_soon_at_any_frame_rate_and_stays_so() {
+    for reaction in shipped() {
+        let mut ragdoll = reaction.ragdoll();
+        let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
+        for from in SIDES {
+            let at = [30.0, 60.0, 144.0].map(|rate| {
+                let HandedBack { tick, back, shows, .. } =
+                    struck(reaction, &mut ragdoll, from, 60.0 / rate, [&mut now, &mut held]);
+                assert!(!back || shows <= 1.0, "{} from {from} at {rate}: {shows} of near", reaction.name);
+                tick
+            });
+            eprintln!("{} from {from}: handed back at {at:.1?}", reaction.name);
+            let apart = at.iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at[1]).abs()));
+            let edge = (reaction.clip_id.to_string().as_str(), from) == ON_THE_EDGE;
+            assert!(apart <= 2.0 || edge, "{} from {from}: {at:?}", reaction.name);
+        }
+    }
 }
 
 /// The joint furthest from its target's turn, in the model's space, and how far that is in degrees.

@@ -358,12 +358,17 @@ impl Ragdoll {
     /// target's, in radians. Nothing before a start.
     #[must_use]
     pub fn off_target(&self) -> (f32, f32) {
-        if !self.started {
-            return (0.0, 0.0);
-        }
-        self.limbs.places().zip(&self.targets).fold((0.0, 0.0), |(far, turned), (body, target)| {
-            (max(far, (body.0 - target.0).length()), max(turned, quat_angle_between(body.1, target.1)))
-        })
+        self.off_targets().fold((0.0, 0.0), |most, off| (max(most.0, off.0), max(most.1, off.1)))
+    }
+
+    /// How far each body is from its own target, as [`Self::off_target`] has the farthest, in the profile's order: what
+    /// [`ComingBack`](sapphire_anim::ragdoll::ComingBack) judges it by. None before a start.
+    pub fn off_targets(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let targets = if self.started { &self.targets[..] } else { &[] };
+        self.limbs
+            .places()
+            .zip(targets)
+            .map(|(body, target)| ((body.0 - target.0).length(), quat_angle_between(body.1, target.1)))
     }
 
     /// Each body's drive group, in the profile's order.

@@ -13,7 +13,7 @@ use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
 use super::fall::blow_in_world;
-use super::{BodyGroup, RagdollThrow};
+use super::{BodyGroup, MAX_RAGDOLL_BODIES, RagdollThrow};
 
 /// The shipped numbers (see [`RagdollReactions::shipped`]).
 const SHIPPED: &str = include_str!("../../default_ragdoll_reactions.ron");
@@ -73,8 +73,8 @@ pub struct RagdollReactions {
     pub from_landing: ReactionTiming,
     /// Over how many ticks the pose is handed back to the graph once back on it. 1 to 30.
     pub hand_back: u32,
-    /// Back on its pose: every body's middle within `near` metres of its target's (0.001 to 0.5) and turned
-    /// within `near_degrees` of it (0.1 to 90).
+    /// Near its pose: every body's middle within `near` metres of its target's (0.001 to 0.5) and turned
+    /// within `near_degrees` of it (0.1 to 90). It's back once it is near and will still be ([`ComingBack`]).
     pub near: f32,
     pub near_degrees: f32,
 }
@@ -163,6 +163,51 @@ impl RagdollReactions {
     }
 }
 
+/// Watches a powered reaction come back to its pose, a frame at a time, and says when it's back, for whoever then hands
+/// the pose back. A new one for each blow.
+///
+/// Being near its pose isn't enough: a body struck away from it is near on its way out too, and may pass it. So each of
+/// its bodies has to be near, and at the rate it's going still near a tick on, by when the hand-back has begun to take off
+/// what's left. The rate is over the time since the last frame, however long that was, and each body has its own: an arm
+/// on its way out doesn't hide behind a leg coming home. No further ahead than a tick, since the drives slow a body all the
+/// while: one that leaves by a little is soon turned back, and by its rate alone would be far off.
+///
+/// The tick it's back at can differ by the frame rate, mostly by one or two, and by how uneven the frames are. A body that
+/// passes its pose within a frame of several ticks can seem to come: called back there, it shows up to about twice as far
+/// off as near while it's handed back. To refuse long frames would be worse, since at 24 frames a second there are no
+/// others. Nothing in the simulation reads the tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ComingBack {
+    /// The last frame with time in it: its tick, and how far off each body was, in metres and in radians.
+    last: Option<(f64, [(f32, f32); MAX_RAGDOLL_BODIES])>,
+}
+
+impl ComingBack {
+    /// Whether it's back, at `tick` of the move it plays, with each of its bodies `off` its target by so many metres and
+    /// radians, in the same order every frame. Never on the first frame after its blow, nor on one no time has passed on,
+    /// which is as if it hadn't been. Allocates nothing.
+    pub fn is_back(
+        &mut self,
+        reactions: &RagdollReactions,
+        tick: f64,
+        off: impl IntoIterator<Item = (f32, f32)>,
+    ) -> bool {
+        if self.last.is_some_and(|(last, _)| tick <= last) {
+            return false;
+        }
+        let mut now = [(0.0, 0.0); MAX_RAGDOLL_BODIES];
+        now.iter_mut().zip(off).for_each(|(to, off)| *to = off);
+        let Some((last, before)) = self.last.replace((tick, now)) else { return false };
+        // How many frames as long as this one a tick is.
+        let ahead = (1.0 / (tick - last)) as f32;
+        let within = |now: f32, before: f32, most: f32| now <= most && now + (now - before) * ahead <= most;
+        let turned = reactions.near_degrees.to_radians();
+        now.iter()
+            .zip(&before)
+            .all(|(now, before)| within(now.0, before.0, reactions.near) && within(now.1, before.1, turned))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sapphire_math::{Quat, Vec2};
@@ -183,6 +228,60 @@ mod tests {
         assert!(RagdollReactions::from_ron(&unknown).is_err(), "an unknown field is refused");
         let late = SHIPPED.replacen("least: ", "least: 9", 1);
         assert!(RagdollReactions::from_ron(&late).is_err(), "the least past the count is refused");
+    }
+
+    /// A body near its pose is back if it's coming or keeps there, and not if it's leaving, however long its frames are.
+    #[test]
+    fn a_body_that_passes_its_pose_is_not_back() {
+        let reactions = RagdollReactions::shipped();
+        let (near, turned) = (reactions.near, reactions.near_degrees.to_radians());
+        for ticks in [60.0 / 144.0, 1.0, 2.0, 4.0] {
+            let back = |from: (f32, f32), to: (f32, f32)| {
+                let mut coming = ComingBack::default();
+                let went = ticks as f32;
+                let first = (to.0 + (from.0 - to.0) * went, to.1 + (from.1 - to.1) * went);
+                assert!(!coming.is_back(reactions, 10.0, [first]), "nothing to tell its rate by");
+                coming.is_back(reactions, 10.0 + ticks, [to])
+            };
+            // From how far it was a tick ago, at the rate it goes now.
+            let still = (0.9 * near, 0.9 * turned);
+            assert!(back(still, still), "{ticks}: it keeps there");
+            assert!(back((3.0 * near, 3.0 * turned), still), "{ticks}: it comes");
+            assert!(!back((0.7 * near, 0.9 * turned), still), "{ticks}: it leaves");
+            assert!(!back((0.9 * near, 0.7 * turned), still), "{ticks}: it turns away");
+            assert!(back((0.85 * near, 0.85 * turned), still), "{ticks}: too slowly to matter");
+            assert!(!back((3.0 * near, 0.0), (1.1 * near, 0.0)), "{ticks}: it isn't near yet");
+        }
+    }
+
+    /// A pause draws frames that no time passes on: none hands back, and the next with time in it has the rate it would have
+    /// had. A new blow starts anew.
+    #[test]
+    fn a_frame_without_time_changes_nothing() {
+        let reactions = RagdollReactions::shipped();
+        let off = |share: f32| [(share * reactions.near, 0.0)];
+        let mut coming = ComingBack::default();
+        assert!(!coming.is_back(reactions, 0.0, off(0.8)));
+        for _ in 0..5 {
+            let before = coming;
+            assert!(!coming.is_back(reactions, 0.0, off(0.1)));
+            assert_eq!(coming, before);
+        }
+        let mut leaving = coming;
+        assert!(!leaving.is_back(reactions, 1.0, off(0.95)), "by 0.15 a tick it's gone in the next");
+        assert!(coming.is_back(reactions, 1.0, off(0.8)));
+        assert!(!ComingBack::default().is_back(reactions, 1.0, off(0.8)), "a new blow's first frame");
+    }
+
+    /// Each body is judged by itself: as one leaves and another comes, the farthest of them gets nearer.
+    #[test]
+    fn a_limb_that_leaves_does_not_hide_behind_one_that_returns() {
+        let reactions = RagdollReactions::shipped();
+        let near = reactions.near;
+        let mut coming = ComingBack::default();
+        assert!(!coming.is_back(reactions, 0.0, [(0.95 * near, 0.0), (0.5 * near, 0.0)]));
+        assert!(!coming.is_back(reactions, 1.0, [(0.9 * near, 0.0), (0.8 * near, 0.0)]));
+        assert!(coming.is_back(reactions, 2.0, [(0.85 * near, 0.0), (0.8 * near, 0.0)]));
     }
 
     /// A heavy blow from in front of a body turned a quarter about up strikes it back along its own −Z in the

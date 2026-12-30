@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use sapphire_math::float_state::FloatState;
 use sapphire_physics::PhysicsStats;
 
 /// §3.2's "Fixed-step sim, per 60 Hz step" on Desktop-Low: combat, AI and the controller.
@@ -39,6 +40,13 @@ pub struct SimStats {
     /// `sapphire_core::alloc::PER_THREAD_COUNTS` is false, Android's case, it counts the whole
     /// process. Stays 0 with no counting allocator installed; see `sapphire_core::alloc::is_installed`.
     pub allocations: u64,
+    /// Steps that found their thread's floating-point state changed, by a library say, and put the default in
+    /// its place while they ran ([`sapphire_math::float_state`]). Anything but 0 means something in this
+    /// process spoils it. Steps alone are counted: a thread spoiled only while a run was set up or a document
+    /// read, where the default is held as well, leaves this at 0.
+    pub float_state_resets: u64,
+    /// The state the latest of those found.
+    pub float_state_found: Option<FloatState>,
     /// Actors alive after the latest step.
     pub actors: u32,
     /// The most actors alive after any step: how close a fight comes to the pool's size.
@@ -119,6 +127,13 @@ pub struct SimStats {
     pub controllers_refused: u64,
     /// What the collision world did in the latest step: moves, sweeps and casts.
     pub physics: PhysicsStats,
+    /// Props awake after the latest step (M7 D3b).
+    pub props_awake: u32,
+    /// Props that fell out of the world so far: see [`crate::LOST_UNDER`].
+    pub props_lost: u64,
+    /// Steps in which more props touched than the world has room for, so far: some passed into each other. Non-zero asks
+    /// for more room for each prop.
+    pub prop_steps_overflowed: u64,
     /// Hits that did something so far. `Simulation::hits` has what hit queries found.
     pub hits_applied: u64,
     /// Of those, the ones armour took.

@@ -1,0 +1,11 @@
+// A crate a hit knocks over, and a stack of them down.
+(
+    type: "sapphire::zone::PropKind",
+    version: 1,
+    data: (
+        mesh: "ed60fa26-9ffe-4f6b-8897-c7a80ddfd86c",
+        shape: Box(half_extents: (0.25, 0.25, 0.25)),
+        mass: 15.0,
+        surface: Some("wood"),
+    ),
+)

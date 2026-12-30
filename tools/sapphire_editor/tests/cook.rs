@@ -78,7 +78,7 @@ fn the_zone_pack_on_disk_includes_the_windows_last_save() {
     let tree = Tree::new("save_quit");
     let path = tree.write(
         "content/hills.zone.ron",
-        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 4.0)))"#,
+        r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 4.0)))"#,
     );
     tree.write("content/hills.zone.ron.meta",
         &format!(r#"(type: "sapphire::assets::AssetMeta", version: 1, data: (id: "{GAP_ZONE_ID}", importer: Zone(())))"#));
@@ -262,7 +262,7 @@ const GAP_ZONE_ID: &str = "7c1e2f3a-4b5d-4e6f-8a9b-0c1d2e3f4a5b";
 /// there, and a checkpoint on each floor.
 fn gap_zone() -> String {
     format!(
-        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
+        r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (
     grid: (cell_size: 32.0),
     colliders: Some("{TWO_FLOORS_ID}"),
     navigation: Some((min: (-16.0, -16.0), max: (56.0, 16.0))),

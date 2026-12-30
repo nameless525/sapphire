@@ -72,6 +72,7 @@ impl From<SimulationV15> for ZoneSimulation {
             water,
             terrain: None,
             anchors: Vec::new(),
+            props: Vec::new(),
         }
     }
 }
@@ -182,6 +183,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             froxels: None,
             far: Vec::new(),
             far_trees: None,
+            props: Vec::new(),
         },
     })
 }

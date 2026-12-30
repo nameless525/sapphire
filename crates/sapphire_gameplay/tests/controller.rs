@@ -2091,6 +2091,8 @@ fn a_profile_refuses_numbers_that_cant_work() {
         ("swim_depth", ControllerProfile { swim_depth: 1.5, ..good }),
         ("swim_speed", ControllerProfile { swim_speed: f32::INFINITY, ..good }),
         ("stamina", ControllerProfile { stamina: Some(0.0), ..good }),
+        ("push_force", ControllerProfile { push_force: Some(-1.0), ..good }),
+        ("push_force", ControllerProfile { push_force: Some(f32::NAN), ..good }),
     ];
     for (field, profile) in bad {
         assert_eq!(ResolvedProfile::new(&profile).expect_err(field).field, field);

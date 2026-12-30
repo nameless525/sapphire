@@ -18,7 +18,7 @@ use sapphire_zone::water::river::FALL_SLOPE;
 use sapphire_zone::water::{CookedFall, CookedRiver, CookedStretch};
 use sapphire_zone::{RiverPoint, WaterShape, WaterSite, WaterSiteKind, ZoneDocument, ZoneGeometry};
 
-pub const DRY: &str = r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+pub const DRY: &str = r#"(type:"sapphire::zone::ZoneDocument",version:3,data:(
         grid:(cell_size:32.0),
         instances:[(id:"boat",mesh:"467e16dd-dcf3-4c8a-aefc-8c61d80386b0",at:(0.0,1.0,0.0))],
     ))"#;
@@ -29,7 +29,7 @@ pub const MATERIAL_ID: &str = "5a7e0000-0000-4000-8000-0000000000b2";
 /// The zone: a pond with its material, and a brook that runs level, falls 6 m over 4 m and runs on.
 pub const ZONE: &str = r#"(
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 32.0),
         spawners: [(name: "start", position: (1.0, 0.0, 1.0), spawns: "player")],

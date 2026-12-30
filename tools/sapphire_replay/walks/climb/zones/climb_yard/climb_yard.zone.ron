@@ -1,6 +1,6 @@
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 32.0),
         colliders: Some("581455c4-054c-4e32-b8fc-cf498a29d3cb"),

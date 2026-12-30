@@ -1,10 +1,11 @@
 // A world's solids. Every body is made with the world and stays, out of Jolt's trees while its number isn't used, so
-// that putting one in or taking it out makes and frees nothing, and Jolt's number for it is always the same.
+// that putting one in or taking it out makes and frees nothing, and its number is always Jolt's own for it.
 
 #include "library.h"
 
 #include "field.h"
 #include "ground.h"
+#include "kicked.h"
 #include "solids.h"
 #include "solver.h"
 
@@ -30,6 +31,7 @@ using namespace JPH;
 // src/solids.rs holds its own to the same sizes.
 static_assert(sizeof(SjSolid) == 88);
 static_assert(sizeof(SjMoved) == 72);
+static_assert(sizeof(SjRoom) == 12);
 
 namespace {
 
@@ -64,7 +66,9 @@ bool IsValid(const SjSolid &solid)
     if ((solid.motion != SJ_DYNAMIC && solid.motion != SJ_KINEMATIC) || !Within(solid.size, SJ_MAX_SOLID_SIZE))
         return false;
     bool mass = solid.motion == SJ_DYNAMIC ? IsFrom(solid.mass, 0.1f, 1.0e6f) : solid.mass == 0.0f;
-    return mass && IsPose(solid.pose) && IsSize(solid.shape, solid.size) && IsFrom(solid.friction, 0.0f, 100.0f)
+    // A cylinder has as many sizes as a capsule.
+    bool size = IsSize(solid.shape == SJ_CYLINDER ? SJ_CAPSULE : solid.shape, solid.size);
+    return mass && size && IsPose(solid.pose) && IsFrom(solid.friction, 0.0f, 100.0f)
         && IsFrom(solid.restitution, 0.0f, 1.0f) && IsFrom(solid.linear_damping, 0.0f, 100.0f)
         && IsFrom(solid.angular_damping, 0.0f, 100.0f);
 }
@@ -92,6 +96,14 @@ struct Seams
 
     Vec3 corners[cMaxCorners];
     CollideShapeResult later[cMaxLater];
+};
+
+// What a collision has of its world, by a body's user data.
+struct Around
+{
+    const PhysicsSystem &system;
+    float step; // s, that the world is going on
+    Seams seams;
 };
 
 class Smooth final : public CollideShapeCollector
@@ -167,13 +179,19 @@ public:
     static void sCollide(const Body &a, const Body &b, Mat44Arg at_a, Mat44Arg at_b, CollideShapeSettings &settings, CollideShapeCollector &to, const ShapeFilter &filter)
     {
         // `a` is one that falls, and so convex: Jolt hands over the one that moves more freely first.
+        Around &around = *reinterpret_cast<Around *>(uintptr_t(a.GetUserData()));
+        if (IsKicker(b))
+        {
+            Kick(around.system, around.step, a, b, at_a, at_b, settings, to, filter);
+            return;
+        }
         if (b.GetShape()->GetType() == EShapeType::Convex)
         {
             Deepest::sCollide(a, b, at_a, at_b, settings, to, filter);
             return;
         }
         Deepest deepest(to);
-        Smooth smooth(deepest, *reinterpret_cast<Seams *>(uintptr_t(a.GetUserData())), *a.GetShape(), at_a, *b.GetShape(), at_b);
+        Smooth smooth(deepest, around.seams, *a.GetShape(), at_a, *b.GetShape(), at_b);
         settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
         CollisionDispatch::sCollideShapeVsShape(a.GetShape(), b.GetShape(), Vec3::sOne(), Vec3::sOne(), at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, smooth, filter);
         smooth.Flush();
@@ -270,31 +288,6 @@ private:
     uint mLater = 0;
 };
 
-// The first static that a ball meets on its way and doesn't already leave.
-class First final : public CastShapeCollector
-{
-public:
-    explicit First(Vec3Arg way) : mWay(way) { }
-
-    void AddHit(const ShapeCastResult &hit) override
-    {
-        if (hit.mPenetrationAxis.Dot(mWay) <= 0.0f)
-            return;
-        // In an order of its own, since the trees' isn't the same every time.
-        auto order = [](const ShapeCastResult &of) { return std::make_tuple(of.GetEarlyOutFraction(), of.mBodyID2, of.mSubShapeID2.GetValue()); };
-        if (!mFound || order(hit) < order(mHit))
-            mHit = hit;
-        mFound = true;
-    }
-
-    const ShapeCastResult *Get() const { return mFound ? &mHit : nullptr; }
-
-private:
-    Vec3 mWay;
-    ShapeCastResult mHit;
-    bool mFound = false;
-};
-
 // The first thing on a ray.
 class Nearest final : public CastRayCollector
 {
@@ -319,13 +312,12 @@ private:
 //
 // A ray meets nothing of a Field, so the seam between one and another kind of static is still felt. Between two fields
 // it isn't (Smooth::Flush).
-class LevelGround final : public ContactListener
+class LevelGround
 {
 public:
     explicit LevelGround(const PhysicsSystem &system) : mSystem(system) { }
 
-    // Jolt hands over the body with the lower number first, and a static's is over every solid's.
-    ValidateResult OnContactValidate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) override
+    ValidateResult Validate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) const
     {
         if (!on.IsStatic() || hit.mPenetrationDepth > cDeep)
             return ValidateResult::AcceptContact;
@@ -395,6 +387,55 @@ private:
     const PhysicsSystem &mSystem;
 };
 
+// What Jolt asks and tells about a world's contacts.
+class Contacts final : public ContactListener
+{
+public:
+    Contacts(const PhysicsSystem &system, uint numbers) : mLevel(system), mBounds(numbers) { }
+
+    // Jolt hands over the body with the lower number first, and a static's is over that of every solid that falls.
+    ValidateResult OnContactValidate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) override
+    {
+        return mLevel.Validate(body, on, base, hit);
+    }
+    void OnContactAdded(const Body &one, const Body &other, const ContactManifold &where, ContactSettings &settings) override
+    {
+        mBounds.Touch(one, other, where, settings.mCombinedRestitution);
+        mBounds.Touch(other, one, where, settings.mCombinedRestitution);
+    }
+    void OnContactPersisted(const Body &one, const Body &other, const ContactManifold &where, ContactSettings &settings) override
+    {
+        OnContactAdded(one, other, where, settings);
+    }
+
+    void OnStep(const Body &body) { mBounds.Begin(body); }
+    void OnStepped(Body &body) { mBounds.End(body); }
+
+private:
+    LevelGround mLevel;
+    Bounds mBounds;
+};
+
+const Shape *MakeShape(Placed &in, const SjSolid &from)
+{
+    Vec3 size = Load(from.size);
+    return from.shape == SJ_BOX    ? static_cast<const Shape *>(in.Make<BoxShape>(size, min(cDefaultConvexRadius, 0.5f * size.ReduceMin())))
+        : from.shape == SJ_SPHERE  ? in.Make<SphereShape>(size.GetX())
+        : from.shape == SJ_CAPSULE ? in.Make<CapsuleShape>(size.GetX(), size.GetY())
+                                   : in.Make<CylinderShape>(size.GetX(), size.GetY(), min(cDefaultConvexRadius, 0.5f * min(size.GetX(), size.GetY())));
+}
+
+// Its mass, spread through it. False for one too small for Jolt to turn.
+bool Weigh(const Shape &shape, float kilograms, MassProperties &out)
+{
+    out = shape.GetMassProperties();
+    out.ScaleToMass(kilograms);
+    // As MotionProperties::SetMassProperties asks, which takes the inertia of a sphere of 1 m radius instead.
+    Mat44 rotation;
+    Vec3 inertia;
+    return out.DecomposePrincipalMomentsOfInertia(rotation, inertia) && !inertia.IsNearZero();
+}
+
 struct Solid
 {
     JPH_OVERRIDE_NEW_DELETE
@@ -411,15 +452,18 @@ struct Solid
 class Solids final : public WorldPart
 {
 public:
-    Solids(WorldView &world, uint32 count, const SjEntry *statics, uint32 static_count) :
+    Solids(WorldView &world, const SjRoom &room, const SjEntry *statics, uint32 static_count) :
         WorldPart(EKind::Solids),
         mSystem(world.System()),
         mBodies(world.System().GetBodyInterfaceNoLock()),
-        mSolids(count)
+        mFalling(room.falling),
+        mSolids(room.falling + room.driven),
+        mContacts(world.System(), room.first_static + static_count + room.driven)
     {
         mStandIn.SetEmbedded();
-        mTable.groups.resize(size_t(count) + static_count);
-        mTable.first_static = count;
+        mTable.first_static = room.first_static;
+        mTable.past_statics = room.first_static + static_count;
+        mTable.groups.resize(size_t(mTable.past_statics) + room.driven);
         world.SetGroups(&mTable);
         world.Reserve(StepMemory());
 
@@ -428,18 +472,17 @@ public:
         settings.mUseLargeIslandSplitter = false;
         mSystem.SetPhysicsSettings(settings);
         mSystem.SetSimCollideBodyVsBody(&Smooth::sCollide);
-        mSystem.SetContactListener(&mLevel);
+        mSystem.SetContactListener(&mContacts);
 
-        for (uint i = 0; i < count; ++i)
+        for (uint i = 0; i < mSolids.size(); ++i)
         {
-            BodyCreationSettings empty(&mStandIn, RVec3::sZero(), Quat::sIdentity(), EMotionType::Dynamic, ObjectLayer(i));
+            BodyCreationSettings empty(&mStandIn, RVec3::sZero(), Quat::sIdentity(), EMotionType::Dynamic, ObjectLayer(Number(i)));
             // Jolt sweeps only one that goes further in a step than it's thick, and one that's kinematic not at all.
             empty.mMotionQuality = EMotionQuality::LinearCast;
             empty.mMaxLinearVelocity = cMaxLinear;
             empty.mMaxAngularVelocity = cMaxAngular;
-            empty.mUserData = uint64(reinterpret_cast<uintptr_t>(&mSeams));
-            mSolids[i].body = mBodies.CreateBody(empty);
-            JPH_ASSERT(mSolids[i].body->GetID().GetIndex() == i);
+            empty.mUserData = uint64(reinterpret_cast<uintptr_t>(&mAround));
+            mSolids[i].body = Make(empty);
         }
 
         Array<BodyID> ids;
@@ -448,10 +491,11 @@ public:
         for (uint i = 0; i < static_count; ++i)
         {
             const SjEntry &entry = statics[i];
-            mTable.groups[count + i] = { entry.memberships, cEveryGroup };
-            BodyCreationSettings still(ShapeOf(entry.shape), RVec3(Load(entry.place.position)), Turn(entry.place.rotation), EMotionType::Static, ObjectLayer(count + i));
+            uint32 number = mTable.first_static + i;
+            mTable.groups[number] = { entry.memberships, cEveryGroup };
+            BodyCreationSettings still(ShapeOf(entry.shape), RVec3(Load(entry.place.position)), Turn(entry.place.rotation), EMotionType::Static, ObjectLayer(number));
             still.mFriction = SJ_STATIC_FRICTION;
-            Body *body = mBodies.CreateBody(still);
+            Body *body = Make(still);
             mStatics.push_back(body);
             ids.push_back(body->GetID());
         }
@@ -470,7 +514,18 @@ public:
 
     uint Count() const { return mSolids.size(); }
     uint StaticCount() const { return uint(mStatics.size()); }
-    Solid *Find(uint32 number) { return number < mSolids.size() && mSolids[number].in ? &mSolids[number] : nullptr; }
+    // Where a solid of this number goes. A static's number, and one that's no body's, has no such place.
+    Solid *At(uint32 number)
+    {
+        if (number < mFalling)
+            return &mSolids[number];
+        return number >= mTable.past_statics && number < mTable.groups.size() ? &mSolids[mFalling + (number - mTable.past_statics)] : nullptr;
+    }
+    Solid *Find(uint32 number)
+    {
+        Solid *solid = At(number);
+        return solid != nullptr && solid->in ? solid : nullptr;
+    }
 
     void SetStatic(uint32 number, const SjEntry &entry)
     {
@@ -485,26 +540,21 @@ public:
         WakeNear(body.GetWorldSpaceBounds());
     }
 
-    SjStatus Put(uint32 number, const SjSolid &from)
+    SjStatus Put(Solid &solid, const SjSolid &from)
     {
-        Solid &solid = mSolids[number];
         if (solid.in)
             return SJ_TAKEN;
-        Vec3 size = Load(from.size);
-        const Shape *shape = from.shape == SJ_BOX ? solid.shape.Make<BoxShape>(size, min(cDefaultConvexRadius, 0.5f * size.ReduceMin()))
-            : from.shape == SJ_SPHERE             ? solid.shape.Make<SphereShape>(size.GetX())
-                                                  : solid.shape.Make<CapsuleShape>(size.GetX(), size.GetY());
+        // Its number would be over the statics': see Contacts.
+        if (from.motion == SJ_DYNAMIC && solid.body->GetObjectLayer() >= mTable.past_statics)
+            return SJ_BAD_BODY;
+        const Shape *shape = MakeShape(solid.shape, from);
         bool falls = from.motion == SJ_DYNAMIC;
         Body &body = *solid.body;
         MotionProperties &motion = *body.GetMotionProperties();
         if (falls)
         {
-            MassProperties mass = shape->GetMassProperties();
-            mass.ScaleToMass(from.mass);
-            // As MotionProperties::SetMassProperties asks, which takes the inertia of a sphere of 1 m radius instead.
-            Mat44 rotation;
-            Vec3 inertia;
-            if (!mass.DecomposePrincipalMomentsOfInertia(rotation, inertia) || inertia.IsNearZero())
+            MassProperties mass;
+            if (!Weigh(*shape, from.mass, mass))
             {
                 solid.shape.Clear();
                 return SJ_INVALID_VALUE;
@@ -517,7 +567,7 @@ public:
         body.SetRestitution(from.restitution);
         motion.SetLinearDamping(from.linear_damping);
         motion.SetAngularDamping(from.angular_damping);
-        mTable.groups[number] = { from.memberships, from.filter };
+        mTable.groups[body.GetObjectLayer()] = { from.memberships, from.filter };
         // Jolt knows a contact by the numbers of its bodies, and would begin the next step with what held the one before.
         if (solid.taken)
             mBodies.InvalidateContactCache(body.GetID());
@@ -594,12 +644,20 @@ public:
                 body.GetRotation().GetXYZW().StoreFloat4(reinterpret_cast<Float4 *>(to.pose.rotation));
                 body.GetLinearVelocity().StoreFloat3(reinterpret_cast<Float3 *>(to.velocity.linear));
                 body.GetAngularVelocity().StoreFloat3(reinterpret_cast<Float3 *>(to.velocity.angular));
-                to.number = i;
+                to.number = Number(i);
                 to.awake = awake ? 1 : 0;
             }
             solid.untold = awake;
         }
         return count;
+    }
+
+    void OnStep(float seconds) override
+    {
+        mAround.step = seconds;
+        for (const Solid &solid : mSolids)
+            if (solid.in && solid.body->IsDynamic())
+                mContacts.OnStep(*solid.body);
     }
 
     void OnStepped() override
@@ -610,6 +668,7 @@ public:
             if (!solid.in || !solid.body->IsDynamic())
                 continue;
             solid.untold |= solid.body->IsActive();
+            mContacts.OnStepped(*solid.body);
             HoldUp(solid);
         }
     }
@@ -620,7 +679,7 @@ public:
         for (uint i = 0; i < mSolids.size(); ++i)
             if (mSolids[i].in)
             {
-                out.Write(i);
+                out.Write(Number(i));
                 out.Write(mSolids[i].from);
             }
         for (uint i = 0; i < mStatics.size(); ++i)
@@ -633,6 +692,18 @@ public:
     }
 
 private:
+    // A solid's, by its place in mSolids.
+    uint32 Number(uint at) const { return at < mFalling ? at : mTable.past_statics + (at - mFalling); }
+
+    // Makes a body whose number is its layer.
+    Body *Make(const BodyCreationSettings &settings)
+    {
+        // 1 is what Jolt gives the first body it numbers itself.
+        Body *body = mBodies.CreateBodyWithID(BodyID(settings.mObjectLayer, 1), settings);
+        JPH_ASSERT(body != nullptr);
+        return body;
+    }
+
     void Drop(Body *body)
     {
         if (body->IsInBroadPhase())
@@ -708,10 +779,11 @@ private:
     PhysicsSystem &mSystem;
     BodyInterface &mBodies;
     SphereShape mStandIn { 1.0f };
-    Seams mSeams;
-    LevelGround mLevel { mSystem };
-    GroupTable mTable; // a solid's by its number, then a static's
-    Row<Solid> mSolids;
+    Around mAround { mSystem, 0.0f, {} };
+    GroupTable mTable; // by number
+    uint mFalling;
+    Row<Solid> mSolids; // those that fall, then those that are driven
+    Contacts mContacts;
     Array<Body *> mStatics;
     uint mAdded = 0; // bodies, since the trees were last put in order here
 };
@@ -742,11 +814,11 @@ SjStatus WithSolid(uint64_t world, uint32_t number, Visit visit)
 
 extern "C" {
 
-SjStatus sj_solids_create(uint64_t world, uint32_t count, const SjEntry *statics, uint32_t static_count) noexcept
+SjStatus sj_solids_create(uint64_t world, const SjRoom *room, const SjEntry *statics, uint32_t static_count) noexcept
 {
-    if (statics == nullptr && static_count != 0)
+    if (room == nullptr || (statics == nullptr && static_count != 0))
         return SJ_NULL_POINTER;
-    if (count == 0)
+    if (room->falling == 0 || room->first_static < room->falling)
         return SJ_INVALID_VALUE;
     for (uint i = 0; i < static_count; ++i)
     {
@@ -757,9 +829,9 @@ SjStatus sj_solids_create(uint64_t world, uint32_t count, const SjEntry *statics
     }
     return WithWorld(world, [&](WorldView &view) -> SjStatus {
         const PhysicsSystem &system = view.System();
-        if (view.Part() != nullptr || system.GetNumBodies() != 0 || uint64(count) + static_count > system.GetMaxBodies())
+        if (view.Part() != nullptr || system.GetNumBodies() != 0 || uint64(room->first_static) + static_count + room->driven > system.GetMaxBodies())
             return SJ_WORLD_FULL;
-        view.SetPart(new Solids(view, count, statics, static_count));
+        view.SetPart(new Solids(view, *room, statics, static_count));
         return SJ_OK;
     });
 }
@@ -778,6 +850,21 @@ SjStatus sj_solids_static(uint64_t world, uint32_t number, const SjEntry *entry)
     });
 }
 
+SjStatus sj_solid_check(const SjSolid *solid) noexcept
+{
+    if (solid == nullptr)
+        return SJ_NULL_POINTER;
+    if (SjStatus status = Running(); status != SJ_OK)
+        return status;
+    if (!IsValid(*solid))
+        return SJ_INVALID_VALUE;
+    Placed shape;
+    MassProperties mass;
+    bool turns = solid->motion != SJ_DYNAMIC || Weigh(*MakeShape(shape, *solid), solid->mass, mass);
+    shape.Clear();
+    return turns ? SJ_OK : SJ_INVALID_VALUE;
+}
+
 SjStatus sj_solids_put(uint64_t world, uint32_t number, const SjSolid *solid) noexcept
 {
     if (solid == nullptr)
@@ -785,7 +872,8 @@ SjStatus sj_solids_put(uint64_t world, uint32_t number, const SjSolid *solid) no
     if (!IsValid(*solid))
         return SJ_INVALID_VALUE;
     return WithSolids(world, [&](Solids &in) -> SjStatus {
-        return number < in.Count() ? in.Put(number, *solid) : SjStatus(SJ_BAD_BODY);
+        Solid *at = in.At(number);
+        return at == nullptr ? SjStatus(SJ_BAD_BODY) : in.Put(*at, *solid);
     });
 }
 

@@ -1821,6 +1821,13 @@ mod tests {
         assert_eq!(back, edited);
         assert_ne!(*with(7.5).compile().unwrap().to_cooked().unwrap(), *running.to_cooked().unwrap());
 
+        // What it pushes with isn't in the bytes, by which a recording knows its set, nor can a document say it.
+        let mut strong = edited.clone();
+        strong.fighter_mut().movement.as_mut().unwrap().push_force = Some(900.0);
+        assert_eq!(*strong.to_cooked().unwrap(), *edited.to_cooked().unwrap());
+        let said = SLICE.replacen("fighter: (", "fighter: (\nmovement: (push_force: Some(900.0)),", 1);
+        assert!(MoveSetDocument::parse(&said).unwrap_err().to_string().contains("push_force"));
+
         // Well-formed bytes that no document could have made.
         let mut bad = edited;
         bad.fighter_mut().movement =

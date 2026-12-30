@@ -71,6 +71,7 @@ impl From<SimulationV18> for ZoneSimulation {
             water,
             terrain,
             anchors: Vec::new(),
+            props: Vec::new(),
         }
     }
 }
@@ -91,6 +92,7 @@ impl From<ZoneSimulation> for SimulationV18 {
             water,
             terrain,
             anchors: _,
+            props: _,
         } = simulation;
         Self {
             colliders,

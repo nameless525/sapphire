@@ -181,7 +181,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 
 ### 6. Props
 
-- **`PropId`** is a slot, a generation and the zone it belongs to, made by the simulation. Until then a caller picks the number, and two zones share it.
+- **`PropId`** is a slot, a serial number and the zone it belongs to, made by the simulation. The serial is counted over the whole simulation and never goes back, not in a restart either, since the next zone takes a removed one's row on the shelf. So `PropId::serial()` alone is a key for a prop, for who shouldn't know what a `PropId` is.
 - **`Simulation::props()`** gives the last two states, and `bodies` places props with the same `alpha` as characters.
 - **`Ground`** (`sapphire_ground`) is the one thing presentation asks about surfaces: the scenery, and the props lying in it where they're drawn. IK, ragdolls, the camera, footsteps, floaters, water, springs and sound take a `&Ground`, not an `Arc` and a filter. A question names its `Purpose`, and that says in one place which groups and which props it meets.
 - **The scene owns it, always.** A fight hands its scenery over as its fighters are stood, and a zone trip and a terrain push each change it by one call, which reaches everyone. A frame lends out the same one, so whoever asks the scene midway hears what the frame says. It changes between frames only. Midway a debug build panics. In a release build whoever is listed or posed stays on the one the frame began with, and whoever asks the scene (footsteps, the camera, floaters, water) gets the new one, with no props in it until the next frame places them.
@@ -253,7 +253,7 @@ The [plan](../m7/designs/m7-plan.md)'s rows say the same.
 - **D4** is step 6. One world a ragdoll, on its owner's clock, driven body by body, stays. Falling on props comes with `Ground`, and so do two ragdolls that meet: each falls on the others as they lay last frame, so the order of the jobs doesn't matter and no two share a world or a clock. The plan's higher caps (16/8/4/2) wait for a measurement.
 - **I5** is `sapphire_interaction`, not a module of the stage. What reads co-op's confirmed receipts leaves M7-A, and belongs to the first package that needs it for co-op.
 - **I6** makes groups, and Q4 calls it.
-- **D3b's part C** writes zone document 3 and Zone 34. I9 moves to Zone 35. The simulation half stays 5.
+- **D3b's part C** writes zone document 3 and Zone 34. Zone 35 is `D3`'s too, for props of several parts, and I9 moves to Zone 36. The simulation half stays 5.
 - **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Until that tick the two differ by design: targets lie on the line between two drawn poses, and a line cuts an arc short.
 - **D8 and M11** hand a body to its owner's ragdoll, since there is no shared presentation world. Step 6 gives the ragdoll a start from each body's velocity, which D8 needs.
 - **Q2:** a scene is started with a tempo or without one (`SceneStart::tempo`). Without, the members' own clocks move it.

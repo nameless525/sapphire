@@ -81,7 +81,7 @@ pub(crate) fn sweep_hits(
             output,
             root: *root,
         };
-        hits.sweep_timed(characters.physics(), &library, &moves, legacy.is_some());
+        hits.sweep_timed((characters.physics(), characters.props()), &library, &moves, legacy.is_some());
     }
     hits.finish_step();
 }

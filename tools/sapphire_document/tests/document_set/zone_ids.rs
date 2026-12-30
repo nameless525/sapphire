@@ -44,11 +44,11 @@ const OLD: &str = r##"// A yard.
 )
 "##;
 
-/// [`OLD`] at version 2, as the migration writes it, byte for byte.
+/// [`OLD`] at version 3, as the migration writes it, byte for byte.
 const NEW: &str = r##"// A yard.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [
@@ -84,7 +84,8 @@ fn path(text: &str) -> PropertyPath {
 }
 
 /// The migration gives each entry the ID it reads with, first, in the file's layout, raises the version, and
-/// moves no other byte; a zone at version 2 is left alone.
+/// moves no other byte; one at version 2 has its IDs already, so its version alone is raised; one at version 3 is left
+/// alone.
 #[test]
 fn a_migration_writes_the_ids_a_zone_reads_with_and_nothing_else() {
     assert_eq!(version_of(OLD), Some(1));
@@ -94,16 +95,17 @@ fn a_migration_writes_the_ids_a_zone_reads_with_and_nothing_else() {
         ZoneDocument::from_ron(&migrated).expect("reads"),
         ZoneDocument::from_ron(OLD).expect("reads")
     );
+    assert_eq!(migrate(&NEW.replace("version: 3", "version: 2")).expect("migrates").as_deref(), Some(NEW));
     assert!(migrate(NEW).expect("reads").is_none(), "already there");
 }
 
-/// Every shipped zone is at version 2, so the editor's command has nothing left to do to any, and their IDs are
+/// Every shipped zone is at version 3, so the editor's command has nothing left to do to any, and their IDs are
 /// what their places were when they were migrated.
 #[test]
 fn every_shipped_zone_is_migrated() {
     for name in ["lantern_ward", "proving_ground", "proving_hub", "square", "square_street", "town"] {
         let text = read(&format!("content/zones/{name}/{name}.zone.ron"));
-        assert_eq!(version_of(&text), Some(2), "{name}");
+        assert_eq!(version_of(&text), Some(3), "{name}");
         assert!(migrate(&text).expect(name).is_none(), "{name}");
         let document = ZoneDocument::from_ron(&text).expect(name);
         assert_eq!(document.clone().with_place_ids(), document, "{name}: migrated, its IDs are its places'");

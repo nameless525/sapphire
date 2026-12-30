@@ -456,7 +456,7 @@ fn undo_creation_checks_both_versions_and_newly_created_dependencies() {
 
     let layer = folder.join("dress.zonelayer.ron");
     editor.run(Command::New { kind: Kind::ZoneLayer, path: layer.clone() }).expect("layer");
-    let reference = r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(grid:(cell_size:16.0),layers:["./dress.zonelayer.ron"]))"#;
+    let reference = r#"(type:"sapphire::zone::ZoneDocument",version:3,data:(grid:(cell_size:16.0),layers:["./dress.zonelayer.ron"]))"#;
     fs::write(folder.join("new.zone.ron"), reference).expect("a new dependency");
     editor.run(Command::Undo).expect_err("a zone now names the layer");
     assert!(layer.exists());
@@ -472,7 +472,7 @@ fn undo_creation_finds_escaped_ids_in_pending_and_saved_references() {
     let id = "bd4875b9-430b-47f7-83b3-72e646d71883".parse().expect("an ID");
     editor.run(Command::NewAs { kind: Kind::Colliders, path: colliders.clone(), id }).expect("made");
     let blank =
-        r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(grid:(cell_size:16.0),colliders:None))"#;
+        r#"(type:"sapphire::zone::ZoneDocument",version:3,data:(grid:(cell_size:16.0),colliders:None))"#;
     fs::write(&zone, blank).expect("zone");
     editor.run(Command::Open(zone.clone())).expect("open");
     let value = r#"Some("\u{62}d4875b9-430b-47f7-83b3-72e646d71883")"#;

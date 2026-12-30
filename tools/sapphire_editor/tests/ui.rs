@@ -2206,7 +2206,7 @@ impl Drop for FakeDevice {
 /// A zone and a prefab beside it, for the browser's tests (M6 T10).
 const PLACE_ZONE: &str = r#"(
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [(id: "post", prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", at: (0.0, 0.0, 0.0))],

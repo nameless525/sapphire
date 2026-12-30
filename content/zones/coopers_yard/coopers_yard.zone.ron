@@ -1,0 +1,36 @@
+// The cooper's yard (M7 D3b): a small zone of props, for what a zone's props do in a run and for the "How to add a
+// prop" recipe (docs/how-to-add.md), with no Rust of its own. Paving 32 m across with a wall to its north and one to
+// its east. Baskets to kick lie in the way north from the start, then a crate to push, a stack of small crates to
+// knock over to the east, and barrels to roll to the west. What they are is `content/props/`'s.
+//
+// `crates/sapphire_gameplay/tests/coopers_yard.rs` walks it, by `content/inputs/coopers-yard.inputs.ron`.
+(
+    type: "sapphire::zone::ZoneDocument",
+    version: 3,
+    data: (
+        grid: (cell_size: 16.0),
+        placements: [
+            (id: "wall_north", prefab: "4312f0cb-9dd1-4656-a887-a79cf8b95da2", at: (0.0, 1.2, 8.0), colliders: ["wall_north"]),
+            (id: "wall_east", prefab: "4312f0cb-9dd1-4656-a887-a79cf8b95da2", at: (8.0, 1.2, 3.0), turn: 90.0, colliders: ["wall_east"]),
+            (id: "ground", prefab: "16caf748-8f45-421f-85e5-187575d838a8", at: (0.0, 0.0, 0.0), backdrop: true),
+        ],
+        colliders: Some("166aa5de-00fe-48e2-9851-15f58b85ec02"),
+        spawners: [
+            // South of everything, facing north.
+            (name: "player_start", position: (0.0, 0.0, -10.0), spawns: "player"),
+        ],
+        props: [
+            (name: "basket_left", kind: "../../props/basket.prop.ron", position: (-0.25, 0.2, -7.0), turn: 20.0),
+            (name: "basket_right", kind: "../../props/basket.prop.ron", position: (0.3, 0.2, -6.2), turn: -35.0),
+            (name: "crate", kind: "../../props/crate.prop.ron", position: (0.0, 0.4, -2.0)),
+            // Four high, the lowest first.
+            (name: "stack_1", kind: "../../props/small_crate.prop.ron", position: (5.0, 0.25, -0.5)),
+            (name: "stack_2", kind: "../../props/small_crate.prop.ron", position: (5.0, 0.75, -0.5), turn: 8.0),
+            (name: "stack_3", kind: "../../props/small_crate.prop.ron", position: (5.0, 1.25, -0.5), turn: -5.0),
+            (name: "stack_4", kind: "../../props/small_crate.prop.ron", position: (5.0, 1.75, -0.5), turn: 12.0),
+            // On their sides, end to end across the way north.
+            (name: "barrel_near", kind: "../../props/barrel.prop.ron", position: (-5.25, 0.3, 1.0), rotation: Some((0.0, 0.0, 90.0))),
+            (name: "barrel_far", kind: "../../props/barrel.prop.ron", position: (-5.25, 0.3, 3.5), rotation: Some((0.0, 0.0, 90.0))),
+        ],
+    ),
+)

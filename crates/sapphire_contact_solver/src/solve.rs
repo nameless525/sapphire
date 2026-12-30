@@ -60,8 +60,9 @@ pub(crate) struct Work<R> {
     /// Who goes on from an earlier solve, a bit each, and has the eases in [`Self::eases`] that they had at its end. Nobody
     /// once this one has taken a step.
     going_on: u8,
-    /// The poses that a step went from, to take it back.
+    /// The poses that a step went from, to take it back, and how deep anybody was in anybody there.
     before: Vec<Pose<R>>,
+    deepest: R,
 }
 
 impl<R: Real> Work<R> {
@@ -83,6 +84,7 @@ impl<R: Real> Work<R> {
             last: Vec::with_capacity(members),
             going_on: 0,
             before: Vec::with_capacity(members),
+            deepest: R::ZERO,
         }
     }
 
@@ -198,6 +200,7 @@ impl<R: Real> Work<R> {
                 return ended;
             }
             before = went;
+            self.deepest = self.pairs.deepest;
             let Some(gone) = self.go(left_out, &mut ended) else { return ended };
             (omega, went) = gone;
             ended.iterations += 1;
@@ -278,6 +281,23 @@ impl<R: Real> Work<R> {
         for (figure, pose) in self.figures.iter_mut().zip(&self.before) {
             figure.go_back(pose);
         }
+    }
+
+    /// Whether the solve that `ended` gave up in a step which leaves somebody deeper in somebody than they were.
+    pub fn ended_deeper(&self, ended: &Ended) -> bool {
+        ended.gave_up && self.pairs.deepest > self.deepest
+    }
+
+    /// Everybody back to where the last step began, with the rows as they are there. A second time takes the step again.
+    pub fn swap_back(&mut self) {
+        for (figure, before) in self.figures.iter_mut().zip(&mut self.before) {
+            let now = figure.pose();
+            figure.go_back(before);
+            *before = now;
+        }
+        self.pairs.follow(&self.figures);
+        self.pairs.arrive();
+        self.list();
     }
 
     /// Before anything has pulled, the limits that are touched are in force. Where somebody goes on it's known which are.

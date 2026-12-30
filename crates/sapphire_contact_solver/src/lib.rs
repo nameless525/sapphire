@@ -148,6 +148,16 @@ pub use start::Start;
 pub fn solve(problem: &Problem<'_>, scratch: &mut Scratch, out: &mut Solution) -> Result<Report, Unsolved> {
     let work = &mut scratch.work;
     let ended = work.solve(problem)?;
+    // The step that it gave up in comes from no solution, so of the poses round it the less deep one is given. The next
+    // solve goes on from the step all the same: from before it, it would mostly give up again.
+    let deeper = work.ended_deeper(&ended);
+    if deeper {
+        work.swap_back();
+    }
     out.fill(work);
-    Ok(Report::of(&ended, work))
+    let report = Report::of(&ended, work);
+    if deeper {
+        work.swap_back();
+    }
+    Ok(report)
 }

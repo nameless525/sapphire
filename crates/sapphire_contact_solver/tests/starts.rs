@@ -242,6 +242,30 @@ fn a_start_of_another_body_is_refused() {
     assert!(bench.solve(&bare, 8).settled, "without a start it's a body like any other");
 }
 
+/// The step that a solve gives up in comes from no solution. It's in the answer only if it leaves nobody deeper in anybody.
+#[test]
+fn giving_up_leaves_nobody_deeper() {
+    let (mut gave_up, mut deeper) = (0, 0);
+    let mut dice = Dice(5);
+    let mut bench = Bench::new();
+    for _ in 0..600 {
+        let scene = heap(&mut dice, 2, 0.2, 0.3);
+        let last = bench.solve(&scene, 8);
+        if last.gave_up {
+            let poses = bench.poses(&scene);
+            let before = bench.solve(&scene, last.iterations - 1);
+            // With fewer steps it may take fewer rounds, and can give up before.
+            if before.gave_up {
+                continue;
+            }
+            gave_up += 1;
+            assert!(last.deepest <= before.deepest, "{last:?} after {before:?}");
+            deeper += usize::from(farthest(&poses, &bench.poses(&scene)) == 0.0);
+        }
+    }
+    assert!(gave_up >= 10 && deeper >= 3, "{gave_up} gave up, and {deeper} of the steps weren't taken");
+}
+
 /// People who stand in each other can take more rounds than a solve has. The next goes on from there, and most are apart
 /// after a few.
 #[test]

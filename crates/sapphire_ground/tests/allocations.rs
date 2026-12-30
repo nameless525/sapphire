@@ -1,5 +1,5 @@
-//! Rule R6: once its first prop is in, a ground takes no more from the heap, whatever moves, comes, goes or asks. And with
-//! no prop it never takes any.
+//! Rule R6: once its first prop is in, a ground takes no more from the heap, whatever moves, comes, goes or asks. And
+//! with no prop it never takes any.
 
 use std::alloc::System;
 

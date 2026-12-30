@@ -1385,6 +1385,7 @@ mod tests {
     #[test]
     fn what_a_ragdoll_lies_on_wakes_it() {
         use sapphire_ground::{GroundProp, HeightField, PropNumber, Weight};
+        use sapphire_math::det::{quat_from_rotation_y, quat_slerp};
         use sapphire_physics::ColliderId;
         const FIELDS: [(ColliderId, f32); 2] = [(ColliderId(0), 0.0), (ColliderId(1), 40.0)];
         let field = |height: u16| HeightField {
@@ -1444,6 +1445,28 @@ mod tests {
         assert!(driver.take_slot(&mut slots));
         let (_, on_the_table) = rest(&mut driver, &ground);
         assert!(on_the_table > 0.45, "{on_the_table}");
+
+        // The table lies where it lay, drawn between two steps that are the same: asleep, and nothing's done.
+        let steady = Pose::new(table.pose.position, quat_from_rotation_y(0.4));
+        let table = GroundProp { pose: steady, ..table };
+        place(&mut ground, &[table, can(3.0)]);
+        rest(&mut driver, &ground);
+        for k in 0..240 {
+            let along = (k % 7) as f32 / 7.0;
+            let rotation = quat_slerp(steady.rotation, steady.rotation, along);
+            let pose = Pose::new(steady.position.lerp(steady.position, along), rotation);
+            place(&mut ground, &[GroundProp { pose, ..table }, can(3.0)]);
+            assert!(!driver.is_due(&Mat4::IDENTITY, &ground), "at frame {k}");
+        }
+        // It creeps, a fiftieth of a millimetre a frame: awake before it's gone two tenths.
+        let crept = (1..=10).position(|k| {
+            let pose = Pose::new(steady.position + Vec3::X * 2e-5 * k as f32, steady.rotation);
+            place(&mut ground, &[GroundProp { pose, ..table }, can(3.0)]);
+            driver.is_due(&Mat4::IDENTITY, &ground)
+        });
+        assert!(crept.is_some_and(|k| k >= 4) && rest(&mut driver, &ground).0 > 0, "{crept:?}");
+        place(&mut ground, &[table, can(3.0)]);
+        let (_, on_the_table) = rest(&mut driver, &ground);
 
         // A can that rolls about over there, and a terrain pushed up over there: asleep.
         for k in 0..20 {

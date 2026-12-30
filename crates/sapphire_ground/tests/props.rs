@@ -3,6 +3,7 @@
 use sapphire_ground::{
     Ground, GroundProp, MAX_PROPS, Near, PropNumber, PropRefused, Purpose, Touch, Weight, Whose,
 };
+use sapphire_math::det::{quat_angle_between, quat_nlerp, quat_slerp};
 use sapphire_math::{Quat, Vec3};
 use sapphire_physics::{
     ColliderId, Group, HeightField, PhysicsWorld, Pose, RayTally, Shape, StaticCollider, StaticShape,
@@ -199,7 +200,8 @@ fn a_prop_that_cant_be_placed_is_refused() {
     assert!([500, 501, 502].iter().all(|&number| ground.prop(PropNumber(number)).is_none()));
 }
 
-/// With nobody there and nobody placed, a frame does nothing: no room, no revision, nothing for anyone to look at again.
+/// With nobody there and nobody placed, a frame does nothing: no room, no revision, nothing for anyone to look at
+/// again.
 #[test]
 fn placing_nobody_does_nothing() {
     let mut ground = on_the_floor();
@@ -338,6 +340,61 @@ fn a_change_is_told_to_those_it_concerns() {
     let raft = ground.look(Purpose::Raft, low, high);
     ground.stand_on(&floor());
     assert!(ground.moved_since(&raft));
+}
+
+/// A frame draws a prop between its last two steps, and that blend of a pose with itself isn't the same to the bit.
+/// It lies still all the same, wherever it is. One that creeps moves as soon as it's a hair from where it was held.
+#[test]
+fn a_prop_drawn_where_it_lay_hasnt_moved() {
+    let everywhere = |ground: &Ground| ground.look(Purpose::Fall, Vec3::splat(-2e4), Vec3::splat(2e4));
+    let mut others = 0;
+    for x in [0.3, 150.7, 1_034.3, 16_001.3] {
+        for turn in [0.0, 0.4, 2.9] {
+            let turned = Quat::from_euler(sapphire_math::EulerRot::YXZ, turn, turn * 0.3, 0.2);
+            let still = GroundProp { pose: Pose::new(Vec3::new(x, 0.7, -x), turned), ..crate_at(1, 0.0) };
+            let Pose { position, rotation } = still.pose;
+            let mut ground = on_the_floor();
+            place(&mut ground, &[still]);
+            let seen = everywhere(&ground);
+            for k in 0..250 {
+                let along = k as f32 / 250.0;
+                let blend = if k % 2 == 0 { quat_slerp } else { quat_nlerp };
+                let pose = Pose::new(position.lerp(position, along), blend(rotation, rotation, along));
+                others += u32::from(pose != still.pose);
+                place(&mut ground, &[GroundProp { pose, ..still }]);
+                assert!(!ground.moved_since(&seen), "at {x}, turned {turn}, {along} along");
+                assert_eq!(
+                    ground.prop(still.number).expect("placed").pose,
+                    still.pose,
+                    "it's one place to all"
+                );
+            }
+        }
+    }
+    assert!(others > 1_000, "{others} blends of 3,000 differ, so this shows little");
+
+    let was = crate_at(1, 0.0);
+    let slides = |k: u32| Pose::at(was.pose.position + Vec3::X * 3e-5 * k as f32);
+    let turns = |k: u32| Pose::new(was.pose.position, Quat::from_rotation_y(3e-5 * k as f32));
+    let ways: [(&str, &dyn Fn(u32) -> Pose); 2] = [("slides", &slides), ("turns", &turns)];
+    for (what, drawn) in ways {
+        let mut ground = on_the_floor();
+        place(&mut ground, &[was]);
+        let mut seen = everywhere(&ground);
+        let moves: Vec<u32> = (1..=12)
+            .filter(|&k| {
+                let drawn = drawn(k);
+                place(&mut ground, &[GroundProp { pose: drawn, ..was }]);
+                let held = ground.prop(was.number).expect("placed").pose;
+                assert!(held.position.distance(drawn.position) <= 1.01e-4, "{what} {k}");
+                assert!(quat_angle_between(held.rotation, drawn.rotation) <= 1.01e-4, "{what} {k}");
+                let moved = ground.moved_since(&seen);
+                seen = everywhere(&ground);
+                moved
+            })
+            .collect();
+        assert_eq!(moves, [4, 8, 12], "it {what}");
+    }
 }
 
 /// What isn't promised: something that comes in and leaves again between two looks. And what is: who asks every frame

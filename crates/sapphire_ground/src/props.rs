@@ -3,6 +3,7 @@
 use std::fmt;
 
 use sapphire_math::Vec3;
+use sapphire_math::det::quat_angle_between;
 use sapphire_physics::{
     BodyDesc, BodyId, CollisionGroups, Group, GroupMask, PhysicsWorld, Pose, Shape, WorldError,
 };
@@ -20,6 +21,15 @@ pub(crate) const LIGHT: GroupMask = GroupMask::mark(0);
 const MARGIN: f32 = 1e-3;
 const MARGIN_FAR: f32 = 8.0 * f32::EPSILON;
 
+/// How far a prop may be drawn from where it's held and still count as lying there, in metres, and in shares of how far
+/// out it lies, where an `f32` rounds coarser. Whoever draws one blends its last two steps, and blending a value with
+/// itself changes its last bits, so by its bits one that lies still would move nearly every frame, and wake whoever
+/// sleeps on it. No one sees 0.1 mm, and a round shape's cast stops that far from touching too.
+const STILL: f32 = 1e-4;
+const STILL_FAR: f32 = 4.0 * f32::EPSILON;
+/// And how far turned, in radians: 0.1 mm a metre out from its middle.
+const STILL_TURN: f32 = 1e-4;
+
 /// Which prop: a plain number, never given twice by whoever gives it, not even once its prop has gone. A foot
 /// that stood on a barrel mustn't find itself on the crate that came after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,7 +44,7 @@ pub enum Weight {
     Heavy,
 }
 
-/// A prop, where it's drawn this frame.
+/// A prop, where it's drawn this frame. The ground holds one to a hair of that ([`Placing::put`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroundProp {
     pub number: PropNumber,
@@ -181,7 +191,8 @@ impl Props {
         })
     }
 
-    /// The slot of the prop with this number, looked for from `hint` on: they're placed in much the same order each time.
+    /// The slot of the prop with this number, looked for from `hint` on: they're placed in much the same order each
+    /// time.
     fn slot_of(&self, number: PropNumber, hint: u32) -> Option<u32> {
         let is = |slot: u32| self.taken & (1 << slot) != 0 && self.held[slot as usize].number == number;
         let used = self.used as u32;
@@ -239,8 +250,17 @@ pub struct Placing<'a> {
     changed: Option<u64>,
 }
 
+/// Whether a prop held at `held` still lies there when it's drawn at `drawn`.
+fn lies_still(held: &Pose, drawn: &Pose) -> bool {
+    let far = held.position.abs().max_element();
+    held.position.distance(drawn.position) <= STILL.max(far * STILL_FAR)
+        && quat_angle_between(held.rotation, drawn.rotation) <= STILL_TURN
+}
+
 impl Placing<'_> {
-    /// Places `prop` where it's drawn.
+    /// Places `prop` where it's drawn. While that's within 0.1 mm and 1e-4 radians of where it was last put it stays
+    /// there and hasn't moved, so whoever puts it needn't care that a blend of two equal steps isn't either of them.
+    /// It's measured from where it stays, so one that creeps has moved as soon as it's that far.
     pub fn put(&mut self, prop: &GroundProp) -> Result<(), PropRefused> {
         let props = self.ground.props.get_or_insert_with(|| Box::new(Props::new()));
         let world = roomy(&mut self.ground.world)?;
@@ -255,11 +275,10 @@ impl Placing<'_> {
         if slot as usize >= MAX_PROPS {
             return Err(PropRefused::Full);
         }
-        let as_it_was = known.is_some() && {
-            let held = props.held(slot);
-            (held.shape, held.pose, held.weight) == (prop.shape, prop.pose, prop.weight)
-        };
-        if !as_it_was {
+        let as_it_was = known.map(|slot| *props.held(slot)).filter(|held| {
+            (held.shape, held.weight) == (prop.shape, prop.weight) && lies_still(&held.pose, &prop.pose)
+        });
+        if as_it_was.is_none() {
             let light = if prop.weight == Weight::Light { LIGHT } else { GroupMask::NONE };
             let body = BodyDesc {
                 id: BodyId(slot),
@@ -276,7 +295,8 @@ impl Placing<'_> {
             props.used = props.used.max(slot as usize + 1);
         }
         // Its speed too, which moves nothing by itself.
-        props.held[slot as usize] = *prop;
+        props.held[slot as usize] =
+            GroundProp { pose: as_it_was.map_or(prop.pose, |held| held.pose), ..*prop };
         self.placed |= 1 << slot;
         self.next = slot + 1;
         Ok(())

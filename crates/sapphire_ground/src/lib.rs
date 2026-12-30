@@ -25,9 +25,10 @@
 //!   the box when they looked or is in it now.
 //! - **It misses a prop that came into the box after they looked and has left again by the time they ask.** Where a
 //!   prop was between two looks isn't kept. So someone whom a passing prop must wake, a ragdoll asleep on the floor
-//!   say,
-//!   asks every frame, and then misses only one that crosses the whole box within a frame. A box with room to
+//!   say, asks every frame, and then misses only one that crosses the whole box within a frame. A box with room to
 //!   spare makes that a fast prop.
+//!
+//! A prop put where it lay hasn't moved, and [`Placing::put`] says how near that is.
 //!
 //! # Props
 //!

@@ -42,16 +42,23 @@ pub struct Room {
     /// same place on every machine. One that has spent it hands out the pose it has, and gives up if that comes from no
     /// solution: see [`Report::iterations`] and [`Report::gave_up`].
     ///
-    /// In eight iterations the closest huddles and rows of six shipped bodies took 1.3 million for four, 1.6 for six and
-    /// 4.8 for eight.
+    /// In eight iterations the closest huddles, rows and rooms of six shipped bodies took up to 2.2 million for four, 2.9
+    /// for six and 8.7 for eight, over 60 ticks that go on from each other. From their clips it was 1.3, 2.2 and 5.8.
+    ///
+    /// **It bounds the matrix, and not everything beside it.** The look for what a step takes through each other isn't
+    /// counted, nor is any comparison. Of the dearest solves that a search found, the matrix was half to three quarters.
+    /// With 16 obstacles one took 35 million comparisons in [`Self::SIX`] and 67 in [`Self::EIGHT`]. Only the stock of
+    /// rounds, which every solve has, ends those.
     pub work: usize,
 }
 
 impl Room {
-    /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: the
-    /// matrix is full first. With every heel and ball planted it holds some 26 more goals between two members whose
-    /// normals should meet, and the limits of joints and what keeps bodies apart share it: from the 20th on some limits are
-    /// left out (see [`Report::left_out`]).
+    /// For the largest group. No tier has it: at most six move in one on desktops, and four on phones.
+    ///
+    /// It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: the matrix is full first. With
+    /// every heel and ball planted it holds some 26 more goals between two members whose normals should meet, and the limits
+    /// of joints and what keeps bodies apart share it: from the 20th on some limits are left out (see
+    /// [`Report::left_out`]).
     ///
     /// Each room has every row of the closest huddles and rows that six shipped bodies make of its size, an arm round both
     /// neighbours. Broader people, or arms that hang where the next one stands, can ask for more.
@@ -62,7 +69,7 @@ impl Room {
         numbers: 9_000,
         obstacles: 16,
         pairs: 1_150,
-        work: 7_000_000,
+        work: 10_000_000,
     };
     /// For up to six: with every heel and ball planted, some 25 more goals of that kind, from the 19th on without all limits.
     ///

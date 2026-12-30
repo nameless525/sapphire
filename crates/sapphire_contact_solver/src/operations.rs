@@ -199,9 +199,12 @@ fn no_tick_costs_more_than_it_did() {
 
 /// The dearest solve that a caller can ask for has an end: people who stand in one place, all eight iterations. What it can't
 /// go past is [`Room::work`], and what comes on top of that is for its rounds and its pairs. Of 20,000 such heaps, each in
-/// the room for its size, the dearest took 31 million operations in [`Room::EIGHT`], 23 in [`Room::SIX`] and 15 in
+/// the room for its size, the dearest took 40 million operations in [`Room::EIGHT`], 23 in [`Room::SIX`] and 15 in
 /// [`Room::FOUR`]. With a stock of rounds alone it was 101, 81 and 28 million: that holds 264 solves of the matrix at most,
 /// and one is anything from 20 thousand operations to over a million.
+///
+/// These are drawn, and a search finds dearer ones: with whole frames asked for in every row, and then changed little by
+/// little for the worse, 73 million, 39 and 18.
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;
@@ -209,7 +212,7 @@ fn nobody_can_ask_for_an_endless_solve() {
         (2, 30, Room::FOUR, [8, 1]),
         (4, 12, Room::FOUR, [14, 2]),
         (6, 6, Room::SIX, [20, 3]),
-        (8, 4, Room::EIGHT, [28, 4]),
+        (8, 4, Room::EIGHT, [36, 5]),
     ];
     for (people, heaps, room, most) in rooms {
         let mut dearest = [0; 2];

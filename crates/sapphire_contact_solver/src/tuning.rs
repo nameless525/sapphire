@@ -31,6 +31,12 @@ pub(crate) fn hold(kind: ContactKind) -> Hold {
 
 /// [`Hold::softness`] of a contact's facing, whatever its kind: a hand that can't both be there and lie flat is there.
 pub(crate) const FACING_SOFTNESS: f32 = 1e-3;
+/// [`Hold::pull`] of a contact's facing, a third of a grip's. With no end to it, a facing that no wrist can give drags
+/// the hand off its place.
+pub(crate) const FACING_PULL: f32 = 1.0;
+/// Within how much of -1 the cosine of a turn makes it a half turn, about an axis that's given: 0.08°. Nearer than
+/// that, `f32` can't say from the sine how long the turn is.
+pub(crate) const HALF_TURN: f32 = 1e-6;
 
 /// [`Hold::softness`] of a joint's limit and of the root's, firmer than any contact.
 pub(crate) const LIMIT_SOFTNESS: f32 = 1e-6;

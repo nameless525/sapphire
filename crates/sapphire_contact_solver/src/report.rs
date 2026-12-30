@@ -52,10 +52,11 @@ impl Scratch {
 pub struct Met {
     /// How far its first end is from where it should be, in metres.
     pub gap: f32,
-    /// How far its facing is off, in radians: 0 where it asks for none.
+    /// How far its facing is off, in radians: 0 where it asks for none, and for a whole frame the one turn that would
+    /// bring both directions round.
     pub turn_left: f32,
-    /// How hard it pulls, in the unit that moves a pelvis of pose weight 1 by a metre. A grip or a touch pulls with 3 at
-    /// most, and a support with 30.
+    /// How hard its place pulls, in the unit that moves a pelvis of pose weight 1 by a metre. A grip or a touch pulls
+    /// with 3 at most, and a support with 30.
     pub pull: f32,
 }
 
@@ -149,7 +150,7 @@ fn way_for<R: Real>(aim: &Aim<R>, m: usize, way: Vector<R>) -> Option<Vector<R>>
 pub struct Report {
     pub iterations: u8,
     /// Whether the pose stands still with every row met within 0.05 mm and 0.05°, the last step under 0.2 mm. A contact
-    /// that pulls as hard as it may counts as met, however wide its [`Met::gap`]. It says "balanced here", not "the best
+    /// that pulls as hard as it may counts as met, however wide its [`Met::gap`] or its [`Met::turn_left`]. It says "balanced here", not "the best
     /// there is": a body has more than one way to hold another. Where steps shrink slowly the pose may still be a
     /// millimetre from where it would end. With nothing to solve it's true.
     pub settled: bool,

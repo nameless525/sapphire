@@ -27,8 +27,9 @@ pub enum Site {
 ///
 /// A goal **pins** its first end to its second, [`Self::gap`] away along the second's normal. With
 /// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
-/// two tangents run alongside besides. Two normals that point the same way to begin with have no nearer way round, so
-/// turn the target first.
+/// two tangents run alongside besides, however far round that is: from a half turn off, the first end goes about its own
+/// tangent. The place comes first. A facing pulls with a third of a grip at most, so one that the joints can't give, or
+/// only by turning far from the target, stays open, and the end stays where it is held.
 ///
 /// [`ContactFlags::REQUIRED`] and [`ContactFlags::LOAD_BEARING`] say what the caller makes of an answer. The solver
 /// ignores them.

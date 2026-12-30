@@ -2,12 +2,15 @@
 //! against what "balanced" means.
 
 use sapphire_body::SegmentId;
+use sapphire_contact::ContactFlags;
 use sapphire_math::Vec3;
+use sapphire_math::det::quat_from_axis_angle;
 
 use super::*;
-use crate::common::{Dice, Scene, cases};
+use crate::common::{Dice, Scene, cases, fingers, hand_turned, palm_turned};
 use crate::figure::Joint;
-use crate::rows::{Push, Row, Unit};
+use crate::rows::{On, Push, Row, Unit};
+use crate::tuning::FACING_ARM;
 
 impl Real for f64 {
     const ZERO: Self = 0.0;
@@ -53,12 +56,25 @@ fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
     }
 }
 
+/// Every case, and what none of them has: two whole frames that meet, and a palm turned so far that the hand's twist
+/// is at its bound.
+fn cases_and_facings() -> Vec<(&'static str, Scene)> {
+    let askew = quat_from_axis_angle(Vec3::new(1.0, 1.0, 1.0).normalize(), 0.4);
+    let round = quat_from_axis_angle(fingers(), 3.0);
+    let facings = [
+        ("two hands' frames", hand_turned(askew)),
+        ("a palm turned round", palm_turned(round, ContactFlags::ALIGN_NORMAL)),
+        ("a hand turned round", palm_turned(round, ContactFlags::ALIGN_FRAME)),
+    ];
+    cases().into_iter().map(|(case, _, scene)| (case, scene)).chain(facings).collect()
+}
+
 /// Every row's number changes with a small move of every joint by what its push says.
 #[test]
 fn a_row_says_how_its_number_changes() {
     let mut dice = Dice(1);
-    let (mut limits_seen, mut facings_seen) = (0, 0);
-    for (case, _, scene) in cases() {
+    let (mut limits_seen, mut twists_pressed, mut facings_seen) = (0, 0, [0; 2]);
+    for (case, scene) in cases_and_facings() {
         for iterations in [0, 2, 6, 200] {
             let work = after(&scene, iterations);
             let goals = work.rows.of_goals();
@@ -102,26 +118,41 @@ fn a_row_says_how_its_number_changes() {
                 let (Some(back), Some(on)) = (same(&back), same(&on)) else { continue };
                 let (told, seen) = (row.push.change(&motion, &moves), (on - back) / (2.0 * small));
                 limits_seen += usize::from(row.only_pushes);
-                // A facing's push is the turn that would bring it round, which is its slope once it's nearly there.
-                let facing =
-                    !row.only_pushes && matches!(row.push, Push::Ends([Some(end), _]) if end.from.is_none());
-                if facing && row.error.abs() > 1e-4 {
-                    continue;
+                if let Push::Joints { parts: [Some(_), Some(_)], .. } = row.push {
+                    twists_pressed += usize::from(row.pull > 0.0);
                 }
-                facings_seen += usize::from(facing);
-                let most = if facing { 5e-3 } else { 1e-6 };
+                // A facing's push is the turn that would bring it round, which is its slope once it's nearly there: by
+                // as much as it's off, it isn't.
+                let facing = if at < goals { work.rows.facing_of(at) } else { None };
+                let mut most = 1e-6;
+                if let Some((facing, [a, b])) = facing {
+                    let off = work.rows.list[facing.clone()]
+                        .iter()
+                        .map(|row| row.error * row.error)
+                        .sum::<f64>()
+                        .sqrt();
+                    let turns = |on: Option<On>| {
+                        on.map_or(Vector::default(), |on| motion[on.member()][on.segment()].turns)
+                    };
+                    if off > 0.02 * f64::from(FACING_ARM) {
+                        continue;
+                    }
+                    facings_seen[facing.len() - 2] += 1;
+                    most += off * (turns(a).length() + turns(b).length());
+                }
                 assert!((told - seen).abs() < most, "{case}, {iterations}, row {at}: {told}, not {seen}");
             }
         }
     }
-    assert!(facings_seen > 2, "{facings_seen} facings' rows");
+    assert!(facings_seen.iter().all(|&seen| seen > 5), "{facings_seen:?} rows of normals and of frames");
     assert!(limits_seen > 100, "{limits_seen} limits' rows");
+    assert!(twists_pressed > 2, "{twists_pressed} hands' twists at their bounds");
 }
 
 /// What the matrix gives moves every row in force by just what was wanted, as the two sweeps have it.
 #[test]
 fn the_matrix_solves_its_rows() {
-    for (case, _, scene) in cases() {
+    for (case, scene) in cases_and_facings() {
         for iterations in [1, 3, 6] {
             let mut work = after(&scene, iterations);
             work.set_out();
@@ -151,7 +182,7 @@ fn the_matrix_solves_its_rows() {
 /// Where a solve settles, each joint is as far from its target as the pulls take it: the pose that costs least nearby.
 #[test]
 fn a_settled_pose_is_in_balance() {
-    for (case, _, scene) in cases() {
+    for (case, scene) in cases_and_facings() {
         let mut work = Work::<f64>::new(Room::EIGHT);
         let ended = scene.problem(200, |problem| work.solve(problem)).unwrap();
         assert!(ended.settled, "{case}");

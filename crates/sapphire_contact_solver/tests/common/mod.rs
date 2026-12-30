@@ -359,6 +359,34 @@ pub fn hand_on_heart() -> Scene {
     scene
 }
 
+/// One alone whose right palm stays where it is and is asked to face as if the hand were turned by `turn`, whole or only
+/// its normal. The palm's goal is the last.
+pub fn palm_turned(turn: Quat, flags: ContactFlags) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let palm = on(0, 1.0, "palm", Right);
+    let Place { point, normal, tangent } = whereabouts(&scene.targets, &palm);
+    let [normal, tangent] = [-normal, tangent].map(|v| quat_rotate(turn, v));
+    let hand = scene.add(goal(ContactKind::Grip, [palm, Site::At(Place { point, normal, tangent })]));
+    scene.goals[hand].flags = flags;
+    scene
+}
+
+/// The way the fingers of [`palm_turned`]'s right hand point: a turn about it is what a wrist and a forearm do best.
+pub fn fingers() -> Vec3 {
+    whereabouts(&[standing(1.0)], &on(0, 1.0, "palm", Right)).tangent
+}
+
+/// Two who shake hands as [`handshake`] has it, the second's palm lying in their hand as if it were turned by `turn`,
+/// which is in the hand's own axes. Both hands' frames are to match.
+pub fn hand_turned(turn: Quat) -> Scene {
+    let mut scene = handshake(0.75, 1.0);
+    let hands = scene.goals.last_mut().expect("the hands");
+    hands.flags = ContactFlags::ALIGN_FRAME;
+    let Site::On { place, .. } = &mut hands.ends[1] else { unreachable!() };
+    (place.normal, place.tangent) = (quat_rotate(turn, place.normal), quat_rotate(turn, place.tangent));
+    scene
+}
+
 /// The places of `count` people round a circle, facing in.
 fn circle(count: usize, radius: f32) -> impl Iterator<Item = (f32, f32, f32)> {
     (0..count).map(move |at| {

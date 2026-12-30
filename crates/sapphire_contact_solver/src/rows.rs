@@ -19,8 +19,8 @@ use crate::real::Real;
 use crate::report::{Room, Unsolved};
 use crate::spread::{Spread, spread};
 use crate::tuning::{
-    FACING_ARM, FACING_SOFTNESS, Hold, LEAST_GIVE, LIMIT_SOFTNESS, ROOT_LEAN, ROOT_NEAR, ROOT_REACH,
-    SETTLED_GAP, SETTLED_TURN, hold,
+    FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, LEAST_GIVE, LIMIT_SOFTNESS, ROOT_LEAN,
+    ROOT_NEAR, ROOT_REACH, SETTLED_GAP, SETTLED_TURN, hold,
 };
 
 /// The most members in a problem.
@@ -245,6 +245,54 @@ enum Facing {
     Frames,
 }
 
+/// The turn that would bring a goal's first end round to face its second.
+#[derive(Clone, Copy, Debug)]
+struct Turn<R> {
+    /// The sine of its angle along its axis, and the cosine.
+    sine: Vector<R>,
+    cosine: R,
+    /// Along its axis if it's a half turn, which has no sine to say so.
+    half: Vector<R>,
+}
+
+impl<R: Real> Turn<R> {
+    /// The least that takes `from` to `to`. A half turn is about `other`, which is square to `from`.
+    fn of_one(from: Vector<R>, to: Vector<R>, other: Vector<R>) -> Self {
+        Self { sine: from.cross(to), cosine: from.dot(to), half: other }
+    }
+
+    /// The one that takes three directions at right angles to three others.
+    fn of_three(from: [Vector<R>; 3], to: [Vector<R>; 3]) -> Self {
+        let half = R::of(0.5);
+        let mut turn = Self { sine: Vector::default(), cosine: -R::ONE, half: Vector::default() };
+        for (from, to) in from.into_iter().zip(to) {
+            turn.sine = turn.sine + from.cross(to);
+            turn.cosine = turn.cosine + from.dot(to);
+            // A half turn leaves each direction's part along the axis, twice, in the sum of the two.
+            let sum = from + to;
+            if sum.squared() > turn.half.squared() {
+                turn.half = sum;
+            }
+        }
+        Self { sine: turn.sine.times(half), cosine: turn.cosine * half, ..turn }
+    }
+
+    fn angle(&self) -> R {
+        self.sine.length().atan2(self.cosine)
+    }
+
+    /// Twice the sine of half its angle, along its axis. For a small turn that's the angle, and it grows all the way to
+    /// a half turn, where the sine alone is nothing again.
+    fn whole(&self) -> Vector<R> {
+        let short = R::ONE + self.cosine;
+        if short > R::of(HALF_TURN) {
+            self.sine.times((R::of(2.0) / short).sqrt())
+        } else {
+            self.half.times(R::of(2.0) / self.half.length())
+        }
+    }
+}
+
 /// A goal's rows for its place, one along each of the group's axes. Those for its facing come after.
 const PLACE_ROWS: usize = 3;
 
@@ -323,18 +371,30 @@ impl<R: Real> Aim<R> {
 
     pub fn miss(&self, figures: &[Figure<R>]) -> Miss<R> {
         let [at, wanted] = self.places(figures);
-        let [a, b] = &self.ends;
-        let angle = |x: Vector<R>, y: Vector<R>| x.cross(y).length().atan2(x.dot(y));
-        let [facing, against] = [a.direction(figures, a.normal), -b.direction(figures, b.normal)];
         let turn = match self.facing {
             Facing::Any => R::ZERO,
-            Facing::Normals => angle(facing, against),
-            Facing::Frames => {
-                let [along, beside] = [a.direction(figures, a.tangent), b.direction(figures, b.tangent)];
-                angle(facing, against).max(angle(along, beside))
-            }
+            _ => self.turn(self.first_frame(figures), figures).angle(),
         };
         Miss { way: at - wanted, turn }
+    }
+
+    /// The first end's normal, its tangent and what's square to both.
+    fn first_frame(&self, figures: &[Figure<R>]) -> [Vector<R>; 3] {
+        let end = &self.ends[0];
+        let [normal, along] = [end.normal, end.tangent].map(|v| end.direction(figures, v));
+        [normal, along, normal.cross(along)]
+    }
+
+    /// The turn that's left to make, with the first end's frame as `from`.
+    fn turn(&self, from: [Vector<R>; 3], figures: &[Figure<R>]) -> Turn<R> {
+        let end = &self.ends[1];
+        let into = -end.direction(figures, end.normal);
+        if self.facing == Facing::Frames {
+            let along = end.direction(figures, end.tangent);
+            Turn::of_three(from, [into, along, into.cross(along)])
+        } else {
+            Turn::of_one(from[0], into, from[1])
+        }
     }
 
     /// How hard it pulls, all its place's rows together.
@@ -357,15 +417,14 @@ impl<R: Real> Aim<R> {
         if self.facing == Facing::Any {
             return;
         }
-        let [normal, against] = [a, b].map(|end| end.direction(figures, end.normal));
-        let along = a.direction(figures, a.tangent);
-        // The turn that would bring the first end's normal round to face the other's.
-        let mut off = normal.cross(-against);
-        let mut axes = [along, normal.cross(along), Vector::default()];
-        if self.facing == Facing::Frames {
-            off = (off + along.cross(b.direction(figures, b.tangent))).times(R::of(0.5));
-            axes = std::array::from_fn(Vector::unit);
-        }
+        let from = self.first_frame(figures);
+        let off = self.turn(from, figures).whole();
+        let axes = if self.facing == Facing::Frames {
+            std::array::from_fn(Vector::unit)
+        } else {
+            // A turn about its own normal changes nothing.
+            [from[1], from[2], Vector::default()]
+        };
         for (row, axis) in facing.iter_mut().zip(axes) {
             let arm = axis.times(R::of(FACING_ARM));
             row.push = Push::Ends([a.twisted(-arm), b.twisted(arm)]);
@@ -386,35 +445,38 @@ impl<R: Real> Aim<R> {
                 if give < R::of(LEAST_GIVE) { R::ZERO } else { give * (R::of(softness) + ramp) }
             });
         self.softness = softness;
-        let mut held = softness;
-        if held[0] > R::ZERO {
-            held[0] = held[0].max(open(place) / self.most_pull());
-        }
-        for (rows, softness) in [place, facing].into_iter().zip(held) {
+        for ((rows, softness), most) in [place, facing].into_iter().zip(softness).zip(self.most_pulls()) {
+            // As soft as leaves the whole gap open at the most it pulls.
+            let held = if softness > R::ZERO { softness.max(open(rows) / most) } else { softness };
             for row in rows {
-                (row.softness, row.on) = (softness, softness > R::ZERO);
+                (row.softness, row.on) = (held, held > R::ZERO);
             }
         }
     }
 
-    /// The most its place pulls.
-    fn most_pull(&self) -> R {
-        R::of(self.hold.pull) * self.weight
+    /// The most its place pulls, and its facing.
+    fn most_pulls(&self) -> [R; 2] {
+        [self.hold.pull, FACING_PULL].map(|pull| R::of(pull) * self.weight)
     }
 
     /// What leaving it as it is costs: as a spring does, up to the most it pulls, and by the metre from there.
     pub fn cost(&self, rows: &[Row<R>]) -> R {
         let (place, facing) = rows[self.rows.clone()].split_at(PLACE_ROWS.min(self.rows.len()));
         let half = R::of(0.5);
-        let spring = |rows: &[Row<R>], softness: R, most: Option<R>| {
-            let open = open(rows);
-            match most {
-                _ if softness <= R::ZERO => R::ZERO,
-                Some(most) if open > most * softness => most * (open - most * softness * half),
-                _ => half * open * open / softness,
+        let mut cost = R::ZERO;
+        for ((rows, softness), most) in [place, facing].into_iter().zip(self.softness).zip(self.most_pulls())
+        {
+            if softness > R::ZERO {
+                let (open, stretch) = (open(rows), most * softness);
+                cost = cost
+                    + if open > stretch {
+                        most * (open - stretch * half)
+                    } else {
+                        half * open * open / softness
+                    };
             }
-        };
-        spring(place, self.softness[0], Some(self.most_pull())) + spring(facing, self.softness[1], None)
+        }
+        cost
     }
 }
 
@@ -549,6 +611,14 @@ impl<R: Real> Rows<R> {
     /// How many rows the goals make.
     pub fn of_goals(&self) -> usize {
         self.aims.iter().map(|aim| aim.rows.len()).sum()
+    }
+
+    /// The rows of the facing that `row` is one of, and whose joints its two ends hang from.
+    #[cfg(test)]
+    pub fn facing_of(&self, row: usize) -> Option<(Range<usize>, [Option<On>; 2])> {
+        let aim = self.aims.iter().find(|aim| aim.rows.contains(&row))?;
+        let facing = aim.rows.start + PLACE_ROWS..aim.rows.end;
+        facing.contains(&row).then(|| (facing, aim.movers()))
     }
 
     /// Lists every row as `figures` stand, with the last step's pulls and how soft each is. `free` becomes what a pull

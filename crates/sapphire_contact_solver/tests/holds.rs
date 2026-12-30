@@ -12,7 +12,7 @@ use sapphire_contact_solver::{
     Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, Unsolved, solve,
 };
 use sapphire_math::Vec3;
-use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 
 mod common;
 use common::*;
@@ -258,6 +258,72 @@ fn a_gap_and_a_frame_are_kept() {
         assert!((way.dot(b.normal) - gap).abs() < 1e-3 && (way - b.normal * gap).length() < 1e-3, "{way}");
         assert!((a.normal + b.normal).length() < 3e-3, "{} and {}", a.normal, b.normal);
         assert!((a.tangent - b.tangent).length() < 1e-2, "{} and {}", a.tangent, b.tangent);
+    }
+}
+
+/// A palm that faces the wrong way turns right round, and is never settled before it has.
+#[test]
+fn a_palm_that_faces_backwards_turns_round() {
+    let mut bench = Bench::new();
+    for flags in [ContactFlags::ALIGN_NORMAL, ContactFlags::ALIGN_FRAME] {
+        for away in [180.0, 179.9, 179.0, 120.0, -179.0, -120.0f32] {
+            let scene = palm_turned(quat_from_axis_angle(fingers(), away.to_radians()), flags);
+            let palm = scene.goals.len() - 1;
+            for iterations in 1..=12 {
+                let report = bench.solve(&scene, iterations);
+                let [a, b] = scene.goals[palm].ends.map(|site| whereabouts(&bench.poses(&scene), &site));
+                let mut off = a.normal.dot(-b.normal);
+                if flags == ContactFlags::ALIGN_FRAME {
+                    off = off.min(a.tangent.dot(b.tangent));
+                }
+                let right = off > cos(1.0f32.to_radians());
+                assert!(right || !report.settled, "{flags:?}, {away}: settled with a cosine of {off}");
+                if iterations == 12 {
+                    let gap = bench.gap(&scene, palm);
+                    assert!(right && gap < 1e-4, "{flags:?}, {away}: a cosine of {off}, {gap} m off");
+                }
+            }
+        }
+    }
+}
+
+/// A hand asked for a facing its wrist can't give stays where it's held, turned as far as it goes.
+#[test]
+fn a_facing_out_of_reach_leaves_the_hand_in_place() {
+    let mut bench = Bench::new();
+    let arm = [SegmentId::RightUpperArm, SegmentId::RightForearm, SegmentId::RightHand];
+    let only_the_arm = (SegmentId::ALL.iter().filter(|id| !arm.contains(id)))
+        .fold(Free::ALL.holding_root(), |free, &id| free.holding(id));
+    let near = [-1.0, 0.0, 1.0f32];
+    let ways = near.into_iter().flat_map(|x| near.map(|y| near.map(|z| Vec3::new(x, y, z)))).flatten();
+    let (mut asked, mut short) = (0, 0);
+    for way in ways.filter(|way| *way != Vec3::ZERO) {
+        for by in [PI / 2.0, PI] {
+            for free in [Free::ALL, only_the_arm] {
+                let turn = quat_from_axis_angle(way.normalize(), by);
+                let mut scene = palm_turned(turn, ContactFlags::ALIGN_FRAME);
+                scene.free[0] = free;
+                let report = bench.solve(&scene, 200);
+                let palm = scene.goals.len() - 1;
+                assert!(report.settled && report.past_limit < 1e-4, "{way}, {by}: {report:?}");
+                assert!(bench.gap(&scene, palm) < 1e-3, "{way}, {by}: {} m off", bench.gap(&scene, palm));
+                (asked, short) = (asked + 1, short + usize::from(bench.out.goal(palm).turn_left > 0.2));
+            }
+        }
+    }
+    assert_eq!(asked, 104);
+    assert!(short > 52, "{short} asked for more than they can give");
+}
+
+/// A facing pulls with 1 at most, on an arm of 0.1 m, and what it's off by costs as much.
+#[test]
+fn a_facing_costs_no_more_than_it_pulls() {
+    let mut bench = Bench::new();
+    for (away, open) in [(PI, 0.2), (PI / 3.0, 0.1)] {
+        let turn = quat_from_axis_angle(fingers(), away);
+        // As the clip has it, with the palm on its place.
+        let report = bench.solve(&palm_turned(turn, ContactFlags::ALIGN_FRAME), 0);
+        assert!((report.cost - open).abs() < 1e-2 * open, "{away}: {report:?}");
     }
 }
 

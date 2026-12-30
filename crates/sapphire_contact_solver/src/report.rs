@@ -136,7 +136,7 @@ impl Solution {
         self.goals.clear();
         self.goals.resize(work.rows.aims.len() + work.pairs.kept.len(), Met::default());
         for kept in &work.pairs.kept {
-            self.goals[kept.goal].gap = kept.missed(figures).get();
+            self.goals[kept.goal].gap = work.pairs.missed(kept, figures).get();
         }
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);
@@ -187,7 +187,8 @@ pub struct Report {
     pub cost: f32,
     /// How deep one capsule is in another or in an obstacle at most, in metres, past what their flesh gives, what the
     /// clips have of one body and what a [`KeepOut`](sapphire_contact::ContactKind::KeepOut) asks. A pair that
-    /// a contact joins isn't in it.
+    /// a contact joins counts as far as it doesn't: not at all at full weight. Nor do two that nothing in the problem can
+    /// move, as both are wholly held or one is an obstacle.
     pub deepest: f32,
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
@@ -232,12 +233,13 @@ impl Report {
 /// Why nothing was solved. Nothing has moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsolved {
-    /// A target or a goal has a number that isn't one.
+    /// A target, a goal or an obstacle has a number that isn't one.
     NotFinite,
-    /// A target's rotation isn't a unit turn, or a goal's normal or tangent no unit vector, or the two aren't at right
-    /// angles where its facing goes by both, or something is more than 256 m from the group's origin along an axis.
+    /// A target's or an obstacle's rotation isn't a unit turn, or a goal's normal or tangent no unit vector, or the two
+    /// aren't at right angles where its facing goes by both, or something is more than 256 m from the group's origin along
+    /// an axis.
     Malformed,
-    /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
+    /// There are more members, goals or obstacles than room, or the goals' rows or their numbers in the matrix are.
     NoRoom,
     /// A target isn't a body's 19 segments, or a goal is on a member that isn't there, or a keep-out isn't between two
     /// segments on members that have capsules and share no joint.
@@ -247,11 +249,12 @@ pub enum Unsolved {
 impl fmt::Display for Unsolved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NotFinite => "a target or a goal has a number that isn't one",
-            Self::Malformed => "a target or a goal has a turn, a direction or a place that can't be one",
-            Self::NoRoom => "there are more members or contacts than room",
+            Self::NotFinite => "a target, a goal or an obstacle has a number that isn't one",
+            Self::Malformed => "a target, a goal or an obstacle has a turn, a direction or a place that can't be one",
+            Self::NoRoom => "there are more members, contacts or obstacles than room",
             Self::Mismatched => {
-                "a target isn't a body's 19 segments, or a goal is on a member that isn't there"
+                "a target isn't a body's 19 segments, or a goal is on a member that isn't there, or a keep-out is \
+                 between two that can't keep apart"
             }
         })
     }

@@ -150,6 +150,23 @@ fn passes(before: [Vec3; 2], after: [Vec3; 2], bar: &Obstacle) -> bool {
     })
 }
 
+/// Flesh gives way: a hip stands that much in a wall and no more.
+#[test]
+fn flesh_gives_against_an_obstacle() {
+    let mut bench = Bench::new();
+    for gives in [0.0, 0.012] {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+        scene.body = person_with_flesh(1.0, &[(ProxyId::Pelvis, gives)][..usize::from(gives > 0.0)]);
+        scene.obstacles.push(block(Vec3::new(0.0, 0.92, 0.27), Vec3::new(1.0, 0.03, 0.2)));
+        let hip = |pose: &Pose| deepest(&scene, pose, |id| id == ProxyId::Pelvis);
+        let before = hip(&scene.targets[0]);
+        let report = bench.solve(&scene, 200);
+        let after = hip(&bench.pose(0));
+        assert!(before > 0.025 && report.settled && report.deepest < 1e-4, "{before}: {report:?}");
+        assert!((after - gives).abs() < 1e-3, "{after} m deep, and it gives {gives}");
+    }
+}
+
 /// No step takes an arm through a bar as thin as a finger, though a cold start's go farther than from one side of it to
 /// the other. The arms are asked behind it, and end on the side that they came from.
 #[test]

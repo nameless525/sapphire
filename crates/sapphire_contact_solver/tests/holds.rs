@@ -36,6 +36,18 @@ fn two_shake_hands() {
     assert!((met.gap - bench.gap(&scene, hands)).abs() < 1e-5 && met.turn_left < 2e-3, "{met:?}");
 }
 
+/// What a contact joins isn't kept apart: a grip that presses into an arm gets as deep as it asks.
+#[test]
+fn a_grip_may_press_in() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.6, PI)]);
+    let hand = scene.grip((0, "palm", Right), (1, "upper arm", Left));
+    scene.goals[hand].gap = -0.015;
+    let report = bench.solve(&scene, 200);
+    let met = bench.out.goal(hand);
+    assert!(report.settled && met.gap < 1e-3, "{met:?}, {report:?}");
+}
+
 /// A hold at any share of its weight closes about that share of the way.
 #[test]
 fn a_gap_closes_evenly_as_a_hold_ramps() {

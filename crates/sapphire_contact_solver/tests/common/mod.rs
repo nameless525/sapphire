@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 
 use sapphire_body::{
     AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, Joints, Physique,
-    ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, Span,
+    ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, SoftRegion, Span,
 };
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
@@ -122,6 +122,11 @@ fn capsule(id: ProxyId) -> ([[f32; 3]; 2], [f32; 2]) {
 
 /// A person `scale` × 1.7 m tall.
 pub fn person(scale: f32) -> Body {
+    person_with_flesh(scale, &[])
+}
+
+/// The same, and those of their capsules give so deep, in metres.
+pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
     let rig = AssetId::from_bytes([7; 16]);
     let segments = SegmentId::ALL.iter().map(|&id| Segment {
         id,
@@ -141,6 +146,16 @@ pub fn person(scale: f32) -> Body {
         let [a, b] = [a, b].map(|end| end.map(|x| x * scale));
         BodyProxy { id, segment: id.segment(), a, b, radius_a: radius_a * scale, radius_b: radius_b * scale }
     });
+    let soft = flesh.iter().map(|&(proxy, compression_m)| SoftRegion {
+        proxy,
+        center: [0.0; 3],
+        extent: [0.1; 3],
+        compression_m,
+        rest_depth_m: 0.0,
+        falloff_m: 0.02,
+        bulge: 0.0,
+        bulge_width_m: 0.02,
+    });
     // The tests have places of their own.
     let anchors = AnchorId::standard().map(|id| BodyAnchor {
         id: id.number(),
@@ -159,6 +174,7 @@ pub fn person(scale: f32) -> Body {
         segments: segments.collect(),
         proxies: proxies.collect(),
         anchors: anchors.collect(),
+        soft: soft.collect(),
         measures: BodyMeasures {
             stature: 1.7 * scale,
             hip_height: 0.87 * scale,

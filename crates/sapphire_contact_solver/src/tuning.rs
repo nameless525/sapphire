@@ -79,6 +79,8 @@ pub(crate) const CLOSE: f32 = 0.03;
 pub(crate) const CLOSE_STILL: f32 = 0.002;
 /// How much farther off than that the list of pairs begins with, in metres.
 pub(crate) const LISTED_BY: f32 = 0.1;
+/// How much less far the list goes each time it has no room, as a factor.
+pub(crate) const LISTED_LESS: f32 = 0.7;
 /// How often a step is taken back for what it would take through each other.
 pub(crate) const MOST_CROSSINGS: u8 = 3;
 /// A capsule this near the place that a contact touches doesn't keep out what touches it, in metres.

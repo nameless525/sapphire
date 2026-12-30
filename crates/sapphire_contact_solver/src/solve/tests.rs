@@ -1,6 +1,8 @@
 //! The maths against itself: slopes against small moves, the matrix against the two sweeps, and where a solve ends
 //! against what "balanced" means.
 
+use std::f32::consts::PI;
+
 use sapphire_body::SegmentId;
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::Vec3;
@@ -383,6 +385,29 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     assert!((back - 0.25).abs() < 1e-6, "{back}");
 }
 
+/// The list of pairs is made anew as bodies go: two who come together half a centimetre at a time from beyond it are found,
+/// though no such step could take them through each other.
+#[test]
+fn a_list_goes_with_the_bodies() {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.55, PI)]);
+    scene.goals.clear();
+    let mut work = after(&scene, 0);
+    assert_eq!(work.pairs.deepest, 0.0);
+    for _ in 0..44 {
+        for (figure, way) in work.figures.iter_mut().zip([0.005, -0.005]) {
+            figure.step(&Moves { root: Vector::of(Vec3::Z * way), ..Moves::default() }, 1.0);
+        }
+        work.pairs.follow(&work.figures);
+        work.pairs.arrive();
+        work.list();
+    }
+    for (target, way) in scene.targets.iter_mut().zip([0.22, -0.22]) {
+        target[0].translation.z += way;
+    }
+    let there = after(&scene, 0).pairs.deepest;
+    assert!(there > 0.05 && (work.pairs.deepest - there).abs() < 1e-5, "{} of {there}", work.pairs.deepest);
+}
+
 /// Short steps aren't enough to be there: they have to shrink fast enough to come to little.
 #[test]
 fn a_pose_stands_still_when_little_way_is_left() {
@@ -398,7 +423,7 @@ fn a_pose_stands_still_when_little_way_is_left() {
 /// them with a hand that may slide and some with only a part of its weight.
 fn drawn(dice: &mut Dice) -> Scene {
     let apart = 0.3 + 0.15 * (dice.next() + 1.0);
-    let mut places = vec![(0.0, 0.0, 0.0), (0.0, apart, std::f32::consts::PI)];
+    let mut places = vec![(0.0, 0.0, 0.0), (0.0, apart, PI)];
     if dice.next() > 0.0 {
         places.push((apart, 0.1, dice.next() * 3.0));
     }

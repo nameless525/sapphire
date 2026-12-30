@@ -47,6 +47,10 @@ fn gap(a: &Capsule, b: &Capsule) -> f32 {
     })
 }
 
+fn is_hand(id: ProxyId) -> bool {
+    matches!(id, ProxyId::LeftHand | ProxyId::RightHand)
+}
+
 /// How deep any two members are in each other, but for hands and for what a contact joins.
 fn deepest(scene: &Scene, poses: &[Pose]) -> f32 {
     let bodies: Vec<_> = poses.iter().map(|pose| capsules(scene, pose)).collect();
@@ -56,8 +60,7 @@ fn deepest(scene: &Scene, poses: &[Pose]) -> f32 {
     for (m, one) in bodies.iter().enumerate() {
         for (a, x) in one {
             for (b, y) in bodies[m + 1..].iter().flatten() {
-                let hand = [a, b].iter().any(|id| matches!(id, ProxyId::LeftHand | ProxyId::RightHand));
-                if !hand && !joined.contains(&[a.segment(), b.segment()]) {
+                if !is_hand(*a) && !is_hand(*b) && !joined.contains(&[a.segment(), b.segment()]) {
                     deepest = deepest.max(-gap(x, y));
                 }
             }
@@ -124,6 +127,74 @@ fn a_short_list_does_as_well() {
         let off = apart(a, b);
         assert!(off < 1e-3, "{off} m");
     }
+}
+
+/// Somebody with their right hand in the chest of one they face, where a touch at that weight has it.
+fn hand_in_a_chest(weight: f32) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.62, PI)]);
+    turn(&mut scene.targets[0], SegmentId::RightUpperArm, Vec3::NEG_X, 1.35);
+    turn(&mut scene.targets[0], SegmentId::RightUpperArm, Vec3::Y, 0.25);
+    let ends = [on(0, 1.0, "palm", Right), on(1, 1.0, "chest", Left)];
+    let weight = ContactLoad::from_share(weight).unwrap();
+    scene.add(Goal { weight, ..goal(ContactKind::Touch, ends) });
+    scene
+}
+
+/// How deep people stand in each other is told as far as no contact joins them, with no step where one begins.
+#[test]
+fn a_report_says_how_deep_anybody_is() {
+    let mut bench = Bench::new();
+    let mut two = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.1, PI)]);
+    two.goals.clear();
+    let [told, found] = [bench.solve(&two, 0).deepest, deepest(&two, &two.targets)];
+    assert!(found > 0.05 && (told - found).abs() < 1e-4, "{told}, and it's {found}");
+    // What nothing here can move isn't anybody's to mend.
+    two.free = vec![Free::NONE; 2];
+    assert_eq!(bench.solve(&two, 8).deepest, 0.0);
+
+    let [whole, faint, held] =
+        [0.0, 0.004, 1.0].map(|weight| bench.solve(&hand_in_a_chest(weight), 0).deepest);
+    assert!(whole > 0.03 && (whole - faint).abs() < 1e-3, "{faint}, and {whole} with no contact");
+    // What the touch isn't on still counts.
+    assert!(held < whole - 5e-3, "{held}, and {whole} with no contact");
+}
+
+/// A contact joins two as far as its weight goes: one that has hardly begun lets no hand into a chest.
+#[test]
+fn a_faint_contact_joins_nobody() {
+    let mut bench = Bench::new();
+    let mut deep = |weight: f32| {
+        let scene = hand_in_a_chest(weight);
+        bench.solve(&scene, 200);
+        let of = |member, id| {
+            let own = capsules(&scene, &bench.pose(member));
+            own.into_iter().find(|own| own.0 == id).expect("a capsule").1
+        };
+        let ([wrist, tips], [thick, thin]) = of(0, ProxyId::RightHand);
+        // As far as its palm.
+        let palm = ([wrist, wrist.lerp(tips, 0.4)], [thick, thick + (thin - thick) * 0.4]);
+        let chest = [ProxyId::LowerChest, ProxyId::UpperChest].map(|id| gap(&palm, &of(1, id)));
+        -chest[0].min(chest[1])
+    };
+    let [faint, whole] = [0.004, 1.0].map(&mut deep);
+    assert!(faint < 1e-3 && whole > 5e-3, "{faint} m deep, and {whole} at full weight");
+}
+
+/// What a keep-out tells is what the solve kept: a hand that holds something counts up to its palm.
+#[test]
+fn a_keep_out_measures_a_holding_hand_as_the_solve_does() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.62, PI)]);
+    let palm = on(0, 1.0, "palm", Right);
+    // Its fingers point at the other's chest.
+    let there = Place { point: Vec3::new(-0.05, 1.15, 0.36), normal: Vec3::X, tangent: Vec3::Z };
+    let hold = goal(ContactKind::Grip, [palm, Site::At(there)]);
+    scene.add(Goal { flags: ContactFlags::ALIGN_FRAME, ..hold });
+    let apart = goal(ContactKind::KeepOut, [palm, on(1, 1.0, "breastbone", Left)]);
+    let keep = scene.add(Goal { gap: 0.1, ..apart });
+    let report = bench.solve(&scene, 200);
+    let met = bench.out.goal(keep);
+    assert!(report.settled && met.gap < 1e-3, "{met:?}, {report:?}");
 }
 
 /// Two whose clips have them in each other are moved apart, though nobody asked for anything.

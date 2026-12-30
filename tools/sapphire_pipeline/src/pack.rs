@@ -59,9 +59,6 @@
 //! [`LOC`] or [`UI`], whose bytes a font's change must not move. No zone reaches a font or a chain, so what
 //! zones reach never moves one.
 //!
-//! Body profiles (M7 I2) are in no pack: nothing at run time reads one yet, so a game would carry them for
-//! nothing. The first reader takes `is_packed`'s exception out.
-//!
 //! # Parts
 //!
 //! A pack whose file would hold more than [`PART_CAP`] (128 MiB) is cut into parts (M6 K2), each a file of
@@ -213,11 +210,6 @@ pub fn group(kind: Option<AssetKind>) -> &'static str {
         Some(AssetKind::Ui) => UI,
         _ => SHARED,
     }
-}
-
-/// Whether `asset` goes in a pack: all but a body profile, which nothing at run time reads yet.
-fn is_packed(asset: &&CookedAsset) -> bool {
-    kind(&asset.output) != Some(AssetKind::Physique)
 }
 
 /// The codec a kind's blocks are compressed with (see the [module docs](self)).
@@ -698,7 +690,7 @@ fn groups<'a>(
     let zones: Vec<&CookedAsset> = report.assets.iter().filter(is_zone).collect();
     let mut groups: BTreeMap<String, Vec<&CookedAsset>> = BTreeMap::new();
     if zones.is_empty() {
-        for asset in report.assets.iter().filter(is_packed) {
+        for asset in &report.assets {
             groups.entry(home(asset)).or_default().push(asset);
         }
         return Ok(groups);
@@ -757,7 +749,7 @@ fn groups<'a>(
             .filter(|id| owner.get(id).is_none_or(Option::is_none))
             .collect(),
     )?;
-    for asset in report.assets.iter().filter(is_packed) {
+    for asset in &report.assets {
         let name = match owner.get(&asset.id).copied().flatten() {
             Some(zone) if !shared.contains(&asset.id) => packs[&zone].clone(),
             _ => home(asset),

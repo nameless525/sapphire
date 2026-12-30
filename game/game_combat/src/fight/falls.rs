@@ -52,7 +52,7 @@ use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::RunKey;
 use sapphire_math::Vec3;
 use sapphire_physics::PhysicsWorld;
-use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
+use sapphire_stage::ragdolls::{BodyLimits, PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
 
 use crate::LOG_TARGET;
 use crate::arena::{ArenaActors, FighterKind};
@@ -60,6 +60,8 @@ use crate::arena::{ArenaActors, FighterKind};
 /// What a kind of enemy's ragdolls are made from.
 pub(crate) struct Mold {
     pub(crate) profile: RagdollProfile,
+    /// How far their elbows and knees go, by the body of the kind's mesh.
+    pub(crate) limits: BodyLimits,
     /// A pose of the kind's skeleton.
     pub(crate) pose: CharacterPose,
 }
@@ -87,7 +89,8 @@ fn fill(
     ground: &Arc<PhysicsWorld>,
 ) -> Result<(), String> {
     for _ in pool.iter().filter(|fall| fall.kind == kind).count()..count {
-        let driver = RagdollDriver::new(&mold.profile, &mold.pose, Arc::clone(ground))?;
+        let driver = RagdollDriver::new(&mold.profile, &mold.pose, Arc::clone(ground))?
+            .held_to(mold.limits.clone())?;
         pool.push(Fall { kind, fighter: None, driver, powered: None });
     }
     Ok(())

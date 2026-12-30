@@ -11,6 +11,8 @@ license.workspace = true
 sapphire_anim.workspace = true
 sapphire_assets.workspace = true
 sapphire_audio.workspace = true
+# The body a ragdoll holds its elbows and knees to.
+sapphire_body.workspace = true
 sapphire_camera.workspace = true
 sapphire_core.workspace = true
 sapphire_ecs.workspace = true

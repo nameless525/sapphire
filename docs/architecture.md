@@ -78,6 +78,7 @@ flowchart TB
     stage --> world
     stage --> gameplay
     stage --> ragdoll
+    ragdoll --> body
     ragdoll --> physics
     ragdoll --> anim
     physics --> jolt

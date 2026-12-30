@@ -158,6 +158,7 @@ use crate::material_overrides::MaterialOverrides;
 #[cfg(feature = "samples")]
 use crate::outlines;
 use crate::playable::{PlayableLook, WornPart};
+use crate::ragdolls::{BodyLimits, MeshBody};
 use crate::rims::{self, RimRigMeshes};
 use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
@@ -1778,6 +1779,8 @@ struct HeldPlayable {
     skeleton: Option<Handle<Skeleton>>,
     /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one: what its drops read.
     ragdoll: Option<Handle<CookedRagdoll>>,
+    /// Its mesh's cooked body (M7 I2), if the cook made one: what its drops hold their elbows and knees to.
+    body: MeshBody,
     versions: (u32, u32, u32),
     /// Its springs' clearance fit, kept while the character draws as another kind ([`Content::keep_fit`]).
     fit: Option<KeptFit>,
@@ -4879,6 +4882,8 @@ impl Content {
             .map_err(|error| {
                 AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
             })?;
+        let body = MeshBody::load(look.mesh, self, renderer, gpu)
+            .map_err(|error| AppInitError::msg(format!("the character's body didn't load: {error}")))?;
         let skeleton_version = skeleton.as_ref().map_or(0, |skeleton| self.server.generation(skeleton));
         let mesh_version = mesh
             .as_ref()
@@ -4904,6 +4909,7 @@ impl Content {
             rig,
             skeleton,
             ragdoll,
+            body,
             versions,
             fit: None,
             motion,
@@ -5959,6 +5965,13 @@ impl Content {
     /// [`Self::load_playable`] loaded, if the cook made one.
     pub(crate) fn ragdoll_of(&self, kind: AssetId) -> Option<&ArchivedCookedRagdoll> {
         self.server.get(self.held_playable(kind)?.ragdoll.as_ref()?)
+    }
+
+    /// How far the elbows and knees of the playable kind `kind` go, by its mesh's body.
+    pub(crate) fn body_limits_of(&self, kind: AssetId) -> Result<BodyLimits, String> {
+        let held = self.held_playable(kind);
+        held.and_then(|held| Some(held.body.limits(held.skeleton.as_ref()?, self)))
+            .unwrap_or_else(|| Ok(BodyLimits::default()))
     }
 
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
@@ -10008,6 +10021,7 @@ pub(crate) mod tests {
                     rig,
                     skeleton: Some(skeleton),
                     ragdoll: None,
+                    body: MeshBody::default(),
                     versions: (0, 0, 0),
                     fit: None,
                     motion: None,

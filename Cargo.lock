@@ -5156,6 +5156,7 @@ dependencies = [
  "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_body",
  "sapphire_camera",
  "sapphire_core",
  "sapphire_dialogue",

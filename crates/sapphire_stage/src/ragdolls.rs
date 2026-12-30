@@ -38,6 +38,9 @@
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
+//! - **Its elbows and knees are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
+//!   character's mesh, and [`Ragdoll::held_to`] takes how far they go from there, so the clips are read against and a
+//!   ragdoll is held to one set of numbers.
 //! - **[`gather_ground`]** reads a [`PhysicsWorld`]'s statics in the world group near a box, through
 //!   [`PhysicsWorld::statics_meeting`], the statics' tree in ID order, which counts nothing the simulation
 //!   tallies, into a [`RagdollGround`]:
@@ -59,15 +62,23 @@ use sapphire_anim::ragdoll::{
     ArchivedCookedRagdoll, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile, RagdollReactions,
 };
 use sapphire_anim::{CharacterPose, CombatInput, RagdollGround, RagdollShape, Transform};
+use sapphire_assets::physique::body_on;
+use sapphire_assets::skeleton::Skeleton;
+use sapphire_assets::{AssetId, Handle};
+use sapphire_body::{Body, Physique};
 use sapphire_math::det::{quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::{
     Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
+use sapphire_platform::AppInitError;
 use sapphire_ragdoll::{Ragdoll, RagdollQuality, RagdollWork};
+use sapphire_render::Renderer;
 use sapphire_render::quality::TierId;
+use sapphire_rhi::GpuContext;
 use sapphire_time::TICK_HZ;
 
+use crate::content::Content;
 use crate::ik::IkGround;
 
 /// How many ragdolls a tier holds at once (spec §5.13's decision).
@@ -360,6 +371,49 @@ pub fn cooked_profile(
         .map_err(|error| format!("the character's ragdoll: {error}"))
 }
 
+/// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where the limits that its ragdolls
+/// hold its elbows and knees to come from. The stage and a game load it by this alone, so neither a fight nor its kinds
+/// of enemy know what a body is.
+#[derive(Clone, Default)]
+pub struct MeshBody(Option<Handle<Physique>>);
+
+impl MeshBody {
+    /// Loads the body cooked for `mesh`. A mesh with none, as one that isn't a humanoid's, gives no limits.
+    pub fn load(
+        mesh: AssetId,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Self, AppInitError> {
+        let id = Physique::id(mesh);
+        content.contains(id).then(|| content.hold(id, renderer, gpu)).transpose().map(Self)
+    }
+
+    /// The version it's at: a new one means hot reload replaced it. Allocates nothing.
+    #[must_use]
+    pub fn version(&self, content: &Content) -> u32 {
+        self.0.as_ref().map_or(0, |body| content.version_of(body))
+    }
+
+    /// Its limits on the mesh's skeleton, or none if the cook made no body. A body made for another version of the
+    /// skeleton is an error. Allocates: a kind's ragdolls share one.
+    pub fn limits(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<BodyLimits, String> {
+        let (Some(body), Some(joints)) =
+            (self.0.as_ref().and_then(|body| content.read(body)), content.read(skeleton))
+        else {
+            return Ok(BodyLimits::default());
+        };
+        body_on(body.to_native(), skeleton.id(), joints)
+            .map(|body| BodyLimits(body.map(Arc::new)))
+            .map_err(|error| format!("the character's body: {error}"))
+    }
+}
+
+/// How far a character's elbows and knees go, by its body ([`MeshBody::limits`]), for [`RagdollDriver::held_to`].
+/// The default is none: its ragdoll profile's stay.
+#[derive(Clone, Debug, Default)]
+pub struct BodyLimits(Option<Arc<Body>>);
+
 /// A heavy-hit reaction to hold on a powered ragdoll (M6 A12, [`RagdollDriver::ask_powered`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PoweredReaction {
@@ -514,14 +568,26 @@ impl RagdollDriver {
         })
     }
 
-    /// A ragdoll of the profile cooked for the character's skeleton ([`cooked_profile`]), or `None` for the
-    /// cook's none.
+    /// A ragdoll of the profile cooked for the character's skeleton ([`cooked_profile`]), held to its body
+    /// ([`Self::held_to`]), or `None` for the cook's none.
     pub fn cooked(
         cooked: &ArchivedCookedRagdoll,
+        limits: BodyLimits,
         pose: &CharacterPose,
         world: Arc<PhysicsWorld>,
     ) -> Result<Option<Self>, String> {
-        cooked_profile(cooked, pose)?.map(|profile| Self::new(&profile, pose, world)).transpose()
+        cooked_profile(cooked, pose)?
+            .map(|profile| Self::new(&profile, pose, world)?.held_to(limits))
+            .transpose()
+    }
+
+    /// Holds its elbows and knees to the character's body's `limits` from its next start on.
+    pub fn held_to(mut self, limits: BodyLimits) -> Result<Self, String> {
+        if let Some(body) = limits.0 {
+            self.ragdoll =
+                self.ragdoll.held_to(body).map_err(|error| format!("the character's ragdoll: {error}"))?;
+        }
+        Ok(self)
     }
 
     /// Asks for a drop on the next frame the character's clip is evaluated (or, posed by a graph, the next
@@ -1034,7 +1100,9 @@ mod tests {
         let none = CookedRagdoll::read(&none).expect("the cook's none reads");
         assert!(cooked_profile(none, &pose).expect("not an error").is_none());
         let world = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-        assert!(RagdollDriver::cooked(none, &pose, world).expect("not an error").is_none());
+        assert!(
+            RagdollDriver::cooked(none, BodyLimits::default(), &pose, world).expect("not an error").is_none()
+        );
         let past = CookedRagdoll {
             bodies: vec![CookedBody {
                 joint: 5,

@@ -401,8 +401,10 @@ sapphire_cues = [
     "sapphire_gameplay", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_render",
     "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
+# `sapphire_body` (M7 I2): the stage loads a mesh's body, for its own characters and for the game's, and gives its
+# limits to their ragdolls (`ragdolls::MeshBody`), so the game names neither.
 sapphire_stage = [
-    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core",
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_body", "sapphire_camera", "sapphire_core",
     "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_jobs", "sapphire_loc", "sapphire_look",
     "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
     "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",

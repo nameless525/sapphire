@@ -146,7 +146,6 @@ pub(crate) struct Seat {
     pub(crate) added: Kept,
     /// How long they couldn't be led, for a pose that nobody can read or a place that's too far off.
     pub(crate) astray: Patience,
-    /// Of ghosts it's never this frame's.
     pub(crate) given: Given,
     /// Whether the target can be in a solve, as [`Group::place`] last had it.
     pub(crate) has_place: bool,
@@ -163,13 +162,6 @@ impl Seat {
 
     fn is_new(&self) -> bool {
         matches!(self.standing, Standing::New { .. })
-    }
-
-    /// They have no new pose any more, or not yet.
-    pub(crate) fn rest(&mut self) {
-        if self.given == Given::Now {
-            self.given = Given::Before;
-        }
     }
 
     /// Nothing can be wanted of whoever is on the way out.
@@ -271,7 +263,7 @@ impl Group {
             // Without a new pose all there is to tell is whether they're within reach.
             seat.is_judged = !is_new && (is_posed || !is_there);
             if seat.is_judged && seat.astray.is_over(now, !is_led) {
-                let is_unread = !if is_posed { &seat.given_clip } else { &moved }.is_readable();
+                let is_unread = !seat.given_clip.is_readable();
                 lost[seat.key.slot()] = Some(if is_unread { Torn::Unread } else { Torn::TooFar });
             }
         }
@@ -642,7 +634,9 @@ impl Group {
     pub(crate) fn begin(&mut self) {
         self.has_news = false;
         for seat in self.seats.iter_mut().flatten() {
-            seat.rest();
+            if seat.given == Given::Now {
+                seat.given = Given::Before;
+            }
             seat.is_shown = false;
         }
     }

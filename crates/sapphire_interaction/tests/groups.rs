@@ -235,6 +235,27 @@ fn whoever_walks_without_a_new_pose_is_where_they_walk() {
 }
 
 #[test]
+fn a_hold_comes_in_by_time_alone() {
+    // Both are drawn in steps, and between two of them their clocks go on.
+    let (mut stage, group, members) = Stage::pair(0.75);
+    let hands = handshake(members);
+    stage.want(group, &[hands]);
+    let Stage { groups, work, actors, .. } = &mut stage;
+    for _ in 0..40 {
+        groups.settle(|_, _| ());
+        for group in groups.groups() {
+            for (member, actor) in members.into_iter().zip(&*actors) {
+                group.pose(member, actor.root, None, TICK);
+            }
+            group.solve(work);
+            read(group, actors);
+        }
+        groups.close();
+    }
+    assert!(stage.hands() < HELD, "{} m", stage.hands());
+}
+
+#[test]
 fn a_place_that_is_none_counts_without_a_new_pose_too() {
     let nowhere = Frame { translation: sapphire_math::Vec3::NAN, ..Frame::IDENTITY };
     for (place, why) in [(nowhere, Torn::Unread), (root(300.0, 0.0, 0.0), Torn::TooFar)] {
@@ -255,7 +276,7 @@ fn nothing_is_met_with_who_has_left() {
         assert!(left < place(What::Ended(key(group, hands), Why::Torn)).expect("over"));
         let met = place(What::Met(key(group, hands)));
         assert!(met.is_none_or(|met| met < left), "{:?}", stage.events);
-        met.is_some()
+        met.map(|met| stage.events[left].tick - stage.events[met].tick)
     };
     // By the group itself, at each tick about the one at which the hold is met.
     let by_itself = |unread_from: i32| {
@@ -268,8 +289,9 @@ fn nothing_is_met_with_who_has_left() {
         }
         is_in_order(&stage, group, members[1], &hands, Torn::Unread)
     };
-    let met = (1..14).filter(|&from| by_itself(from)).count();
-    assert!((1..13).contains(&met), "met in some and not in others: {met}");
+    let after: Vec<_> = (1..14).map(by_itself).collect();
+    assert!(after.contains(&None), "torn out before it's met");
+    assert!(after.contains(&Some(0)), "and what's met in that very tick is told: {after:?}");
     // Or when they're told to, with a frame after it that owes no tick yet.
     let told_to = |at: usize| {
         let (mut stage, group, members) = Stage::pair(0.75);
@@ -283,8 +305,8 @@ fn nothing_is_met_with_who_has_left() {
         stage.frames(30);
         is_in_order(&stage, group, members[1], &hands, Torn::Gone)
     };
-    let met = (15..30).filter(|&at| told_to(at)).count();
-    assert!((1..15).contains(&met), "met in some and not in others: {met}");
+    let after: Vec<_> = (15..30).map(told_to).collect();
+    assert!(after.contains(&None) && after.contains(&Some(1)), "{after:?}");
 }
 
 #[test]

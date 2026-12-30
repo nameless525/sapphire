@@ -144,11 +144,21 @@ fn all_bits<R: Real>(scene: &Scene, iterations: u8, ticks: usize) -> Vec<Vec<u32
 
 #[test]
 fn a_solve_in_lanes_gives_the_bits_of_one_that_isnt() {
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
     for (name, iterations, scene) in cases() {
         let [lanes, plain] = [all_bits::<f32>, all_bits::<Plain>].map(|solve| solve(&scene, iterations, 10));
         for (tick, (lanes, plain)) in lanes.iter().zip(&plain).enumerate() {
             assert!(lanes == plain, "{name}, solve {tick}");
+            for &bits in lanes {
+                digest = (digest ^ u64::from(bits)).wrapping_mul(0x0100_0000_01b3);
+            }
         }
+    }
+    // Here one processor is held to itself. CI holds three systems' answers to each other (`test-digests` in ci.yml).
+    if let Some(dir) = std::env::var_os("SAPPHIRE_TEST_DIGEST_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("the digests' folder");
+        std::fs::write(dir.join("contact-solver"), format!("{digest:016x}\n")).expect("a digest");
     }
     let mut dice = Dice(3);
     for people in [2, 5, 8] {

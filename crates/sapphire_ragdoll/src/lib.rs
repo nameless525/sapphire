@@ -313,10 +313,11 @@ impl Ragdoll {
         self.rest.wake(self.limbs.places());
     }
 
-    /// Wakes it if it sleeps and `ground` isn't what it last stepped on: what it lies on may have moved, or something
-    /// may have come against it. Allocates nothing.
-    pub fn wake_on(&mut self, ground: &RagdollGround) {
-        if self.is_asleep() && self.ground != ground.shapes() {
+    /// Wakes it if it sleeps and `ground` isn't what it last stepped on in the box from `low` to `high`: what it lies
+    /// on may have moved, or something may have come against it. Allocates nothing.
+    pub fn wake_on(&mut self, ground: &RagdollGround, (low, high): (Vec3, Vec3)) {
+        let near = |shape: &&RagdollShape| shape.may_touch(low, high);
+        if self.is_asleep() && self.ground.iter().filter(near).ne(ground.shapes().iter().filter(near)) {
             self.rest.wake(self.limbs.places());
         }
     }

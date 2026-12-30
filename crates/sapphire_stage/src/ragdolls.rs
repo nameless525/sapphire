@@ -639,14 +639,16 @@ impl RagdollDriver {
         self.ragdoll.is_asleep() && self.lying.is_some_and(|seen| ground.moved_since(&seen))
     }
 
-    /// Wakes it if what it lies on or against has changed. Scenery changed somewhere else leaves it asleep.
+    /// Wakes it if what it lies on or against has changed. Scenery changed somewhere else leaves it asleep, whatever
+    /// props moved out there meanwhile.
     fn stir(&mut self, ground: &Ground) {
         if self.is_stirred(ground)
             && let Some((low, high)) = self.gathered.map(|seen| seen.bounds())
         {
             self.gathered = Some(gather_ground(ground, low, high, &mut self.ground).1);
-            self.ragdoll.wake_on(&self.ground);
-            self.lying = Some(self.look_close(ground));
+            let close = self.look_close(ground);
+            self.ragdoll.wake_on(&self.ground, close.bounds());
+            self.lying = Some(close);
         }
     }
 
@@ -1476,6 +1478,13 @@ mod tests {
         ground.edit(vec![(FIELDS[1].0, field(900))]).expect("a terrain");
         assert_eq!(rest(&mut driver, &ground), (0, on_the_table), "it looks, and sleeps on");
         assert!(!driver.is_due(&Mat4::IDENTITY, &ground), "and has seen that now");
+        // The same with a can that's gathered with its ground, but isn't near enough to matter.
+        let (_, high) = driver.ragdoll().bounds();
+        for (k, height) in [(1, 800), (2, 700)] {
+            place(&mut ground, &[table, can(high.x + 0.4 + k as f32 * 0.1)]);
+            ground.edit(vec![(FIELDS[1].0, field(height))]).expect("a terrain");
+            assert_eq!(rest(&mut driver, &ground), (0, on_the_table), "it sleeps on, with a can {k} moved");
+        }
 
         // One that comes right up to it.
         let (_, high) = driver.ragdoll().bounds();

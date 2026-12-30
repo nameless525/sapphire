@@ -194,7 +194,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 | Adding | What stops you |
 |---|---|
 | A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included, nor the ground, which whoever runs a solver asks for it. A crate that's placed nowhere is refused, and told about the list. The ragdoll is in it now, and the others join as they arrive |
-| Something that asks about surfaces | A question needs a `Purpose`, and a new one doesn't compile until it says what it meets. A test finds any other `PhysicsWorld` kept in the stage, the camera, the cues, the game or the apps, and lists the few that may have one, with why |
+| Something that asks about surfaces | A question needs a `Purpose`, and a new one doesn't compile until it says what it meets. A test finds any other `Ground` or `PhysicsWorld` kept in the stage, the camera, the cues, the game or the apps, and lists the few that may have one, with why |
 | A show with props | `SceneShow::place_props` is the one method with no default, so a show says that it has none or passes on another's |
 | A dependency to a crate with many | `check-layers`: `[names]`, which lists them for each crate that names 12 or more of the workspace's. It counts normal dependencies that aren't optional |
 | A stage that reads or changes the pose | It takes `Posing`, `Posed`, `Solved` or `&Finished` ([section 2](#2-the-frame-list-pose-solve-finish)) |

@@ -31,7 +31,7 @@ pub use sapphire_body_pose::{
     SKELETON_EXTENSION, Skeleton, SkeletonError, SolvePose, Target, Transform, TwoBone, TwoBoneGoal,
     VectorRange, VectorTrack, WeaponPlace, WeightRange, WeightTrack, add, aim, blend, blend_weights, graph,
     inertia, key_span, lerp3, local_to_model, make_delta, nlerp, overlay, overlay_weights, palette,
-    rest_pose, root_motion, sample, two_bone,
+    rest_pose, root_motion, sample, sole_stands, two_bone,
 };
 pub use sapphire_body_pose::{AuthoredHeadLook, GroundTurn, SolvedBody, graph_foot_contact};
 pub use sapphire_body_pose::{BodyRoot, BodySample, BodyStep, BodyStepError, FixedBody, FixedBodyPolicy};

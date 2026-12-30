@@ -9,7 +9,8 @@
 //! And a game sent to the background while its trip swaps the zone (M6 Z3), whose scene the pause's screen holds
 //! (M6 F7), draws the hub it comes back to as one whose renderer never holds.
 //! Each trip brings its zone's look (M5 M6): the hub's day, rigs and probe grid in it, and the stage's day and
-//! no grid again in the proving ground, which names the look-dev day.
+//! no grid again in the proving ground, which names the look-dev day. And each brings its zone's ground, which feet,
+//! falls, the camera and sounds ask.
 //!
 //! The platform's loop must own the process's main thread, so this test supplies its own `main`
 //! (`harness = false`). It needs a GPU and cooked content: `cargo xtask content`, then
@@ -38,6 +39,7 @@ use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_ui::menus::{MenuDocument, PlayerSettings};
 use sapphire_gameplay::replay::RunStart;
+use sapphire_math::Vec3;
 use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, Timestamp};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
@@ -97,6 +99,23 @@ fn hub_look(stage: &Stage<GameShow>) -> bool {
             "neither zone's look: {keys} keys, a grid of {hours:?}, one on the renderer: {on_renderer}"
         ),
     }
+}
+
+/// The scenery everyone on the stage asks about, by its revision, which has to be that of the zone it's in: as many
+/// colliders as the simulation meets there, each the same, and the same floor under where the player stands.
+fn ground_of_its_zone(stage: &Stage<GameShow>) -> u64 {
+    let ground = stage.scene.ground();
+    let combat = stage.show.shown.fight.combat.as_ref().expect("a fight stands");
+    let simulation = combat.simulation();
+    let zone = stage.scene.zone_on_stage();
+    let met = simulation.physics();
+    let same =
+        ground.scenery().map(|view| (view.id, view.pose)).eq(met.statics().map(|view| (view.id, view.pose)));
+    assert!(same, "in {zone:?} the stage stands on {} colliders of another place", ground.scenery().count());
+    let over = simulation.actor(combat.cast()[0]).expect("the player stands").position + Vec3::Y;
+    let floor = ground.floor_below(over, 64.0);
+    assert!(floor.is_some() && floor == met.floor_below(over, 64.0), "in {zone:?}, under {over}: {floor:?}");
+    ground.scenery_revision()
 }
 
 /// What one trip looked like, frame by frame.
@@ -215,6 +234,7 @@ impl App for OutsideCaller {
 
         let mut trips: Vec<Seen> = Vec::new();
         let mut zone = stage.scene.zone_on_stage();
+        let mut ground = ground_of_its_zone(&stage);
         let mut frames = 0;
         // Frames after the first trip, in the hub it brought, with the hub's look (M5 M6).
         let mut in_hub = 0;
@@ -263,7 +283,13 @@ impl App for OutsideCaller {
                 assert_eq!(hub_look(&stage), in_the_hub, "the look of the zone on stage, {on_stage:?}");
                 in_hub += u32::from(in_the_hub);
             }
-            zone = on_stage;
+            // The scenery changes with the zone, and with nothing else.
+            let scenery = stage.scene.ground().scenery_revision();
+            assert_eq!(scenery != ground, on_stage != zone, "from {zone:?} to {on_stage:?} ({phase:?})");
+            if phase.is_none() {
+                ground_of_its_zone(&stage);
+            }
+            (zone, ground) = (on_stage, scenery);
         }
         assert!(in_hub > 0, "frames in the hub after its trip");
         assert!(!hub_look(&stage), "the proving ground's look after the trip out of the hub");

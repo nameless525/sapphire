@@ -269,7 +269,6 @@ impl Ragdoll {
     ) {
         self.start_moving(now, before, seconds, world_from_model, before_world_from_model);
         self.powered = Some(drives);
-        self.limbs.is_root_led = true;
         self.targets.iter_mut().zip(self.limbs.places()).for_each(|(target, place)| *target = place);
         self.targets_from.copy_from_slice(&self.targets);
         let targets = &self.targets;
@@ -332,7 +331,6 @@ impl Ragdoll {
         if self.powered.take().is_none() {
             return;
         }
-        self.limbs.is_root_led = false;
         if self.started {
             self.limbs.open_as_it_stands();
             self.hold_joints();
@@ -411,7 +409,7 @@ impl Ragdoll {
         let step = seconds / steps as f32;
         let mut pushing = false;
         for count in 1..=steps {
-            self.limbs.damp(step, settling, self.touching);
+            self.limbs.damp(step, settling, self.touching, self.powered.is_some());
             let hold = self.powered.map(|drives| {
                 let (position, rotation) = self.drive(&drives, step, seconds, count as f32 / steps as f32);
                 Led { part: 0, position, rotation }
@@ -600,8 +598,6 @@ struct Limbs {
     parts: Vec<Part>,
     joints: Vec<Joint>,
     shapes: Vec<BodyShape>,
-    /// Whether nothing moves the root but its target, as in a powered one.
-    is_root_led: bool,
     states: Vec<PartState>,
     held: Held,
 }
@@ -731,7 +727,6 @@ impl Limbs {
             parts: vec![still; count],
             joints: rig.joints().iter().map(joint).collect(),
             shapes: vec![BodyShape::Box { half_extents: Vec3::ONE }; count],
-            is_root_led: false,
             states: vec![PartState::default(); count],
             held,
         };
@@ -861,10 +856,10 @@ impl Limbs {
         }
     }
 
-    /// A body as its joints feel it.
-    fn felt(&self, index: usize) -> Part {
+    /// A body as its joints feel it. Nothing moves a root that's led but its target.
+    fn felt(&self, index: usize, is_root_led: bool) -> Part {
         let part = self.parts[index];
-        if index == 0 && self.is_root_led {
+        if index == 0 && is_root_led {
             Part { mass: f32::INFINITY, inertia: Vec3::INFINITY, ..part }
         } else {
             part
@@ -875,12 +870,12 @@ impl Limbs {
         self.states.iter().map(|body| (body.position, body.rotation))
     }
 
-    /// Slows how each joint's two bodies turn against each other, and every body.
-    fn damp(&mut self, step: f32, settling: f32, touching: PartSet) {
+    /// Slows how each joint's two bodies turn against each other, and every body. A powered one's root is led.
+    fn damp(&mut self, step: f32, settling: f32, touching: PartSet, is_root_led: bool) {
         let share = min(JOINT_DAMPING * step, 1.0);
         for index in 0..self.joints.len() {
             let Joint { parent, child, .. } = self.joints[index];
-            let parts = [self.felt(parent), self.felt(child)];
+            let parts = [parent, child].map(|index| self.felt(index, is_root_led));
             let states = self.states.get_disjoint_mut([parent, child]);
             damp_joint([&parts[0], &parts[1]], states.expect("a joint is between two bodies"), share);
         }

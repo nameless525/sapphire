@@ -84,10 +84,31 @@ pub(crate) enum Standing {
         tried_at: Option<Places>,
     },
     In,
+    /// In, and told to part: out once nothing holds them. Whoever is new holds nobody, and goes at once.
+    Parting,
     /// Out of the group since a tick, and only here as they were last drawn, until partners have let go.
     Ghost {
         since: u64,
     },
+}
+
+/// Whether somebody has ever had a pose, and whether it's this frame's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Given {
+    Never,
+    Before,
+    Now,
+}
+
+/// What somebody may be in this frame's solve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// Not in it: they've no place that can be read.
+    Out,
+    /// Held as they were last drawn.
+    Held,
+    /// Led by this frame's pose.
+    Led,
 }
 
 /// Somebody in the group. All poses are against the member's own root.
@@ -97,8 +118,6 @@ pub(crate) struct Seat {
     pub(crate) who: Who,
     pub(crate) body: Arc<Body>,
     pub(crate) standing: Standing,
-    /// Told to part: out once nothing holds them.
-    pub(crate) is_parting: bool,
     pub(crate) root: Frame,
     /// This frame's pose without the group, or the last one there was.
     pub(crate) target: Pose,
@@ -110,16 +129,12 @@ pub(crate) struct Seat {
     pub(crate) added: Kept,
     /// How long their pose hasn't been readable.
     pub(crate) unread: Patience,
-    /// Whether that was for too long.
-    pub(crate) is_lost: bool,
-    /// Whether they've ever had a pose, whether they have a new one this frame, and whether `drawn` is this frame's.
-    pub(crate) has_pose: bool,
-    pub(crate) is_posed: bool,
+    /// Of ghosts it's never this frame's.
+    pub(crate) given: Given,
+    /// As [`Group::place`] last had it.
+    pub(crate) role: Role,
+    /// Whether `drawn` is this frame's.
     pub(crate) is_shown: bool,
-    /// Whether they can be in this frame's solve, and whether its pose leads them there. If not, they're held as they were
-    /// drawn.
-    pub(crate) is_placed: bool,
-    pub(crate) is_led: bool,
 }
 
 impl Seat {
@@ -131,9 +146,16 @@ impl Seat {
         matches!(self.standing, Standing::New { .. })
     }
 
+    /// They have no new pose any more, or not yet.
+    pub(crate) fn rest(&mut self) {
+        if self.given == Given::Now {
+            self.given = Given::Before;
+        }
+    }
+
     /// Nothing can be wanted of whoever is on the way out.
     fn may_be_asked(&self) -> bool {
-        !self.is_ghost() && !self.is_parting
+        matches!(self.standing, Standing::New { .. } | Standing::In)
     }
 }
 
@@ -182,23 +204,26 @@ impl Group {
     /// This frame, once every member who has a new pose has given it ([`Self::pose`]). Without one nothing runs, and what's
     /// drawn stays to the bit.
     pub fn solve(&mut self, work: &mut Work) {
-        if !self.living().any(|seat| seat.is_posed) {
+        if !self.living().any(|seat| seat.given == Given::Now) {
             return;
         }
-        self.place(work);
+        let lost = self.place(work);
         self.run(work);
         let solved = self.pose_all(work);
-        self.judge(work, &solved);
+        self.judge(work, &solved, lost);
         self.show(work, &solved);
     }
 
     /// Step 1: everybody's pose in the group's own frame, whose origin stays near them. Whoever is in and can't be read is
-    /// held as they were drawn, and whoever is new and can't be read is in no solve.
-    fn place(&mut self, work: &mut Work) {
+    /// held as they were drawn, and whoever is new and can't be read is in no solve. Gives the places of those who couldn't
+    /// be read for too long, a bit each.
+    fn place(&mut self, work: &mut Work) -> u8 {
         self.origin = self.near_origin();
         let origin = self.origin.unwrap_or_default();
         let now = self.clock.tick();
-        for seat in self.seats.iter_mut().flatten().filter(|seat| seat.has_pose) {
+        let mut lost = 0;
+        for seat in self.seats.iter_mut().flatten().filter(|seat| seat.given != Given::Never) {
+            let is_posed = seat.given == Given::Now;
             let mut put = |pose: &Pose, root: Frame| {
                 let mut pose = *pose;
                 pose[0] = Frame { translation: root.translation - origin, ..root }.then(pose[0]);
@@ -206,21 +231,23 @@ impl Group {
                 work.segments[seat.key.slot()] = Body::in_model(&pose);
                 check_target(&pose).is_ok()
             };
-            if seat.is_new() {
-                seat.is_placed = put(&seat.target, seat.root);
-                seat.is_led = seat.is_placed && seat.is_posed;
-                continue;
-            }
-            let is_posed = seat.is_posed && !seat.is_ghost();
-            seat.is_led = is_posed && put(&seat.target, seat.root);
-            seat.is_placed = seat.is_led;
-            if is_posed && !seat.is_led && put(&seat.drawn, seat.root) {
+            let is_new = seat.is_new();
+            seat.role = if (is_posed || is_new) && put(&seat.target, seat.root) {
+                if is_posed { Role::Led } else { Role::Held }
+            } else if is_new {
+                Role::Out
+            } else if is_posed && put(&seat.drawn, seat.root) {
                 // They're drawn against their new root, if there is one.
-                (seat.drawn_at, seat.is_placed) = (seat.root, true);
-            }
-            seat.is_placed = seat.is_placed || put(&seat.drawn, seat.drawn_at);
-            if is_posed || !seat.is_placed {
-                seat.is_lost = seat.unread.is_over(now, !seat.is_led);
+                seat.drawn_at = seat.root;
+                Role::Held
+            } else if put(&seat.drawn, seat.drawn_at) {
+                Role::Held
+            } else {
+                Role::Out
+            };
+            let is_judged = !is_new && (is_posed || seat.role == Role::Out);
+            if is_judged && seat.unread.is_over(now, seat.role != Role::Led) {
+                lost |= 1 << seat.key.slot();
             }
         }
         let has_moved = |seat: &Seat| match seat.standing {
@@ -229,19 +256,19 @@ impl Group {
             Standing::New { tried_at: None, told: true } => true,
             _ => false,
         };
-        if self.living().filter(|seat| seat.is_placed).any(has_moved) {
+        if self.living().filter(|seat| seat.role != Role::Out).any(has_moved) {
             self.tries.begin_afresh();
         }
+        lost
     }
 
     /// The origin, if all who are in are near it. If not, the one of them whom most others are near: somebody who is suddenly
     /// far away mustn't take it along. Whoever is new has a say only while nobody is in.
     fn near_origin(&self) -> Option<Vec3> {
         let roots = |of_new: bool| {
-            let placed =
-                self.seats.iter().flatten().filter(move |seat| seat.has_pose && seat.is_new() == of_new);
-            let root =
-                |seat: &Seat| if seat.is_posed && !seat.is_ghost() { seat.root } else { seat.drawn_at };
+            let has_place = move |seat: &&Seat| seat.given != Given::Never && seat.is_new() == of_new;
+            let placed = self.seats.iter().flatten().filter(has_place);
+            let root = |seat: &Seat| if seat.given == Given::Now { seat.root } else { seat.drawn_at };
             placed.map(move |seat| root(seat).translation).filter(|root| root.is_finite())
         };
         let of_new = roots(false).next().is_none();
@@ -257,7 +284,8 @@ impl Group {
     fn around(&self, work: &Work, seat: &Seat) -> Places {
         let pelvis = |slot: usize| work.poses[slot][0].translation;
         std::array::from_fn(|slot| {
-            let other = self.seats[slot].as_ref().filter(|other| other.is_placed && !other.is_ghost())?;
+            let other =
+                self.seats[slot].as_ref().filter(|other| other.role != Role::Out && !other.is_ghost())?;
             (other.key != seat.key).then(|| pelvis(slot) - pelvis(seat.key.slot()))
         })
     }
@@ -334,7 +362,7 @@ impl Group {
 
     /// Step 3: one solve for everybody, as firm as the contacts are at the moment drawn.
     fn pose_all(&mut self, work: &mut Work) -> Solved {
-        let waiting = |seat: &&Seat| seat.is_new() && seat.is_placed;
+        let waiting = |seat: &&Seat| seat.is_new() && seat.role != Role::Out;
         let waiting = self.living().filter(waiting).fold(0, |places, seat| places | 1 << seat.key.slot());
         let tried = self.tries.pick(self.clock.tick(), waiting);
         let goes_in = |seat: &Seat| !seat.is_new() || tried >> seat.key.slot() & 1 != 0;
@@ -364,9 +392,9 @@ impl Group {
     }
 
     /// Step 4: who's in, what's met, and what's let go from the next tick on.
-    fn judge(&mut self, work: &Work, solved: &Solved) {
+    fn judge(&mut self, work: &Work, solved: &Solved, lost: u8) {
         let now = self.clock.tick();
-        self.let_the_lost_go();
+        self.let_the_lost_go(lost);
         if solved.tried != 0 && solved.answer != Answer::Good {
             self.wait(work, solved.tried);
             return;
@@ -407,18 +435,16 @@ impl Group {
 
     /// Whoever can't be read waits if they're new, and is torn out if they were in and it has been so for too long. The
     /// others go on.
-    fn let_the_lost_go(&mut self) {
+    fn let_the_lost_go(&mut self, lost: u8) {
         for slot in 0..self.seats.len() {
-            let Some(seat) = self.seats[slot].as_mut().filter(|seat| seat.has_pose && !seat.is_ghost())
-            else {
-                continue;
-            };
+            let has_place = |seat: &&mut Seat| seat.given != Given::Never && !seat.is_ghost();
+            let Some(seat) = self.seats[slot].as_mut().filter(has_place) else { continue };
             let key = seat.key;
-            if std::mem::take(&mut seat.is_lost) {
+            if lost >> slot & 1 != 0 {
                 // Nothing is kept of a pose that nobody can read.
                 let _ = self.tear(key, Torn::Gone);
             } else if let Standing::New { told, .. } = &mut seat.standing
-                && !seat.is_placed
+                && seat.role == Role::Out
                 && !std::mem::replace(told, true)
             {
                 self.say(What::Waits(key));
@@ -463,10 +489,10 @@ impl Group {
     /// Step 5: what's drawn, against each member's own root.
     fn show(&mut self, work: &Work, solved: &Solved) {
         let origin = self.origin.unwrap_or_default();
-        for seat in self.seats.iter_mut().flatten().filter(|seat| seat.is_posed && !seat.is_ghost()) {
+        for seat in self.seats.iter_mut().flatten().filter(|seat| seat.given == Given::Now) {
             seat.is_shown = true;
             // Whoever is in and can't be read stays as they were drawn.
-            if !seat.is_led && !seat.is_new() {
+            if seat.role != Role::Led && !seat.is_new() {
                 continue;
             }
             seat.drawn_at = seat.root;
@@ -513,7 +539,7 @@ impl Group {
     ) {
         let Some(seat) = self.seat_mut(member).filter(|seat| !seat.is_ghost()) else { return };
         (seat.root, seat.target, seat.stands) = (root, *segments, stands);
-        (seat.has_pose, seat.is_posed) = (true, true);
+        seat.given = Given::Now;
         self.span = self.span.max(span);
     }
 
@@ -550,7 +576,8 @@ impl Group {
     /// A frame begins: nobody has a pose for it yet.
     pub(crate) fn begin(&mut self) {
         for seat in self.seats.iter_mut().flatten() {
-            (seat.is_posed, seat.is_shown, seat.is_led) = (false, false, false);
+            seat.rest();
+            seat.is_shown = false;
         }
     }
 
@@ -590,7 +617,6 @@ impl Group {
             who,
             body: Arc::clone(body),
             standing: Standing::New { told: false, tried_at: None },
-            is_parting: false,
             root: Frame::IDENTITY,
             target: *body.rest(),
             stands: [0.0; 4],
@@ -598,12 +624,9 @@ impl Group {
             drawn_at: Frame::IDENTITY,
             added: Kept::NOTHING,
             unread: Patience::default(),
-            is_lost: false,
-            has_pose: false,
-            is_posed: false,
+            given: Given::Never,
+            role: Role::Out,
             is_shown: false,
-            is_placed: false,
-            is_led: false,
         });
         self.tries.begin_afresh();
         Ok(key)
@@ -656,13 +679,13 @@ fn in_solve<'a>(
 ) -> Figures<'a> {
     let mut lane = 0;
     std::array::from_fn(|slot| {
-        let seat = seats[slot].as_ref().filter(|seat| seat.is_placed && goes_in(seat))?;
+        let seat = seats[slot].as_ref().filter(|seat| seat.role != Role::Out && goes_in(seat))?;
         lane += 1;
         Some(Figure {
             key: seat.key,
             body: &seat.body,
             segments: &segments[slot],
-            stands: seat.is_led.then_some(seat.stands),
+            stands: (seat.role == Role::Led).then_some(seat.stands),
             lane: lane - 1,
         })
     })

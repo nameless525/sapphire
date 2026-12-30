@@ -150,9 +150,12 @@ fn farthest(body: &Body, from: &Pose, to: &Pose) -> f32 {
 impl Group {
     /// Lets go of a member who asked for it, and says what they leave with if nothing holds them.
     pub(crate) fn part(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
-        self.seat_mut(member)?.is_parting = true;
         self.drop_wishes(member);
-        self.leave_if_free(member)
+        if !self.is_held(member) {
+            return self.leave(member);
+        }
+        self.seat_mut(member)?.standing = Standing::Parting;
+        None
     }
 
     /// Takes a member out at once, and says what they leave with if they're drawn on from there.
@@ -163,6 +166,7 @@ impl Group {
         let seat = self.seat_mut(member)?;
         let (who, kept) = (seat.who, seat.added.clone());
         seat.standing = Standing::Ghost { since: now };
+        seat.rest();
         if holds_somebody && why.leaves_a_ghost() {
             let Self { contacts, holds, .. } = self;
             let mut picked = [None; ContactSet::MAX_ROWS];
@@ -186,11 +190,14 @@ impl Group {
     pub(crate) fn end_frame(&mut self, mut kept: impl FnMut((Who, Kept))) -> bool {
         for slot in 0..self.seats.len() {
             let Some(seat) = &self.seats[slot] else { continue };
-            let member = seat.key;
-            if seat.is_parting && !seat.is_ghost() {
-                self.leave_if_free(member).into_iter().for_each(&mut kept);
-            } else if seat.is_ghost() && !self.is_held(member) {
-                self.empty(member, Why::Torn);
+            let (member, standing) = (seat.key, seat.standing);
+            if self.is_held(member) {
+                continue;
+            }
+            match standing {
+                Standing::Parting => self.leave(member).into_iter().for_each(&mut kept),
+                Standing::Ghost { .. } => self.empty(member, Why::Torn),
+                Standing::New { .. } | Standing::In => {}
             }
         }
         // Who was here and is gone took a number.
@@ -205,10 +212,6 @@ impl Group {
             self.say(What::GroupEnded);
         }
         is_over
-    }
-
-    fn leave_if_free(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
-        if self.is_held(member) { None } else { self.leave(member) }
     }
 
     fn leave(&mut self, member: MemberKey) -> Option<(Who, Kept)> {

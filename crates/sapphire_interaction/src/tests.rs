@@ -9,7 +9,7 @@ use sapphire_contact_solver::Room;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
-use crate::group::{Standing, has_let_go};
+use crate::group::{Seat, Standing, has_let_go};
 use crate::{Caps, Group, GroupEvent, Groups, Kept, Torn, What, Who, Why, Work};
 
 #[path = "../tests/common/mod.rs"]
@@ -79,7 +79,10 @@ fn check(groups: &mut Groups) {
         for spec in group.wishes.all() {
             for member in [&spec.a, &spec.b].map(on) {
                 let asked = seat(member).expect("a wish on somebody who's gone");
-                assert!(!asked.is_ghost() && !asked.is_parting, "a wish on somebody on the way out");
+                assert!(
+                    !asked.is_ghost() && asked.standing != Standing::Parting,
+                    "a wish on somebody on the way out"
+                );
             }
         }
         for row in group.contacts.rows() {
@@ -93,7 +96,7 @@ fn check(groups: &mut Groups) {
                 assert!(has_been <= 9, "a ghost for {has_been} ticks");
             }
             let is_finite = |f: &Frame| f.translation.is_finite() && f.rotation.is_finite();
-            let is_in = seat.standing == Standing::In;
+            let is_in = matches!(seat.standing, Standing::In | Standing::Parting);
             assert!(!is_in || seat.drawn.iter().all(is_finite), "somebody is drawn nowhere");
         }
     }
@@ -105,7 +108,8 @@ fn check_closed(groups: &mut Groups, told: &mut Told) {
     let mut now = BTreeSet::new();
     let mut inside = BTreeMap::new();
     for group in groups.groups() {
-        for seat in group.seats.iter().flatten().filter(|seat| seat.is_ghost() || seat.is_parting) {
+        let goes = |seat: &&Seat| seat.is_ghost() || seat.standing == Standing::Parting;
+        for seat in group.seats.iter().flatten().filter(goes) {
             let is_on = |row: &&sapphire_contact::Row| {
                 !has_let_go(row) && crate::wishes::names(row.contact().spec(), seat.key)
             };

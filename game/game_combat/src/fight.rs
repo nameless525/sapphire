@@ -380,7 +380,7 @@ struct KindAssets {
     /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one: a kind with none plays its authored
     /// defeat.
     ragdoll: Option<Handle<CookedRagdoll>>,
-    /// Its model's body, whose limits its falls hold their elbows and knees to.
+    /// Its model's body, whose limits hold its falls' joints.
     body: MeshBody,
     /// The versions of those two that its falls were last made from.
     fall_versions: (u32, u32),

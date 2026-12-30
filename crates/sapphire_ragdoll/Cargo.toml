@@ -22,6 +22,8 @@ thiserror.workspace = true
 sapphire_assets.workspace = true
 # Counts allocations under R6's test.
 sapphire_core.workspace = true
+# The ID that a test's body is on.
+sapphire_serialize.workspace = true
 
 [lints]
 workspace = true

@@ -13,6 +13,7 @@ use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::dynamics::solver_allocations;
 use sapphire_ragdoll::{Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
 
+mod held;
 #[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
 #[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
 mod humanoid;
@@ -105,23 +106,36 @@ fn a_ragdoll_allocates_nothing_once_it_is_made() {
 }
 
 /// A powered reaction's start, its drives fed a moving target each frame, a second blow, its pose written,
-/// and its letting loose into a fall, over reactions started again and again (M6 A12).
+/// and its letting loose into a fall, over reactions started again and again (M6 A12). The same of one held to its body,
+/// whose limits open and close as its target goes.
 #[test]
 fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
     let _alone = alone();
+    for held in [false, true] {
+        let (moved, counts) = powered(held);
+        assert_eq!(counts, [0; 3], "allocations by Rust, the solver and C++, held to its body: {held}");
+        assert_eq!(moved > 100, held, "{moved} joints' limits moved");
+    }
+}
+
+/// Reactions of a ragdoll, `held` to its body or not: the joints whose limits moved, and what was allocated.
+fn powered(held: bool) -> (u32, [u64; 3]) {
     let (skeleton, bones) = humanoid::humanoid(0);
     let bytes = skeleton.to_cooked().expect("cooked");
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
     let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+    if held {
+        ragdoll = ragdoll.held_to(held::body(&pose, pose.rest()).into()).expect("its own body");
+    }
     let mut ground = RagdollGround::new();
     ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
     let rest = pose.rest().to_vec();
     let mut target = rest.clone();
     let reactions = sapphire_anim::ragdoll::RagdollReactions::shipped();
-    let (sum, counts) = counted(|| {
-        let mut sum = 0.0;
+    let ((sum, moved), counts) = counted(|| {
+        let (mut sum, mut moved) = (0.0, 0);
         for frame in 0..1_200_u32 {
             let place = Mat4::from_translation(Vec3::new(0.0, 0.05, frame as f32 * 0.01));
             if frame % 120 == 0 {
@@ -135,6 +149,8 @@ fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
                 ragdoll.throw(Vec3::new(0.5, 0.0, -1.0), Vec3::X * -1.5);
             }
             target[1].rotation = Quat::from_rotation_x(0.01 * (frame % 30) as f32);
+            // Past what its body's arm goes, and back.
+            target[14].rotation = Quat::from_rotation_z(0.03 * (frame % 40) as f32);
             if ragdoll.is_powered() {
                 ragdoll.drive_toward(&target, &place);
             }
@@ -143,10 +159,11 @@ fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
             let work = ragdoll.update(1.0 / 60.0, &ground, quality);
             ragdoll.write_pose(pose.locals_mut());
             pose.finish();
+            moved += work.joints_moved;
             sum += pose.model()[0].translation.y + ragdoll.off_target().0 + work.contacts as f32 * 1e-6;
         }
-        sum
+        (sum, moved)
     });
     assert!(sum.is_finite());
-    assert_eq!(counts, [0; 3], "allocations by Rust, the solver and C++");
+    (moved, counts)
 }

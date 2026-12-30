@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's elbows and knees from it, and [what a step tells presentation](#5-what-a-step-tells-presentation) for actors. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits from it, and [what a step tells presentation](#5-what-a-step-tells-presentation) for actors. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -158,7 +158,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 | **Authored, checked** | Hurtbox, controller capsule, drawn height, eyes | The cook, which compares each with the body and refuses one that misses it, unless the document says why |
 | **An artist's** | Hair and cloth colliders | Nothing: they're left alone |
 
-- The seeds of mass and limits move from the ragdoll's cook into the body's. Profiles are in packs, and a ragdoll's elbows and knees are held to them already: its own profile's hinges are only for a character with no body.
+- The seeds of mass and limits move from the ragdoll's cook into the body's. Profiles are in packs, and a ragdoll's joints are held to them already: its own profile's limits are only for a character with no body.
 - A fall that begins past a limit widens that limit to where it began, since a solver would yank the joint back.
 - A total weight is authored per kind in `.body.ron`. `PERSON`, which props are knocked by, stays: it isn't a character's weight but that of whoever knockbacks were written for.
 - One function maps bones to segments: `sapphire_assets::physique::segment_of`, since a bone is the skeleton's format's and `sapphire_body` doesn't name that. The ragdoll's own map goes with step 6.
@@ -231,7 +231,7 @@ Each step is a pull request of its own. The first four move no picture and no ch
 3. **Frame:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
 4. **Cues:** `from`, `about`, `RunKey`, the tables and tests.
 5. **Props** (D3b's part C): `PropId`, two states, `Ground`, drawn and heard.
-6. **The ragdoll from the body** (D4), and the cook's checks. Its elbows and knees are (built). Its shapes, its masses and its other joints' limits aren't yet. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
+6. **The ragdoll from the body** (D4), and the cook's checks. Its limits are (built). Its shapes and its masses aren't yet. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
 7. **The group's three crates,** in the order the plan's edges give:
    1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone.
    2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`.

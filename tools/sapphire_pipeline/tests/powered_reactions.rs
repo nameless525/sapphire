@@ -126,17 +126,11 @@ impl Reaction {
     }
 }
 
-/// The reactions whose pose a ragdoll still can't take, and what it's off by when its count runs out and it's handed
-/// back: the clip, the worst part, and its degrees from the blow that leaves it furthest. Every one is a shoulder, a hip
-/// or an ankle whose cone in the profile is narrower than the clip goes. No elbow or knee is among them.
-const LEFT: &[(&str, &str, f32)] = &[
-    ("3c2a6e27-178a-50b6-9a71-f75a950febf9", "upperarm.l", 20.5),
-    ("959aad99-a672-59f5-a485-f4d4c1675ba3", "foot.l", 32.6),
-    ("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "upperarm.r", 61.7),
-    ("703ac8a8-73ca-5a5d-a282-9c4ca601b57b", "foot.r", 32.9),
-    ("f5e6bfea-08c9-5d5c-93d2-90567f70bb41", "upperleg.l", 18.7),
-    ("3c2a6e27-178a-50b6-9a71-f75a950febf9", "upperarm.l", 20.5),
-];
+/// The reactions that are handed back off their pose, as their count runs out: the clip, the worst part, and its degrees
+/// from the blow that leaves it furthest. No limit keeps one there: a ragdoll's open as far as its target goes. It's a
+/// warrior staggered from in front. The blow throws its head and chest 25 cm and 38° off as its clip moves on, and they're
+/// back 2 ticks too late.
+const LEFT: &[(&str, &str, f32)] = &[("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "head", 6.8)];
 
 #[test]
 fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
@@ -219,7 +213,7 @@ fn hinges(body: &Body, locals: &[Transform]) -> Vec<(SegmentId, [f32; 3], [[f32;
 /// A fall from any pose of a heavy reaction, thrown as a killing blow throws it, keeps elbows and knees to what the body's
 /// file says, sideways too, or to where the fall began if that was past it. Lying still they're within 3° of it, which is
 /// the solver's mix of a stray with a turn and what the body's weight adds. A landing pushes one further for a frame or
-/// two, as it did a hinge, and so does a shoulder that starts past its own cone and is pulled in: that's 1 frame in 100.
+/// two, as it did a hinge: that's 1 frame in 100.
 #[test]
 fn elbows_and_knees_keep_to_their_limits_through_a_fall() {
     const FRAMES: usize = 240;
@@ -318,5 +312,72 @@ fn a_fall_begins_with_the_elbows_and_knees_it_has() {
                 assert!(off < 1.0, "{}, {past}: {id:?} went from {began:?} to {at:?}", reaction.name);
             }
         }
+    }
+}
+
+/// How far each joint stands past its body's limits, in degrees, in [`SegmentId::ALL`]'s order: 0 for a hand's, which no
+/// body of a ragdoll has.
+fn past(body: &Body, locals: &[Transform]) -> [f32; SegmentId::COUNT] {
+    let read = body.read_limits(&body.segments_from_joints(locals));
+    let mut past = [0.0; SegmentId::COUNT];
+    for (&id, past) in SegmentId::ALL.iter().zip(&mut past).filter(|(id, _)| !id.is_hand()) {
+        *past = read[id.index()].map_or(0.0, |read| read.past().to_degrees());
+    }
+    past
+}
+
+/// A fall from any pose of a heavy reaction keeps every joint to what the body's file says, or to where the fall began if
+/// that was past it: lying still, and in 99 frames of 100. What goes past for longer is a foot with the body's weight on
+/// it. Let go still in the air, no joint is pulled anywhere, but by limbs that begin in each other.
+#[test]
+fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let quality = RagdollQuality::DESKTOP_HIGH;
+    for reaction in shipped() {
+        let (skeleton, body) = (reaction.skeleton(), reaction.body());
+        let clip = Clip::read(&reaction.clip).unwrap();
+        let mut ragdoll = reaction.ragdoll();
+        let rest = rest_pose(skeleton);
+        let (mut now, mut held) = (rest.clone(), rest.clone());
+        let (mut frames, mut lying, mut thrown) = (Vec::new(), 0.0_f32, (0.0_f32, 0));
+        for tick in [0.0, 6.0, 12.0, 18.0, 24.0] {
+            sample(clip, tick, &rest, &mut now);
+            ragdoll.start(&now, &now, 0.0, &Mat4::from_translation(Vec3::Y * 3.0));
+            let touching: u32 = (0..3).map(|_| ragdoll.update(1.0 / 60.0, &ground, quality).contacts).sum();
+            held.copy_from_slice(&now);
+            ragdoll.write_pose(&mut held);
+            for (joint, (held, now)) in held.iter().zip(&now).enumerate().skip(1) {
+                let turned = quat_angle_between(held.rotation, now.rotation).to_degrees();
+                if touching == 0 && turned > thrown.0 {
+                    thrown = (turned, joint);
+                }
+            }
+            let began = past(&body, &now);
+            for from in [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X] {
+                ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+                let hit = HitTaken::new(from, None, 2, 0.0).unwrap();
+                let throw = DeathFall::shipped().throw(Some(&hit), &Mat4::IDENTITY);
+                ragdoll.throw(throw.velocity, throw.spin);
+                for _ in 0..240 {
+                    ragdoll.update(1.0 / 60.0, &ground, quality);
+                    held.copy_from_slice(&now);
+                    ragdoll.write_pose(&mut held);
+                    let past = past(&body, &held);
+                    frames
+                        .push(past.iter().zip(&began).map(|(past, began)| past - began).fold(0.0, f32::max));
+                }
+                lying = lying.max(*frames.last().unwrap());
+            }
+        }
+        frames.sort_by(f32::total_cmp);
+        let [often, most] = [99, 100].map(|share| frames[(frames.len() * share / 100).min(frames.len() - 1)]);
+        let (thrown, joint) = thrown;
+        eprintln!(
+            "{}: 99 in 100 frames {often:.1}, most {most:.1}, lying {lying:.1}, let go {thrown:.1} at {}",
+            reaction.name, skeleton.names[joint]
+        );
+        assert!(often < 7.0 && lying < 7.0, "{}: {often}, and {lying} lying still", reaction.name);
+        assert!(thrown < 3.0, "{}: {thrown} at {}", reaction.name, skeleton.names[joint]);
     }
 }

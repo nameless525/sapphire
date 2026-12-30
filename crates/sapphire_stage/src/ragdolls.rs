@@ -38,9 +38,9 @@
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
-//! - **Its elbows and knees are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
-//!   character's mesh, and [`Ragdoll::held_to`] takes how far they go from there, so the clips are read against and a
-//!   ragdoll is held to one set of numbers.
+//! - **Its limits are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the character's mesh,
+//!   and [`Ragdoll::held_to`] takes how far its joints go from there, so the clips are read against and a ragdoll is held
+//!   to one set of numbers. The ragdoll opens them itself where a pose goes further: nothing here has to know.
 //! - **[`gather_ground`]** reads a [`PhysicsWorld`]'s statics in the world group near a box, through
 //!   [`PhysicsWorld::statics_meeting`], the statics' tree in ID order, which counts nothing the simulation
 //!   tallies, into a [`RagdollGround`]:
@@ -372,7 +372,7 @@ pub fn cooked_profile(
 }
 
 /// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where the limits that its ragdolls
-/// hold its elbows and knees to come from. The stage and a game load it by this alone, so neither a fight nor its kinds
+/// are held to come from. The stage and a game load it by this alone, so neither a fight nor its kinds
 /// of enemy know what a body is.
 #[derive(Clone, Default)]
 pub struct MeshBody(Option<Handle<Physique>>);
@@ -409,7 +409,7 @@ impl MeshBody {
     }
 }
 
-/// How far a character's elbows and knees go, by its body ([`MeshBody::limits`]), for [`RagdollDriver::held_to`].
+/// How far a character's joints go, by its body ([`MeshBody::limits`]), for [`RagdollDriver::held_to`].
 /// The default is none: its ragdoll profile's stay.
 #[derive(Clone, Debug, Default)]
 pub struct BodyLimits(Option<Arc<Body>>);
@@ -581,7 +581,7 @@ impl RagdollDriver {
             .transpose()
     }
 
-    /// Holds its elbows and knees to the character's body's `limits` from its next start on.
+    /// Holds its joints to the character's body's `limits`. For one that hasn't started yet.
     pub fn held_to(mut self, limits: BodyLimits) -> Result<Self, String> {
         if let Some(body) = limits.0 {
             self.ragdoll =

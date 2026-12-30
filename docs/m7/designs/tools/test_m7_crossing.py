@@ -180,7 +180,7 @@ class CrossingTests(unittest.TestCase):
             validation = (427 + 348 + 13) * PAGE + workers * 64 * KIB
             for n in (host, validation, (ceiling - gpu) * MIB - host - validation):
                 self.assertIn(f"{n:,}", CAPACITY)
-        self.assertIn(f"{1_510_080_512 + (115 + 43 + 13) * PAGE + 4 * 64 * KIB:,} B", CAPACITY)
+        self.assertIn(f"{1_510_113_280 + (115 + 43 + 13) * PAGE + 4 * 64 * KIB:,} B", CAPACITY)
 
 
 if __name__ == "__main__":

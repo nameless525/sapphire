@@ -74,11 +74,20 @@ class CapacityIntegrationTests(unittest.TestCase):
         self.check_bytes(256 * 32 - (10_240 - 64 * 72 - 16 * 32))
 
     def test_presentation_sharing(self):
-        tail = 120 * KIB - (61 * KIB + 640) - 16_128
+        # The contact solver's room for one group and two ghosts, as measured, and of the persistent prefix what it keeps.
+        four, six = 164_116, 201_836
+        regions = ((272, 34_560, six), (224, 25_216, six), (192, 20_224, four), (216, 16_128, four))
+        left = [region * KIB - (prefix - 9_728) - room for region, prefix, room in regions]
+        self.assertEqual(left, [51_860, 12_052, 21_996, 50_668])
+        self.assertIn("`51,860 / 12,052 / 21,996 / 50,668 B`", CAPACITY)
+        for size in (four, six, left[1] - 9_728):
+            self.check_bytes(size)
+        tail = left[-1]
         one_batch = 512 * 32
         host = 2 * 2048
         hot = 2 * (128 + 64 * 8)
         for size in (tail, tail - one_batch - host, tail - one_batch - host - hot):
+            self.assertGreater(size, 0)
             self.check_bytes(size)
         self.assertGreater(4 * one_batch, tail)
         self.check_bytes(4 * one_batch - tail)
@@ -454,8 +463,8 @@ class CapacityIntegrationTests(unittest.TestCase):
             self.assertEqual(kib * KIB, pg * PAGE)
             self.assertIn(f"{kib:,}.0", CAPACITY)
             self.assertIn(f"{kib * KIB:,}", CAPACITY)
-        named_pages = 352 + 96 + 109 + 43 + 16
-        self.assertEqual(named_pages, 616)
+        named_pages = 352 + 96 + 109 + 43 + 22
+        self.assertEqual(named_pages, 622)
         self.assertGreater(named_pages, 551)
         self.check_bytes(named_pages * PAGE)
 

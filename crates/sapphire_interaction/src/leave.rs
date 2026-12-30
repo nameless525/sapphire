@@ -173,6 +173,7 @@ impl Group {
         seat.standing = Standing::Ghost { since: now };
         // What they gave for this frame isn't what was solved.
         seat.given_clip = seat.target;
+        self.is_stale = true;
         // What holds a ghost lets go with the next tick.
         if !holds_somebody || !why.leaves_a_ghost() {
             self.empty(member, Why::Torn);
@@ -241,6 +242,7 @@ impl Group {
         }
         contacts.unbind_member(member).expect("whoever has a seat is bound");
         seats[member.slot()] = None;
+        self.is_stale = true;
         self.tries.begin_afresh();
     }
 

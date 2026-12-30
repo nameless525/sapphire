@@ -196,6 +196,8 @@ pub struct Group {
     pub(crate) span: u64,
     /// Whether anybody gave a pose this frame, moved, or had time go by.
     pub(crate) has_news: bool,
+    /// Whether a solve could come out otherwise than the last one did, or has something to count.
+    pub(crate) is_stale: bool,
     pub(crate) holds: Holds,
     /// How long the solves of those who are in have been bad.
     pub(crate) trouble: Patience,
@@ -217,7 +219,8 @@ struct Solved {
 
 impl Group {
     /// This frame, once every member has said where it stands ([`Self::pose`]). If none has a new pose or has moved, and no
-    /// time has gone by, nothing runs, and what's drawn stays to the bit.
+    /// time has gone by, nothing runs, and what's drawn stays to the bit. If only time goes by, the contacts run, and once
+    /// they stay as they are nothing else does.
     pub fn solve(&mut self, work: &mut Work) {
         let has_news = std::mem::take(&mut self.has_news);
         if !has_news || !self.living().any(|seat| seat.given != Given::Never) {
@@ -225,10 +228,21 @@ impl Group {
         }
         let lost = self.place(work);
         self.run(work);
+        if !self.is_stale {
+            return;
+        }
         let solved = self.pose_all(work);
         self.judge(work, &solved);
         self.let_the_lost_go(lost);
         self.show(work, &solved);
+        self.is_stale = self.before != self.contacts.rows() || self.is_counting();
+    }
+
+    /// Whether something will come of it that nothing changes: whoever is new is tried again, and what's bad is borne for
+    /// so long only.
+    fn is_counting(&self) -> bool {
+        let waits = |seat: &Seat| seat.is_new() || seat.astray.is_counting();
+        self.living().any(waits) || self.trouble.is_counting() || self.holds.are_counting()
     }
 
     /// Step 1: everybody's target in the group's own frame, whose origin stays near them. Whoever is in and has no new pose,
@@ -348,7 +362,7 @@ impl Group {
 
     /// One tick's contacts. A mandatory wish that can't be had is asked for as an optional one, and holds up nobody else's.
     fn tick(&mut self, tick: GroupTick) {
-        let Self { key, contacts, before, wishes, holds, events, .. } = self;
+        let Self { key, contacts, before, wishes, holds, events, is_stale, .. } = self;
         let mut say = |what| events.push(GroupEvent { group: *key, tick: tick.number(), what });
         before.clear();
         before.extend_from_slice(contacts.rows());
@@ -387,6 +401,7 @@ impl Group {
                     say(What::Refused(wish, source, Refusal::NoRoom(cap)));
                 }
             }
+            *is_stale |= before[..] != *proposal.rows();
             proposal.commit();
             return;
         }
@@ -600,19 +615,20 @@ impl Group {
         span: u64,
     ) {
         let Some(seat) = self.seat_mut(member).filter(|seat| !seat.is_ghost()) else { return };
-        let is_news = clip.is_some() || span > 0 || !is_same(&root, &seat.given_clip.root);
+        let is_moved = clip.is_some() || !is_same(&root, &seat.given_clip.root);
         seat.given_clip.root = root;
         if let Some((&pose, stands)) = clip {
             (seat.given_clip.pose, seat.given_clip.stands) = (pose, stands);
             seat.given = Given::Now;
         }
-        self.has_news |= is_news;
+        self.has_news |= is_moved || span > 0;
+        self.is_stale |= is_moved;
         self.span = self.span.max(span);
     }
 
     /// A member's segments as they're to be drawn, against the root it gave. **They're there for every member once the
-    /// group was solved, also for one whose clip had nothing new.** None if nothing was solved, as last frame's still hold,
-    /// and for whoever has never given one.
+    /// group was solved, also for one whose clip had nothing new.** None if nothing had to be solved, as last frame's still
+    /// hold, and for whoever has never given one.
     #[must_use]
     pub fn drawn(&self, member: MemberKey) -> Option<&[Frame; SegmentId::COUNT]> {
         let seat = self.seats[member.slot()].as_ref().filter(|seat| seat.key == member && seat.is_shown)?;
@@ -635,6 +651,7 @@ impl Group {
             origin: None,
             span: 0,
             has_news: false,
+            is_stale: true,
             holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
             trouble: Patience::default(),
             tries: Tries::default(),

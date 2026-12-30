@@ -344,6 +344,14 @@ fn aside_but_for(stage: &mut Stage, one: usize, by: f32) {
 }
 
 #[test]
+fn who_waits_is_tried_when_nobody_moves_too() {
+    let (mut stage, ..) = one_too_many();
+    stage.frame(TICK);
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    assert_eq!(tries(&mut stage, 60), [5, 11, 23, 47]);
+}
+
+#[test]
 fn only_those_who_are_in_count_for_the_waits() {
     // Somebody joins, whom nobody can read, so that nothing else changes.
     let (mut stage, group, _) = one_too_many();

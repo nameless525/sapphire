@@ -41,6 +41,7 @@
 //! frame and counted in ticks. The simulation reads none of it ([`GroupEvent`] says what that means for a writer).
 //!
 //! **If nobody has a new pose, moves or has time go by, nothing runs:** a paused game's group stays as it is, to the bit.
+//! If only time goes by, there's no solve either once every weight is where it's going and nobody waits.
 //! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
 //! them still moves their arms, so they're to be drawn as well.
 //!

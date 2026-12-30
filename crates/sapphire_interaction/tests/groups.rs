@@ -132,6 +132,69 @@ fn nobody_posed_gives_the_same_bytes_for_100_frames() {
     assert!(run(0) == run(100), "and it goes on where it was");
 }
 
+/// How many of `count` frames were solved, in which nobody moves and the clocks alone go on.
+fn solved_by_time_alone(stage: &mut Stage, count: usize) -> usize {
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    let mut solved = 0;
+    for _ in 0..count {
+        stage.frame(TICK);
+        let group = &stage.groups.groups()[0];
+        solved += usize::from(group.members().any(|(member, _)| group.drawn(member).is_some()));
+    }
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = false);
+    solved
+}
+
+#[test]
+fn a_group_at_rest_is_solved_no_more_and_a_ramp_is() {
+    let (mut stage, group, _, hands) = holding(0.75);
+    let (mut other, ..) = holding(0.75);
+    // The first frame still has a tick's weight to blend from.
+    assert!(solved_by_time_alone(&mut stage, 50) <= 1);
+    other.frames(50);
+    let drawn = |stage: &Stage| [stage.actors[0].drawn, stage.actors[1].drawn];
+    assert!(drawn(&stage) == drawn(&other), "to the bit what solving gives");
+    // Letting go takes its ticks, each of them solved, and is told.
+    stage.want(group, &[]);
+    let ticks = solved_by_time_alone(&mut stage, 100);
+    assert!((9..60).contains(&ticks), "{ticks} frames");
+    assert!(stage.happened(What::Ended(key(group, &hands), Why::Asked)));
+    assert!(apart(&stage.actors[0].drawn, &stage.actors[0].clip) < 0.0005);
+    // One who moves is enough.
+    stage.actors[1].root.translation.x += 0.01;
+    assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
+}
+
+#[test]
+fn what_is_counted_goes_on_at_rest() {
+    // A hold out of reach is let go after as many ticks, whoever gives a pose.
+    let run = |alone: bool| {
+        let (mut stage, group, members) = Stage::pair(2.5);
+        let hands = handshake(members);
+        stage.want(group, &[hands]);
+        if alone {
+            _ = solved_by_time_alone(&mut stage, 300)
+        } else {
+            stage.frames(300)
+        }
+        stage.when(What::Ended(key(group, &hands), Why::Open))
+    };
+    assert_eq!(run(true).len(), 1);
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn whoever_is_gone_is_in_nobodys_way_at_rest() {
+    let (mut stage, _, _) = Stage::pair(0.2);
+    stage.frames(5);
+    let off = |stage: &Stage| apart(&stage.actors[0].drawn, &stage.actors[0].clip);
+    assert!(off(&stage) > 0.005, "{} m", off(&stage));
+    assert!(solved_by_time_alone(&mut stage, 5) <= 1);
+    stage.groups.tear(who(1), Torn::Gone);
+    assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
+    assert!(off(&stage) < 0.0005, "{} m", off(&stage));
+}
+
 #[test]
 fn a_place_that_is_no_number_moves_nobody_in_a_pause() {
     let (mut stage, _, members, _) = holding(0.75);

@@ -70,6 +70,10 @@ pub(crate) struct Patience {
 }
 
 impl Patience {
+    pub(crate) fn is_counting(self) -> bool {
+        self.since.is_some()
+    }
+
     /// For so many ticks nobody could tell whether it's bad, so they don't count.
     pub(crate) fn pause(&mut self, ticks: u64) {
         if let Some(since) = &mut self.since {
@@ -196,6 +200,11 @@ impl Holds {
             return Finding::Met;
         }
         Finding::Nothing
+    }
+
+    /// Whether any is open and may have to be let go.
+    pub(crate) fn are_counting(&self) -> bool {
+        self.0.iter().any(|note| note.open.is_counting())
     }
 
     /// Notes why the group lets a contact go. The first reason stands.

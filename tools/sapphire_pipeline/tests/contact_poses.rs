@@ -1,6 +1,6 @@
 //! Shipped people in contact (M7 I4): six bodies as they cook, two by two, in the pose their idle clip begins with, and
 //! the contact solver run until it settles. Its poses are held to those that the solver's prototype came to on the same
-//! bodies, in `contact_poses.txt` beside this.
+//! bodies, in `contact_poses.txt` beside this, and what each answer costs to what it did.
 //!
 //! **When a body or a clip changes,** so do these poses. Then `every_case_ends_where_it_did` fails, and names each case
 //! with how far off it is. If nothing but the body or the clip is why (the solver's own files are as they were), run
@@ -38,24 +38,27 @@ type Pose = [Frame; SegmentId::COUNT];
 /// The most that a place on a body may be from where the file has it, in millimetres.
 const NEAR: f32 = 0.1;
 
+/// The most that an answer's cost may differ from the file's, as a share of it.
+const COST_NEAR: f32 = 1e-3;
+
 /// The cases that end farther off, and the most each may, in millimetres. The file has where the prototype stood when
-/// nothing moved any more, and the crate stops once a step is under 0.2 mm (`SETTLED_STEP` in its `tuning.rs`): where
-/// steps shrink slowly, some of the way is left. With that at 0.002 mm all 24 end within 0.05 mm. One that comes within
-/// [`NEAR`] leaves this list.
+/// nothing moved any more, and the crate stops once it reckons less than a millimetre is left (`SETTLED_WAY` in its
+/// `tuning.rs`). Where steps shrink slowly, some of that is. Run on in `f64` until nothing moves, all 24 end within
+/// 0.01 mm. One that comes within [`NEAR`] leaves this list.
 const STOPS_SHORT: &[(&str, f32)] = &[
-    ("hero wren: a handshake out of reach", 0.19),
-    ("hero wren: five hold one", 0.18),
-    ("hero wren: seven hold one", 0.23),
-    ("character dockhand: a handshake out of reach", 0.52),
-    ("character dockhand: one alone on low ground", 0.14),
-    ("character dockhand: a ring of six", 0.33),
-    ("character dockhand: five hold one", 0.74),
-    ("character dockhand: seven hold one", 1.25),
-    ("lady porter: a handshake out of reach", 0.42),
-    ("lady porter: one alone on low ground", 0.15),
-    ("lady porter: a ring of six", 0.25),
-    ("lady porter: five hold one", 0.38),
-    ("lady porter: seven hold one", 0.27),
+    ("hero wren: a handshake out of reach", 0.21),
+    ("hero wren: five hold one", 0.22),
+    ("hero wren: seven hold one", 0.20),
+    ("character dockhand: a handshake out of reach", 0.47),
+    ("character dockhand: one alone on low ground", 0.12),
+    ("character dockhand: a ring of six", 0.21),
+    ("character dockhand: five hold one", 0.38),
+    ("character dockhand: seven hold one", 0.26),
+    ("lady porter: a handshake out of reach", 0.35),
+    ("lady porter: one alone on low ground", 0.20),
+    ("lady porter: a ring of six", 0.28),
+    ("lady porter: five hold one", 0.24),
+    ("lady porter: seven hold one", 0.33),
 ];
 
 /// Who meets whom: a body and the clip it stands in, twice.
@@ -262,6 +265,32 @@ fn places(pose: &Pose) -> Vec<Vec3> {
         .collect()
 }
 
+/// A case as the file has it.
+struct Recorded<'a> {
+    name: &'a str,
+    cost: f32,
+    /// Each member's [`places`].
+    poses: Vec<Vec<Vec3>>,
+}
+
+fn read_poses(file: &str) -> Vec<Recorded<'_>> {
+    let mut recorded: Vec<Recorded<'_>> = Vec::new();
+    for line in file.lines().filter(|line| !line.starts_with('#')) {
+        if let Some(name) = line.strip_prefix("case ") {
+            recorded.push(Recorded { name, cost: f32::NAN, poses: Vec::new() });
+            continue;
+        }
+        let case = recorded.last_mut().expect("a case's name first");
+        if let Some(cost) = line.strip_prefix("cost ") {
+            case.cost = cost.parse().unwrap();
+        } else {
+            let numbers: Vec<f32> = line.split(' ').map(|n| n.parse::<f32>().unwrap() * 1e-5).collect();
+            case.poses.push(numbers.as_chunks::<3>().0.iter().copied().map(Vec3::from).collect());
+        }
+    }
+    recorded
+}
+
 /// Every case of every pair, by its name in the file, solved: what the solver says of it and its members' places.
 fn solved() -> Vec<(String, Report, Vec<Vec<Vec3>>)> {
     let (mut scratch, mut out) = (Scratch::new(Room::EIGHT), Solution::new(Room::EIGHT));
@@ -283,20 +312,12 @@ fn solved() -> Vec<(String, Report, Vec<Vec<Vec3>>)> {
 #[test]
 fn every_case_ends_where_it_did() {
     let file = fs::read_to_string(poses_file()).unwrap();
-    let mut recorded: Vec<(&str, Vec<Vec<Vec3>>)> = Vec::new();
-    for line in file.lines() {
-        if let Some(name) = line.strip_prefix("case ") {
-            recorded.push((name, Vec::new()));
-        } else if !line.starts_with('#') {
-            let numbers: Vec<f32> = line.split(' ').map(|n| n.parse::<f32>().unwrap() * 1e-5).collect();
-            let places = numbers.as_chunks::<3>().0.iter().copied().map(Vec3::from).collect();
-            recorded.last_mut().expect("a case's name first").1.push(places);
-        }
-    }
+    let recorded = read_poses(&file);
     let mut wrong = Vec::new();
     let solved = solved();
     assert_eq!(solved.len(), recorded.len());
-    for ((name, report, poses), (named, before)) in solved.iter().zip(&recorded) {
+    for ((name, report, poses), Recorded { name: named, cost, poses: before }) in solved.iter().zip(&recorded)
+    {
         assert_eq!(name, named);
         let far = |(pose, before): (&Vec<Vec3>, &Vec<Vec3>)| {
             pose.iter().zip(before).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max)
@@ -304,10 +325,15 @@ fn every_case_ends_where_it_did() {
         assert_eq!(poses.len(), before.len(), "{name}");
         let off = poses.iter().zip(before).map(far).fold(0.0, f32::max);
         let off = off * 1e3;
-        eprintln!("{name}: {off:.3} mm off, {} iterations", report.iterations);
+        let dearer = report.cost / cost - 1.0;
+        eprintln!(
+            "{name}: {off:.3} mm off, {} iterations, cost {} ({dearer:+.1e})",
+            report.iterations, report.cost
+        );
         let listed = STOPS_SHORT.iter().find(|(short, _)| short == name).map(|&(_, most)| most);
-        if off > listed.unwrap_or(NEAR) || !report.settled || report.past_limit > 1e-4 {
-            wrong.push(format!("{name}: {off:.3} mm off, {report:?}"));
+        let near = off <= listed.unwrap_or(NEAR) && dearer.abs() < COST_NEAR;
+        if !near || !report.settled || report.past_limit > 1e-4 {
+            wrong.push(format!("{name}: {off:.3} mm off, {dearer:+.1e} dearer, {report:?}"));
         } else if listed.is_some() && off <= NEAR {
             wrong.push(format!("{name}: {off:.3} mm off, so it leaves STOPS_SHORT"));
         }
@@ -321,11 +347,11 @@ fn record_where_every_case_ends() {
     let mut text = String::from(
         "# Where the contact solver settled when `contact_poses.rs` last recorded it, by which that holds it: for each\n\
          # member, the pelvis, the head, the hands and the feet (left, right), each its joint and the place 0.1 m from it\n\
-         # along its x, in hundredths of a millimetre.\n",
+         # along its x, in hundredths of a millimetre. Before them what the answer costs (`Report::cost`).\n",
     );
     for (name, report, poses) in solved() {
         assert!(report.settled, "{name}: {report:?}");
-        writeln!(text, "case {name}").unwrap();
+        writeln!(text, "case {name}\ncost {}", report.cost).unwrap();
         for pose in poses {
             let numbers: Vec<String> = (pose.iter().flat_map(|place| place.to_array()))
                 .map(|n| ((f64::from(n) * 1e5).round() as i64).to_string())

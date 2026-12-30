@@ -122,6 +122,11 @@ pub struct Member<'a> {
     pub solid: bool,
     /// Where the last solve left it, for this one to go on from. None where there was none, and where there's nothing to go
     /// on from: when it has just been moved, or its clip was cut. It's then looked for from the target.
+    ///
+    /// The solver can't tell a start that's out of date, but for one of another body. The group's origin may have moved
+    /// since, and its axes may not have turned. A start also stays with the answer it had: where a hold can't close from
+    /// there, a solve of the same problem without it may, and [`Report::cost`](crate::Report::cost) says which is better.
+    /// Look for that at full weight and with 16 iterations: at a smaller weight the arm goes back to its clip.
     pub start: Option<&'a Start>,
 }
 

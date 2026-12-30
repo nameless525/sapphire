@@ -124,10 +124,11 @@ fn a_start_is_the_same_wherever_the_origin_is() {
     }
 }
 
-/// A start is laid on whatever target comes, so whoever was moved comes to where a solve from the clips has them. A
-/// step aside is made up for in three ticks, a reach over five metres in 25, and the way back in seven.
+/// A start is laid on whatever target comes, so where a hold has one answer only, whoever was moved comes to it: a step
+/// aside is made up for in three ticks, a reach over five metres in 25, and the way back in seven. With more than one
+/// answer they may stay in a dearer one, so a caller leaves their start out ([`Member::start`]).
 #[test]
-fn whoever_is_moved_far_between_two_ticks_is_none_the_worse() {
+fn whoever_is_moved_far_comes_to_the_only_answer() {
     for (name, iterations, scene) in with_one_answer() {
         let mut bench = Bench::new();
         let mut now = scene.clone();

@@ -93,9 +93,11 @@
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
 //! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
-//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]). Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a
-//! length of nothing from being divided by stands beside the shapes that need it. Everything is written over a number
-//! type (`real`), so that a test can count what a solve costs with the code that runs.
+//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]).
+//!
+//! Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a length of nothing from
+//! being divided by stands beside the shapes that need it. Everything is written over a number type (`real`), so that a
+//! test can count what a solve costs with the code that runs.
 //!
 //! **To add a kind of row,** see the page of `rows`.
 //!
@@ -151,7 +153,7 @@ pub fn solve(problem: &Problem<'_>, scratch: &mut Scratch, out: &mut Solution) -
     let work = &mut scratch.work;
     let ended = work.solve(problem)?;
     // The step that it gave up in comes from no solution, so of the poses round it the less deep one is given. The next
-    // solve goes on from the step all the same: from before it, it would mostly give up again.
+    // solve goes on from the step all the same: a few more come apart from there than from before it.
     let deeper = work.ended_deeper(&ended);
     if deeper {
         work.swap_back();

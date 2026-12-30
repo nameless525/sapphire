@@ -106,8 +106,12 @@ impl Scratch {
         Self { work: Work::new(room) }
     }
 
-    /// Where member `member` of the last solve goes on from in the next: see [`Member::start`](crate::Member::start). One
-    /// from a solve that gave up is fit for it too.
+    /// Where member `member` of the last solve goes on from in the next: see [`Member::start`](crate::Member::start).
+    ///
+    /// One from a solve that gave up is fit for it too: people who stand in each other come apart far more often from there
+    /// than from their clips. But nobody looked whether its last step took a limb through another. In 3 to 8 of 100 such
+    /// heaps one stays on the wrong side, and no later solve says so. After [`Report::crossing`] it's known that one did,
+    /// and only a solve without starts can bring it back.
     ///
     /// # Panics
     ///

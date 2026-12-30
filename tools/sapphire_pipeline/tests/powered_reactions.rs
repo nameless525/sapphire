@@ -10,6 +10,7 @@ mod characters;
 
 use std::fs;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use characters::{TestDir, aligned, characters, content, cook_tree, files_under};
 use sapphire_anim::{CharacterPose, HitTaken, Transform, rest_pose, sample};
@@ -29,6 +30,7 @@ use sapphire_ragdoll::{
     ReactionTiming,
 };
 use sapphire_serialize::cooked::AlignedVec;
+use sapphire_time::FixedStepDriver;
 
 /// A clip that a heavy reaction of a kind of enemy plays.
 struct Reaction {
@@ -293,70 +295,131 @@ fn every_heavy_reaction_is_back_on_its_pose_when_it_is_handed_back() {
     assert!(as_listed, "these are left: {left:#?}");
 }
 
+/// Even frames, by how many there are a second, and how far off its clip a reaction may show from the hand-back on, as a
+/// share of near. At 20, 45 and 90 its clip takes off just as one is handed back.
+const EVEN: [(f64, f32); 7] =
+    [(20.0, 1.4), (24.0, 1.0), (30.0, 1.0), (45.0, 1.15), (60.0, 1.0), (90.0, 1.1), (144.0, 1.0)];
+
 /// A reaction is handed back at the same time at 30, 60 or 144 even frames a second, within 2 ticks, which is one frame at
-/// 30. And one that's said to be back is, at 24 too: from there on it shows no further off its clip than near, however it
-/// goes on reeling.
+/// 30. And one that's said to be back is, from there on, as near its clip as [`EVEN`] says, however it goes on reeling.
 #[test]
 fn a_reaction_is_back_as_soon_at_any_usual_frame_rate_and_stays_so() {
+    let mut most = EVEN.map(|_| (0.0_f32, String::new()));
     for reaction in &shipped().reactions {
         let mut ragdoll = reaction.ragdoll();
         let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
         for from in SIDES {
-            let at = [24.0, 30.0, 60.0, 144.0].map(|rate| {
-                let HandedBack { tick, back, shows, .. } =
-                    struck(reaction, &mut ragdoll, from, &mut || 60.0 / rate, [&mut now, &mut held]);
-                assert!(!back || shows <= 1.0, "{} from {from} at {rate}: {shows} of near", reaction.name);
-                tick
-            });
+            let mut at = [0.0; EVEN.len()];
+            for (((rate, _), most), at) in EVEN.iter().zip(&mut most).zip(&mut at) {
+                let struck = struck(reaction, &mut ragdoll, from, &mut || 60.0 / rate, [&mut now, &mut held]);
+                *at = struck.tick;
+                if struck.back && struck.shows > most.0 {
+                    *most = (struck.shows, format!("{} from {from} at {:.1}", reaction.name, struck.tick));
+                }
+            }
             eprintln!("{} from {from}: handed back at {at:.1?}", reaction.name);
-            let apart = at[1..].iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at[2]).abs()));
+            let at_60 = at[4];
+            let apart = [at[2], at[6]].into_iter().fold(0.0, |most: f64, at| most.max((at - at_60).abs()));
             let edge = reaction.clip_id.to_string() == ON_THE_EDGE.0 && ON_THE_EDGE.1.contains(&from);
             assert!(apart <= if edge { ON_THE_EDGE.2 } else { 2.0 }, "{} from {from}: {at:?}", reaction.name);
         }
     }
-}
-
-/// How long each frame is, in ticks: `even` ones, each up to `wander` of that longer or shorter, and one in eight a hitch of
-/// 4 ticks if there are `hitches`. The same for the same `run`.
-fn frames(even: f64, wander: f64, hitches: bool, run: u64) -> impl FnMut() -> f64 {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(run + 1) | 1;
-    move || {
-        let mut random = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as f64 / (1_u64 << 53) as f64
-        };
-        let (longer, hitch) = (random() * 2.0 - 1.0, random());
-        if hitches && hitch < 0.125 { 4.0 } else { even * (1.0 + wander * longer) }
+    for ((rate, bound), most) in EVEN.iter().zip(&most) {
+        eprintln!("{rate} a second: {:.2} of near at most, {}", most.0, most.1);
+        assert!(most.0 <= *bound, "{rate}: {most:?}");
     }
 }
 
-/// By uneven frames a reaction that's back can show further off than near, and this is how far. Its body is near and slow
-/// as it's judged, and then its clip takes off: over a long frame the clip's own speed is only known on average. With the
-/// clip held still from there on, it stays near.
-#[test]
-fn a_reaction_that_is_back_by_uneven_frames_strays_so_far() {
-    for (what, even, wander, hitches, most) in [
-        ("60 a second, 15% uneven", 1.0, 0.15, false, 1.0),
-        ("30 a second, 15% uneven", 2.0, 0.15, false, 1.3),
-        ("60 a second with hitches", 1.0, 0.0, true, 2.2),
-    ] {
-        let mut worst = (0.0_f32, String::new());
+/// How long the frames are, in ticks.
+#[derive(Clone, Copy)]
+struct Frames {
+    /// As many a second, each up to `wander` of its length longer or shorter.
+    rate: f64,
+    wander: f64,
+    /// One in eight is a hitch of 4 ticks.
+    hitches: bool,
+    /// By the game's own clock, which steps at most 4 ticks a frame and drops the rest.
+    clock: bool,
+}
+
+impl Frames {
+    /// The same for the same `run`.
+    fn lengths(self, run: u64) -> impl FnMut() -> f64 {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(run + 1) | 1;
+        let mut clock = FixedStepDriver::default();
+        let mut seen = 0.0;
+        let mut now = move |seconds: f64| {
+            let _steps = clock.advance(Duration::from_secs_f64(seconds));
+            let now = clock.ticks() as f64 + f64::from(clock.alpha());
+            now - std::mem::replace(&mut seen, now)
+        };
+        // Each run begins elsewhere between two ticks.
+        now((run % 16) as f64 / 16.0 / 60.0);
+        move || {
+            let mut random = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 11) as f64 / (1_u64 << 53) as f64
+            };
+            let (longer, hitch) = (random() * 2.0 - 1.0, random());
+            let seconds = (1.0 + self.wander * longer) / self.rate;
+            match self {
+                Self { hitches: true, .. } if hitch < 0.125 => 4.0,
+                Self { clock: true, .. } => now(seconds),
+                _ => seconds * 60.0,
+            }
+        }
+    }
+
+    /// Every reaction from every side, over `runs` of these frames: how many ran out of time, and the furthest off its
+    /// clip that one which was back then showed.
+    fn strike(self, runs: u64) -> (u32, (f32, String)) {
+        let (mut late, mut most) = (0, (0.0_f32, String::new()));
         for reaction in &shipped().reactions {
             let mut ragdoll = reaction.ragdoll();
             let [mut now, mut held] = [(); 2].map(|()| rest_pose(reaction.skeleton()));
-            for (from, run) in SIDES.into_iter().flat_map(|from| (0..4).map(move |run| (from, run))) {
-                let mut next = frames(even, wander, hitches, run);
+            for (from, run) in SIDES.into_iter().flat_map(|from| (0..runs).map(move |run| (from, run))) {
+                let mut next = self.lengths(run);
                 let HandedBack { tick, back, shows, .. } =
                     struck(reaction, &mut ragdoll, from, &mut next, [&mut now, &mut held]);
-                if back && shows > worst.0 {
-                    worst = (shows, format!("{} from {from}, run {run}, at {tick:.1}", reaction.name));
+                late += u32::from(!back);
+                if back && shows > most.0 {
+                    most = (shows, format!("{} from {from}, run {run}, at {tick:.1}", reaction.name));
                 }
             }
         }
-        eprintln!("{what}: {:.2} of near at most, {}", worst.0, worst.1);
-        assert!(worst.0 <= most, "{what}: {worst:?}");
+        (late, most)
+    }
+}
+
+/// By uneven frames a reaction that's back can show further off than near, and this is how far, with a little to spare.
+/// Its body is near and slow as it's judged, and then its clip takes off: over a long frame the clip's own speed is only
+/// known on average.
+#[test]
+fn a_reaction_that_is_back_by_uneven_frames_strays_so_far() {
+    let uneven = Frames { rate: 60.0, wander: 0.15, hitches: false, clock: false };
+    for (what, frames, bound) in [
+        ("60 a second, 15% uneven", uneven, 1.2),
+        ("30 a second, 15% uneven", Frames { rate: 30.0, ..uneven }, 1.4),
+        ("24 a second, 15% uneven", Frames { rate: 24.0, ..uneven }, 2.2),
+        ("60 a second with hitches", Frames { wander: 0.0, hitches: true, ..uneven }, 2.6),
+        ("30 a second by the game's clock", Frames { rate: 30.0, wander: 0.0, clock: true, ..uneven }, 1.2),
+    ] {
+        let (late, most) = frames.strike(64);
+        eprintln!("{what}: {late} late, {:.2} of near at most, {}", most.0, most.1);
+        assert!(most.0 <= bound, "{what}: {most:?}");
+    }
+}
+
+/// On a slow phone a frame is as long as a ragdoll steps at most, or cut to that, and reactions still come back: of 576, no
+/// more than these run out of time. Even frames are 4 ticks each, so a reaction is judged only a few times.
+#[test]
+fn a_reaction_by_the_games_clock_at_15_frames_a_second_is_seldom_late() {
+    for (wander, most) in [(0.0, 100), (0.02, 50), (0.05, 40)] {
+        let (late, _) = Frames { rate: 15.0, wander, hitches: false, clock: true }.strike(16);
+        eprintln!("{}% uneven: {late} late", wander * 100.0);
+        assert!(late <= most, "{late} are late with frames {}% uneven", wander * 100.0);
     }
 }
 

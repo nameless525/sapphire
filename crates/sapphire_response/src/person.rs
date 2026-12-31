@@ -6,6 +6,8 @@ use sapphire_body::{Blow, Body, JointLimit, Offset, SegmentId, Segments};
 use sapphire_contact::MemberKey;
 use sapphire_math::det::{quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate, spin};
 use sapphire_math::{Quat, Vec3};
+#[cfg(doc)]
+use sapphire_physics::dynamics::MOST_SLACK;
 use sapphire_physics::dynamics::{Joint, Led, Near, Part, PartState, Pull, damp_joints, is_back, pull};
 
 use crate::rig::{self, NO_PART, PARTS, PELVIS, Pieces, SEGMENTS};
@@ -216,7 +218,8 @@ impl Person {
     }
 
     /// Their joints as this tick has them, by the part that each hangs. `first` is where the figure has their first part. None
-    /// is ever between a part and where it's pulled: it goes as far as the pose does as the tick begins and as it ends.
+    /// is ever between a part and where it's pulled: it goes as far as the pose does as the tick begins and as it ends. But an
+    /// elbow or a knee that a pose holds over [`MOST_SLACK`] off its plane is drawn back to that.
     pub fn joints(&mut self, first: usize) -> [Option<Joint>; PARTS] {
         let limits = self.body.limits_widened_to(&self.pose);
         let before = std::mem::replace(&mut self.limits, limits);

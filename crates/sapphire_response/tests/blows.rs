@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use sapphire_body::{Blow, Body, Frame, SegmentId, Segments};
+use sapphire_body::{Blow, Body, Frame, LimitReading, SegmentId, Segments};
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_from_axis_angle;
 
@@ -377,6 +377,83 @@ fn no_joint_goes_past_its_limit() {
             }
         }
         assert!(!stage.response.is_awake());
+    }
+}
+
+/// Strikes somebody whose arms are held as `turns` say, the left and the right alike, from every side, and gives the farthest
+/// that `past` finds any part of an arm in any tick.
+fn farthest_past(
+    turns: [(SegmentId, Vec3, f32); 2],
+    past: impl Fn(&LimitReading) -> f32,
+    parts: [SegmentId; 2],
+) -> f32 {
+    let clip = move |_: f32| {
+        let mut pose = people::standing(1.0);
+        for (id, axis, angle) in turns {
+            people::turn(&mut pose, id, axis, angle);
+            people::turn(&mut pose, id.mirror(), axis, angle);
+        }
+        pose
+    };
+    let mut most = 0.0_f32;
+    for way in 0..WAYS.len() {
+        let mut stage = Stage::new(vec![Actor::new(0, 1.0, clip)]);
+        stage.frames(5);
+        stage.actors[0].blow = Some(blow(2, way));
+        for _ in 0..40 {
+            stage.frame(TICK);
+            let first = &stage.actors[0];
+            let read = first.body.read_limits(&first.drawn);
+            let read = parts.map(|id| past(&read[id.index()].expect("an arm's joints have limits")));
+            most = read.into_iter().fold(most, f32::max);
+        }
+    }
+    most
+}
+
+/// A hand that's bent to its bound, whichever way its forearm's end turns it, and a forearm that's turned to its own. The
+/// solver gives a little, and more of an elbow in the corner of all it holds. With no limit it's 0.1 to 0.2 past.
+#[test]
+fn an_arm_stays_within_its_limits() {
+    let hands = [SegmentId::LeftHand, SegmentId::RightHand];
+    for (across, bend) in [(Vec3::X, 1.19), (Vec3::X, -1.19), (Vec3::Z, 0.49), (Vec3::Z, -0.49)] {
+        for turn in [0.0, 1.2, -1.2] {
+            let turns = [(hands[0], across, bend), (hands[0], Vec3::Y, turn)];
+            let past = farthest_past(turns, |read| -read.swing_room, hands);
+            assert!(past < 0.03, "bent {bend} about {across}, turned {turn}: {past} past");
+        }
+    }
+    let forearms = [SegmentId::LeftForearm, SegmentId::RightForearm];
+    for turn in [1.39, -1.39] {
+        let turns = [(forearms[0], Vec3::Y, turn), (forearms[0], Vec3::X, -1.2)];
+        let past = farthest_past(turns, |read| -read.twist_room, forearms);
+        assert!(past < 0.05, "turned {turn}: {past} past");
+    }
+}
+
+/// Nor does a joint pull a part off its pose, however that turns it and bends it. A hand takes the two in the other order
+/// than an upper arm does, and only one that's both turned and bent shows whether its joint knows.
+#[test]
+fn a_blow_of_nothing_moves_nobody() {
+    let hands = [SegmentId::LeftHand, SegmentId::RightHand];
+    for (turn, bend) in [(0.0, 0.0), (1.2, 0.0), (0.0, 1.0), (1.2, 1.0), (-1.2, 1.0), (1.5, -1.0)] {
+        for (across, hand) in
+            [Vec3::X, Vec3::Z].into_iter().flat_map(|across| hands.map(|hand| (across, hand)))
+        {
+            let clip = move |_: f32| {
+                let mut pose = people::standing(1.0);
+                people::turn(&mut pose, hand, across, bend);
+                people::turn(&mut pose, hand, Vec3::Y, turn);
+                pose
+            };
+            let mut stage = Stage::new(vec![Actor::new(0, 1.0, clip)]);
+            stage.frames(5);
+            let (far, turned, _) = stage.struck(Blow { velocity: Vec3::NEG_Z * 0.001, spin: Vec3::ZERO }, 30);
+            assert!(
+                far < 1e-4 && turned < 0.02,
+                "{hand:?} turned {turn}, bent {bend} about {across}: {far} m, {turned}°"
+            );
+        }
     }
 }
 

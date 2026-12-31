@@ -152,7 +152,7 @@ pub(crate) fn joint(
     let into = |frame: Frame, v: Vec3| quat_rotate(quat_conjugate(frame.rotation), v);
     let [axis, reference] =
         axes.map(|[above, own]| [into(parent, above).normalize(), into(piece.own, own).normalize()]);
-    Some(Joint {
+    let joint = Joint {
         parent: first + above,
         child: first + place,
         anchor: [
@@ -167,10 +167,21 @@ pub(crate) fn joint(
                 Limit::LooseHinge { min, max, slack: slack.clamp(LEAST_SLACK, MOST_SLACK), turn }
             }
             // A body bounds how far a hand is turned from the upper arm, and no joint of a figure sees that. The pull holds it.
-            JointLimit::Wrist { swing, .. } => Limit::Ball { swing, twist: [-PI, PI] },
+            JointLimit::Wrist { swing: [a, b, c, d], .. } => {
+                Limit::Ball { swing: [-b, -a, -d, -c], twist: [-PI, PI] }
+            }
             JointLimit::Free => Limit::Ball { swing: [-PI, PI, -PI, PI], twist: [-PI, PI] },
         },
-    })
+    };
+    // A hand swings and then turns, where a figure's child turns and then swings. As the hand sees it, that's what its forearm
+    // does, each the other way: so the forearm is the child.
+    Some(if matches!(limit, JointLimit::Wrist { .. }) { turned_about(joint) } else { joint })
+}
+
+/// The same joint with its child for the parent.
+fn turned_about(joint: Joint) -> Joint {
+    let Joint { parent, child, anchor: [a, b], axis: [c, d], reference: [e, f], limit } = joint;
+    Joint { parent: child, child: parent, anchor: [b, a], axis: [d, c], reference: [f, e], limit }
 }
 
 #[cfg(test)]

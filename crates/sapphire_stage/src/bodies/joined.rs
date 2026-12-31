@@ -327,7 +327,7 @@ impl GroupJob<'_, '_> {
             }
         }
         self.group.solve(self.work);
-        // All of them first: a member's hair and cloth lie against the others where those are drawn.
+        // Everybody's joints before anybody's finish, so that one may read the others where they're drawn. None does yet.
         // At rest nobody was given anything new, and what's in their joints holds.
         for part in self.parts.iter_mut().filter(|_| self.group.is_drawn_anew()) {
             if let Some(segments) = part.seat.key.and_then(|key| self.group.drawn(key)) {

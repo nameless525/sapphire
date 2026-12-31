@@ -84,7 +84,7 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
 - **Roots:** a solver may move a member's, and `bodies` alone writes `RenderTransform`. The camera follows a point of its own, without bobbing or staging, as today. The crowd steps aside for where the player stood last frame, which it's handed by name instead of reading whatever was written last.
 - **What I5 added** (built, with a handshake in the look-dev scene), all in `bodies::joined`:
   - on a line, a character's own clock, whether or not it's posed this frame, and whether it falls;
-  - who's gone or falls leaves as a frame settles, before anyone is posed. Whose graph jumped is known only once it's posed, and leaves then;
+  - who's gone, falls or was stood somewhere else leaves as a frame settles, before anyone is posed. Whose graph jumped by itself is known only once it's posed, and leaves then;
   - a member's job stops after its pose, and leaves its `FinishInput` with the character. **A group's job solves, puts everyone's joints where they're drawn, and finishes them.** They wait for their own group alone. A job a member would have had to wait for every group;
   - what a leaver keeps is laid on after IK and before a ragdoll, so a fall starts from the pose that was drawn;
   - springs are told when others alone moved the pose. Then the chains still hold the springs' own last result, and that isn't the animation's;

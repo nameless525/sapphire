@@ -118,8 +118,8 @@ sapphire_ui = { kind = "runtime", layer = 3 }
 # data shouldn't reach what only draws a HUD, and because a tool may read fonts through it.
 sapphire_text = { kind = "runtime", layer = 3 }
 # L4 framework.
-# Ragdolls on the physics crate's solver (spec §5.13). Above animation rather than in it: the cooker links that crate
-# for its profiles and may not reach physics. Presentation only.
+# Ragdolls on the physics crate's solver (spec §5.13). The profiles that the cook makes are in
+# `sapphire_pose_formats`, since the cooker may not reach physics. Presentation only.
 sapphire_ragdoll = { kind = "runtime", layer = 4 }
 sapphire_world = { kind = "runtime", layer = 4 }
 sapphire_simulation = { kind = "runtime", layer = 4 }
@@ -378,7 +378,8 @@ sapphire_jolt_sys = ["sapphire_physics"]
 
 # Crates that each solve one thing, and never see each other (ADR 0006): none may reach another through normal
 # or build dependencies, directly or through others, whatever [allow] says. A solver takes plain data and gives
-# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does.
+# plain data, and what needs two of them sits above both. Each has the simulation crates' clippy.toml, so the same
+# calls give the same bits. A new solver joins the list when its crate does.
 # `forbidden`: what no solver may reach either. The ground is asked by whoever runs one, who hands it the shapes. The
 # table and both lists have to be here.
 [solvers]

@@ -1,21 +1,24 @@
-//! Cooked ragdoll profiles (`.sragdoll`, M6 A13): the bodies on a skeleton's bones and the joints between
-//! them that `sapphire_anim`'s solver drops, generated at cook from a skinned source's humanoid map and its
-//! skeleton's rest, and the override document a source may have beside it for the rest.
+//! Ragdoll profiles (`.sragdoll`, M6 A13): the bodies on a skeleton's bones that `sapphire_ragdoll` drops and where they
+//! meet, generated at cook from a skinned source's humanoid map and its skeleton's rest, and the override document a
+//! source may have beside it for the rest.
 //!
-//! - **[`CookedRagdoll`]** is `sapphire_anim::ragdoll::RagdollProfile` as plain arrays: each body's joint,
-//!   shape, mass and place on its bone, and each joint's bodies, anchors, axes, references and limits, as the
-//!   skeleton rests. The pipeline cooks one beside every skinned source's skeleton whose humanoid map names
-//!   every bone a ragdoll needs (a VRM's rig, a glTF's or an FBX's sidecar's `clips.humanoid`); its ID derives
-//!   from that skeleton's ([`CookedRagdoll::id`]), so whatever wears the skeleton, its own mesh or one sharing
-//!   it, finds its ragdoll by the skeleton its skin names, and no mesh, skeleton or enemy format changes.
-//!   [`CookedRagdoll::read`] checks what the bytes say by themselves; `sapphire_anim`'s profile check holds
-//!   them to the skeleton they're worn on. A profile with no bodies is the cook's "none": a skeleton whose map
-//!   the generator can't make a ragdoll of, with no document to blame, cooks one, says why in a cook warning,
-//!   and its kinds play their authored defeats.
+//! - **[`RagdollProfile`]** says what a ragdoll is made of: capsules and boxes on bones, with masses, and the points they
+//!   are joined at, as the skeleton rests. How far a joint goes is its character's body's to say (`sapphire_body`). The
+//!   cook makes one with [`RagdollProfile::humanoid`] and changes it by the source's override document
+//!   ([`RagdollProfile::apply`]). Every number is a scalar `f32`'s, in a fixed order, so it's the same on every
+//!   architecture.
+//! - **[`CookedRagdoll`]** is that as plain arrays. The pipeline cooks one beside every skinned source's skeleton whose
+//!   humanoid map names every bone a ragdoll needs (a VRM's rig, a glTF's or an FBX's sidecar's `clips.humanoid`); its ID
+//!   derives from that skeleton's ([`CookedRagdoll::id`]), so whatever wears the skeleton, its own mesh or one sharing it,
+//!   finds its ragdoll by the skeleton its skin names, and no mesh, skeleton or enemy format changes.
+//!   [`CookedRagdoll::read`] checks what the bytes say by themselves; [`RagdollProfile::from_cooked`] holds them to the
+//!   skeleton they're worn on. A profile with no bodies is the cook's "none": a skeleton whose map the generator can't make
+//!   a ragdoll of, with no document to blame, cooks one, says why in a cook warning, and its kinds play their authored
+//!   defeats.
 //! - **[`RagdollOverride`]** is `<name>.ragdoll.ron` beside the source (`warrior.ragdoll.ron` beside
 //!   `warrior.glb`), read by that cook and nothing else: per body, by the humanoid bone it rides, a mass, a
-//!   capsule's radius or a box's half extents, and per joint, by the bone of the body it holds, its limits in
-//!   degrees. A body or joint left out keeps the generator's. The chest's box rides `UpperChest` where the map
+//!   capsule's radius or a box's half extents. A body left out keeps the generator's. How far a joint goes is said in the
+//!   mesh's `<name>.body.ron`. The chest's box rides `UpperChest` where the map
 //!   has one and `Chest` where it doesn't (the look-dev character's rides `UpperChest`), and a document
 //!   naming a bone no body rides is refused, naming the bone that does.
 //!
@@ -28,10 +31,6 @@
 //!             // The chest's box, as wide and deep as its plates.
 //!             Chest: (half_extents: (0.5, 0.3, 0.38), mass: 20.0),
 //!             RightLowerArm: (mass: 2.5),
-//!         },
-//!         joints: {
-//!             Head: ConeTwist(swing: 30.0, twist: 40.0),
-//!             LeftLowerLeg: Hinge(min: -5.0, max: 120.0),
 //!         },
 //!     ),
 //! )
@@ -47,6 +46,12 @@ use sapphire_serialize::cooked::{self, AlignedVec, CookedError};
 use sapphire_serialize::{AssetId, DocumentError};
 use serde::{Deserialize, Serialize};
 
+mod frame;
+mod profile;
+
+pub use frame::{Frame, is_unit, unit};
+pub use profile::{BodyShape, RagdollBody, RagdollError, RagdollJoint, RagdollProfile, rest_frames};
+
 use crate::rig::HumanBone;
 
 /// What a cooked ragdoll profile's file name ends with.
@@ -55,7 +60,7 @@ pub const RAGDOLL_EXTENSION: &str = "sragdoll";
 pub const RAGDOLL_SUB_ASSET: &str = "ragdoll";
 /// What an override document's file name ends with, beside its source's stem.
 pub const RAGDOLL_DOCUMENT_EXTENSION: &str = "ragdoll.ron";
-/// The most bodies a ragdoll has (`sapphire_anim::ragdoll::MAX_RAGDOLL_BODIES`).
+/// The most bodies a ragdoll has.
 pub const MAX_BODIES: usize = 24;
 
 /// A body's shape, in its own frame about its middle, in the skeleton's model units.
@@ -86,15 +91,8 @@ pub struct CookedBody {
     pub turn: [f32; 4],
 }
 
-/// How far a joint lets its child turn, in radians.
-#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-#[rkyv(derive(Debug))]
-pub enum CookedLimit {
-    ConeTwist { swing: f32, twist_min: f32, twist_max: f32 },
-    Hinge { min: f32, max: f32 },
-}
-
-/// A joint between two bodies by their indices, its anchors, axes and references in each body's frame.
+/// Where two bodies meet, by their indices in [`CookedRagdoll::bodies`]: a point in each body's own frame, one and the same
+/// as the skeleton rests. How far one turns from the other is said by the character's body.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct CookedJoint {
@@ -102,11 +100,6 @@ pub struct CookedJoint {
     pub child: u16,
     pub anchor_in_parent: [f32; 3],
     pub anchor_in_child: [f32; 3],
-    pub axis_in_parent: [f32; 3],
-    pub axis_in_child: [f32; 3],
-    pub reference_in_parent: [f32; 3],
-    pub reference_in_child: [f32; 3],
-    pub limit: CookedLimit,
 }
 
 /// A cooked ragdoll profile. See the [module docs](self).
@@ -121,8 +114,8 @@ pub struct CookedRagdoll {
 }
 
 impl Versioned for CookedRagdoll {
-    /// 1: M6 A13.
-    const VERSION: u32 = 1;
+    /// 1: M6 A13. 2: its joints say nothing of how far they go.
+    const VERSION: u32 = 2;
 }
 
 /// A ragdoll profile or its override document that can't be read.
@@ -155,7 +148,7 @@ impl CookedRagdoll {
 
     /// Reads cooked bytes in place, whose start must be 16-byte aligned, checking the envelope, the archive
     /// and what it says by itself: between 1 and [`MAX_BODIES`] bodies, every joint joining two of them, and
-    /// every number finite. That it fits a skeleton is `sapphire_anim`'s profile check, against that skeleton.
+    /// every number finite. That it fits a skeleton is [`RagdollProfile::check`]'s to say.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedCookedRagdoll, RagdollAssetError> {
         let archived = cooked::access::<Self>(bytes)?;
         archived.validate().map_err(RagdollAssetError::Damaged)?;
@@ -206,20 +199,7 @@ impl ArchivedCookedRagdoll {
             if usize::from(joint.parent) >= count || usize::from(joint.child) >= count {
                 return Err(format!("joint {index} joins a body that isn't there"));
             }
-            let limit = match joint.limit {
-                CookedLimit::ConeTwist { swing, twist_min, twist_max } => [swing, twist_min, twist_max],
-                CookedLimit::Hinge { min, max } => [min, max, 0.0],
-            };
-            let numbers: [&[f32]; 7] = [
-                &joint.anchor_in_parent,
-                &joint.anchor_in_child,
-                &joint.axis_in_parent,
-                &joint.axis_in_child,
-                &joint.reference_in_parent,
-                &joint.reference_in_child,
-                &limit,
-            ];
-            if !finite(&numbers) {
+            if !finite(&[&joint.anchor_in_parent, &joint.anchor_in_child]) {
                 return Err(format!("joint {index} has a number that isn't finite"));
             }
         }
@@ -235,9 +215,6 @@ pub struct RagdollOverride {
     /// Bodies by the humanoid bone each rides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bodies: BTreeMap<HumanBone, BodyOverride>,
-    /// Joints by the humanoid bone of the body each holds to its parent.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub joints: BTreeMap<HumanBone, JointOverride>,
 }
 
 impl Versioned for RagdollOverride {
@@ -258,27 +235,23 @@ pub struct BodyOverride {
     pub half_extents: Option<[f32; 3]>,
 }
 
-/// A joint's limits, in degrees: the kind the generator gives that joint (a ball joint's cone and twist each
-/// way, or a hinge's range from where it rests).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum JointOverride {
-    ConeTwist { swing: f32, twist: f32 },
-    Hinge { min: f32, max: f32 },
-}
-
 impl RagdollOverride {
-    /// Reads a document and checks what it can say by itself.
+    /// Reads a document and checks what it can say by itself. One of 0.3.0's that sets `joints` is told where they went.
     pub fn parse(text: &str) -> Result<Self, RagdollAssetError> {
-        let document: Self = sapphire_serialize::from_ron(text)
-            .map_err(|error| RagdollAssetError::Document(Box::new(error)))?;
+        let document: Self =
+            sapphire_serialize::from_ron(text).map_err(|error| match error.unknown_field() {
+                Some(field @ "joints") => invalid(
+                    field,
+                    "how far a joint goes is its mesh's body's to say: set `limits` in `<name>.body.ron`",
+                ),
+                _ => RagdollAssetError::Document(Box::new(error)),
+            })?;
         document.check()?;
         Ok(document)
     }
 
     /// Checks everything that needs nothing outside the document, naming the field: every mass, radius and
-    /// extent finite and above zero, a body setting at least one, a cone's swing over 0° to 180° and its twist
-    /// 0° to 180°, and a hinge's range in order within ±180°.
+    /// extent finite and above zero, and a body setting at least one.
     pub fn check(&self) -> Result<(), RagdollAssetError> {
         let positive = |field: String, value: f32| {
             if value.is_finite() && value > 0.0 {
@@ -308,29 +281,6 @@ impl RagdollOverride {
                 positive(format!("{field}.half_extents[{axis}]"), *value)?;
             }
         }
-        for (bone, joint) in &self.joints {
-            let field = format!("joints.{bone:?}");
-            let in_range =
-                |value: f32, low: f32, high: f32| value.is_finite() && value >= low && value <= high;
-            match *joint {
-                JointOverride::ConeTwist { swing, twist } => {
-                    if !(in_range(swing, 0.0, 180.0) && swing > 0.0) {
-                        return Err(invalid(format!("{field}.swing"), "a cone's swing is over 0° to 180°"));
-                    }
-                    if !in_range(twist, 0.0, 180.0) {
-                        return Err(invalid(format!("{field}.twist"), "a twist each way is 0° to 180°"));
-                    }
-                }
-                JointOverride::Hinge { min, max } => {
-                    if !(in_range(min, -180.0, 180.0) && in_range(max, -180.0, 180.0) && min <= max) {
-                        return Err(invalid(
-                            field,
-                            "a hinge turns from `min` to `max`, in order, within ±180°",
-                        ));
-                    }
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -350,10 +300,6 @@ mod tests {
             bodies: {
                 Chest: (half_extents: (0.5, 0.3, 0.38), mass: 20.0),
                 RightLowerArm: (mass: 2.5),
-            },
-            joints: {
-                Head: ConeTwist(swing: 30.0, twist: 40.0),
-                LeftLowerLeg: Hinge(min: -5.0, max: 120.0),
             },
         ),
     )"#;
@@ -381,11 +327,6 @@ mod tests {
                 child: 1,
                 anchor_in_parent: [0.0, 0.1, 0.0],
                 anchor_in_child: [0.0, -0.2, 0.0],
-                axis_in_parent: [0.0, 1.0, 0.0],
-                axis_in_child: [0.0, 1.0, 0.0],
-                reference_in_parent: [0.0, 0.0, 1.0],
-                reference_in_child: [0.0, 0.0, 1.0],
-                limit: CookedLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             }],
         }
     }
@@ -421,8 +362,7 @@ mod tests {
             |p| p.bodies[1].mass = f32::NAN,
             |p| p.bodies[0].shape = CookedShape::Box { half_extents: [0.1, f32::INFINITY, 0.1] },
             |p| p.joints[0].child = 2,
-            |p| p.joints[0].axis_in_child[1] = f32::NAN,
-            |p| p.joints[0].limit = CookedLimit::Hinge { min: 0.0, max: f32::NAN },
+            |p| p.joints[0].anchor_in_child[1] = f32::NAN,
         ];
         for spoil in cases {
             let mut profile = profile();
@@ -436,7 +376,6 @@ mod tests {
     fn an_override_reads_and_writes() {
         let document = RagdollOverride::parse(DOCUMENT).expect("parses");
         assert_eq!(document.bodies[&HumanBone::Chest].mass, Some(20.0));
-        assert_eq!(document.joints[&HumanBone::LeftLowerLeg], JointOverride::Hinge { min: -5.0, max: 120.0 });
         let text = sapphire_serialize::to_ron(&document).expect("writes");
         assert_eq!(RagdollOverride::parse(&text).expect("reads what it wrote"), document);
     }
@@ -446,6 +385,10 @@ mod tests {
         let text = DOCUMENT.replacen("(mass: 2.5)", "(mass: 2.5, friction: 0.5)", 1);
         let error = RagdollOverride::parse(&text).expect_err("no such field").to_string();
         assert!(error.contains("friction"), "{error}");
+        let text =
+            DOCUMENT.replacen("bodies:", "joints: {Head: ConeTwist(swing: 30.0, twist: 40.0)}, bodies:", 1);
+        let error = RagdollOverride::parse(&text).expect_err("a joint's limits are its body's").to_string();
+        assert!(error.contains("`joints`") && error.contains("`limits` in `<name>.body.ron`"), "{error}");
         let text = DOCUMENT.replacen("Chest:", "Tail:", 1);
         assert!(RagdollOverride::parse(&text).is_err(), "nor a bone no humanoid has");
     }
@@ -470,15 +413,6 @@ mod tests {
                     HumanBone::Head,
                     BodyOverride { radius: Some(f32::NAN), ..BodyOverride::default() },
                 );
-            }),
-            ("`joints.Head.swing`", |d| {
-                d.joints.insert(HumanBone::Head, JointOverride::ConeTwist { swing: 0.0, twist: 10.0 });
-            }),
-            ("`joints.Head.twist`", |d| {
-                d.joints.insert(HumanBone::Head, JointOverride::ConeTwist { swing: 10.0, twist: 200.0 });
-            }),
-            ("`joints.LeftLowerLeg`", |d| {
-                d.joints.insert(HumanBone::LeftLowerLeg, JointOverride::Hinge { min: 90.0, max: 10.0 });
             }),
         ];
         for (field, spoil) in cases {

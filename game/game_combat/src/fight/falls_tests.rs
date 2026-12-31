@@ -2,20 +2,20 @@
 //! refused and counted, the fixed bodies never falling, and a zone trip standing every ragdoll up on the
 //! new zone's ground.
 
-use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
 use sapphire_anim::{Clip, GraphProgram, PackedRotation, VectorRange};
+use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
 use sapphire_gameplay::TickActions;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 use sapphire_math::{Quat, Vec3};
 use sapphire_moves::Weight;
 use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
 
-use super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting, fighting_on};
+use super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting, fighting_on, with_body};
 use super::*;
 
 /// Ragdolls of the test skeleton's hips and spine, two bodies each.
 fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
-    let profile = sapphire_anim::RagdollProfile {
+    let profile = sapphire_assets::ragdoll::RagdollProfile {
         bodies: vec![
             RagdollBody {
                 joint: 0,
@@ -37,14 +37,9 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
             child: 1,
             anchor_in_parent: Vec3::new(0.0, 0.4, 0.0),
             anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
-            axis_in_parent: Vec3::Y,
-            axis_in_child: Vec3::Y,
-            reference_in_parent: Vec3::Z,
-            reference_in_child: Vec3::Z,
-            limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
         }],
     };
-    falls::Mold { profile, limits: BodyLimits::default(), pose }
+    falls::Mold { profile, limits: with_body().1.into(), pose }
 }
 
 /// The warriors' falls stocked on `scene`, as many as its tier holds, with the arena's ground under everyone.
@@ -609,7 +604,7 @@ fn a_knockdowns_recover_shows_the_graphs_pose_on_its_tick() {
     let bytes = clip().to_cooked().expect("cooked");
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let reactions = sapphire_anim::RagdollReactions::shipped();
+    let reactions = sapphire_stage::ragdolls::RagdollReactions::shipped();
     let knockdown = Name::new("knockdown");
     for rise in [Some(58), Some(30), None] {
         let (mut on, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);

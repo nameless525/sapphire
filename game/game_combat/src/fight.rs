@@ -23,9 +23,9 @@ use crate::dialogue::DialogueRunner;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use sapphire_anim::ragdoll::CookedRagdoll;
 use sapphire_anim::{AnimStats, FaceOrder, Skeleton};
 use sapphire_assets::mesh::Mesh;
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::{AssetId, Handle};
 #[cfg(feature = "dev")]
 use sapphire_camera::CameraTuning;
@@ -47,7 +47,7 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
 use sapphire_stage::cutin::CutInShot;
-use sapphire_stage::ragdolls::{BodyLimits, MeshBody, RagdollSlots, ragdoll_cap};
+use sapphire_stage::ragdolls::{MeshBody, RagdollSlots, ragdoll_cap};
 use sapphire_time::{
     SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, ScaledClock, Stopwatch, TICK_HZ, TimeScale,
 };
@@ -755,20 +755,18 @@ impl FightShow {
         }
         let kind = self.kind_assets(place).map_err(|error| error.to_string())?;
         let skin = content.mesh_copy(kind.look.mesh).and_then(|mesh| mesh.skin.as_ref());
-        let skeleton = kind.skeleton.as_ref().and_then(|skeleton| content.read(skeleton));
-        let (Some(skin), Some(skeleton)) = (skin, skeleton) else {
+        let skeleton = kind.skeleton.as_ref().and_then(|handle| Some((handle, content.read(handle)?)));
+        let (Some(skin), Some((handle, skeleton))) = (skin, skeleton) else {
             return Err("its skin or skeleton isn't loaded".to_owned());
         };
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
-        let limits = kind
-            .skeleton
-            .as_ref()
-            .map_or_else(|| Ok(BodyLimits::default()), |skeleton| kind.body.limits(skeleton, content));
-        limits
-            .and_then(|limits| Ok((limits, enemy::falls(skin, skeleton, cooked)?)))
-            .map(|(limits, made)| made.map(|(profile, pose)| falls::Mold { profile, limits, pose }))
-            .map_err(|error| format!("enemy {}: {error}", kind.id))
+        let failed = |error| format!("enemy {}: {error}", kind.id);
+        let Some((profile, pose)) = enemy::falls(skin, skeleton, cooked).map_err(failed)? else {
+            return Ok(None);
+        };
+        let limits = kind.body.limits(handle, content).map_err(failed)?;
+        Ok(limits.map(|limits| falls::Mold { profile, limits, pose }))
     }
 
     /// Whether the ragdoll profile or the body of the kind at `place` has a new version since its falls were last

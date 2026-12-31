@@ -90,7 +90,7 @@ An earlier version of this design missed the limit over 1 mm on the first seven 
 
 **The ground is one static shape of our own**, over fixed room for 128 boxes, spheres, capsules, planes and triangles. New ground changes what the shape holds and touches no heap and no tree. Jolt's narrow phase meets each piece as it would its own shape, and an edge that two triangles of one surface share is no edge to catch on.
 
-**The rules stay the engine's.** `sapphire_ragdoll` (L4) has the damping, the drives and the rules for coming to rest, and Jolt solves contacts, joints and limits. What isn't the solver's (profiles, reading a pose into bodies and back, when to sleep) stays in `sapphire_anim`, since the cooker uses that crate and may not reach physics.
+**The rules stay the engine's.** `sapphire_ragdoll` (L4) has the damping, the drives and the rules for coming to rest, and Jolt solves contacts, joints and limits. The profiles that the cook makes are in `sapphire_pose_formats`, since the cooker may not reach physics.
 
 **Drives are the engine's own rule**, not Jolt's motors: each body is turned toward its target in the world's space, and nothing pushes back on its parent. In the benchmark before this, motors by frequency never came back to the pose, and by stiffness only did with two steps.
 

@@ -6,7 +6,7 @@
 //!
 //! The cook reads the skeleton and the map as this cook made them (the rig and the skeleton after a mobile
 //! skeleton cut), so it runs after them, generates the profile with
-//! [`RagdollProfile::humanoid`](sapphire_anim::ragdoll::RagdollProfile::humanoid), the same scalar rules and the
+//! [`RagdollProfile::humanoid`](sapphire_assets::ragdoll::RagdollProfile::humanoid), the same scalar rules and the
 //! same bytes on every architecture, and changes it by the override document beside the source,
 //! `<name>.ragdoll.ron` ([`document_path`]), if there is one: a [`RagdollOverride`].
 //!
@@ -15,19 +15,19 @@
 //!   as none, and a cook warning naming the source and why ([`Cooked::warning`]).
 //!   The fault is the source's, and its kinds play their authored defeats, as before M6 A13.
 //! - **With one,** that is a refusal, since the fault is the document's to fix; so is a document that doesn't
-//!   read, names a bone with no body or joint, gives a box a radius, a joint limits of the other kind, or leaves
-//!   a profile the solver would refuse, each by its field. A document beside a source that plans no profile
-//!   is refused when the cook plans ([`RagdollCookError::Unplanned`]): one sharing another's skeleton (its
-//!   document is the owner's), one with no skin, and one with no humanoid map ([`RagdollCookError::NoMap`]).
+//!   read, names a bone with no body, gives a box a radius, or leaves a profile the solver would refuse, each by
+//!   its field. A document beside a source that plans no profile is refused when the cook plans
+//!   ([`RagdollCookError::Unplanned`]): one sharing another's skeleton (its document is the owner's), one with no
+//!   skin, and one with no humanoid map ([`RagdollCookError::NoMap`]).
 //!
 //! The document isn't a source of its own: no sidecar, no asset, read only by its source's ragdoll.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sapphire_anim::ragdoll::{RagdollError, RagdollProfile};
 use sapphire_assets::ragdoll::{
-    CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollAssetError, RagdollOverride,
+    CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollAssetError, RagdollError,
+    RagdollOverride, RagdollProfile,
 };
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::Skeleton;
@@ -41,7 +41,7 @@ use crate::sources::Sources;
 pub const IMPORTER: Stage = Stage { name: "ragdoll override", version: 1 };
 /// The generator and the `.sragdoll` writer. Bump it whenever they write other bytes for the same skeleton,
 /// map and document.
-pub const COOKER: Stage = Stage { name: "sragdoll", version: 3 };
+pub const COOKER: Stage = Stage { name: "sragdoll", version: 4 };
 
 /// A skeleton's ragdoll profile, beside it.
 pub const RECIPE: Recipe = Recipe {

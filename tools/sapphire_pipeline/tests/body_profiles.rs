@@ -667,7 +667,11 @@ fn a_body_that_cannot_be_made_warns_on_every_cook() {
             .expect("the warrior plans a body");
         assert_eq!(body.status, status);
         let warning = body.warning.as_deref().unwrap_or_else(|| panic!("{status:?}: no warning"));
-        assert!(warning.starts_with("cooks no body profile: its skeleton makes no body"), "{warning}");
+        assert!(
+            warning.starts_with("cooks no body profile, so its kinds never fall as ragdolls"),
+            "{warning}"
+        );
+        assert!(warning.contains(": its skeleton makes no body"), "{warning}");
         let none = Physique::from_cooked(&aligned(&fs::read(&body.output).unwrap())).unwrap();
         assert!(none.is_none(), "{status:?}");
         assert!(!report_path(&body.output).exists(), "{status:?}: nothing to report on");

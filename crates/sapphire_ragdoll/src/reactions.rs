@@ -8,15 +8,16 @@ use bevy_reflect::TypePath;
 use sapphire_body_pose::HitTaken;
 use sapphire_math::det::exp;
 use sapphire_math::{Mat4, Vec3};
+use sapphire_pose_formats::ragdoll::MAX_BODIES;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use super::fall::blow_in_world;
-use super::{BodyGroup, MAX_RAGDOLL_BODIES, RagdollThrow};
+use crate::fall::{RagdollThrow, blow_in_world};
+use crate::rig::BodyGroup;
 
 /// The shipped numbers (see [`RagdollReactions::shipped`]).
-const SHIPPED: &str = include_str!("../../default_ragdoll_reactions.ron");
+const SHIPPED: &str = include_str!("../default_ragdoll_reactions.ron");
 
 /// How hard a powered ragdoll's joints pull a body group toward its target (M6 A12).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,7 +137,7 @@ impl RagdollReactions {
         Ok(())
     }
 
-    /// The drives by [`BodyGroup`], as [`super::Ragdoll::start_powered`] takes them.
+    /// The drives by [`BodyGroup`], as [`crate::Ragdoll::start_powered`] takes them.
     #[must_use]
     pub fn drives(&self) -> [RagdollDrive; 3] {
         let mut drives = [self.torso; 3];
@@ -153,7 +154,7 @@ impl RagdollReactions {
     }
 
     /// The blow `hit` gives a body standing at `world_from_model` (facing its +Z, its left +X), as
-    /// [`super::Ragdoll::strike`] takes it: along the blow's push, turned into the world, by its weight, and
+    /// [`crate::Ragdoll::strike`] takes it: along the blow's push, turned into the world, by its weight, and
     /// turning away from a blow from either side. Allocates nothing.
     #[must_use]
     pub fn strike(&self, hit: &HitTaken, world_from_model: &Mat4) -> RagdollThrow {
@@ -181,7 +182,7 @@ impl RagdollReactions {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ComingBack {
     /// The last frame with time in it: its tick, and how far off each body was, in metres and in radians.
-    last: Option<(f64, [(f32, f32); MAX_RAGDOLL_BODIES])>,
+    last: Option<(f64, [(f32, f32); MAX_BODIES])>,
 }
 
 impl ComingBack {
@@ -197,7 +198,7 @@ impl ComingBack {
         if self.last.is_some_and(|(last, _)| tick <= last) {
             return false;
         }
-        let mut now = [(0.0, 0.0); MAX_RAGDOLL_BODIES];
+        let mut now = [(0.0, 0.0); MAX_BODIES];
         now.iter_mut().zip(off).for_each(|(to, off)| *to = off);
         let Some((last, before)) = self.last.replace((tick, now)) else { return false };
         // How many frames as long as this one a tick is.
@@ -212,7 +213,8 @@ impl ComingBack {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_math::{Quat, Vec2};
+    use sapphire_math::Vec2;
+    use sapphire_math::det::quat_from_rotation_y;
 
     use super::*;
 
@@ -292,7 +294,7 @@ mod tests {
     fn a_strike_follows_the_blow_into_the_world() {
         let reactions = RagdollReactions::shipped();
         let facing_x =
-            Mat4::from_rotation_translation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::ONE);
+            Mat4::from_rotation_translation(quat_from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::ONE);
         let front = HitTaken::new(Vec2::new(0.0, 1.0), None, 2, 0.0).expect("a hit");
         let strike = reactions.strike(&front, &facing_x);
         assert!((strike.velocity - Vec3::new(-reactions.strike[2], 0.0, 0.0)).length() < 1e-5, "{strike:?}");
@@ -302,5 +304,27 @@ mod tests {
         let drives = reactions.drives();
         assert_eq!(drives[BodyGroup::Legs.index()], reactions.legs);
         assert_eq!(reactions.timing(true), reactions.from_landing);
+    }
+
+    /// A driven body's speed and spin, less its target's, decay by e^(−2ζω) a second whatever the sub-steps cut
+    /// it into (M6 A12): over a phone's 30 Hz frame and a desktop's 60 Hz one, in one sub-step or eight, each
+    /// shipped drive keeps what the continuous decay keeps, within 1%.
+    #[test]
+    fn the_drives_damping_is_the_same_each_second_however_the_frame_is_cut() {
+        let reactions = RagdollReactions::shipped();
+        for (group, drive) in reactions.drives().into_iter().enumerate() {
+            for frame in [1.0 / 30.0, 1.0 / 60.0_f32] {
+                let continuous = exp(-2.0 * drive.damping * std::f32::consts::TAU * drive.frequency * frame);
+                for substeps in [1_u8, 2, 4, 8] {
+                    let step = frame / f32::from(substeps);
+                    let kept =
+                        (0..substeps).fold(1.0_f32, |kept, _| kept * (1.0 - drive.damping_share(step)));
+                    assert!(
+                        (kept - continuous).abs() <= 0.01 * continuous,
+                        "group {group}, a {frame} s frame in {substeps}: kept {kept}, not {continuous}"
+                    );
+                }
+            }
+        }
     }
 }

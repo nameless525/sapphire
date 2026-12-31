@@ -16,21 +16,26 @@
 use std::alloc::System;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::{env, fs, process};
 
-use sapphire_anim::ragdoll::{BodyGroup, BodyShape, CookedRagdoll, RagdollProfile, RagdollReactions};
-use sapphire_anim::{CharacterPose, HitTaken, RagdollGround, RagdollShape, Transform};
+use sapphire_anim::{CharacterPose, HitTaken, Transform};
 use sapphire_assets::mesh::Mesh;
+use sapphire_assets::physique::body_on;
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::Skeleton;
+use sapphire_body::{Body, Physique};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_math::det::{mat4_inverse, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_pipeline::cook::{self, Cook, CookOptions};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::refusal::Refusal;
-use sapphire_ragdoll::{Ragdoll, RagdollQuality};
+use sapphire_ragdoll::{
+    BodyGroup, BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
+    RagdollShape,
+};
 use sapphire_serialize::cooked::AlignedVec;
 
 #[global_allocator]
@@ -100,13 +105,14 @@ fn cook_tree(tree: &Path, cook: Cook) -> Result<BTreeMap<String, Vec<u8>>, cook:
         .collect())
 }
 
-/// A skeleton and the profile cooked beside it.
+/// A skeleton, the profile cooked beside it and the body of the mesh that owns it.
 struct Cooked {
     name: String,
     /// A kind of enemy's, whose driver is held to [`DRIVER_BYTES`].
     enemy: bool,
     skeleton: AlignedVec,
     ragdoll: AlignedVec,
+    body: AlignedVec,
 }
 
 impl Cooked {
@@ -117,13 +123,19 @@ impl Cooked {
             .unwrap_or_else(|error| panic!("{}: {error}", self.name))
     }
 
+    fn body(&self) -> Arc<Body> {
+        let body = Physique::read(&self.body).unwrap().to_native();
+        let rig = body.rig;
+        Arc::new(body_on(body, rig, Skeleton::read(&self.skeleton).unwrap()).unwrap().expect("a body"))
+    }
+
     fn pose(&self) -> CharacterPose {
         CharacterPose::new(Skeleton::read(&self.skeleton).unwrap(), &[], &[], Vec::new())
     }
 }
 
-/// The source `relative` alone (with `also` beside it), cooked on desktop: its skeleton and ragdoll, by its
-/// stem.
+/// The source `relative` alone (with `also` beside it), cooked on desktop: its skeleton, ragdoll and body,
+/// by its stem.
 fn cook_alone(name: &str, relative: &str, also: &[&str]) -> Cooked {
     cook_alone_on(name, relative, also, Cook::Desktop)
 }
@@ -137,7 +149,13 @@ fn cook_alone_on(name: &str, relative: &str, also: &[&str], cook: Cook) -> Cooke
     let files = cook_tree(&tree.0, cook).unwrap_or_else(|error| panic!("{relative}: {error:?}"));
     let stem = Path::new(relative).file_stem().unwrap().to_str().unwrap();
     let file = |extension: &str| aligned(&files[&format!("{stem}.{extension}")]);
-    Cooked { name: name.to_owned(), enemy: false, skeleton: file("sskel"), ragdoll: file("sragdoll") }
+    Cooked {
+        name: name.to_owned(),
+        enemy: false,
+        skeleton: file("sskel"),
+        ragdoll: file("sragdoll"),
+        body: file("sphysique"),
+    }
 }
 
 /// The shipped skeletons: the common enemy kinds' (the captain wears the warrior's mesh; the Ember Lancer shares
@@ -331,9 +349,9 @@ fn drop_on(
 fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds() {
     for cooked in shipped() {
         let profile = cooked.profile();
-        let pose = cooked.pose();
+        let (body, pose) = (cooked.body(), cooked.pose());
         let (ragdoll, made) =
-            alloc::count_in_scope(|| Ragdoll::new(&profile, &pose).expect("a valid profile"));
+            alloc::count_in_scope(|| Ragdoll::new(&profile, body, &pose).expect("a valid profile"));
         let mut ragdoll = ragdoll;
         let rest = pose.rest().to_vec();
         let mass: f32 = profile.bodies.iter().map(|body| body.mass).sum();
@@ -376,7 +394,7 @@ fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds
 }
 
 /// The target a powered ragdoll of `profile` drives toward at `ticks` (M6 A12), turned a quarter about up: still,
-/// the rest pose; moving, as `sapphire_anim`'s `ragdoll_drives` moves its humanoid (as a reaction's clip moves
+/// the rest pose; moving, as `sapphire_ragdoll`'s own tests move theirs (as a reaction's clip moves
 /// under its drives), its first torso body's joint above the root (the spine) swaying forward and back, its
 /// arms' first bodies (hung from the torso) lifting, and walked at 1 m/s along +Z and turning about up.
 fn target_of(
@@ -456,7 +474,7 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
     for cooked in shipped() {
         let profile = cooked.profile();
         let pose = cooked.pose();
-        let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+        let mut ragdoll = Ragdoll::new(&profile, cooked.body(), &pose).expect("a valid profile");
         let groups = ragdoll.groups().to_vec();
         let figure = (&profile, &groups[..]);
         let rest = pose.rest().to_vec();
@@ -551,22 +569,20 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
 }
 
 /// The cooked bytes are pinned: a cook on any architecture writes these (CI's x86-64 holds the AArch64 pins).
-/// On AArch64 every rest rotation the generator read is the one the run time's pose normalizes, so each profile
-/// is the one the run-time generator made there before M6 A13, and Metal's ragdoll goldens hold. On x86-64 the
-/// look-dev character's differs from the old run-time one in the head's last bits (SSE2 sums the rotation's
-/// squares in another order); the enemies' keep their bytes.
+/// On AArch64 every rest rotation the generator read is the one the run time's pose normalizes. On x86-64 the
+/// look-dev character's isn't, in its last bits: SSE2 sums the rotation's squares in another order.
 #[test]
 fn the_cooked_profiles_are_the_same_bytes_everywhere() {
     let pins = [
-        ("warrior", "010a7bea20a87719d0755a74ef08a570778ca20c19fd8c37fe662f509de0e5ab"),
-        ("lancer", "faca75612972b3daf247c251c4232a78764534a996da5c366144e7ae05d0ea7a"),
+        ("warrior", "aedb68525e55aa210ec47710cbba9cd0965e03a1ce13985ece41987fb2d0f686"),
+        ("lancer", "424c29cfe6e2c016393849f57118770725ef9c7b3eac0890c4366da6d87b9c38"),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "b33967600087adb9394b2203d89218017a2e46b4ecb416aac7585764173438dd",
+            "0a20e6aae6062a6f3e86c32f42590201e48a8cc0cd1108856c4f64b0f4e69889",
         ),
-        ("look-dev character", "09bd729cc3117d04fc3aa7b256a4420001331642cb342911875dbfb234ec808b"),
-        ("hero", "b7ae809dff9f8ce7f5f4ee4d084cc20a7d1e77d243516cf488ae86ea77419c39"),
-        ("wren", "e6b32b73cf979a95e16350a1100f7058653f6f41bc2b3656de8be75bdbe0d93f"),
+        ("look-dev character", "2fd785120b79f14b1c786a4d5043d7724dec6fa3b9e9d0e11d7f7c46883f0fec"),
+        ("hero", "b489fd4740881259caddb5ca944c3aef19be9761078179bb5e7a38ab5b2204c1"),
+        ("wren", "ff296028d4dc426ed24ecd966535c52e628abebba24b7de2206a5c68627c0547"),
     ];
     for (name, pin) in pins {
         let cooked = shipped().iter().find(|cooked| cooked.name == name).unwrap_or_else(|| panic!("{name}"));
@@ -617,9 +633,7 @@ fn an_override_changes_what_it_names_and_is_refused_by_its_field() {
         let text = format!("(type: \"sapphire::assets::RagdollOverride\", version: 1, data: ({data}))");
         fs::write(&document, text).unwrap();
     };
-    write(
-        "bodies: { Chest: (mass: 20.0, half_extents: (0.2, 0.15, 0.12)), LeftLowerArm: (radius: 0.05) }, joints: { LeftLowerLeg: Hinge(min: 0.0, max: 120.0) }",
-    );
+    write("bodies: { Chest: (mass: 20.0, half_extents: (0.2, 0.15, 0.12)), LeftLowerArm: (radius: 0.05) }");
     let files = cook_tree(&tree.0, Cook::Desktop).unwrap();
     let skeleton = aligned(&files["warrior.sskel"]);
     let joints = Skeleton::read(&skeleton).unwrap().len();
@@ -636,14 +650,11 @@ fn an_override_changes_what_it_names_and_is_refused_by_its_field() {
         (chest.mass, chest.shape),
         (20.0, BodyShape::Box { half_extents: Vec3::new(0.2, 0.15, 0.12) })
     );
-    let joints_differ =
-        (0..plain.joints.len()).filter(|&joint| plain.joints[joint] != changed.joints[joint]).count();
-    assert_eq!(joints_differ, 1, "the left knee");
+    assert_eq!(changed.joints, plain.joints);
 
     for (data, field) in [
         ("bodies: { Hips: (radius: 0.1) }", "bodies.Hips.radius"),
         ("bodies: { LeftHand: (mass: 1.0) }", "bodies.LeftHand"),
-        ("joints: { Head: Hinge(min: 0.0, max: 10.0) }", "joints.Head"),
         ("bodies: { Chest: (mass: -1.0) }", "bodies.Chest.mass"),
     ] {
         write(data);

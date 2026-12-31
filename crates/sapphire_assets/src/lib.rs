@@ -161,7 +161,6 @@ pub mod phonemes;
 pub mod physique;
 mod pipeline_key;
 pub mod probes;
-pub mod ragdoll;
 pub mod ramp;
 pub mod reflections;
 pub mod score;
@@ -175,7 +174,7 @@ pub mod voice;
 
 pub use kind::{AssetError, AssetKind};
 pub use pipeline_key::{PipelineKey, SlotMaterial};
-pub use sapphire_pose_formats::{clip, graph, rig, skeleton};
+pub use sapphire_pose_formats::{clip, graph, ragdoll, rig, skeleton};
 pub use sapphire_serialize::{AssetId, ParseAssetIdError};
 pub use server::{
     Asset, AssetBudgets, AssetChange, AssetServer, AssetSlot, AssetStats, CpuResident, Handle, LoadError,

@@ -67,7 +67,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_ecs` | Pinned `bevy_ecs` and the engine's schedules |
 | L2 | `sapphire_look` | The frame's look as plain data, and CPU models of how the renderer draws it |
 | L2 | `sapphire_moves` | Moves' documents and cooked per-tick data |
-| L2 | `sapphire_pose_formats` | Cooked skeletons, clips, rigs and animation graphs, shared by `sapphire_assets` and the pose evaluator |
+| L2 | `sapphire_pose_formats` | Cooked skeletons, clips, rigs, ragdoll profiles and animation graphs, shared by `sapphire_assets` and the pose evaluator |
 | L2 | `sapphire_reflect` | Reflection, stable type names, schema versions |
 | L2 | `sapphire_rhi` | wgpu device, capability probing, surfaces |
 | L2 | `sapphire_serialize` | Data formats: RON documents, the rkyv cooked envelope, `AssetId` |
@@ -86,7 +86,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L3 | `sapphire_render` | The renderer: anime character shading, environment, shadows, post, the frame graph, quality tiers |
 | L3 | `sapphire_tod` | Time of day's keys, timelines and how they blend into the look |
 | L3 | `sapphire_body_pose` | CPU pose evaluation (sampling, blending, IK) shared by simulation and presentation |
-| L3 | `sapphire_anim` | Presentation animation: jobs, secondary motion, and what ragdolls are made from |
+| L3 | `sapphire_anim` | Presentation animation: jobs and secondary motion |
 | L3 | `sapphire_contact_solver` | From contacts to poses: several bodies posed at once, so that hands meet and feet stay |
 | L3 | `sapphire_physics` | The collision world, its statics in Jolt: kinematic bodies, move-and-collide, queries. And jointed figures, each in a Jolt world of its own |
 | L3 | `sapphire_nav` | Path search over a navmesh inside the fixed step |
@@ -176,7 +176,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Rule | Enforced by |
 |---|---|
 | Crates depend only on lower layers and listed same-layer edges; nothing depends on a tool; every crate and feature is placed (R1, R8) | `cargo xtask check-layers` reading `xtask/layers.toml` (Lint job) |
-| Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not ([ADR 0006](docs/adr/0006-how-subsystems-join.md)) | `check-layers`, which prints the path |
+| Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not ([ADR 0006](docs/adr/0006-how-subsystems-join.md)) | `check-layers`, which prints the path; each carries the simulation crates' `clippy.toml` |
 | A crate that names 12 or more workspace crates itself has them listed in `[names]`, each one and no other | `check-layers`; to add one, say why in the change. Any crate may have a list. Give it one at 10 |
 | A type that crates must agree on (`[types]`, such as `SegmentId`) is defined by one crate, and no other defines one of its name | `check-layers` reads every crate's source |
 | `scene.rs`, `content.rs` and `renderer.rs` stay under a ceiling of lines (`[lines]`), counted without their tests | `check-layers`; what a feature does goes in a module of its own |

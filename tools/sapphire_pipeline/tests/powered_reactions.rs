@@ -12,13 +12,11 @@ use std::fs;
 use std::sync::{Arc, OnceLock};
 
 use characters::{TestDir, aligned, characters, content, cook_tree, files_under};
-use sapphire_anim::ragdoll::{ComingBack, CookedRagdoll, RagdollProfile, RagdollReactions, ReactionTiming};
-use sapphire_anim::{
-    CharacterPose, DeathFall, HitTaken, RagdollGround, RagdollShape, Transform, rest_pose, sample,
-};
+use sapphire_anim::{CharacterPose, HitTaken, Transform, rest_pose, sample};
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::Clip;
 use sapphire_assets::physique::body_on;
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton};
 use sapphire_body::{Body, JointLimit, LimitReading, Physique, SegmentId};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize};
@@ -26,7 +24,10 @@ use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{EnemyDocument, MoveSetDocument};
 use sapphire_pipeline::cook::Cook;
 use sapphire_pipeline::meta::{self, sidecar_path};
-use sapphire_ragdoll::{Ragdoll, RagdollQuality};
+use sapphire_ragdoll::{
+    ComingBack, DeathFall, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
+    RagdollShape, ReactionTiming,
+};
 use sapphire_serialize::cooked::AlignedVec;
 
 /// A clip that a heavy reaction of a kind of enemy plays.
@@ -163,12 +164,12 @@ fn body_of(body: &[u8], rig: AssetId, skeleton: &ArchivedSkeleton) -> Arc<Body> 
     Arc::new(body_on(body, rig, skeleton).unwrap().unwrap())
 }
 
-/// A ragdoll as a fight makes it: its profile's, held to `body`.
+/// A ragdoll as a fight makes it: of its profile and `body`.
 fn ragdoll_of(ragdoll: &[u8], skeleton: &ArchivedSkeleton, body: Arc<Body>) -> Ragdoll {
     let profile = CookedRagdoll::read(ragdoll).unwrap();
     let profile = RagdollProfile::from_cooked(profile, skeleton.len()).unwrap();
     let pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
-    Ragdoll::new(&profile, &pose).unwrap().held_to(body).unwrap()
+    Ragdoll::new(&profile, body, &pose).unwrap()
 }
 
 impl Reaction {
@@ -557,7 +558,7 @@ fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
 /// Whoever is let go still in the air, from anywhere in any clip on their skeleton, isn't turned by their own joints: each
 /// socket is where the clip has it, past a neck, a clavicle or a helper in the spine, and each limit open as far. One foot
 /// is, by 4°, in a defeat's clip that swings it some 160° by 47°: the solver's ellipse is a little inside the body's there.
-/// Limbs that begin in each other part, so those poses are left out.
+/// Limbs that begin in each other part, so those poses are left out: at most half of a character's.
 #[test]
 fn nobody_let_go_from_their_own_clips_is_thrown_by_their_joints() {
     let (mut ground, quality) = (RagdollGround::new(), RagdollQuality::DESKTOP_HIGH);
@@ -601,6 +602,12 @@ fn nobody_let_go_from_their_own_clips_is_thrown_by_their_joints() {
             turns.len(),
             worst.0,
             worst.1
+        );
+        assert!(
+            turns.len() >= touched && turns.is_empty() == character.clips.is_empty(),
+            "{}: {touched} left out of {}",
+            character.name,
+            touched + turns.len()
         );
         assert!(often < 0.1 && worst.0 < 5.0, "{}: {often}, and {worst:?}", character.name);
     }

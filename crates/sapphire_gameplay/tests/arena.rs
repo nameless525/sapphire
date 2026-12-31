@@ -159,7 +159,7 @@ fn the_arenas_world_is_the_same_on_every_architecture() {
     assert_eq!(digest, ARENA_WORLD_DIGEST, "the arena's world's digest is {digest:#x}");
 }
 
-const ARENA_WORLD_DIGEST: u64 = 0x41a3_7315_25a5_18cb;
+const ARENA_WORLD_DIGEST: u64 = 0x0525_4ea4_417d_4450;
 
 #[test]
 fn the_document_parses_cooks_and_builds_a_world() {

@@ -370,8 +370,10 @@ Commands:
       Run the recorded combat replays in tests/replays/ with no window or GPU (spec §9, gates 2
       and 4): each must reach this architecture's checksums (checksums.<arch>.txt) with no heap
       allocation in the fixed step. A failure names the first tick that differs. --update takes
-      this architecture's new values, leaving every other architecture's file alone, and stamps
-      a changed move's hash into the replays: then review what moved, as with a golden.
+      this architecture's new values, leaving every other architecture's file alone: then review
+      what moved, as with a golden. If the moves or another table changed, it stamps the new hash
+      only into the replays that still give the same fight, and names the others. For that, run
+      this once before the change: a run that passes keeps the fights in target/replays/fights/.
       target/replays/ always holds this architecture's file as it should be.
   replay --record <name> --scenario <name> --script <name> [--ticks <n>] [--seed <n>]
       Record a new tests/replays/<name>.sreplay from a registered script, and this architecture's

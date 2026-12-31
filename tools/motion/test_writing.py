@@ -278,14 +278,8 @@ class TheTool(Folder):
         ultimate = key_rows(self.read(folder / 'ultimate.keypose.ron'))
         chop, ceremony = moves.light_3(), moves.ultimate()
         for tick in range(11, 20):
-            a, b = finisher[tick], ultimate[tick + 46]
-            self.assertEqual(a.split("morphs: ")[1], b.split("morphs: ")[1])
-            self.assertEqual(b.count('"__sleeve_p8_'), 3)
-            if tick in (12, 14, 15, 18):
-                self.assertIn('morph_only: true', b)
-                self.assertNotIn('pose:', b)
-            else:
-                self.assertEqual(a, b)
+            self.assertEqual(ultimate[tick + 46].count('"__sleeve_p8_'), 3)
+            self.assertEqual(finisher[tick], ultimate[tick + 46])
             first, root, angle = chop.sample(tick)
             second, shifted_root, shifted_angle = ceremony.sample(tick + 46)
             self.assertEqual((first.turns, first.hips, root, angle),
@@ -293,21 +287,22 @@ class TheTool(Folder):
 
         def outside(keys):
             return {t: row for t, row in keys.items() if t < 57 or t > 65}
-        self.assertEqual(outside(ultimate), outside(key_rows(moves.ultimate().ron())))
+        plain = moves.settle_all({move.name: move for move in (build() for build in moves.MOVES)})['ultimate']
+        self.assertEqual(outside(ultimate), outside(key_rows(plain.ron())))
 
-    def test_sleeve_keys_keep_and_interpolate_other_morphs(self):
+    def test_sleeve_weights_keep_other_morphs_and_need_every_tick(self):
         move = moves.ultimate()
-        keys = {key['tick']: key for key in move.keys}
-        keys[57]['morphs'] = {'smile': 0.2}
-        keys[59]['morphs'] = {'smile': 0.8}
-        rows = key_rows(moves.sleeve_document(move, moves.CHOP_SHIFT))
-        for tick, value in [(57, '0.2'), (58, '0.500000000'), (59, '0.8')]:
-            self.assertIn(f'"smile": {value}', rows[tick])
-            self.assertEqual(rows[tick].count('morphs:'), 1)
-        self.assertNotIn('smile', rows[60])
-        keys[59]['ease'] = 'Smooth'
-        with self.assertRaisesRegex(ValueError, 'linear'):
+        with self.assertRaisesRegex(ValueError, 'each of the chop'):
             moves.sleeve_document(move, moves.CHOP_SHIFT)
+        for key in move.keys:
+            if key['tick'] in (57, 59):
+                key['morphs'] = {'smile': 0.2 if key['tick'] == 57 else 0.8}
+        rows = key_rows(moves.sleeve_document(moves.settle(move), moves.CHOP_SHIFT))
+        for tick, value in [(57, '0.2'), (58, '0.5'), (59, '0.8')]:
+            self.assertRegex(rows[tick], rf'"smile": {value}0*[,}}]')
+            self.assertEqual(rows[tick].count('morphs:'), 1)
+            self.assertEqual(rows[tick].count('"__sleeve_p8_'), 3)
+        self.assertNotIn('smile', rows[60])
 
     def test_repeated_pose_writes_publish_nothing(self):
         self.run_tool('--write')

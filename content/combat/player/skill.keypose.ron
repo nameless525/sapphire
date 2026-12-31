@@ -248,10 +248,10 @@
                 LeftShoulder: (y: 3),
                 LeftUpperArm: (x: -38, y: 10.5, z: -63.3),
                 LeftLowerArm: (x: 3.2, y: -72.3, z: -4.4),
-                RightShoulder: (z: -2),
-                RightUpperArm: (x: -100.3, y: 44.7, z: 19.1),
-                RightLowerArm: (x: -24.5, y: 55.2, z: 2.1),
-                RightHand: (x: -95.3, y: -9.5, z: 51.8),
+                RightShoulder: (x: -4, y: -4, z: 6),
+                RightUpperArm: (x: -110.96463, y: 53.97297, z: 8.95817),
+                RightLowerArm: (x: -63.90404, y: 50.72167, z: 1.85216),
+                RightHand: (x: -54.93209, y: -49.39931, z: 34.88432),
             }),
 
             // The sword crosses the front while the collar is still banked behind the belt.

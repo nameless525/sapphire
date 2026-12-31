@@ -731,11 +731,16 @@ impl Replay {
         self.config
     }
 
-    /// Only a verified plain run can migrate to new tables in the headless runner.
-    /// Legacy files cannot establish this after a mismatch.
+    /// Whether it says that its scenario alone set it up. A legacy file says nothing.
     #[must_use]
     pub fn recorded_plain(&self) -> bool {
         self.identity.as_ref().is_some_and(|identity| !identity.configured)
+    }
+
+    /// Whether it says that an app set it up further than its scenario does, which no headless runner can.
+    #[must_use]
+    pub fn recorded_configured(&self) -> bool {
+        self.identity.as_ref().is_some_and(|identity| identity.configured)
     }
 
     /// Whether LockOn records the resolved binding level. Legacy files and scripts use pulses.

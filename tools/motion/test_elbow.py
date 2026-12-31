@@ -11,10 +11,10 @@ import hero_reactions
 import locomotion
 import moves
 from elbow import (
-    ACROBAT, ARMS, FOREARM_RADIUS, HAND_SHARE, TURNED, Tick, forearms_part, on_the_way, settle,
+    ACROBAT, ARMS, FOREARM_RADIUS, HAND_SHARE, TURNED, Tick, forearms_part, lift_collar, on_the_way, settle,
     turn_about, written,
 )
-from pose import ORDER, QI, Move, forearm_twist, length, qaxis, qdot, qinv, qrot, sub, turn
+from pose import ORDER, QI, Move, forearm_twist, length, qaxis, qdot, qinv, qrot, sub
 
 SIDES = ('Left', 'Right')
 WALK_CUT = 28
@@ -27,15 +27,6 @@ def whole(pose, side):
 
 def widest(move, side):
     return max(abs(whole(move.sample(t)[0], side)) for t in range(move.ticks + 1))
-
-
-def widest_written(path, side):
-    """The widest whole turn at a key of a committed document."""
-    def about(key, bone):
-        angles = dict(re.findall(r'(\w): ([-\d.]+)', re.search(rf'\b{side}{bone}: \((.*?)\)', key)[1]))
-        return turn_about(turn(*(float(angles.get(axis, 0)) for axis in 'xyz')), ARMS[side].along)
-    keys = [key for key in path.read_text(encoding='utf-8').split('(tick: ')[1:] if f'{side}Hand: (' in key]
-    return max(abs(about(key, 'LowerArm') + about(key, 'Hand')) for key in keys)
 
 
 def elbow_speed(move, side):
@@ -52,11 +43,13 @@ def elbow_heights(move, side):
 class ElbowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        """Clips of hers with a sword in them, as posed and as settled. One attack stands for the rest, which wait."""
+        """Every clip of hers with a sword in it, as posed and as settled."""
         with contextlib.redirect_stdout(io.StringIO()):
-            posed = [moves.dash_attack()] + [move for move, _ in locomotion.built()]
+            posed = [build() for build in moves.MOVES]
+            cls.player = moves.settle_all({move.name: move for move in posed})
+            posed += [move for move, _ in locomotion.built()]
             posed += [build() for build in hero_reactions.BUILDERS.values()]
-        cls.pairs = [(move, settle(move)) for move in posed]
+        cls.pairs = [(move, cls.player.get(move.name) or settle(move)) for move in posed]
 
     def test_no_arm_turns_further_than_a_clip_may(self):
         for before, after in self.pairs:
@@ -121,6 +114,16 @@ class ElbowTests(unittest.TestCase):
         for tick, swing in enumerate(around):
             self.assertAlmostEqual(swing, whole_walk.swings['Right'][(tick + WALK_CUT) % walk.ticks], delta=.5)
 
+    def test_a_lifted_collarbone_leaves_the_sword_where_it_was(self):
+        before = self.pairs[[move.name for move, _ in self.pairs].index('skill')][0]
+        after = lift_collar(before, 15, 'Right', (4, 0, -6), 10)
+        a, b = before.sample(15)[0], after.sample(15)[0]
+        self.assertGreater(length(sub(b.pos['RightLowerArm'], a.pos['RightLowerArm'])), .01)
+        for at, now in ((a.grip(), b.grip()), (a.tip(), b.tip())):
+            self.assertLess(length(sub(sub(now, sub(b.hips, a.hips)), at)), 1e-5)
+        self.assertEqual([key for key in after.keys if key['tick'] != 15],
+                         [key for key in before.keys if key['tick'] != 15])
+
     def test_no_elbow_goes_through_the_floor(self):
         # She lies on her back at the end of `defeat`, where an elbow swung under the arm has little room.
         for before, after in self.pairs:
@@ -140,15 +143,10 @@ class ElbowTests(unittest.TestCase):
         self.assertTrue(any(settled.swings['Right']))
         self.assertGreater(min(elbow_heights(settled, 'Right')), FOREARM_RADIUS - .005)
 
-    def test_the_attacks_wait_for_the_next_recording(self):
-        # The simulation's weapon paths come from these seven. Settled, a path moves by its rounding, under a micron,
-        # and three recorded fights end otherwise. `moves.py` settles them with the change that records the replays
-        # again (`docs/m7/designs/m7-plan.md#replay-compatibility`), and this test goes then.
-        names = ['light_1', 'light_2', 'light_3', 'dash_attack', 'dodge', 'skill', 'ultimate']
-        self.assertEqual(names, [move.__name__ for move in moves.MOVES])
-        waiting = [name for name in names
-                   if widest_written(Path(moves.FOLDER) / f'{name}.keypose.ron', 'Right') > TURNED + ACROBAT]
-        self.assertEqual(waiting, names)
+    def test_a_pose_two_moves_share_has_one_elbow(self):
+        first, second, third, last = (self.player[name] for name in ('light_1', 'light_2', 'light_3', 'ultimate'))
+        for a, t, b, u in [(first, 22, second, 0), *((third, t, last, t + moves.CHOP_SHIFT) for t in range(11, 24))]:
+            self.assertEqual(a.keys[t]['rounded'], b.keys[u]['rounded'], (a.name, t))
 
     def test_an_arm_in_range_is_left_as_it_was_written(self):
         move = locomotion.guard()

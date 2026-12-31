@@ -77,6 +77,12 @@ impl Kept {
         }
     }
 
+    /// The same for a body `by` times as large.
+    #[must_use]
+    pub fn at_size(&self, by: f32) -> Self {
+        Self { moved: self.moved * by, ..self.clone() }
+    }
+
     /// `target` with this added.
     pub(crate) fn on(&self, target: &Pose) -> Pose {
         let mut pose = *target;

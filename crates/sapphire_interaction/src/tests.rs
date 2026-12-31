@@ -779,6 +779,19 @@ fn a_joint_goes_home_at_ten_degrees_a_tick() {
 }
 
 #[test]
+fn what_is_kept_is_as_much_larger_as_its_body() {
+    let mut drawn = standing(1.0);
+    drawn[0].translation += Vec3::new(0.03, -0.02, 0.1);
+    drawn[3].rotation = quat_mul(quat_from_axis_angle(Vec3::X, 0.4), drawn[3].rotation);
+    let kept = Kept::between(&standing(1.0), &drawn);
+    let larger = kept.at_size(1.3).on(&standing(1.3));
+    for (one, other) in drawn.iter().zip(&larger) {
+        assert!((one.translation * 1.3).distance(other.translation) < 1e-5);
+        assert!(quat_angle_between(one.rotation, other.rotation) < 1e-3);
+    }
+}
+
+#[test]
 fn a_group_has_two_places_more_than_members() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
     stage.groups = Groups::new(1, Caps { groups: 1, size: GroupSize::Four, all_members: 2 });

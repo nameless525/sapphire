@@ -43,7 +43,7 @@ static_assert(sizeof(SjPiece) == 44);
 static_assert(sizeof(SjLed) == 32);
 static_assert(sizeof(SjPush) == 36);
 static_assert(sizeof(SjFigureStep) == 40);
-static_assert(sizeof(SjFigureReport) == 48);
+static_assert(sizeof(SjFigureReport) == 56);
 static_assert(SJ_PART_WORDS * 32 == SJ_MAX_PARTS);
 
 namespace {
@@ -149,7 +149,8 @@ bool IsValid(const SjFigure &figure)
             return false;
     }
     return figure.friction >= 0.0f && figure.friction <= 100.0f && figure.restitution >= 0.0f && figure.restitution <= 1.0f
-        && figure.overlap >= 0.0f && figure.overlap <= 1.0f && figure.max_speed > 0.0f && figure.max_speed <= cMaxSpeed
+        && figure.overlap >= 0.0f && figure.overlap <= 1.0f
+        && figure.parting >= 0.0f && figure.parting <= 10.0f && figure.max_speed > 0.0f && figure.max_speed <= cMaxSpeed
         && figure.max_spin > 0.0f && figure.max_spin <= cMaxSpin;
 }
 
@@ -540,6 +541,12 @@ public:
         Build(figure);
         mApart.Clear();
         mListed.Clear();
+        // The first step lets those meet who are clear of each other.
+        if (mParting > 0.0f)
+            for (uint a = 0; a < mPartPlaces; ++a)
+                for (uint b = 0; b < a; ++b)
+                    if (IsThere(a) && IsThere(b))
+                        mApart.Set(a, b);
         Separate();
         BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
         // Jolt meets pairs in the order of its tree, which it builds from the one before, and that says which contacts it
@@ -674,7 +681,6 @@ public:
         mSystem.SetPhysicsSettings(settings);
         mSystem.SetGravity(Load(step.gravity));
 
-        LetMeet();
         const SjLed *led = step.led, *last = led + step.led_count;
         for (uint i = 0; i < mPartPlaces; ++i)
         {
@@ -694,6 +700,7 @@ public:
                 body.SetAngularVelocityClamped(Load(states[i].angular));
             }
         }
+        LetMeet();
         // Jolt keeps a point in the spaces of the two bodies, as they stood before the step.
         Stood stood[SJ_MAX_PARTS];
         if (tell != nullptr)
@@ -716,6 +723,7 @@ public:
         out.contacts = mContacts;
         out.overflow = stepped.overflow;
         out.joint_passes = mJointPasses;
+        out.waiting = mWaiting;
         out.temp_peak = stepped.temp_peak;
         out.temp_capacity = stepped.temp_capacity;
 
@@ -874,6 +882,7 @@ private:
         mGroundBody->SetFriction(figure.friction);
         mGroundBody->SetRestitution(figure.restitution);
         mOverlap = figure.overlap;
+        mParting = figure.parting;
         for (uint i = 0; i < figure.joint_count; ++i)
         {
             if (!HasJoint(figure, i) || mJoints[i].Get() != nullptr)
@@ -893,14 +902,16 @@ private:
         bodies.AddBody(id, EActivation::Activate);
     }
 
-    // How deep two parts are in each other, or less than nothing if they're apart.
-    float Depth(uint a, uint b, Mat44Arg at_a, Mat44Arg at_b) const
+    using Hit = ClosestHitCollisionCollector<CollideShapeCollector>;
+
+    // Where two parts are deepest in each other, if they are.
+    Hit Overlap(uint a, uint b, Mat44Arg at_a, Mat44Arg at_b) const
     {
         CollideShapeSettings settings;
-        ClosestHitCollisionCollector<CollideShapeCollector> hit;
+        Hit hit;
         CollisionDispatch::sCollideShapeVsShape(mParts[a].shape.Get(), mParts[b].shape.Get(), Vec3::sOne(), Vec3::sOne(),
             at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, hit);
-        return hit.HadHit() ? max(hit.mHit.mPenetrationDepth, 0.0f) : -1.0f;
+        return hit;
     }
 
     // Finds which pairs overlap as they stand in `rest`: all, or those with one that's new.
@@ -913,7 +924,7 @@ private:
                     continue;
                 Mat44 at_a = Mat44::sRotationTranslation(Turn(rest[a].rotation), Load(rest[a].position));
                 Mat44 at_b = Mat44::sRotationTranslation(Turn(rest[b].rotation), Load(rest[b].position));
-                if (Depth(a, b, at_a, at_b) >= 0.0f)
+                if (Overlap(a, b, at_a, at_b).HadHit())
                     mAtRest.Set(a, b);
             }
     }
@@ -932,8 +943,10 @@ private:
     }
 
     // Lets those meet whom nothing holds apart any more, once they're clear of each other. At once they'd be thrown apart.
+    // Until then they're moved apart at mParting, so that nobody stays in anybody.
     void LetMeet()
     {
+        mWaiting = 0;
         if (!mIsWaiting)
             return;
         for (uint a = 0; a < mPartPlaces; ++a)
@@ -941,12 +954,34 @@ private:
             {
                 if (!mApart.Has(a, b) || mHeld.Has(a, b))
                     continue;
-                const Body &body_a = *mParts[a].body, &body_b = *mParts[b].body;
+                Body &body_a = *mParts[a].body, &body_b = *mParts[b].body;
                 Mat44 at_a = Mat44::sRotationTranslation(body_a.GetRotation(), Vec3(body_a.GetPosition() - body_b.GetPosition()));
-                if (Depth(a, b, at_a, Mat44::sRotation(body_b.GetRotation())) <= mOverlap)
+                Hit hit = Overlap(a, b, at_a, Mat44::sRotation(body_b.GetRotation()));
+                if (!hit.HadHit() || hit.mHit.mPenetrationDepth <= mOverlap)
+                {
                     mApart.Unset(a, b);
+                    continue;
+                }
+                ++mWaiting;
+                if (mParting > 0.0f)
+                    MoveApart(body_a, body_b, hit.mHit.mPenetrationAxis.NormalizedOr(Vec3::sZero()));
             }
         mIsWaiting = !mApart.IsWithin(mHeld);
+    }
+
+    // Has two move apart at mParting or faster, by their middles: `b` goes `way`, a unit vector. Where they're deepest is any
+    // of a face's corners, and a push there would turn them. So neither gets a spin of its own, though the two together may turn:
+    // `way` needn't be along the line between their middles.
+    void MoveApart(Body &a, Body &b, Vec3Arg way) const
+    {
+        auto give = [](const Body &body) { return body.IsDynamic() ? body.GetMotionProperties()->GetInverseMass() : 0.0f; };
+        float slow = mParting - way.Dot(b.GetLinearVelocity() - a.GetLinearVelocity()), gives = give(a) + give(b);
+        if (slow <= 0.0f || gives <= 0.0f)
+            return;
+        if (a.IsDynamic())
+            a.SetLinearVelocityClamped(a.GetLinearVelocity() - slow * give(a) / gives * way);
+        if (b.IsDynamic())
+            b.SetLinearVelocityClamped(b.GetLinearVelocity() + slow * give(b) / gives * way);
     }
 
     // What a step takes besides StepMemory() in bridge.cpp: for the joints and for the parts that are swept.
@@ -980,9 +1015,11 @@ private:
     uint mPartPlaces;
     uint mJointPlaces;
     float mOverlap = 0.0f;
+    float mParting = 0.0f;
     uint32 mTouching[SJ_PART_WORDS] = {};
     uint32 mContacts = 0;
     uint32 mJointPasses = 0;
+    uint32 mWaiting = 0;
 };
 
 // Runs `visit` on a world's figure.

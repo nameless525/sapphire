@@ -89,6 +89,9 @@ pub struct Figure {
     pub restitution: f32,
     /// Metres two shapes may stay inside each other, at least 0.
     pub overlap: f32,
+    /// m/s at which two that are apart until they're clear of each other are moved so, 0 to 10. Above 0, everybody that's
+    /// in each other at a start is.
+    pub parting: f32,
     /// m/s, above 0 and at most 500.
     pub max_speed: f32,
     /// rad/s, above 0 and at most 15π.
@@ -178,6 +181,8 @@ pub struct FigureReport {
     pub overflow: u32,
     /// The joints, once for each position pass that one took.
     pub joint_passes: u32,
+    /// Pairs that will meet once they're clear of each other, and weren't.
+    pub waiting: u32,
     pub temp_peak: u64,
     pub temp_capacity: u64,
 }
@@ -192,7 +197,7 @@ const _: () = {
     assert!(size_of::<Led>() == 32);
     assert!(size_of::<Push>() == 36);
     assert!(size_of::<FigureStep>() == 40);
-    assert!(size_of::<FigureReport>() == 48);
+    assert!(size_of::<FigureReport>() == 56);
     assert!(PART_WORDS * 32 == MAX_PARTS);
 };
 

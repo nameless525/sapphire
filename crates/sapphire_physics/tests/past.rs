@@ -61,6 +61,7 @@ impl Trestles {
             friction: 0.5,
             restitution: 0.0,
             overlap: 0.001,
+            parting: 0.0,
             max_speed: 12.0,
             max_spin: 30.0,
         };
@@ -135,6 +136,7 @@ fn every_bound_counts_from_3_degrees_past_it() {
                     friction: 0.5,
                     restitution: 0.0,
                     overlap: 0.005,
+                    parting: 0.0,
                     max_speed: 12.0,
                     max_spin: 30.0,
                 };

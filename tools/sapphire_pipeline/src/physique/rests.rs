@@ -11,7 +11,8 @@ use super::limits::{Bound, Limit};
 use super::rig::{Body, Moves};
 use super::{MakeError, invalid};
 
-/// How far down a foot rests from how the skeleton has it, in degrees, or as far as its limit goes, if that's less.
+/// How far down a foot rests from how the skeleton has it, in degrees, or as far as its limit goes, if that's less. If the
+/// skeleton has its feet pitched, this comes on top.
 const DOWN: f64 = 22.5;
 /// How many times what the foot weighs, its middle straight out from the ankle, the spring gives a radian. So nobody's foot
 /// sags by more than 1/10 rad, 5.7°, whatever it weighs.
@@ -58,6 +59,12 @@ pub fn rest(
     let stiffness = stiffness.map_or(TIMES * weighs, f64::from);
     if stiffness == 0.0 {
         return Ok(None);
+    }
+    // One weaker than the foot's own weight holds nothing up, and would swing it past where it rests.
+    if stiffness < weighs {
+        let problem =
+            format!("{stiffness} is too weak for a foot that pulls {weighs:.2} N m, and only 0 is none");
+        return Err(invalid(field(".stiffness"), problem));
     }
     let (sine, cosine) = libm::sincos(angle * 0.5);
     let axis = swing_axis * sine;

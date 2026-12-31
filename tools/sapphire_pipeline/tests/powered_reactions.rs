@@ -21,7 +21,7 @@ use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton};
 use sapphire_body::{Body, JointLimit, LimitReading, Physique, SegmentId};
 use sapphire_math::det::{
-    quat_angle_between, quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate,
+    quat_angle_between, quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, spin,
 };
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{EnemyDocument, MoveSetDocument};
@@ -599,7 +599,8 @@ fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
         for tick in [0.0, 6.0, 12.0, 18.0, 24.0] {
             sample(clip, tick, &rest, &mut now);
             restless.start(&now, &now, 0.0, &Mat4::from_translation(Vec3::Y * 3.0));
-            let touching: u32 = (0..3).map(|_| restless.update(1.0 / 60.0, &ground, quality).contacts).sum();
+            let work = [(); 3].map(|()| restless.update(1.0 / 60.0, &ground, quality));
+            let touching: u32 = work.iter().map(|work| work.contacts + work.waiting).sum();
             held.copy_from_slice(&now);
             restless.write_pose(&mut held);
             for (joint, (held, now)) in held.iter().zip(&now).enumerate().skip(1) {
@@ -707,6 +708,92 @@ fn a_foot_in_the_air_rests_where_its_body_says() {
     }
 }
 
+/// The weakest spring that a document may give a foot, a tenth of the cook's, doesn't swing it past its rest by over 5%.
+#[test]
+fn a_foot_on_the_weakest_spring_hardly_swings_past() {
+    for character in &shipped().characters {
+        let skeleton = Skeleton::read(&character.skeleton).unwrap();
+        let mut body = Physique::read(&character.body).unwrap().to_native();
+        body.segments.iter_mut().filter_map(|segment| segment.rest.as_mut()).for_each(|rest| {
+            rest.stiffness *= 0.1;
+        });
+        let body = Arc::new(body_on(body, character.rig, skeleton).unwrap().unwrap());
+        let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body.clone());
+        let mut held = rest_pose(skeleton);
+        let off = |held: &[Transform]| {
+            let segments = body.segments_from_joints(held);
+            [SegmentId::LeftFoot, SegmentId::RightFoot].map(|id| {
+                let rest = Quat::from_array(body.segment(id).rest.unwrap().turn);
+                spin(rest, segments[id.index()].rotation, 1.0)
+            })
+        };
+        let began = off(&held);
+        ragdoll.start(&held, &held, 0.0, &Mat4::IDENTITY);
+        let mut past = 0.0_f32;
+        for _ in 0..300 {
+            ragdoll.update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::MOBILE_LOW);
+            ragdoll.write_pose(&mut held);
+            for (now, began) in off(&held).iter().zip(&began) {
+                past = past.max(-now.dot(*began) / began.length_squared());
+            }
+        }
+        eprintln!("{}: past its rest by {:.1}% at most", character.name, past * 100.0);
+        assert!(past < 0.05, "{}: {past}", character.name);
+    }
+}
+
+/// Limbs that a fall begins in each other aren't thrown apart: from every such moment of every clip, no body turns by more
+/// than 13° a frame, the most that one does whose fall begins clear, and no two stay in each other.
+#[test]
+fn limbs_that_begin_in_each_other_come_apart_gently() {
+    let mut begun = 0;
+    for character in &shipped().characters {
+        let skeleton = Skeleton::read(&character.skeleton).unwrap();
+        let body = body_of(&character.body, character.rig, skeleton);
+        let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body);
+        let rest = rest_pose(skeleton);
+        let mut now = rest.clone();
+        let (mut own, mut worst, mut longest) = (0, (0.0_f32, String::new()), 0);
+        for (name, clip) in &character.clips {
+            let clip = Clip::read(clip).unwrap();
+            for tick in (0..=clip.ticks.to_native()).step_by(5) {
+                sample(clip, f32::from(tick), &rest, &mut now);
+                ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+                let mut before: Vec<_> = ragdoll.bodies().collect();
+                // And the three frames after, when they meet again.
+                let (mut frames, mut clear) = (0, 0);
+                while clear < 3 {
+                    let work = ragdoll.update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::MOBILE_LOW);
+                    if work.waiting > 0 {
+                        frames += 1;
+                        assert!(frames < 20, "{}: {name} at {tick}: still in each other", character.name);
+                    } else if frames == 0 {
+                        break;
+                    } else {
+                        clear += 1;
+                    }
+                    for ((_, is), (_, was)) in ragdoll.bodies().zip(&before) {
+                        let turned = quat_angle_between(*was, is).to_degrees();
+                        if turned > worst.0 {
+                            worst = (turned, format!("{name} at {tick}"));
+                        }
+                    }
+                    before = ragdoll.bodies().collect();
+                }
+                own += u32::from(frames > 0);
+                longest = longest.max(frames);
+            }
+        }
+        eprintln!(
+            "{}: {own} begin in themselves, clear within {longest} frames, {:.1}° a frame at most, {}",
+            character.name, worst.0, worst.1
+        );
+        assert!(worst.0 < 13.0, "{}: {worst:?}", character.name);
+        begun += own;
+    }
+    assert!(begun > 100, "{begun}");
+}
+
 /// From any moment of any clip, a foot let go in the air sinks to its rest and doesn't snap there: against its shin it turns
 /// by under 8° a frame. Where limbs begin in each other they part, so those poses are left out.
 #[test]
@@ -726,11 +813,9 @@ fn a_foot_sinks_to_its_rest() {
                 let mut held = now.clone();
                 let mut before = body.segments_from_joints(&now);
                 for _ in 0..6 {
-                    if ragdoll
-                        .update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::DESKTOP_HIGH)
-                        .contacts
-                        > 0
-                    {
+                    let work =
+                        ragdoll.update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::DESKTOP_HIGH);
+                    if work.contacts + work.waiting > 0 {
                         break;
                     }
                     ragdoll.write_pose(&mut held);
@@ -823,8 +908,8 @@ fn nobody_let_go_from_their_own_clips_is_thrown_by_their_joints() {
             for tick in (0..=clip.ticks.to_native()).step_by(5) {
                 sample(clip, f32::from(tick), &rest, &mut now);
                 ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
-                let touching: u32 =
-                    (0..2).map(|_| ragdoll.update(1.0 / 60.0, &ground, quality).contacts).sum();
+                let work = [(); 2].map(|()| ragdoll.update(1.0 / 60.0, &ground, quality));
+                let touching: u32 = work.iter().map(|work| work.contacts + work.waiting).sum();
                 if touching > 0 {
                     touched += 1;
                     continue;

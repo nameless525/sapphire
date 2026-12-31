@@ -74,7 +74,9 @@ pub fn damp_joint(parts: [&Part; 2], states: [&mut PartState; 2], share: f32) {
 /// Turns two jointed parts toward where the child is `rest` in the parent's frame, over a step, by a spring of `stiffness`
 /// N m a radian. It gives slowly: with no other push, 1/e of the way is left after `seconds`. What they turn together stays.
 ///
-/// The spring and what slows it are solved where the step ends, so it's stable however stiff it is and never overshoots.
+/// The spring and what slows it are solved where the step ends, so it's stable however stiff it is. A spring that's weak for
+/// the time it's given swings past: by over 5% if `seconds` is under 1.4 √(I / `stiffness`), where I is the moment of inertia
+/// that the two feel between them.
 pub fn ease(
     parts: [&Part; 2],
     states: [&mut PartState; 2],
@@ -325,6 +327,31 @@ mod tests {
         ease([&still, &other], [&mut parent, &mut child], rest, 3.0, 0.1, 0.01);
         assert_eq!(parent, turned(0.0));
         assert!(child.spin.x > 0.0);
+    }
+
+    /// A spring swings past where it rests only if it's weak for the time it's given.
+    #[test]
+    fn only_a_weak_spring_swings_past() {
+        let still = Part { mass: f32::INFINITY, inertia: Vec3::INFINITY, ..PART };
+        let (seconds, step) = (0.2, 1.0 / 120.0);
+        // The most it goes past, as a share of the way, by `seconds` against √(I / stiffness).
+        let past = |ratio: f32| {
+            let stiffness = PART.inertia.x * (ratio / seconds) * (ratio / seconds);
+            let (mut parent, mut child) = (turned(0.0), turned(0.0));
+            let rest = quat_from_axis_angle(Vec3::X, 0.4);
+            let mut angle = 0.0;
+            (0..600).fold(0.0_f32, |most, _| {
+                ease([&still, &PART], [&mut parent, &mut child], rest, stiffness, seconds, step);
+                angle += child.spin.x * step;
+                child.rotation = quat_from_axis_angle(Vec3::X, angle);
+                most.max(angle / 0.4 - 1.0)
+            })
+        };
+        assert!(past(0.4) > 0.3, "{}", past(0.4));
+        assert!((0.02..0.05).contains(&past(1.4)), "{}", past(1.4));
+        for ratio in [2.0, 5.0, 1e3] {
+            assert!(past(ratio) < 1e-3, "{ratio}: {}", past(ratio));
+        }
     }
 
     /// Down a chain each joint is damped once, by what the one before it left, and one that's led is only felt.

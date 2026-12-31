@@ -129,6 +129,10 @@ pub struct FigureDesc<'a> {
     pub restitution: f32,
     /// How far two shapes may stay inside each other, in metres: what keeps a resting contact from flickering.
     pub overlap: f32,
+    /// How fast two that wait until they're clear of each other are moved apart, in m/s, 0 to 10. Two wait that
+    /// [`Figure::set_apart`] no longer has, and above 0 those too that are in each other as it starts. With 0 those meet at
+    /// once and are thrown apart, and whoever waits is left to move by itself.
+    pub parting: f32,
     /// The fastest a part moves, in m/s, and turns, in rad/s.
     pub max_speed: f32,
     pub max_spin: f32,
@@ -284,6 +288,8 @@ pub struct FigureWork {
     pub contacts: u32,
     /// Its joints, once for each pass over what's still apart that one took.
     pub joint_passes: u32,
+    /// Pairs that would have met but waited, since they weren't clear of each other yet.
+    pub waiting: u32,
     /// Whether more met than there was room for, and some were left out.
     pub overflowed: bool,
     /// The most of the step's own memory it used, and what there is, in bytes.
@@ -325,7 +331,8 @@ impl Figure {
         Ok(Self { native: NativeFigure::new(room, desc, rest)? })
     }
 
-    /// Starts it afresh from `states`. `desc` is what it has now, in the same places, though perhaps of other sizes.
+    /// Starts it afresh from `states`. `desc` is what it has now, in the same places, though perhaps of other sizes. Two that
+    /// are in each other meet as [`FigureDesc::parting`] says.
     pub fn start(&mut self, desc: &FigureDesc<'_>, states: &[PartState]) -> Result<(), FigureError> {
         self.native.start(desc, states)
     }

@@ -19,7 +19,9 @@
 //! passed by a fast limb.
 //!
 //! Limbs meet the ground and each other, but not a body they're jointed to, nor one they overlap in the pose the
-//! character was made in.
+//! character was made in. A clip can have a hand in a thigh or a foot in a shin as a fall begins. Such two don't meet
+//! until they've come clear, and are moved apart slowly meanwhile. Limbs that begin in the ground or a wall are pushed out
+//! of it at once.
 //!
 //! # Limits
 //!
@@ -100,6 +102,8 @@ const _: () = assert!(MAX_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND
 
 /// How far a limb may stay inside the ground or another limb, in metres: what keeps a resting one from flickering.
 const OVERLAP: f32 = 0.005;
+/// How fast limbs that a fall begins in each other are let apart, in m/s. They meet once they're clear.
+const PARTING: f32 = 0.5;
 
 /// How far from where it started a body may be held, in metres: the solver's own limit.
 const FARTHEST: f32 = 10_000.0;
@@ -164,6 +168,8 @@ pub struct RagdollWork {
     pub slept: bool,
     /// Joints whose limits had moved since the update before, a start's aside, and that the solver made anew.
     pub joints_moved: u32,
+    /// Pairs of its limbs that began in each other and weren't clear yet in the frame's last step, so they didn't meet.
+    pub waiting: u32,
 }
 
 /// Why a ragdoll can't be made.
@@ -479,6 +485,7 @@ impl Ragdoll {
             work.most_contacts = work.most_contacts.max(done.contacts);
             work.joint_solves += self.limbs.joints.len() as u32 * quality.velocity_passes + done.joint_passes;
             work.overflowed += u32::from(done.overflowed);
+            work.waiting = done.waiting;
             self.touching = done.touching;
             pushing |= !done.touching.is_empty();
         }
@@ -850,6 +857,7 @@ impl Limbs {
             friction: DYNAMIC_FRICTION,
             restitution: RESTITUTION,
             overlap: OVERLAP,
+            parting: PARTING,
             max_speed: MAX_SPEED,
             max_spin: MAX_SPIN,
         }
@@ -940,6 +948,7 @@ mod tests {
             friction: DYNAMIC_FRICTION,
             restitution: RESTITUTION,
             overlap: OVERLAP,
+            parting: PARTING,
             max_speed: MAX_SPEED,
             max_spin: MAX_SPIN,
         };
@@ -987,6 +996,7 @@ mod tests {
             friction: DYNAMIC_FRICTION,
             restitution: RESTITUTION,
             overlap: OVERLAP,
+            parting: PARTING,
             max_speed: MAX_SPEED,
             max_spin: MAX_SPIN,
         };

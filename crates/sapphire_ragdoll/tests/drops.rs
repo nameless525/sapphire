@@ -345,12 +345,12 @@ fn translating_the_floor_and_the_model_preserves_free_fall() {
     }
 }
 
-/// Dropped from its place it sleeps within 3 s. From there and from 9 heights over it, across a frame's fall, no drop goes
-/// deeper than the deepest skin and 19 in 20 keep to the skin.
+/// Dropped from its place and from 9 heights over it, across a frame's fall, it sleeps within 4 s and 19 times in 20 within
+/// 3 s. No drop goes deeper than the deepest skin, and 19 in 20 keep to the skin.
 #[test]
-fn drops_settle_within_three_seconds_and_pass_through_nothing() {
+fn drops_settle_in_time_and_pass_through_nothing() {
     let mut dropped = humanoid();
-    let mut deep = Vec::new();
+    let (mut deep, mut took) = (Vec::new(), Vec::new());
     for bed in Bed::ALL {
         for frames in [30.0, 60.0] {
             for quality in
@@ -360,11 +360,11 @@ fn drops_settle_within_three_seconds_and_pass_through_nothing() {
                     let (place, velocity, spin) = bed.start();
                     let place = place + Vec3::Y * (0.017 * lift as f32);
                     start_at(&mut dropped, place, velocity, spin, frames);
-                    let (slept, deepest) = fall(&mut dropped, bed, frames, quality, 3.0);
-                    assert!(
-                        lift > 0 || slept.is_some(),
-                        "{bed:?} at {frames} a second, {quality:?}: still moving after 3 s"
-                    );
+                    let (slept, deepest) = fall(&mut dropped, bed, frames, quality, 4.0);
+                    let slept = slept.unwrap_or_else(|| {
+                        panic!("{bed:?} at {frames} a second, {quality:?}, {lift}: still moving after 4 s")
+                    });
+                    took.push(slept);
                     deep.push(deepest);
                 }
             }
@@ -374,12 +374,16 @@ fn drops_settle_within_three_seconds_and_pass_through_nothing() {
     let most = deep.iter().copied().fold(0.0, f32::max) * 1000.0;
     eprintln!("{past} of {} drops went over 35 mm in, the deepest {most:.1} mm", deep.len());
     assert!(past * 20 <= deep.len(), "{past} of {} went over 35 mm in, the deepest {most:.1} mm", deep.len());
+    let late = took.iter().filter(|&&slept| slept > 3.0).count();
+    let longest = took.iter().copied().fold(0.0, f32::max);
+    eprintln!("{late} of {} drops took over 3 s to sleep, the longest {longest:.2} s", took.len());
+    assert!(late * 20 <= took.len(), "{late} of {} took over 3 s, the longest {longest:.2} s", took.len());
 }
 
-/// The terrain's landing at Desktop-Low and 30 frames a second, dropped from 1 mm to 16 cm over the terrain 1 mm apart, more than a frame's fall for a body landing at
-/// up to 4.8 m/s, so every phase of a frame it can land in: prints each drop's deepest frame end and
-/// holds the worst within [`SKIN`]. Ignored, since it is a measurement: run it in
-/// release after a change that moves trajectories, with
+/// The terrain's landing at Desktop-Low and 30 frames a second, dropped from 1 mm to 16 cm over the terrain, 1 mm apart. That's
+/// more than a body landing at up to 4.8 m/s falls in a frame, so it lands in every phase of one. Prints each drop's deepest
+/// frame end and holds the worst within [`SKIN`]. Ignored, since it is a measurement: run it in release after a change that
+/// moves trajectories, with
 /// `cargo test --release -p sapphire_ragdoll --test drops -- --ignored --nocapture a_terrain_landing`.
 #[test]
 #[ignore = "a sweep of 160 drops: run it after a change that moves trajectories"]

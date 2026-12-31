@@ -3371,7 +3371,7 @@ fight-effects-heavy-mobile-low-noon | probe lookups read whole | not exercised
 fight-effects-heavy-mobile-low-noon | probe set read unmade | not exercised
 fight-effects-heavy-mobile-low-noon | probe sets held | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-mobile-low-noon | probes composed | p50 0 p95 0 worst 24 total 24
-fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 8 total 26
+fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 6 total 22
 fight-effects-heavy-mobile-low-noon | ragdoll ground dropped | not exercised
 fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 416 total 1872
 fight-effects-heavy-mobile-low-noon | ragdoll sub-steps | p50 0 p95 0 worst 4 total 18

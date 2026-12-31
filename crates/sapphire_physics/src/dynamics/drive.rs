@@ -352,6 +352,11 @@ mod tests {
             let others = [(&still, still), (&state, target), (&still, still)];
             assert_eq!(is_back(others.into_iter(), near, ahead), back);
         }
+        // It turns about the world's axes, whichever way it lies: from on its side, a quarter turn about up.
+        let lying = quat_from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
+        let spinning = PartState { rotation: lying, spin: Vec3::Y * std::f32::consts::FRAC_PI_2, ..still };
+        let there = quat_mul(quat_from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2), lying);
+        assert!(off_target(&spinning, &PartState { rotation: there, ..still }, 1.0).1 < 1e-3);
         let (far, turned) =
             off_target(&at(0.06), &PartState { velocity: Vec3::X * 1.2, ..turned(0.11) }, 0.0);
         assert!((far - 0.06).abs() < 1e-6 && (turned - 0.11).abs() < 1e-3, "{far}, {turned}");

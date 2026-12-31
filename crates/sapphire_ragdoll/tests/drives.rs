@@ -284,6 +284,53 @@ fn a_blow_moves_the_bodies_it_reaches_and_no_other() {
     assert_eq!(still, ragdoll.segments().iter().map(|id| !reached(id)).collect::<Vec<_>>());
 }
 
+/// A blow's spin turns what it reaches about the pelvis, wherever the character stands.
+#[test]
+fn a_blow_turns_what_it_reaches_about_the_pelvis() {
+    let (pose, mut ragdoll) = humanoid();
+    let rest = pose.rest().to_vec();
+    let place = Mat4::from_translation(Vec3::new(30.0, 0.0, -40.0));
+    ragdoll.start_powered((&rest, &rest, 0.0), &place, &place);
+    let spin = Vec3::new(1.0, 0.5, 0.0);
+    ragdoll.strike(Vec3::ZERO, spin);
+    let pelvis = ragdoll.bodies().next().expect("a body").0;
+    let ahead = 0.01;
+    for ((id, (at, _)), (far, turned)) in
+        ragdoll.segments().iter().zip(ragdoll.bodies()).zip(ragdoll.off_targets(ahead))
+    {
+        let spin = if matches!(id, SegmentId::Abdomen | SegmentId::Chest | SegmentId::Head) {
+            spin
+        } else {
+            Vec3::ZERO
+        };
+        let goes = spin.cross(at - pelvis).length() * ahead;
+        assert!((far - goes).abs() < 1e-4, "{id:?} goes {far} m, not {goes}");
+        assert!((turned - spin.length() * ahead).abs() < 1e-3, "{id:?} turns by {turned}");
+    }
+}
+
+/// A segment that its body damps less follows a target that moves by less.
+#[test]
+fn every_body_is_damped_as_its_segment_says() {
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
+    let rest = pose.rest().to_vec();
+    let after_a_frame = |damping: f32| {
+        let body =
+            held::person_pulling(&pose, |_, strength| SegmentStrength { damping_ratio: damping, ..strength });
+        let mut ragdoll = Ragdoll::new(&profile, body.into(), &pose).expect("a valid profile");
+        ragdoll.start_powered((&rest, &rest, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY);
+        ragdoll.drive_toward(&rest, &Mat4::from_translation(Vec3::X * 0.02));
+        ragdoll.update(1.0 / 60.0, &no_ground(), RagdollQuality::DESKTOP_HIGH);
+        ragdoll.off_target().0
+    };
+    let [firm, loose] = [1.0, 0.25].map(after_a_frame);
+    assert!(loose > 1.2 * firm, "{loose} m left, and {firm} m damped in full");
+}
+
 fn bits(transform: &Transform) -> [u32; 10] {
     let [tx, ty, tz] = transform.translation.to_array().map(f32::to_bits);
     let [rx, ry, rz, rw] = transform.rotation.to_array().map(f32::to_bits);

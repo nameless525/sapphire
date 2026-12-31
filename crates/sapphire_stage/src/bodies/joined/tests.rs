@@ -3,7 +3,6 @@
 use std::f32::consts::PI;
 use std::sync::Arc;
 
-use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollProfile};
 use sapphire_anim::{
     AnimGraph, CharacterPose, Clip, CombatInput, GraphBinding, GraphInput, GraphPlayer, Joint,
     JointTransform, PackedRotation, RotationTrack, Skeleton, SpringBones, Target,
@@ -11,11 +10,12 @@ use sapphire_anim::{
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::DEFAULT_RATE;
 use sapphire_assets::mesh::SkinBind;
+use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollProfile};
 use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_body::{AnchorId, Body, Joints, Physique, ProxyId, SegmentId};
 use sapphire_contact::{GroupKey, Source};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
@@ -280,7 +280,7 @@ impl Stage {
         }
         scene.pose_frame(
             people,
-            |_, _| {},
+            |_, _, _| false,
             |_, people, list| {
                 for person in people {
                     let mut listed = Listed::standing(person.entity, person.root);
@@ -463,9 +463,13 @@ fn fall() -> RagdollDriver {
     let bytes = skeleton();
     let pose = CharacterPose::new(Skeleton::read(&bytes).expect("a valid skeleton"), &[], &[], Vec::new());
     let shape = BodyShape::Box { half_extents: Vec3::splat(0.1) };
-    let hips = RagdollBody { joint: 0, shape, mass: 8.0, offset: Vec3::ZERO, turn: Quat::IDENTITY };
-    RagdollDriver::new(&RagdollProfile { bodies: vec![hips], joints: Vec::new() }, &pose)
-        .expect("a valid ragdoll")
+    let hips = RagdollBody { joint: 0, shape, offset: Vec3::ZERO, turn: Quat::IDENTITY };
+    RagdollDriver::new(
+        &RagdollProfile { bodies: vec![hips], joints: Vec::new() },
+        Body::clone(&body()).into(),
+        &pose,
+    )
+    .expect("a valid ragdoll")
 }
 
 /// A fall begins with the arm where it was drawn, holding on, and not where the clip has it. The other lets go.
@@ -967,7 +971,7 @@ fn nobody_joins_midway() {
     let (group, _) = stage.scene.groups_mut().and_then(|groups| groups.seat(who)).expect("in a group");
     stage.scene.pose_frame(
         &mut (),
-        |(), _| {},
+        |(), _, _| false,
         |scene, (), _| {
             assert!(scene.groups_mut().is_some(), "a pass that lists may still say who holds whom")
         },

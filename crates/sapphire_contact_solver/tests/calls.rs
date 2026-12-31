@@ -53,8 +53,8 @@ fn wrist_off(bench: &Bench, scene: &Scene, hand: usize) -> f32 {
 /// they grab. Its aim is 2 mm at the palm, and 2 mm at the wrist as the hold asks for it.
 ///
 /// No wrist lays a palm flat on what's far over its shoulder. There the palm is still at its place, but the hand is turned
-/// off, by 13 to 22° at 1.8 m and 27 to 29° at 2.0, and the wrist is 18 to 40 mm off. `Met::turn_left` says so. So a hold
-/// up there has to ask for a turn that a hand can have.
+/// off, by 13 to 22° at 1.8 m and 27 to 29° at 2.0, and the wrist is 18 to 40 mm off. So a hold up there has to ask for a
+/// turn that a hand can have.
 #[test]
 fn one_alone_holds_a_ledge_that_moves() {
     for (top, front, lies_flat) in
@@ -68,7 +68,7 @@ fn one_alone_holds_a_ledge_that_moves() {
         assert!(report.settled && report.iterations < 30, "a ledge at {top} m: {report:?}");
         assert!(bench.widest(&scene) < 2e-3, "a ledge at {top} m: {} m open", bench.widest(&scene));
         assert_eq!(wrists(&bench, &scene) < 2e-3, lies_flat, "a ledge at {top} m");
-        let turned_off = bench.out.goal(0).turn_left.max(bench.out.goal(1).turn_left);
+        let turned_off = bench.turned_off(&scene, 0).max(bench.turned_off(&scene, 1));
         assert_eq!(turned_off < 0.01, lies_flat, "a ledge at {top} m: {turned_off}");
 
         // A lift that goes up and down by 5 cm, up to 5 mm a tick, while the clip plays on.

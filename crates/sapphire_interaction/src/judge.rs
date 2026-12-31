@@ -64,7 +64,7 @@ impl Answer {
         match solved {
             Err(_) => Self::NoPose,
             Ok(report) if (report.gave_up | report.crossing) >> member & 1 != 0 => Self::NoPose,
-            Ok(report) if report.past_limit > FAR_PAST => Self::Poor,
+            Ok(report) if report.past_limits[member] > FAR_PAST => Self::Poor,
             Ok(report) if report.depths[member] > DEEP => Self::Poor,
             Ok(_) => Self::Good,
         }
@@ -474,7 +474,8 @@ mod tests {
         cost: 1.0,
         deepest: 0.0,
         depths: [0.0; 8],
-        past_limit: 0.17,
+        past_limit: 1.0,
+        past_limits: [1.0, 0.17, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
         root_stopped: 1,
         held_back: 0b10,
         crossing: 0,
@@ -485,11 +486,12 @@ mod tests {
     #[test]
     fn an_answer_is_good_or_says_what_is_wrong() {
         let of = |report| Answer::of(&report, 1);
-        assert_eq!(of(Ok(REPORT)), Answer::Good);
-        assert_eq!(of(Ok(Report { past_limit: 0.18, ..REPORT })), Answer::Poor);
+        let past = Report { past_limits: [0.18; 8], ..REPORT };
+        assert_eq!(of(Ok(REPORT)), Answer::Good, "others are past their limits");
+        assert_eq!(of(Ok(past)), Answer::Poor);
         let drawn = [Answer::Good, Answer::Poor, Answer::NoPose].map(Answer::has_a_pose);
         assert_eq!(drawn, [true, true, false], "a bad pose is drawn, for want of a better");
-        assert_eq!(of(Ok(Report { gave_up: 0b10, past_limit: 0.18, ..REPORT })), Answer::NoPose);
+        assert_eq!(of(Ok(Report { gave_up: 0b10, ..past })), Answer::NoPose);
         assert_eq!(of(Ok(Report { crossing: 0b10, ..REPORT })), Answer::NoPose);
         assert_eq!(of(Ok(Report { gave_up: 0b101, crossing: 0b101, ..REPORT })), Answer::Good, "others did");
         assert_eq!(of(Err(Unsolved::NoRoom)), Answer::NoPose);

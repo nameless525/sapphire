@@ -1629,7 +1629,7 @@ fn nobody_jumps_when_a_ghost_goes_early() {
             // other, are parted while what they kept fades.
             let (watched, paces) = match goes {
                 Goes::Moved | Goes::BackAnotherSize => (1, 1.05),
-                Goes::BothBack => (2, 2.0),
+                Goes::BothBack => (2, 1.7),
                 _ => (places.len(), 1.05),
             };
             let fastest = went.iter().flat_map(|went| &went[..watched]).copied().fold(0.0, f32::max);
@@ -1941,4 +1941,130 @@ fn whoever_parts_keeps_what_is_left() {
     let left = apart(&stage.actors[1].drawn, &stage.actors[1].clip);
     stage.frame(TICK);
     assert_eq!(stage.kept.len(), usize::from(left > 1e-4), "{left} m were left");
+}
+
+/// Two who only stand there join in each other, and what moves them apart begins at their clips.
+#[test]
+fn whoever_joins_comes_from_their_clip() {
+    let mut came_in = 0;
+    for turn in 0..12_u8 {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.15, f32::from(turn) * PI / 6.0)]);
+        stage.together(&[0, 1]);
+        for _ in 0..40 {
+            let before = [0, 1].map(|one| stage.actors[one].drawn);
+            stage.frame(TICK);
+            for (actor, before) in stage.actors.iter().zip(&before) {
+                let went = farthest(&stage, before, &actor.drawn);
+                assert!(went < 1.05 * Kept::MOST_WAY, "{turn}: {went} m in a tick");
+            }
+        }
+        came_in += usize::from(stage.actors.iter().any(|actor| apart(&actor.drawn, &actor.clip) > 0.05));
+    }
+    assert!(came_in > 6, "only {came_in} were moved at all");
+}
+
+/// The same with no new clip after the first frame: the group doesn't rest before what's drawn is where the answer is.
+#[test]
+fn whoever_joins_arrives_without_a_new_clip() {
+    for turn in 0..12_u8 {
+        let run = |is_still: bool| {
+            let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.15, f32::from(turn) * PI / 6.0)]);
+            stage.together(&[0, 1]);
+            stage.frame(TICK);
+            stage.actors.iter_mut().for_each(|actor| actor.is_still = is_still);
+            stage.frames(60);
+            [stage.actors[0].drawn, stage.actors[1].drawn]
+        };
+        let (still, anew) = (run(true), run(false));
+        for (one, other) in still.iter().zip(&anew) {
+            assert!(apart(one, other) < 2e-3, "{turn}: {} m from there", apart(one, other));
+        }
+    }
+}
+
+/// A hand is on its way round somebody as a third joins, metres away: that's no matter of theirs, to the bit.
+#[test]
+fn whoever_joins_far_away_moves_nobody() {
+    let ways = [
+        ((0.5, 0.0, 0.0), "palm_l", "upper_back"),
+        ((0.0, 0.5, PI), "palm_r", "shoulder_top_r"),
+        ((0.0, 0.4, PI), "palm_r", "mid_back"),
+    ];
+    for (place, hand, part) in ways {
+        let run = |joins: Option<usize>| {
+            let mut stage = Stage::new(&[(0.0, 0.0, 0.0), place, (5.0, 0.0, 0.0)]);
+            let (group, members) = stage.together(&[0, 1]);
+            stage.frame(TICK);
+            stage.want(group, &[grip(1, (members[0], hand), (members[1], part), 0)]);
+            let mut drawn = Vec::new();
+            for tick in 0..60 {
+                if joins == Some(tick) {
+                    stage.join(group, 2);
+                }
+                stage.frame(TICK);
+                drawn.push([stage.actors[0].drawn, stage.actors[1].drawn]);
+            }
+            drawn
+        };
+        let alone = run(None);
+        for tick in (2..50).step_by(4) {
+            assert!(run(Some(tick)) == alone, "{part}: who joined after {tick} ticks moved them");
+        }
+    }
+}
+
+/// Four who hold on to each other come to stand in each other, bent and turned as they may be, and two shake hands beside
+/// them.
+#[test]
+fn a_heap_costs_nobody_beside_it_their_hold() {
+    let mut dice = people::Dice(9);
+    let mut trouble = 0;
+    for run in 0..30 {
+        let places = [(0.0, 0.0), (0.0, 0.75), (4.0, 0.0), (5.0, 0.0), (6.0, 0.0), (7.0, 0.0)];
+        let mut stage = Stage::new(&places.map(|(x, z)| (x, z, if z > 0.0 { PI } else { 0.0 })));
+        let (group, members) = stage.together(&[0, 1, 2, 3, 4, 5]);
+        let hands = handshake([members[0], members[1]]);
+        let mut wishes = vec![hands];
+        for (number, pair) in (2..).zip(members[2..].windows(2)) {
+            wishes.push(grip(number, (pair[0], "palm_r"), (pair[1], "shoulder_top_l"), 0));
+        }
+        stage.want(group, &wishes);
+        stage.until("met", |stage| stage.happened(What::Met(key(group, &hands))));
+        stage.frames(60);
+        for actor in &mut stage.actors[2..] {
+            actor.root = root(4.0 + 0.12 * dice.next(), 0.12 * dice.next(), PI * dice.next());
+            people::turn(&mut actor.clip, SegmentId::Chest, Vec3::X, 0.6 * dice.next());
+            people::turn(&mut actor.clip, SegmentId::LeftThigh, Vec3::X, 1.2 * dice.next());
+        }
+        stage.frames(60);
+        trouble += usize::from(stage.events.iter().any(|event| matches!(event.what, What::Waits(_))));
+        assert!(stage.hands() < HELD, "{run}: {:?}", stage.events);
+    }
+    assert!(trouble > 5, "only {trouble} heaps were any");
+}
+
+/// Two holds of one member are open, one a few ticks longer. The least important goes first, though it's open no farther, and
+/// the other has its time from then, however long it was open before.
+#[test]
+fn of_open_holds_the_least_important_goes_and_the_others_are_counted_anew() {
+    let mut second = Vec::new();
+    for (least, later) in [(0, 0), (1, 0), (0, 8), (1, 8)] {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 3.0, PI), (0.0, -3.0, 0.0)]);
+        // The longest way has a ramp of 112 ticks.
+        let comes = |number| if number == least { 0 } else { 112 + later };
+        let (group, members) = stage.together(&[0, 1, 2]);
+        stage.frame(TICK);
+        let important = |hold, number: usize| but(hold, |spec| spec.priority = u8::from(number != least));
+        let holds = [
+            important(grip(1, (members[0], "palm_r"), (members[1], "sternum"), comes(0)), 0),
+            important(grip(2, (members[0], "palm_l"), (members[2], "mid_back"), comes(1)), 1),
+        ];
+        stage.want(group, &holds);
+        stage.frames(300);
+        let ended = holds.map(|hold| stage.when(What::Ended(key(group, &hold), Why::Open)));
+        assert!(ended.iter().all(|ended| ended.len() == 1), "{ended:?}");
+        assert!(ended[1 - least][0] >= ended[least][0] + 15, "{least}, {later}: {ended:?}");
+        second.push(ended[1 - least][0]);
+    }
+    assert_eq!(second[0], second[2], "open eight ticks longer or not, it goes when it would have");
 }

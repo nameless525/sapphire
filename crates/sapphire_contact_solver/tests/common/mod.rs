@@ -330,6 +330,11 @@ pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
     }
 }
 
+/// Nothing moves: somebody who is to be touched as they stand.
+pub fn stock_still() -> Free {
+    SegmentId::ALL.iter().fold(Free::ALL.holding_root(), |free, &id| free.holding(id))
+}
+
 pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
     let (flags, weight) = (ContactFlags::NONE, ContactLoad::FULL);
     Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key: 0 }
@@ -403,6 +408,14 @@ impl Scene {
     pub fn grip(&mut self, a: (usize, &str, Side), b: (usize, &str, Side)) -> usize {
         let ends = [a, b].map(|(member, name, side)| on(member, self.scale, name, side));
         self.add(goal(ContactKind::Grip, ends))
+    }
+
+    /// The capsule of a segment that `point` of it is nearest to.
+    fn touched(&self, segment: SegmentId, point: Vec3) -> &BodyProxy {
+        let capsules = ProxyId::ALL.iter().map(|&id| self.body.proxy(id));
+        let on = capsules.filter(|capsule| capsule.segment == segment);
+        let off = |capsule: &&BodyProxy| capsule.distance(point).abs();
+        on.min_by(|a, b| off(a).total_cmp(&off(b))).expect("a capsule")
     }
 
     /// Calls `with` with the whole problem.
@@ -808,14 +821,50 @@ impl Bench {
             Site::On { member, segment, place } => {
                 let frame = Body::in_model(&poses[usize::from(*member)])[segment.index()];
                 let there = frame.inverse().point(a.point);
-                let capsules = ProxyId::ALL.iter().map(|&id| scene.body.proxy(id));
-                let on = capsules.filter(|capsule| capsule.segment == *segment);
-                let off = |capsule: &&BodyProxy| capsule.distance(place.point).abs();
-                let touched = on.min_by(|a, b| off(a).total_cmp(&off(b))).expect("a capsule");
+                let touched = scene.touched(*segment, place.point);
                 touched.distance(there) - touched.distance(place.point)
             }
         };
         (off - gap).abs().max(apart - slide)
+    }
+
+    /// How far a goal's facing is off in the poses it gave, in radians, by the frames and the capsules alone.
+    pub fn turned_off(&self, scene: &Scene, goal: usize) -> f32 {
+        let poses = self.poses(scene);
+        let Goal { ends, slide, flags, .. } = scene.goals[goal];
+        let [a, mut b] = ends.map(|site| whereabouts(&poses, &site));
+        if let Site::On { member, segment, place } = &ends[1]
+            && slide >= 1e-3
+            && !flags.contains(ContactFlags::PIN_TANGENT)
+        {
+            // The skin faces as the place does, and turns as the capsule's way out does from there.
+            let frame = Body::in_model(&poses[usize::from(*member)])[segment.index()];
+            let there = frame.inverse().point(a.point);
+            let touched = scene.touched(*segment, place.point);
+            let out = |at: Vec3| {
+                let far = |way: Vec3| touched.distance(at + way * 1e-3) - touched.distance(at - way * 1e-3);
+                Vec3::new(far(Vec3::X), far(Vec3::Y), far(Vec3::Z)).normalize()
+            };
+            let face = (place.normal + out(there) - out(place.point)).normalize();
+            // And its tangent goes the shortest way with it.
+            let along = place.tangent
+                - (place.normal + face) * (place.tangent.dot(face) / (1.0 + place.normal.dot(face)));
+            [b.normal, b.tangent] = [face, along].map(|way| quat_rotate(frame.rotation, way));
+        }
+        if flags.contains(ContactFlags::ALIGN_FRAME) {
+            let pairs = [
+                (a.normal, -b.normal),
+                (a.tangent, b.tangent),
+                (a.normal.cross(a.tangent), (-b.normal).cross(b.tangent)),
+            ];
+            let twice_the_sine = pairs.iter().fold(Vec3::ZERO, |sum, (a, b)| sum + a.cross(*b)).length();
+            let trace: f32 = pairs.iter().map(|(a, b)| a.dot(*b)).sum();
+            sapphire_math::det::atan2(twice_the_sine, trace - 1.0)
+        } else if flags.contains(ContactFlags::ALIGN_NORMAL) {
+            angle_between(a.normal, -b.normal)
+        } else {
+            0.0
+        }
     }
 
     /// The widest gap of the goals `scene` has.
@@ -833,7 +882,7 @@ pub fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
     }
     for goal in 0..scene.goals.len() {
         let met = bench.out.goal(goal);
-        bits.extend([met.gap, met.slid, met.turn_left, met.pull].map(f32::to_bits));
+        bits.extend([met.gap, met.slid].map(f32::to_bits));
     }
     bits
 }

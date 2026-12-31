@@ -68,22 +68,25 @@ fn no_frame_allocates() {
 }
 
 /// What `docs/m7/designs/m7-capacity.md` counts for the largest group of a phone and of a desktop: the solver's part, this
-/// crate's lists, and the region that both share with nothing else that lasts, on the tier that has the least.
+/// crate's lists, and the region that both share with nothing else that lasts, on the tier that has the least. What deciding
+/// the ticks takes lies elsewhere, and is as much on every tier.
 #[test]
 fn the_work_for_a_group_is_as_large_as_planned() {
     assert!(alloc::is_installed());
     if !PER_THREAD_COUNTS {
         return;
     }
+    // The next rows, what's wanted of each source, and what's left out.
+    let deciding = 78_720;
     for (size, solver, lists, region) in
-        [(GroupSize::Four, 166_496, 27_520, 232 * 1024), (GroupSize::Six, 206_988, 28_352, 288 * 1024)]
+        [(GroupSize::Four, 165_600, 27_520, 232 * 1024), (GroupSize::Six, 206_028, 28_352, 288 * 1024)]
     {
         let (work, used) = alloc::count_in_scope(|| Work::new(size));
         let made = used.bytes as usize;
         // The plan counts what the solver's part has beside its lists too, and not what says where this crate's are.
         let beside = size_of::<Scratch>() + size_of::<Solution>();
-        assert_eq!(made + beside, solver + lists, "{size:?}");
-        assert!(made + size_of_val(&work) < region, "{size:?}");
+        assert_eq!(made + beside, solver + lists + deciding, "{size:?}");
+        assert!(made - deciding + size_of_val(&work) < region, "{size:?}");
     }
 }
 
@@ -100,6 +103,6 @@ fn a_group_keeps_as_much_as_planned() {
         let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size });
         let (_, used) = alloc::count_in_scope(|| groups.create_group().expect("a place"));
         let made = used.bytes as usize + size_of::<Group>();
-        assert_eq!(made, 225_824, "{size:?}");
+        assert_eq!(made, 146_960, "{size:?}");
     }
 }

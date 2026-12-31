@@ -409,10 +409,6 @@ impl<R: Real> Turn<R> {
         Self { sine: turn.sine.times(half), cosine: turn.cosine * half, ..turn }
     }
 
-    fn angle(&self) -> R {
-        self.sine.length().atan2(self.cosine)
-    }
-
     /// Twice the sine of half its angle, along its axis. For a small turn that's the angle, and it grows all the way to
     /// a half turn, where the sine alone is nothing again.
     fn whole(&self) -> Vector<R> {
@@ -470,8 +466,6 @@ pub(crate) struct Miss<R> {
     pub way: Vector<R>,
     /// How far it has slid.
     pub slid: R,
-    /// The angle its facing is off by, in radians.
-    pub turn: R,
 }
 
 impl<R: Real> Aim<R> {
@@ -527,15 +521,11 @@ impl<R: Real> Aim<R> {
     pub fn miss(&self, figures: &[Figure<R>]) -> Miss<R> {
         let [at, wanted] = self.places(figures);
         let stand = self.stand(figures);
-        let turn = match self.facing {
-            Facing::Any => R::ZERO,
-            _ => self.turn(self.first_frame(figures), stand.as_ref(), figures).angle(),
-        };
         let (way, slid) = match stand {
             Some(stand) => (stand.way(), stand.slid),
             None => (at - wanted, R::ZERO),
         };
-        Miss { way, slid, turn }
+        Miss { way, slid }
     }
 
     /// The first end's normal, its tangent and what's square to both.
@@ -558,15 +548,6 @@ impl<R: Real> Aim<R> {
         } else {
             Turn::of_one(from[0], into, from[1])
         }
-    }
-
-    /// How hard it pulls, all its place's rows together. The last step may have reckoned with more than the most it may:
-    /// its end was set by how far the place was off before that step.
-    pub fn pull(&self, rows: &[Row<R>]) -> R {
-        let place = &rows[self.rows.clone()];
-        let squared =
-            place.iter().take(self.place_rows()).fold(R::ZERO, |sum, row| sum + row.pull * row.pull);
-        squared.sqrt().min(self.most_pulls()[0])
     }
 
     /// All its rows' places, with those that only hold it back.

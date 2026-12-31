@@ -17,6 +17,18 @@
                     ),
                 ],
             ),
+            // Whoever is first lays their right hand on the other's left shoulder, the one in front of it.
+            (
+                name: "hand_on_shoulder",
+                people: ["one", "other"],
+                apart: Some((0.5, 0.75)),
+                contacts: [
+                    (
+                        from: ("one", "palm_r"), to: ("other", "shoulder_top_l"), kind: Touch, facing: true,
+                        comes: 18, goes: 18, required: true,
+                    ),
+                ],
+            ),
         ],
     ),
 )

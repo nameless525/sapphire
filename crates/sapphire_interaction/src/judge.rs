@@ -7,7 +7,7 @@
 //! | Bad for somebody who's in | 15 | Every hold on them is let go. If it's bad still once the last has ended, they're new again |
 //! | A member's pose can't be read | 15 for which it was new | The last that could be stands, then they're torn out |
 //! | A member is over 256 m from most others | 15 | As above |
-//! | A contact at full weight, over 20 mm open | 15 | It's let go ([`Holds`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
+//! | A contact at full weight, over 20 mm open | 15, and up to 40 more while its answer is on the way | It's let go ([`Holds`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
 //! | A contact at full weight, within 5 mm | | It's met |
 //!
 //! Everything is counted from the group's tick at which it was first seen. A frame is judged as a whole, so at 15 frames a
@@ -19,6 +19,8 @@ use sapphire_contact::{ContactKey, MemberKey};
 use sapphire_contact_solver::{Report, Unsolved};
 
 use crate::event::Why;
+use crate::leave::Kept;
+use crate::wishes::REACH;
 
 /// How long something may be bad before it's let go. A quarter of a second: long enough for a clip's stride or a
 /// solver's odd frame, too short for a hand that hangs in the air to be looked at.
@@ -32,6 +34,10 @@ const DEEP: f32 = 0.010;
 /// A contact this far open looks like none, and one this near like one, in metres.
 const OPEN: f32 = 0.020;
 const MET: f32 = 0.005;
+/// How long a hold that's open may be on its way before that counts. An answer goes no farther a tick than
+/// [`Kept::MOST_WAY`], and the longest way takes this long. It's on its way only while it comes nearer than it ever was: a
+/// hand on somebody who runs off isn't.
+const ON_ITS_WAY: u64 = (REACH / Kept::MOST_WAY) as u64;
 /// How many tries whoever joins has a tick after each other, all of them together. Each goes on from where the last one
 /// stopped, and that parts most who stand in each other: with trunks up to 15 cm in each other, 9 in 10 of those whom the
 /// first try didn't.
@@ -175,6 +181,11 @@ struct Note {
     key: ContactKey,
     met: bool,
     open: Patience,
+    /// The tick it was read at last, and for how many it was open and still on its way.
+    read: u64,
+    on_its_way: u64,
+    /// How far open it was at least since it has been open.
+    nearest: f32,
     /// Why the group itself lets it go.
     because: Option<Why>,
 }
@@ -191,15 +202,30 @@ impl Holds {
     fn note(&mut self, key: ContactKey) -> &mut Note {
         let place = self.0.iter().position(|note| note.key == key).unwrap_or_else(|| {
             let open = Patience::default();
-            self.0.push(Note { key, met: false, open, because: None });
+            self.0.push(Note {
+                key,
+                met: false,
+                open,
+                read: 0,
+                on_its_way: 0,
+                nearest: f32::MAX,
+                because: None,
+            });
             self.0.len() - 1
         });
         &mut self.0[place]
     }
 
     /// Reads how far open a contact is, and none for one that isn't at its full weight. `tolerance` is the contact's own:
-    /// how much it says still counts as met.
-    pub(crate) fn judge(&mut self, key: ContactKey, tick: u64, gap: Option<f32>, tolerance: f32) -> Finding {
+    /// how much it says still counts as met. Whether it `goes_on` says that the solve stopped it on its way there.
+    pub(crate) fn judge(
+        &mut self,
+        key: ContactKey,
+        tick: u64,
+        gap: Option<f32>,
+        tolerance: f32,
+        goes_on: bool,
+    ) -> Finding {
         let Some(gap) = gap else {
             // One that has just ended is still drawn for a moment, and isn't noted anew for it.
             if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
@@ -212,6 +238,15 @@ impl Holds {
             return Finding::Nothing;
         }
         let is_open = gap > OPEN.max(tolerance);
+        let ticks = tick - std::mem::replace(&mut note.read, tick);
+        let comes_nearer = goes_on && gap < note.nearest;
+        note.nearest = if is_open { gap.min(note.nearest) } else { f32::MAX };
+        if !is_open {
+            note.on_its_way = 0;
+        } else if comes_nearer && note.open.is_counting() && note.on_its_way + ticks <= ON_ITS_WAY {
+            note.on_its_way += ticks;
+            note.open.pause(ticks);
+        }
         if note.open.is_over(tick, is_open) {
             return Finding::Open;
         }
@@ -224,7 +259,7 @@ impl Holds {
     /// Another that it hangs together with was let go, so what it was open for is over: it's counted anew.
     pub(crate) fn begin_afresh(&mut self, key: ContactKey) {
         if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
-            note.open = Patience::default();
+            (note.open, note.on_its_way, note.nearest) = (Patience::default(), 0, f32::MAX);
         }
     }
 
@@ -351,7 +386,8 @@ mod tests {
     fn a_hold_that_stays_open_is_found_after_fifteen_ticks() {
         for per in [1, 2, 4] {
             let mut holds = Holds::with_room(4);
-            let found = frames(3, per).find(|&t| holds.judge(key(1), t, Some(0.021), 0.0) == Finding::Open);
+            let found =
+                frames(3, per).find(|&t| holds.judge(key(1), t, Some(0.021), 0.0, false) == Finding::Open);
             assert_eq!(found, Some(3 + 15_u64.next_multiple_of(per)));
         }
         // Closed once, or under its full weight once, and it's counted anew.
@@ -359,9 +395,35 @@ mod tests {
             let mut holds = Holds::with_room(4);
             for tick in 0..100 {
                 let gap = if tick % 15 == 14 { between } else { Some(0.5) };
-                assert_eq!(holds.judge(key(1), tick, gap, 0.0), Finding::Nothing);
+                assert_eq!(holds.judge(key(1), tick, gap, 0.0, false), Finding::Nothing);
             }
         }
+    }
+
+    #[test]
+    fn what_is_on_its_way_isnt_open_yet_but_not_for_ever() {
+        assert_eq!(ON_ITS_WAY, 40);
+        for per in [1, 2, 4] {
+            // It goes on for 20 ticks and stops short, or never gets anywhere.
+            for (goes_on, ticks) in [(0, 15), (20, 35), (10_000, 55)] {
+                let mut holds = Holds::with_room(4);
+                let gap = |t: u64| 2.0 - 0.03 * t.min(50) as f32;
+                let mut judge = |t| holds.judge(key(1), 3 + t, Some(gap(t)), 0.0, t <= goes_on);
+                let found = frames(0, per).find(|&t| judge(t) == Finding::Open).expect("in the end");
+                assert!((ticks..ticks + per).contains(&found), "{found} for {ticks}, {per} at once");
+            }
+        }
+        // Closed once, and it has all of that again.
+        let mut holds = Holds::with_room(4);
+        let mut judge = |tick, gap| holds.judge(key(1), tick, Some(gap), 0.0, true);
+        let nearer = |tick: u64| 2.0 - 0.01 * tick as f32;
+        assert!((0..50).all(|tick| judge(tick, nearer(tick)) == Finding::Nothing));
+        judge(50, 0.01);
+        assert_eq!((51..).find(|&tick| judge(tick, nearer(tick)) == Finding::Open), Some(51 + 55));
+        // What's held back and comes no nearer isn't on its way.
+        let mut holds = Holds::with_room(4);
+        let mut judge = |tick: u64| holds.judge(key(1), tick, Some(0.1 + 0.1 * tick as f32), 0.0, true);
+        assert_eq!((0..).find(|&tick| judge(tick) == Finding::Open), Some(15));
     }
 
     #[test]
@@ -372,7 +434,7 @@ mod tests {
             if tick == 14 {
                 holds.begin_afresh(key(1));
             }
-            if holds.judge(key(1), tick, Some(0.2), 0.0) == Finding::Open {
+            if holds.judge(key(1), tick, Some(0.2), 0.0, false) == Finding::Open {
                 found = found.or(Some(tick));
             }
         }
@@ -382,14 +444,14 @@ mod tests {
     #[test]
     fn a_hold_is_met_once_and_by_its_own_tolerance_if_that_is_wider() {
         let mut holds = Holds::with_room(4);
-        let mut judge = |number, gap, tolerance| holds.judge(key(number), 0, Some(gap), tolerance);
+        let mut judge = |number, gap, tolerance| holds.judge(key(number), 0, Some(gap), tolerance, false);
         assert_eq!(judge(1, 0.0051, 0.0), Finding::Nothing);
         assert_eq!(judge(1, 0.0049, 0.0), Finding::Met);
         assert_eq!(judge(1, 0.0049, 0.0), Finding::Nothing);
         assert_eq!(judge(2, 0.0049, 0.001), Finding::Met);
         assert_eq!(judge(3, 0.029, 0.03), Finding::Met);
         for tick in 0..100 {
-            assert_eq!(holds.judge(key(4), tick, Some(0.029), 0.03) == Finding::Met, tick == 0);
+            assert_eq!(holds.judge(key(4), tick, Some(0.029), 0.03, false) == Finding::Met, tick == 0);
         }
     }
 
@@ -399,10 +461,10 @@ mod tests {
         holds.let_go(key(1), Why::Open);
         holds.let_go(key(1), Why::Torn);
         for tick in 0..100 {
-            assert_eq!(holds.judge(key(1), tick, Some(0.5), 0.0), Finding::Nothing);
+            assert_eq!(holds.judge(key(1), tick, Some(0.5), 0.0, false), Finding::Nothing);
         }
         assert_eq!((holds.ended(key(1)), holds.ended(key(1))), (Some(Why::Open), None));
-        holds.judge(key(2), 0, Some(0.0), 0.0);
+        holds.judge(key(2), 0, Some(0.0), 0.0, false);
         assert_eq!(holds.ended(key(2)), None);
     }
 

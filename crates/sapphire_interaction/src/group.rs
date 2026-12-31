@@ -1,7 +1,6 @@
 //! One group: who sits in it, its clock, and what a frame does to it. [`Group::solve`] is that frame, a call a step.
 //!
 //! **To come, each in its place:**
-//! - *Easing* goes into [`Group::show`], between the answer and what's drawn. It's the only place that writes a drawn pose.
 //! - *What stands around* is one more argument of [`Group::solve`], handed on to the problem.
 //! - *Each tick's rows,* which the response to blows needs, go into [`Work`], and [`Group::tick`] puts them there. The group
 //!   itself keeps the last two.
@@ -33,6 +32,12 @@ const ELSEWHERE: f32 = 0.10;
 /// The most iterations a solve has, for any number of members. Whoever has just come in begins at their clip. With four, a
 /// hand that could reach a neighbour's shoulder from there stops so far short that the hold is let go as open.
 const STEPS: u8 = 8;
+/// The most time a frame may owe, in subticks.
+const MOST_SPAN: u64 = GroupClock::MAX_OWED as u64 * GroupClock::SUBTICKS as u64;
+/// How much farther than its pace an answer may be from what's drawn and still be drawn as it is: the solver adds up its
+/// steps as if they were straight.
+const NEARLY: f32 = 1.02;
+
 /// How many ticks a ghost may be there at most: it has a place in every solve until then. From an arm's length that lets a
 /// hand go home at some 25 mm a tick, and from farther away faster.
 pub(crate) const LONGEST_GHOST: u16 = 18;
@@ -230,6 +235,8 @@ struct Solved {
     answers: [Option<Answer>; MemberKey::SLOTS],
     /// Whether another solve would come to the same.
     is_settled: bool,
+    /// The places of those whom the pace stopped on their way, a bit each.
+    held_back: u8,
     /// The places of those who were tried, a bit each.
     tried: u8,
     lanes: Lanes,
@@ -260,6 +267,12 @@ impl Group {
         if !has_news || !self.living().any(|seat| seat.given != Given::Never) {
             return;
         }
+        // Where somebody moves and nobody's clock does, the hands on them still have to follow.
+        let is_moved =
+            |seat: &Seat| seat.given == Given::Now || !is_same(&seat.given_clip.root, &seat.target.root);
+        let moves_out_of_time = self.span == 0 && self.living().any(is_moved);
+        let span = if moves_out_of_time { GroupClock::SUBTICKS.into() } else { self.span.min(MOST_SPAN) };
+        let ticks = span as f32 / GroupClock::SUBTICKS as f32;
         let lost = self.place(work);
         self.run(work);
         if !self.is_stale {
@@ -268,18 +281,19 @@ impl Group {
         let waiting = |seat: &&Seat| seat.is_new() && seat.has_place;
         let waiting = self.living().filter(waiting).fold(0, |places, seat| places | 1 << seat.key.slot());
         let tried = self.tries.pick(self.clock.tick(), waiting);
-        let mut solved = self.pose_all(work, tried);
+        let mut solved = self.pose_all(work, tried, ticks);
         if solved.is_bad_for(tried) {
             // The others were moved for those who don't come in, so nothing of that is shown.
             self.wait(work, tried);
-            solved = self.pose_all(work, 0);
+            solved = self.pose_all(work, 0, ticks);
         }
         // Whatever comes from here on is for the next solve.
         self.is_stale = false;
         self.judge(work, &solved);
         self.let_the_lost_go(lost);
-        self.show(work, &solved);
-        self.is_stale |= !solved.is_settled || self.before != self.contacts.rows() || self.is_counting();
+        let is_behind = self.show(work, &solved, ticks);
+        self.is_stale |=
+            is_behind || !solved.is_settled || self.before != self.contacts.rows() || self.is_counting();
     }
 
     /// Whether something will come of it that nothing changes: whoever is new is tried again, and what's bad is borne for
@@ -384,13 +398,12 @@ impl Group {
     /// Step 2: the ticks owed, and each one's contacts. They follow from time and from what's wanted, whatever becomes of
     /// the pose.
     fn run(&mut self, work: &Work) {
-        let most = GroupClock::MAX_OWED as u64 * u64::from(GroupClock::SUBTICKS);
         let span = std::mem::take(&mut self.span);
-        if span > most {
+        if span > MOST_SPAN {
             // What's past four ticks is dropped. The clock's own numbers run out long after its cuts do.
             self.clock = self.clock.cut().unwrap_or(self.clock);
         }
-        let Ok(interval) = self.clock.advance(&[span.min(most)]) else { return };
+        let Ok(interval) = self.clock.advance(&[span.min(MOST_SPAN)]) else { return };
         let ticks = interval.ticks().len() as u64;
         for seat in self.seats.iter_mut().flatten() {
             if !seat.is_judged {
@@ -460,9 +473,9 @@ impl Group {
         }
     }
 
-    /// Step 3: one solve for everybody, as firm as the contacts are at the moment drawn.
-    /// Each goes on from where the last solve left them. Of those who are new only the `tried` are in it.
-    fn pose_all(&mut self, work: &mut Work, tried: u8) -> Solved {
+    /// Step 3: one solve for everybody, as firm as the contacts are at the moment drawn. Each goes on from where the last
+    /// solve left them, and no farther than they may in `ticks`. Of those who are new only the `tried` are in it.
+    fn pose_all(&mut self, work: &mut Work, tried: u8, ticks: f32) -> Solved {
         let goes_in = |seat: &Seat| !seat.is_new() || tried >> seat.key.slot() & 1 != 0;
 
         let Work { scratch, solution, poses, segments, goals, asked } = work;
@@ -480,7 +493,8 @@ impl Group {
                 free: Free::ALL,
                 solid: !seat.is_ghost(),
                 start: seat.start.as_ref(),
-                pace: None,
+                // Whoever stands on somebody's spot has a way to go, and the others make room.
+                pace: (tried == 0).then_some(Kept::MOST_WAY * ticks),
             });
         }
         let count = members.iter().flatten().count();
@@ -501,7 +515,10 @@ impl Group {
             let (report, lane) = (report.as_ref()?, usize::from(lane?));
             Some(Answer::of(report, lane))
         });
-        let solved = Solved { answers, is_settled, tried, lanes };
+        let stopped = report.and_then(Result::ok).map_or(0, |report| report.held_back);
+        let is_stopped = |lane: &Option<u8>| lane.is_some_and(|lane| stopped >> lane & 1 != 0);
+        let held_back = lanes.iter().rev().fold(0, |places, lane| places << 1 | u8::from(is_stopped(lane)));
+        let solved = Solved { answers, is_settled, held_back, tried, lanes };
         if let Some(Ok(report)) = report {
             self.keep_starts(scratch, &lanes, [report.crossing, report.gave_up], solved.is_bad_for(tried));
         }
@@ -573,7 +590,11 @@ impl Group {
             let can_tell =
                 asked.is_full && !self.is_on_a_ghost(asked.key) && self.have_a_pose(asked.key, solved);
             let gap = can_tell.then(|| work.solution.goal(place).gap);
-            match self.holds.judge(asked.key, now, gap, asked.tolerance) {
+            let goes_on =
+                self.seats.iter().flatten().any(|seat| {
+                    solved.held_back >> seat.key.slot() & 1 != 0 && self.is_on(asked.key, seat.key)
+                });
+            match self.holds.judge(asked.key, now, gap, asked.tolerance, goes_on) {
                 Finding::Nothing => {}
                 Finding::Met => self.say(What::Met(asked.key)),
                 Finding::Open => open[place] = gap,
@@ -619,7 +640,7 @@ impl Group {
 
     /// Whoever was let go of for being deep in somebody, and nothing holds any more: if that has helped they stay. If not
     /// they're new again and wait like anybody who comes, or people who stand in each other would be solved at full price in
-    /// every frame for good.
+    /// every frame for good. What they were drawn with fades meanwhile.
     fn begin_anew(&mut self, solved: &Solved) {
         let Self { seats, contacts, tries, .. } = self;
         for (slot, seat) in seats.iter_mut().enumerate() {
@@ -728,28 +749,42 @@ impl Group {
     }
 
     /// Step 5: what's drawn, against each member's own root. It's so for whoever has no new pose too, whose joined hands go on
-    /// with their partners'.
-    fn show(&mut self, work: &Work, solved: &Solved) {
+    /// with their partners'. Gives whether anybody's answer is still ahead of what's drawn of them.
+    ///
+    /// **Whoever has a pace is drawn as the answer has them,** since that came no farther than it. Only after a jump that no
+    /// solve made does what's drawn go there by itself, as a [`Kept`] fades, `ticks` of it a frame: once somebody new is in,
+    /// whose tries have moved them apart from the others, for the partners of somebody whose clip was cut, and for whoever
+    /// is new again.
+    fn show(&mut self, work: &Work, solved: &Solved, ticks: f32) -> bool {
         let origin = self.origin.unwrap_or_default();
-        let has_pose = |seat: &&mut Seat| seat.given != Given::Never && !seat.is_ghost();
+        let mut is_behind = false;
         self.is_drawn_anew = true;
-        for seat in self.seats.iter_mut().flatten().filter(has_pose) {
+        for seat in
+            self.seats.iter_mut().flatten().filter(|seat| seat.given != Given::Never && !seat.is_ghost())
+        {
             let Clip { root, pose: target, .. } = &seat.target;
-            let drawn = match solved.posed(seat.key.slot()) {
+            let (answer, pose) = match solved.posed(seat.key.slot()) {
                 // Who waits is drawn as if there were no group.
-                _ if seat.is_new() => *target,
+                _ if seat.is_new() => (Kept::NOTHING, *target),
                 Some(lane) => {
                     let mut pose: Pose = std::array::from_fn(|s| work.solution.pose(lane)[s]);
                     let root = Frame { translation: root.translation - origin, ..*root };
                     pose[0] = root.inverse().then(pose[0]);
-                    seat.added = Kept::between(target, &pose);
-                    pose
+                    (Kept::between(target, &pose), pose)
                 }
                 // Without an answer they stay as far from their clip as they last were.
-                None => seat.added.on(target),
+                None => (seat.added.clone(), seat.added.on(target)),
             };
-            seat.drawn = Some(drawn);
+            let most = Kept::MOST_WAY * NEARLY * ticks;
+            if seat.drawn.is_some() && seat.added.way_to(&answer, &seat.body, target) > most {
+                seat.added = seat.added.toward(&answer, ticks, &seat.body, target);
+                seat.drawn = Some(seat.added.on(target));
+                is_behind = true;
+            } else {
+                (seat.added, seat.drawn) = (answer, Some(pose));
+            }
         }
+        is_behind
     }
 
     /// Everybody who's in the group, with the key that contacts name them by. Ghosts aren't.

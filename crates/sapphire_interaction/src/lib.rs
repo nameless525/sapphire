@@ -9,7 +9,8 @@
 //! - **What's wanted** of a group, a list a source ([`Groups::want`]), and how long each ramp takes.
 //! - **What an answer means:** who waits, what's let go, what's met, and who's torn out. Its rules are a table on the page
 //!   of `judge`.
-//! - **What's drawn** of each member ([`Group::drawn`]), and what somebody who leaves takes along ([`Kept`]).
+//! - **What's drawn** of each member ([`Group::drawn`]), how fast that may change, and what somebody who leaves takes along
+//!   ([`Kept`]).
 //!
 //! # Does not own
 //!
@@ -45,11 +46,15 @@
 //! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
 //! them still moves their arms, so they're to be drawn as well.
 //!
-//! **A solve goes on from the last answer,** which is kept a member, against their clip. So it stays with the pose that it
-//! had, and a hold has all the ticks of its ramp to get round somebody. It begins at the clips for whoever has just come
-//! in. If a limb went through somebody in it, whose limb it was goes on from before that. **The stage has to say when a clip was cut**
-//! ([`Group::cut`]): nothing in the poses tells a cut from a fast move, and what the last answer added to the old clip would
-//! be laid on the new one.
+//! **A solve goes on from the last answer,** which is kept a member, against their clip. It begins at the clip for whoever
+//! has just come in. If a limb went through somebody in it, whose limb it was goes on from before that. **The stage has to
+//! say when a clip was cut** ([`Group::cut`]): nothing in the poses tells a cut from a fast move, and what the last answer
+//! added to the old clip would be laid on the new one.
+//!
+//! **What's drawn is the answer, and nobody jumps,** since a solve takes nobody farther than [`Kept::MOST_WAY`] a tick
+//! beyond what their clip does. That's a way that a body can go, past whoever is in between, and it's by time: a hold closes
+//! in as many ticks at 30 frames a second as at 144. Only what no solve did fades like a [`Kept`]: what tries have moved
+//! somebody new by, and what's left after a cut for those whom the one with the cut clip holds.
 //!
 //! **Bodies keep out of each other,** but for a ghost, of whom nobody does. A hand gets round somebody only if its straight
 //! way there is nearly free. If it isn't, it stops in front of them, and is let go as open.
@@ -107,7 +112,7 @@
 //!
 //! # Not built yet
 //!
-//! A solve is drawn as it comes out, so a hold with two answers can jump from one to the other. A touch doesn't slide, and nothing in the world is in anybody's way. The pages of `goals` and `group` say where that goes.
+//! A touch doesn't slide, and nothing in the world is in anybody's way. The pages of `goals` and `group` say where that goes.
 
 #![forbid(unsafe_code)]
 

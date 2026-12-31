@@ -199,12 +199,20 @@ fn what_is_counted_goes_on_at_rest() {
     assert!(stage.happened(left));
 }
 
+/// By time alone, no faster than anybody may go, and then the group is at rest.
+fn goes_home(stage: &mut Stage, way: f32) {
+    let solved = solved_by_time_alone(stage, 20);
+    assert!(solved <= (way / Kept::MOST_WAY) as usize + 3, "{solved} solves for {way} m");
+    let left = apart(&stage.actors[0].drawn, &stage.actors[0].clip);
+    assert!(left < 0.0005, "{left} m");
+}
+
 #[test]
 fn whoever_is_gone_is_in_nobodys_way_at_rest() {
     let off = |stage: &Stage| apart(&stage.actors[0].drawn, &stage.actors[0].clip);
     for is_told_to_go in [false, true] {
         let (mut stage, _, _) = Stage::pair(0.2);
-        stage.frames(5);
+        stage.frames(40);
         assert!(off(&stage) > 0.005, "{} m", off(&stage));
         assert!(solved_by_time_alone(&mut stage, 5) <= 1);
         if is_told_to_go {
@@ -212,8 +220,8 @@ fn whoever_is_gone_is_in_nobodys_way_at_rest() {
         } else {
             stage.groups.tear(who(1), Torn::Gone)
         }
-        assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
-        assert!(off(&stage) < 0.0005, "{} m", off(&stage));
+        let way = off(&stage);
+        goes_home(&mut stage, way);
     }
     // Whom the group itself takes out, in the middle of a solve that still had them.
     type Lose = fn(&mut Actor);
@@ -230,8 +238,8 @@ fn whoever_is_gone_is_in_nobodys_way_at_rest() {
         let left = What::Left(members[1], who(1), Some(why));
         stage.until("lost", |stage| stage.happened(left));
         assert!(off(&stage) > 0.005, "{why:?}: {} m", off(&stage));
-        assert_eq!(solved_by_time_alone(&mut stage, 5), 1, "{why:?}");
-        assert!(off(&stage) < 0.0005, "{why:?}: {} m", off(&stage));
+        let way = off(&stage);
+        goes_home(&mut stage, way);
     }
 }
 
@@ -1382,7 +1390,8 @@ fn a_ghost_is_in_nobodys_way() {
     // Somebody else stands on the spot of the one who goes.
     stage.actors.push(Actor { who: who(2), ..stage.actors[1].clone() });
     stage.groups.tear(who(1), Torn::Gone);
-    stage.frames(2);
+    // Nobody goes home faster than 5 cm a tick, and it's settled a few later.
+    stage.frames((pushed / Kept::MOST_WAY) as usize + 4);
     let left = pelvis(&stage);
     assert!(left < pushed / 4.0, "{left} m of {pushed}");
     let third = stage.join(group, 2);

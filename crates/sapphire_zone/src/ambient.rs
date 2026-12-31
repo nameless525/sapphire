@@ -13,10 +13,11 @@
 //!         (name: "weaver", mesh: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", head: "head", feet: ("foot.l", "foot.r")),
 //!     ],
 //!     // Someone standing: where, facing which way, who (a pick from the cast without `who`), and the
-//!     // graph's moves they make now and then, one every 8 to 16 seconds.
+//!     // graph's moves they make now and then, one every 8 to 16 seconds. This one offers a hand to whoever
+//!     // comes up to them.
 //!     posts: [
 //!         (name: "well", position: (3.0, 0.0, 2.0), yaw_degrees: 200.0, who: Some("porter"),
-//!          gestures: ["look_around"], every: (8.0, 16.0)),
+//!          gestures: ["look_around"], every: (8.0, 16.0), greets: Some("handshake")),
 //!     ],
 //!     // People walking a loop, or there and back along an open line: how many, how fast, and who.
 //!     walks: [
@@ -132,6 +133,10 @@ pub struct Post {
     /// How far apart their gestures come, least and most, in seconds.
     #[serde(default = "every", skip_serializing_if = "is_every")]
     pub every: [f32; 2],
+    /// The hold they greet whoever comes up to them with, by its name: without one they greet nobody. The stage
+    /// has the holds, and warns of a name that none of them has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub greets: Option<String>,
 }
 
 /// People walking a line, round and round.
@@ -242,6 +247,7 @@ impl ZoneAmbient {
                 check_name(gesture).map_err(invalid(format!("posts[{index}].gestures[{at}]")))?;
             }
             check_every(post.every).map_err(invalid(field("every")))?;
+            post.greets.as_deref().map_or(Ok(()), check_name).map_err(invalid(field("greets")))?;
         }
         check_names("walks", self.walks.iter().map(|walk| walk.name.as_str()))?;
         for (index, walk) in self.walks.iter().enumerate() {
@@ -300,6 +306,7 @@ impl ZoneAmbient {
                     cast: self.cast_index(post.who.as_deref()),
                     gestures: post.gestures.clone(),
                     every: post.every,
+                    greets: post.greets.clone(),
                 })
                 .collect(),
             walks: self
@@ -340,8 +347,8 @@ pub struct Ambient {
 }
 
 impl Versioned for Ambient {
-    /// 1: M5 C10.
-    const VERSION: u32 = 1;
+    /// 1: M5 C10. 2: whom a post greets (M7 I6).
+    const VERSION: u32 = 2;
 }
 
 /// A cast member, as cooked.
@@ -364,6 +371,7 @@ pub struct CookedPost {
     pub cast: u16,
     pub gestures: Vec<String>,
     pub every: [f32; 2],
+    pub greets: Option<String>,
 }
 
 /// A walk, as cooked: who by their place in the cast, or [`ANYONE`].
@@ -439,6 +447,7 @@ impl ArchivedAmbient {
                 check_name(gesture.as_str()).map_err(invalid(format!("posts[{index}].gestures[{at}]")))?;
             }
             check_every(post.every.map(|value| value.to_native())).map_err(invalid(field("every")))?;
+            post.greets.as_deref().map_or(Ok(()), check_name).map_err(invalid(field("greets")))?;
         }
         for (index, walk) in self.walks.iter().enumerate() {
             let field = |name: &str| format!("walks[{index}].{name}");
@@ -538,7 +547,7 @@ pub(crate) mod tests {
                 ],
                 posts: [
                     (name: "well", position: (3.0, 0.0, 2.0), yaw_degrees: 200.0, who: Some("porter"),
-                     gestures: ["look_around"], every: (8.0, 16.0)),
+                     gestures: ["look_around"], every: (8.0, 16.0), greets: Some("handshake")),
                 ],
                 walks: [
                     (name: "market_lap", points: [(-8.0, 0.0, -8.0), (8.0, 0.0, -8.0), (8.0, 0.0, 8.0)], closed: true,
@@ -565,6 +574,7 @@ pub(crate) mod tests {
         let bytes = cooked.to_cooked().expect("bytes");
         let read = Ambient::read(&bytes).expect("reads");
         assert_eq!(read.walks[0].count, 3);
+        assert_eq!(read.posts[0].greets.as_deref(), Some("handshake"));
         assert_eq!(read.cast[1].feet[1].as_str(), "foot.r");
     }
 
@@ -581,7 +591,7 @@ pub(crate) mod tests {
     #[test]
     fn every_check_names_the_field() {
         type Tamper = fn(&mut ZoneAmbient);
-        let cases: [(&str, Tamper); 17] = [
+        let cases: [(&str, Tamper); 18] = [
             ("ambient.cast", |a| a.cast.clear()),
             ("ambient.cast[1].name", |a| a.cast[1].name = "porter".to_owned()),
             ("ambient.cast[0].head", |a| a.cast[0].head.clear()),
@@ -592,6 +602,7 @@ pub(crate) mod tests {
             ("ambient.posts[0].gestures[0]", |a| a.posts[0].gestures[0].clear()),
             ("ambient.posts[0].every", |a| a.posts[0].every = [20.0, 10.0]),
             ("ambient.posts[0].every", |a| a.posts[0].every = [0.1, 10.0]),
+            ("ambient.posts[0].greets", |a| a.posts[0].greets = Some(String::new())),
             ("ambient.posts[1].name", |a| a.posts.push(a.posts[0].clone())),
             ("ambient.walks[0].points", |a| a.walks[0].points.truncate(2)),
             ("ambient.walks[0].points", |a| a.walks[0].points[1] = a.walks[0].points[0]),
@@ -642,6 +653,12 @@ pub(crate) mod tests {
         let bytes = cooked.to_cooked().expect("bytes");
         let message = Ambient::read(&bytes).expect_err("no third").to_string();
         assert!(message.contains("posts[0].cast"), "{message}");
+
+        let mut cooked = example().cook().expect("cooks");
+        cooked.posts[0].greets = Some(String::new());
+        let bytes = cooked.to_cooked().expect("bytes");
+        let message = Ambient::read(&bytes).expect_err("no name").to_string();
+        assert!(message.contains("posts[0].greets"), "{message}");
 
         let mut cooked = example().cook().expect("cooks");
         cooked.walks[0].pace = f32::NAN;

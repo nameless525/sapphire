@@ -38,6 +38,8 @@
 //!   it within a couple of metres, by how close they are, without slowing, so its phase stays its distance. It
 //!   doesn't see walls, fighters or anyone the scene doesn't draw, and nobody turns to look: the graph has no
 //!   look-at, and the cast no IK.
+//! - **Greeting.** A post may name a hold that whoever stands there greets with (M7 I6). The scene only says who
+//!   does ([`Scene::greeter_near`]). Whom they greet, and when, is the game's to say, which asks for the hold.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,9 +61,9 @@ use sapphire_render::{MeshHandle, Renderer};
 use sapphire_rhi::GpuContext;
 use sapphire_time::{Stopwatch, TICK_HZ};
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
-use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
+use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient, ArchivedCookedPost};
 
-use super::{Figure, LOG_TARGET, Scene};
+use super::{Figure, LOG_TARGET, Scene, joined};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
 use crate::bodies::{Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed, Posing, RenderPose};
@@ -151,6 +153,18 @@ pub struct AmbientPerson {
     pub index: u32,
     /// Whether it has been posed since it appeared.
     posed: bool,
+}
+
+/// Someone of the zone's people who greets whoever comes up to them ([`Scene::greeter_near`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Greeter {
+    pub who: Entity,
+    /// The hold they greet with ([`Scene::hold`]), which is for two.
+    pub hold: Name,
+    /// Where the scene draws their feet.
+    pub at: Vec3,
+    /// Which way they face on the ground.
+    pub faces: Vec3,
 }
 
 /// What a frame poses a person with.
@@ -292,6 +306,8 @@ struct Cast {
     members: Vec<Member>,
     paths: Vec<Path>,
     gestures: Vec<Gestures>,
+    /// The hold each post greets with, if any.
+    greets: Vec<Option<Name>>,
     /// How far the walk clip's stride carries a walker, in metres: 0 for a graph with none.
     stride: f32,
 }
@@ -588,9 +604,23 @@ impl Cast {
             members,
             paths,
             gestures,
+            greets: greetings(section),
             stride,
         })
     }
+}
+
+/// The hold each of the section's posts greets with, by its place among them.
+fn greetings(section: &ArchivedAmbient) -> Vec<Option<Name>> {
+    let greeting = |post: &ArchivedCookedPost| {
+        let named = post.greets.as_deref()?;
+        let hold = Some(Name::new(named)).filter(|&hold| joined::is_a_greeting(hold));
+        if hold.is_none() {
+            tracing::warn!(target: LOG_TARGET, post = %post.name, greets = named, "no hold for two has this name, so nobody's greeted");
+        }
+        hold
+    };
+    section.posts.iter().map(greeting).collect()
 }
 
 /// splitmix64: a person's picks, from the crowd's seed and what's picked.
@@ -968,6 +998,25 @@ impl Scene {
         self.ambient.stats
     }
 
+    /// Who of the zone's people greets and stands nearest to `at`, if anybody does within `within` metres of it: a
+    /// place as the scene draws it. Allocates nothing.
+    #[must_use]
+    pub fn greeter_near(&self, at: Vec3, within: f32) -> Option<Greeter> {
+        let (Load::Ready(cast), Some(zone)) = (&self.ambient.load, &self.zone) else { return None };
+        let greeters = self.ambient.shown.iter().filter_map(|&(index, who)| {
+            let person = &self.ambient.people[index as usize];
+            let What::Post { post, .. } = person.what else { return None };
+            let hold = cast.greets[usize::from(post)]?;
+            let place = place_of(person, cast, 0.0);
+            Some(Greeter { who, hold, at: place.at - zone.stand, faces: place.forward })
+        });
+        greeters
+            .map(|greeter| (greeter.at.distance(at), greeter))
+            .filter(|&(apart, _)| apart <= within)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, greeter)| greeter)
+    }
+
     /// Loads the crowd of the zone on stage until it stands, and stands it: a capture's or a bench's, which
     /// must see the same people on its first frame as on any. A crowd that can't load says so and stays away.
     pub fn finish_ambient(&mut self, content: &mut Content, renderer: &mut Renderer, gpu: &GpuContext) {
@@ -1342,6 +1391,71 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever's post names no hold for two greets nobody, and a name that's wrong is said.
+    #[test]
+    fn a_greeting_that_no_hold_has_is_a_warning() {
+        use std::sync::Mutex;
+
+        use tracing::field::{Field, Visit};
+        use tracing::span::{Attributes, Id, Record};
+
+        /// What's said of each hold's name.
+        #[derive(Clone, Default)]
+        struct Said(Arc<Mutex<Vec<String>>>);
+        impl Visit for Said {
+            fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+            fn record_str(&mut self, field: &Field, value: &str) {
+                if field.name() == "greets" {
+                    self.0.lock().unwrap().push(value.to_owned());
+                }
+            }
+        }
+        impl tracing::Subscriber for Said {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() == tracing::Level::WARN
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                event.record(&mut self.clone());
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+
+        let post = |greets: Option<&str>| sapphire_zone::CookedPost {
+            name: greets.unwrap_or("nobody").to_owned(),
+            position: [0.0; 3],
+            yaw: 0.0,
+            cast: 0,
+            gestures: Vec::new(),
+            every: [8.0, 16.0],
+            greets: greets.map(str::to_owned),
+        };
+        let member = sapphire_zone::CookedCastMember {
+            name: "someone".to_owned(),
+            mesh: AssetId::from_bytes([1; 16]),
+            head: "head".to_owned(),
+            feet: ["left".to_owned(), "right".to_owned()],
+        };
+        let section = Ambient {
+            seed: 1,
+            graph: AssetId::from_bytes([2; 16]),
+            cast: vec![member],
+            posts: vec![post(Some("handshake")), post(None), post(Some("handshak"))],
+            walks: Vec::new(),
+        };
+        let bytes = section.to_cooked().expect("cooked");
+        let section = Ambient::read(&bytes).expect("a good section");
+        let said = Said::default();
+        let greets = tracing::subscriber::with_default(said.clone(), || greetings(section));
+        assert_eq!(greets, [Some(joined::HANDSHAKE), None, None]);
+        assert_eq!(*said.0.lock().unwrap(), ["handshak"]);
+    }
 
     #[test]
     fn a_path_goes_round_and_an_open_one_comes_back_on_its_right() {

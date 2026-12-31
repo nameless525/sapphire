@@ -855,6 +855,7 @@ impl RoomLook {
                 cast: ANYONE,
                 gestures: Vec::new(),
                 every: [5.0, 6.0],
+                greets: None,
             };
             let walk = CookedWalk {
                 name: "past the posts".to_owned(),

@@ -322,7 +322,11 @@ fn a_weight_has_one_pose() {
             };
             let ends = [at(weight - 0.2), at(weight + 0.2)].map(|from| {
                 let mut work = at(weight);
-                work.figures = from.figures;
+                // Where they stand, with the arms as this weight has them.
+                for (figure, mut there) in work.figures.iter_mut().zip(from.figures) {
+                    there.eases = figure.eases;
+                    *figure = there;
+                }
                 [0, 100].map(|iterations| {
                     go_on(&mut work, iterations);
                     work.figures.iter().map(Figure::frames).collect::<Vec<_>>()
@@ -603,20 +607,42 @@ fn a_settled_pose_goes_no_farther() {
 }
 
 /// Where a solve settles, each joint is as far from its target as the pulls take it: the pose that costs least nearby.
+///
+/// **What's left there is measured by the turn of the next step.** What the pulls would still turn a joint by says nothing
+/// alone: a step goes only as much of it as the joint isn't stiffened, and one that weighs a quarter has four times as much
+/// left for the same pull. A solve ends by how far its next steps would still go, [`SETTLED_WAY`] at [`SETTLED_ARM`] from
+/// the joint, and that is the limit here. The most is 1.5 mrad of 2.
+///
+/// **Going on, nothing is left at all,** whatever a joint weighs and however much it's stiffened. The limit above is only
+/// sound with that, so the 300 steps aren't to be shortened: with joints stiffened 20 times too much a ring of six calls
+/// itself settled with 18 mrad left, of which the next step goes 0.33, and then moves by 4 mm.
 #[test]
 fn a_settled_pose_is_in_balance() {
     for (case, scene) in cases_and_more() {
         let mut work = Work::<f64>::new(Room::EIGHT);
         let ended = scene.problem(200, |problem| work.solve(problem)).unwrap();
         assert!(ended.settled, "{case}");
-        for (m, figure) in work.figures.iter().enumerate() {
-            let (moves, offset) = (pulled(figure, m, &work.rows.list, &figure.eases), figure.offset());
-            let apart = (moves.root - offset.root).length();
-            assert!(apart < 5e-4, "{case}, member {m}'s root: {apart}");
-            for s in 0..SEGMENTS {
-                let apart = (moves.turns[s] - offset.turns[s]).length();
-                // The last step was 0.4 mrad at most, and as much shorter as its joint was stiffened.
-                assert!(apart < 5e-3, "{case}, member {m}, {:?}: {apart}", SegmentId::ALL[s]);
+        for goes_on in [false, true] {
+            if goes_on {
+                go_on(&mut work, 300);
+            }
+            for (m, figure) in work.figures.iter().enumerate() {
+                let (moves, offset) = (pulled(figure, m, &work.rows.list, &figure.eases), figure.offset());
+                let root = (moves.root - offset.root).length();
+                assert!(root < 5e-4, "{case}, member {m}'s root: {root}");
+                for s in (0..SEGMENTS).filter(|s| figure.turning >> s & 1 != 0) {
+                    let left = (moves.turns[s] - offset.turns[s]).length();
+                    let next = left * work.eases[m].turns[s] / figure.eases.turns[s];
+                    let id = SegmentId::ALL[s];
+                    assert!(
+                        next < f64::from(SETTLED_WAY / SETTLED_ARM),
+                        "{case}, member {m}, {id:?}: {next}"
+                    );
+                    assert!(
+                        !goes_on || left < 1e-6,
+                        "{case}, member {m}, {id:?}: {left} after 300 steps more"
+                    );
+                }
             }
         }
     }

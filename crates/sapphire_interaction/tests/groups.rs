@@ -2048,7 +2048,7 @@ fn a_heap_costs_nobody_beside_it_their_hold() {
 /// the other has its time from then, however long it was open before.
 #[test]
 fn of_open_holds_the_least_important_goes_and_the_others_are_counted_anew() {
-    let mut second = Vec::new();
+    let mut after = [[0_u64; 2]; 2];
     for (least, later) in [(0, 0), (1, 0), (0, 8), (1, 8)] {
         let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 3.0, PI), (0.0, -3.0, 0.0)]);
         // The longest way has a ramp of 112 ticks.
@@ -2064,8 +2064,37 @@ fn of_open_holds_the_least_important_goes_and_the_others_are_counted_anew() {
         stage.frames(300);
         let ended = holds.map(|hold| stage.when(What::Ended(key(group, &hold), Why::Open)));
         assert!(ended.iter().all(|ended| ended.len() == 1), "{ended:?}");
-        assert!(ended[1 - least][0] >= ended[least][0] + 15, "{least}, {later}: {ended:?}");
-        second.push(ended[1 - least][0]);
+        let more = ended[1 - least][0] - ended[least][0];
+        assert!(more >= 15, "{least}, {later}: {ended:?}");
+        after[least][usize::from(later > 0)] = more;
     }
-    assert_eq!(second[0], second[2], "open eight ticks longer or not, it goes when it would have");
+    for [at_once, later] in after {
+        // Eight ticks fewer, if what it was open for before counted. Not to the tick: the poses that
+        // it's let go from aren't the same.
+        assert!(
+            at_once.abs_diff(later) <= 3,
+            "after the first, the second goes when it would have: {after:?}"
+        );
+    }
+}
+
+/// Two holds of one member are open and matter as much: the one that's farther from its place goes first, whichever number
+/// it has.
+#[test]
+fn of_open_holds_that_matter_as_much_the_widest_goes_first() {
+    for widest in [0, 1] {
+        let far = |number: usize| if number == widest { 3.0 } else { 2.0 };
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, far(0), PI), (0.0, -far(1), 0.0)]);
+        let (group, members) = stage.together(&[0, 1, 2]);
+        stage.frame(TICK);
+        let holds = [
+            grip(1, (members[0], "palm_r"), (members[1], "sternum"), 112),
+            grip(2, (members[0], "palm_l"), (members[2], "mid_back"), 112),
+        ];
+        stage.want(group, &holds);
+        stage.frames(300);
+        let ended = holds.map(|hold| stage.when(What::Ended(key(group, &hold), Why::Open)));
+        assert_eq!(ended[widest].len(), 1, "{ended:?}");
+        assert!(ended[1 - widest].iter().all(|&tick| tick >= ended[widest][0] + 15), "{widest}: {ended:?}");
+    }
 }

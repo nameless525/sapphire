@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use sapphire_contact::{ContactFlags, ContactKind};
 
+use crate::arms::gives;
 use crate::capsule::{RIDDEN, Roll};
 use crate::figure::{Eases, Figure, PATH, SEGMENTS};
 use crate::limits::{LimitRow, Limits, SIDES};
@@ -470,13 +471,15 @@ pub(crate) struct Miss<R> {
 
 impl<R: Real> Aim<R> {
     fn new(at: usize, goal: &Goal, figures: &[Figure<R>]) -> Self {
+        let mut hold = hold(goal.kind);
+        hold.softness /= gives(figures, goal);
         Self {
             goal: at as u16,
             ends: [Spot::new(&goal.ends[0], figures), Spot::new(&goal.ends[1], figures)],
             gap: R::of(goal.gap),
             slides: Slides::new(goal, figures),
             facing: Facing::of(goal.flags),
-            hold: hold(goal.kind),
+            hold,
             weight: R::of(goal.weight.share()),
             rows: 0..0,
             softness: [R::ZERO; 2],
@@ -1156,8 +1159,28 @@ impl<R: Real> Rows<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::f32::consts::PI;
+
     use sapphire_body::SegmentId;
+
+    use super::*;
+    use crate::common::{Left, Right, Scene};
+    use crate::tuning::ARM_GIVES;
+
+    /// A hand holds as firmly as its kind says, however easily its arm gives: what the arm gives more is taken out once.
+    #[test]
+    fn an_easy_arm_holds_no_softer() {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.6, PI)]);
+        let hand = scene.grip((0, "palm", Right), (1, "shoulder", Left));
+        scene.problem(1, |problem| {
+            let figures: Vec<Figure<f64>> = (problem.members.iter())
+                .map(|member| Figure::new(member, member.target.try_into().expect("a frame a segment")))
+                .collect();
+            let softness = Aim::new(hand, &problem.goals[hand], &figures).hold.softness;
+            let of_its_kind = hold(problem.goals[hand].kind).softness;
+            assert!((softness * ARM_GIVES / of_its_kind - 1.0).abs() < 1e-5, "{softness}");
+        });
+    }
 
     #[test]
     fn a_leg_is_its_thigh_shin_and_foot() {

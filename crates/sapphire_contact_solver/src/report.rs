@@ -60,11 +60,13 @@ impl Room {
     /// [`Report::left_out`]).
     ///
     /// Each room has every row of the closest huddles and rows that six shipped bodies make of its size, an arm round both
-    /// neighbours. Broader people, or arms that hang where the next one stands, can ask for more.
+    /// neighbours. As they play their clips hardly one of 4,320 solves leaves some out. With 340 rows here and 260 in
+    /// [`Self::SIX`] 245 did, and in a full list a step finds no place for two that it takes through each other. Broader
+    /// people, or arms that hang where the next one stands, can ask for more.
     pub const EIGHT: Self = Self {
         members: 8,
         goals: ContactSet::MAX_ROWS,
-        rows: 340,
+        rows: 380,
         numbers: 9_000,
         obstacles: 16,
         pairs: 1_150,
@@ -75,14 +77,14 @@ impl Room {
     /// Five who each lay both hands on others fill a matrix of 5,400 numbers, and could then stand in each other for
     /// 172 ticks. With 8,000 the longest was 10.
     pub const SIX: Self =
-        Self { members: 6, goals: 72, rows: 260, numbers: 8_000, obstacles: 16, pairs: 800, work: 5_000_000 };
+        Self { members: 6, goals: 72, rows: 280, numbers: 8_000, obstacles: 16, pairs: 800, work: 5_000_000 };
     /// For up to four, the most in a group on a phone, with some 22 more goals of that kind, from the 17th on without
     /// all limits.
     ///
     /// The closest groups that shipped bodies stood in fit it. Four who each lay both hands on others don't always, and do
     /// hardly better in a larger one: some limits wait, and nobody stands in anybody for much longer.
     pub const FOUR: Self =
-        Self { members: 4, goals: 40, rows: 210, numbers: 6_500, obstacles: 16, pairs: 600, work: 3_000_000 };
+        Self { members: 4, goals: 40, rows: 220, numbers: 6_500, obstacles: 16, pairs: 600, work: 3_000_000 };
 
     /// What a [`Scratch`] and a [`Solution`] of it take together, in bytes. They're allocated as they are made, and never
     /// grow.

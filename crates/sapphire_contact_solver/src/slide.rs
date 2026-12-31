@@ -14,7 +14,7 @@ use crate::figure::Figure;
 use crate::maths::Vector;
 use crate::problem::{Goal, Place, Site};
 use crate::real::Real;
-use crate::tuning::{LEAST_SLIDE, ROUND_ENOUGH};
+use crate::tuning::{LEAST_SLIDE, ROUND_ENOUGH, SEAM};
 
 /// Whether a goal with this much room slides, or is pinned.
 pub(crate) const fn may_slide(flags: ContactFlags, slide: f32) -> bool {
@@ -60,7 +60,7 @@ pub(crate) struct Stand<R> {
 struct Bend<R> {
     /// One over how far the end is from the capsule's middle.
     curve: R,
-    /// The way along the capsule in which it's straight. None on an end's ball.
+    /// The way along the capsule in which it's straight. None on an end's ball, and shorter than 1 near one ([`SEAM`]).
     straight: Vector<R>,
     /// What turns a change of the way out into a turn of [`Stand::face`], for the way it faces.
     carried: Vector<R>,
@@ -127,7 +127,9 @@ impl<R: Real> Slides<R> {
         let on_the_side = nearest.share > R::ZERO && nearest.share < R::ONE;
         let straight = if on_the_side {
             let along = line.along - way.times(way.dot(line.along));
-            along.times(R::ONE / along.length().max(R::of(NOWHERE)))
+            let to_end = nearest.share.min(R::ONE - nearest.share) * line.along.length();
+            let part = (to_end / R::of(SEAM)).min(R::ONE).sqrt();
+            along.times(part / along.length().max(R::of(NOWHERE)))
         } else {
             Vector::default()
         };

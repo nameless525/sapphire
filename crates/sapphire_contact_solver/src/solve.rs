@@ -4,6 +4,7 @@ use sapphire_body::Frame;
 use sapphire_contact::{ContactFlags, ContactKind};
 use sapphire_math::Vec3;
 
+use crate::arms::reach;
 use crate::curvature::stiffened;
 use crate::figure::{Eases, Figure, Moves, Pose, SEGMENTS};
 use crate::joins::{has_capsule, joined_by_a_joint};
@@ -142,6 +143,7 @@ impl<R: Real> Work<R> {
             self.limits.push(Limits::new(member.body, target, &figure));
             self.figures.push(figure);
         }
+        reach(&mut self.figures, goals);
         self.rows.take(goals, &self.figures)?;
         self.pairs.take(problem, &self.figures);
         let count = members.len();

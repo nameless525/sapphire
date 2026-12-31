@@ -16,10 +16,10 @@
 //! ```
 //!
 //! It prints first how far each case has moved and how much dearer it is, and it fails once it has written anything new, so
-//! that cargo shows them: read that before you keep what it wrote. The prototype isn't kept, so from then on the file holds
-//! the solver to itself, and `STOPS_SHORT` is empty. For bodies as they ship now set `SAPPHIRE_BAKE_CONTACT_BODIES`: then it
-//! writes `contact_bodies.txt` too, and never otherwise. Do that only while `every_case_ends_where_it_did` passes, or nobody
-//! can tell what the bodies changed from what the solver did.
+//! that cargo shows them: read that before you keep what it wrote. The prototype isn't in this repository, so from then on
+//! the file holds the solver to itself, and `STOPS_SHORT` is empty. For bodies as they ship now set
+//! `SAPPHIRE_BAKE_CONTACT_BODIES`: then it writes `contact_bodies.txt` too, and never otherwise. Do that only while
+//! `every_case_ends_where_it_did` passes, or nobody can tell what the bodies changed from what the solver did.
 //!
 //! Each case is solved with bodies free to be in each other, and again with them kept apart. Three more are solved only
 //! kept apart: an embrace, a palm on one's own chest, and palms on a table.
@@ -58,39 +58,43 @@ use kept_bodies::Pose;
 /// The most that a place on a body may be from where the file has it, in millimetres.
 const NEAR: f32 = 0.1;
 
+/// What's left of a pose's distance from the file when that was written from it: the file has hundredths of a millimetre.
+const SAME: f32 = 0.01;
+
 /// The most that an answer's cost may differ from the file's, as a share of it.
 const COST_NEAR: f32 = 1e-3;
 
 /// The cases that end farther off, and the most each may, in millimetres. The file has where the prototype stood when
 /// nothing moved any more, and the crate stops once it reckons less than a millimetre is left (`SETTLED_WAY` in its
-/// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding: the three
-/// that vary most, and all that are kept apart, have the most of 400 tries whose targets lay a hair apart. Run on in
-/// `f64` until nothing moves, every case that the file has from the prototype ends within 0.01 mm. One that comes
-/// within [`NEAR`] leaves this list.
+/// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding. So each has the
+/// most of 400 tries whose targets lay up to a thousandth of a millimetre from the case's, measured when arms began to give
+/// (`arms.rs` there). Run on in `f64` until nothing moves, every case that the file has from the prototype ended within
+/// 0.01 mm then. Those whose most is over [`NEAR`] are here, wherever they end now. One that ends where the file has it
+/// ([`SAME`]) was recorded from the crate since, and leaves this list.
 const STOPS_SHORT: &[(&str, f32)] = &[
-    ("hero wren: a handshake out of reach", 0.21),
-    ("hero wren: five hold one", 0.22),
-    ("hero wren: seven hold one", 0.20),
-    ("character dockhand: a handshake out of reach", 0.57),
-    ("character dockhand: one alone on low ground", 0.12),
-    ("character dockhand: a ring of six", 0.21),
-    ("character dockhand: five hold one", 0.38),
+    ("hero wren: a handshake out of reach", 0.11),
+    ("hero wren: five hold one", 0.21),
+    ("hero wren: seven hold one", 0.19),
+    ("character dockhand: a handshake out of reach", 0.56),
+    ("character dockhand: one alone on low ground", 0.11),
+    ("character dockhand: a ring of six", 0.23),
+    ("character dockhand: five hold one", 0.41),
     ("character dockhand: seven hold one", 0.42),
-    ("lady porter: a handshake out of reach", 0.43),
-    ("lady porter: one alone on low ground", 0.20),
-    ("lady porter: a ring of six", 0.28),
-    ("lady porter: five hold one", 0.24),
-    ("lady porter: seven hold one", 0.33),
-    ("hero wren: a handshake out of reach, kept apart", 0.22),
+    ("lady porter: a handshake out of reach", 0.32),
+    ("lady porter: one alone on low ground", 0.19),
+    ("lady porter: five hold one", 0.35),
+    ("lady porter: seven hold one", 0.20),
+    ("hero wren: a handshake out of reach, kept apart", 0.15),
     ("hero wren: leaning back to back, kept apart", 0.24),
-    ("hero wren: five hold one, kept apart", 1.6),
-    ("character dockhand: a handshake out of reach, kept apart", 0.6),
+    ("hero wren: five hold one, kept apart", 1.63),
+    ("character dockhand: a handshake at half weight, kept apart", 0.12),
+    ("character dockhand: a handshake out of reach, kept apart", 0.58),
     ("character dockhand: one alone on low ground, kept apart", 0.18),
-    ("lady porter: a handshake, kept apart", 0.2),
-    ("lady porter: a handshake out of reach, kept apart", 0.31),
-    ("lady porter: leaning back to back, kept apart", 0.21),
-    ("lady porter: one alone on low ground, kept apart", 0.2),
-    ("lady porter: seven hold one, kept apart", 0.33),
+    ("lady porter: a handshake out of reach, kept apart", 0.30),
+    ("lady porter: leaning back to back, kept apart", 0.20),
+    ("lady porter: one alone on low ground, kept apart", 0.19),
+    ("lady porter: five hold one, kept apart", 0.61),
+    ("lady porter: seven hold one, kept apart", 0.29),
 ];
 
 /// Who meets whom: a body and the clip it stands in, twice.
@@ -105,7 +109,7 @@ const NEW_BODIES: &str = "SAPPHIRE_BAKE_CONTACT_BODIES";
 
 /// How long the groups play, in ticks of a sixtieth of a second. In 54 other groups the dearest of 60 ticks took 2.1, 3.0
 /// and 8.7 million of work for four, six and eight, and the dearest of the first ten 2.0, 2.9 and 8.7.
-const PLAYS: usize = 10;
+const PLAYS: usize = 60;
 
 struct Someone {
     name: &'static str,
@@ -550,7 +554,7 @@ fn every_case_ends_where_it_did() {
         let near = off <= listed.unwrap_or(NEAR) && dearer.abs() < COST_NEAR;
         if !near || !report.settled || report.past_limit > 1e-4 || report.deepest > 1e-3 {
             wrong.push(format!("{name}: {off:.3} mm off, {dearer:+.1e} dearer, {report:?}"));
-        } else if listed.is_some() && off <= NEAR {
+        } else if listed.is_some() && off <= SAME {
             wrong.push(format!("{name}: {off:.3} mm off, so it leaves STOPS_SHORT"));
         }
     }
@@ -577,14 +581,14 @@ fn close_groups_fit_their_rooms() {
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
 }
 
-/// Nor is what a room lets a solve work ever used up while such a group plays its clips, each tick going on from the last.
-/// That can take more than a solve from the clips. Seven tenths of each limit is enough for these, and half isn't in the
-/// smallest and the largest room.
+/// Hardly a solve leaves a row out while such a group plays its clips, each tick going on from the last, and none uses up
+/// the work that its room lets it do. That can take more than a solve from the clips. Seven tenths of each limit is enough
+/// for these, and half isn't in the smallest and the largest room.
 #[test]
 fn close_groups_have_work_left() {
     let rooms = [Room::FOUR, Room::SIX, Room::EIGHT];
     let mut benches = rooms.map(|room| (room, Scratch::new(room), Solution::new(room)));
-    let mut wrong = Vec::new();
+    let (mut wrong, mut full) = (Vec::new(), 0);
     for mut case in close_groups() {
         let count = case.who.len();
         let (_, scratch, out) = benches.iter_mut().find(|(room, ..)| room.members >= count).unwrap();
@@ -593,6 +597,7 @@ fn close_groups_have_work_left() {
             case.play(tick);
             let report = case.solve(&starts, 8, scratch, out);
             starts = (0..count).map(|member| scratch.start(member)).collect();
+            full += usize::from(report.left_out > 0);
             // One that has used it up gives up, or takes fewer steps than it was asked for.
             if report.gave_up | report.crossing != 0 || !report.settled && report.iterations < 8 {
                 let who = case.who[0].name;
@@ -600,7 +605,11 @@ fn close_groups_have_work_left() {
             }
         }
     }
+    eprintln!("{full} solves left some rows out");
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
+    // Of 4,320 it was 3 when arms began to give, and 705 in rooms with 340, 260 and 210 rows. Two in those went through
+    // each other.
+    assert!(full <= 10, "{full} solves left some rows out, so the rooms are getting too small");
 }
 
 #[test]

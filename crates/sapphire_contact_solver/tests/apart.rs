@@ -2,13 +2,14 @@
 
 use std::f32::consts::PI;
 
-use sapphire_body::{ProxyId, SegmentId};
+use sapphire_body::{Body, ProxyId, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
     Unsolved, solve,
 };
 use sapphire_math::Vec3;
+use sapphire_math::det::quat_rotate;
 
 mod common;
 use common::*;
@@ -17,7 +18,7 @@ use common::*;
 type Capsule = ([Vec3; 2], [f32; 2]);
 
 fn capsules(scene: &Scene, pose: &Pose) -> Vec<(ProxyId, Capsule)> {
-    let model = sapphire_body::Body::in_model(pose);
+    let model = Body::in_model(pose);
     let place = |&id: &ProxyId| {
         let proxy = scene.body.proxy(id);
         let frame = model[id.segment().index()];
@@ -184,16 +185,19 @@ fn go_through(bench: &mut Bench, scene: &Scene) -> (bool, usize, Option<String>)
     (false, left_out, None)
 }
 
+/// A room that such groups overfill more often than [`Room::SIX`], which had as many rows once.
+const TIGHT: Room = Room { rows: 260, ..Room::SIX };
+
 /// A huddle can ask for more rows than its room has, or for a larger matrix. Still no step takes a limb of one through
 /// another without a word: what it would take through gets its place from a row with more room left.
 #[test]
 fn a_huddle_that_overfills_its_room_stays_apart() {
-    let small = Room { numbers: 3_000, ..Room::SIX };
+    let small = Room { numbers: 3_000, ..TIGHT };
     for (room, count, off, up) in [
-        (Room::SIX, 5, 0.6, 0.9),
-        (Room::SIX, 5, 0.7, 1.5),
-        (Room::SIX, 6, 0.7, 1.2),
-        (Room::SIX, 6, 0.7, 1.5),
+        (TIGHT, 5, 0.6, 0.9),
+        (TIGHT, 5, 0.7, 1.5),
+        (TIGHT, 6, 0.7, 1.2),
+        (TIGHT, 6, 0.7, 1.5),
         (small, 6, 0.7, 0.9),
         (small, 6, 0.7, 1.5),
     ] {
@@ -210,15 +214,16 @@ fn a_huddle_that_overfills_its_room_stays_apart() {
 }
 
 /// Six who stand half a metre to three quarters from each other, arms over their neighbours' shoulders, have more rows than
-/// their room at every distance. A report says so, and nobody's limb goes through another's unless it says that too.
+/// this room at every distance. A report says so, and nobody's limb goes through another's unless it says that too.
 #[test]
 fn a_crowd_of_six_goes_through_nobody_without_a_word() {
-    let mut bench = Bench::with(Room::SIX);
+    let mut bench = Bench::with(TIGHT);
     for apart in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75] {
         let mut left_out = 0;
         for up in [0.6, 0.9, 1.2, 1.5] {
             let scene = huddle(6, apart, up);
-            for tick in (0..60).step_by(12) {
+            // Fewer pairs are left out since arms do the reaching, so it takes more ticks to show anything.
+            for tick in (0..60).step_by(4) {
                 let (_, full, two) = go_through(&mut bench, &playing(&scene, tick));
                 assert_eq!(two, None, "{apart}, arms up by {up}, {tick}");
                 left_out += full;
@@ -269,24 +274,40 @@ fn a_solve_that_has_spent_its_work_takes_fewer_steps() {
     assert_eq!(fewer, 3);
 }
 
-/// Five who each hold both neighbours' shoulders, 70 and 80 cm apart, keep out of each other from tick to tick in their
-/// room. With a matrix of 5,400 numbers they don't.
+/// Five who each hold both neighbours' shoulders, 66 to 88 cm apart, keep out of each other from tick to tick in their
+/// room. Four steps a tick are few for them, so once in some hundred ticks somebody is a few millimetres deep, and over a
+/// centimetre for a single tick at a time. With a matrix of 5,400 numbers they aren't kept apart: 290 ticks are over 10 mm, up to 10 in a row.
 #[test]
 fn five_who_hold_each_other_keep_apart() {
     let mut bench = Bench::with(Room::SIX);
-    for apart in [0.7, 0.8] {
+    let (mut deep, mut deepest) = ([0; 2], 0.0_f32);
+    for apart in (0..12).map(|step| 0.66 + 0.02 * step as f32) {
         let mut scene = huddle(5, apart, 0.0);
         for hand in scene.goals.iter_mut().filter(|goal| goal.kind == ContactKind::Touch) {
             (hand.kind, hand.flags, hand.slide) = (ContactKind::Grip, ContactFlags::ALIGN_NORMAL, 0.0);
         }
-        let mut starts = Vec::new();
-        for tick in 0..40 {
+        let (mut starts, mut was_deep) = (Vec::new(), false);
+        for tick in 0..120 {
             let mut now = Scene { starts, ..playing(&scene, tick) };
             let report = bench.tick(&mut now, 4);
-            assert!(report.gave_up == 0 && report.deepest < 0.01, "{apart}, {tick}: {report:?}");
+            assert!(report.gave_up == 0, "{apart}, {tick}: {report:?}");
+            for (count, most) in deep.iter_mut().zip([0.005, 0.01]) {
+                *count += usize::from(report.deepest > most);
+            }
+            deepest = deepest.max(report.deepest);
+            let is_deep = report.deepest > 0.01;
+            assert!(!(was_deep && is_deep), "{apart}, {tick}: {report:?}");
+            was_deep = is_deep;
             starts = now.starts;
         }
     }
+    // Which tick it is and how deep are chance, so few ticks say little of the most. These 1,440 have 10, 6 and 17 mm, and
+    // had 5, 1 and 10 while an arm gave no more than its pose weights say. But over 9,600 it's 48, 14 and 21 mm, and was 47,
+    // 11 and 21 then.
+    assert!(
+        deep[0] <= 20 && deep[1] <= 8 && deepest < 0.02,
+        "{deep:?} over 5 and 10 mm, {deepest} m at most"
+    );
 }
 
 /// With no room for every pair the list goes less far than a cold start's step. What goes farther than it is looked at all
@@ -430,20 +451,25 @@ fn clips_that_overlap_are_moved_apart() {
     }
 }
 
-/// Of somebody who is gone only the places are left that others hold: the rest stand as if those were in the world, though
-/// one stands right where the body was. With the body there they don't.
+/// Of somebody who is gone only the places are left that others hold: the rest stand as if those were on somebody far off,
+/// though one stands right where the body was. With the body there they don't.
 #[test]
 fn nobody_keeps_out_of_a_member_who_is_gone() {
     let mut bench = Bench::new();
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0), (0.1, 0.15, 0.0)]);
-    let hand = scene.grip((0, "palm", Left), (2, "palm", Left));
+    scene.grip((0, "palm", Left), (2, "palm", Left));
     let chests = [on(0, 1.0, "chest", Left), on(2, 1.0, "chest", Left)];
     scene.add(Goal { gap: 0.3, ..goal(ContactKind::KeepOut, chests) });
     scene.free[2] = stock_still();
-    let held = whereabouts(&scene.targets, &scene.goals[hand].ends[1]);
 
-    let mut without = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0)]);
-    without.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Left), Site::At(held)]));
+    // The same place, as if it were on somebody's hand who stands five metres off. In the world it wouldn't be the same: an
+    // arm gives more only for a hold on somebody.
+    let mut without = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0), (0.1, 5.15, 0.0)]);
+    let hand = without.grip((0, "palm", Left), (2, "palm", Left));
+    let Site::On { segment, place, .. } = &mut without.goals[hand].ends[1] else { unreachable!() };
+    let there = Body::in_model(&without.targets[2])[segment.index()].rotation.inverse();
+    place.point += quat_rotate(there, Vec3::new(0.0, 0.0, -5.0));
+    without.free[2] = stock_still();
     let report = bench.solve(&without, 200);
     assert!(report.settled && report.deepest < 1e-3, "{report:?}");
     let expected = bench.poses(&without);

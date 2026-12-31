@@ -12,8 +12,8 @@ mod common;
 use common::people::{apart, sway};
 use common::*;
 
-/// Light, medium and heavy, in m/s, as a hit of 2, 3.35 and 5 kg m/s has somebody.
-const WEIGHTS: [f32; 3] = [2.0, 3.35, 5.0];
+/// What a light, a medium and a heavy blow of the game give, in metres a second.
+const WEIGHTS: [f32; 3] = [2.1, 3.35, 5.0];
 /// From in front of the first, from behind, and from their left with the turn that goes with it.
 const WAYS: [(Vec3, f32); 3] = [(Vec3::NEG_Z, 0.0), (Vec3::Z, 0.0), (Vec3::NEG_X, -3.0)];
 

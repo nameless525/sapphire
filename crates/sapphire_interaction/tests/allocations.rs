@@ -79,7 +79,7 @@ fn the_work_for_a_group_is_as_large_as_planned() {
     // The next rows, what's wanted of each source, and what's left out.
     let deciding = 78_720;
     for (size, solver, lists, region) in
-        [(GroupSize::Four, 165_600, 27_520, 232 * 1024), (GroupSize::Six, 206_028, 28_352, 288 * 1024)]
+        [(GroupSize::Four, 167_660, 27_520, 232 * 1024), (GroupSize::Six, 210_148, 28_352, 288 * 1024)]
     {
         let (work, used) = alloc::count_in_scope(|| Work::new(size));
         let made = used.bytes as usize;

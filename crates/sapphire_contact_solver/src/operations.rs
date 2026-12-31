@@ -217,7 +217,7 @@ fn nobody_can_ask_for_an_endless_solve() {
         (2, 30, Room::FOUR, [8, 1]),
         (4, 12, Room::FOUR, [14, 2]),
         (6, 6, Room::SIX, [20, 3]),
-        (8, 4, Room::EIGHT, [36, 5]),
+        (8, 4, Room::EIGHT, [38, 6]),
     ];
     for (people, heaps, room, most) in rooms {
         let mut dearest = [0; 2];

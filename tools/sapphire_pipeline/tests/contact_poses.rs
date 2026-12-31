@@ -105,7 +105,7 @@ const NEW_BODIES: &str = "SAPPHIRE_BAKE_CONTACT_BODIES";
 
 /// How long the groups play, in ticks of a sixtieth of a second. In 54 other groups the dearest of 60 ticks took 2.1, 3.0
 /// and 8.7 million of work for four, six and eight, and the dearest of the first ten 2.0, 2.9 and 8.7.
-const PLAYS: usize = 10;
+const PLAYS: usize = 60;
 
 struct Someone {
     name: &'static str,
@@ -577,14 +577,14 @@ fn close_groups_fit_their_rooms() {
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
 }
 
-/// Nor is what a room lets a solve work ever used up while such a group plays its clips, each tick going on from the last.
-/// That can take more than a solve from the clips. Seven tenths of each limit is enough for these, and half isn't in the
-/// smallest and the largest room.
+/// Hardly a solve leaves a row out while such a group plays its clips, each tick going on from the last, and none uses up
+/// the work that its room lets it do. That can take more than a solve from the clips. Seven tenths of each limit is enough
+/// for these, and half isn't in the smallest and the largest room.
 #[test]
 fn close_groups_have_work_left() {
     let rooms = [Room::FOUR, Room::SIX, Room::EIGHT];
     let mut benches = rooms.map(|room| (room, Scratch::new(room), Solution::new(room)));
-    let mut wrong = Vec::new();
+    let (mut wrong, mut full) = (Vec::new(), 0);
     for mut case in close_groups() {
         let count = case.who.len();
         let (_, scratch, out) = benches.iter_mut().find(|(room, ..)| room.members >= count).unwrap();
@@ -593,6 +593,7 @@ fn close_groups_have_work_left() {
             case.play(tick);
             let report = case.solve(&starts, 8, scratch, out);
             starts = (0..count).map(|member| scratch.start(member)).collect();
+            full += usize::from(report.left_out > 0);
             // One that has used it up gives up, or takes fewer steps than it was asked for.
             if report.gave_up | report.crossing != 0 || !report.settled && report.iterations < 8 {
                 let who = case.who[0].name;
@@ -600,7 +601,10 @@ fn close_groups_have_work_left() {
             }
         }
     }
+    eprintln!("{full} solves left some rows out");
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
+    // Of 4,320 it's none, and it was 245 while the rooms had 340, 260 and 210 rows.
+    assert!(full <= 10, "{full} solves left some rows out, so the rooms are getting too small");
 }
 
 #[test]

@@ -184,16 +184,19 @@ fn go_through(bench: &mut Bench, scene: &Scene) -> (bool, usize, Option<String>)
     (false, left_out, None)
 }
 
+/// A room that such groups overfill more often than [`Room::SIX`], which had as many rows once.
+const TIGHT: Room = Room { rows: 260, ..Room::SIX };
+
 /// A huddle can ask for more rows than its room has, or for a larger matrix. Still no step takes a limb of one through
 /// another without a word: what it would take through gets its place from a row with more room left.
 #[test]
 fn a_huddle_that_overfills_its_room_stays_apart() {
-    let small = Room { numbers: 3_000, ..Room::SIX };
+    let small = Room { numbers: 3_000, ..TIGHT };
     for (room, count, off, up) in [
-        (Room::SIX, 5, 0.6, 0.9),
-        (Room::SIX, 5, 0.7, 1.5),
-        (Room::SIX, 6, 0.7, 1.2),
-        (Room::SIX, 6, 0.7, 1.5),
+        (TIGHT, 5, 0.6, 0.9),
+        (TIGHT, 5, 0.7, 1.5),
+        (TIGHT, 6, 0.7, 1.2),
+        (TIGHT, 6, 0.7, 1.5),
         (small, 6, 0.7, 0.9),
         (small, 6, 0.7, 1.5),
     ] {
@@ -210,10 +213,10 @@ fn a_huddle_that_overfills_its_room_stays_apart() {
 }
 
 /// Six who stand half a metre to three quarters from each other, arms over their neighbours' shoulders, have more rows than
-/// their room at every distance. A report says so, and nobody's limb goes through another's unless it says that too.
+/// this room at every distance. A report says so, and nobody's limb goes through another's unless it says that too.
 #[test]
 fn a_crowd_of_six_goes_through_nobody_without_a_word() {
-    let mut bench = Bench::with(Room::SIX);
+    let mut bench = Bench::with(TIGHT);
     for apart in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75] {
         let mut left_out = 0;
         for up in [0.6, 0.9, 1.2, 1.5] {

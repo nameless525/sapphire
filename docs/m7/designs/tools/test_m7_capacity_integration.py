@@ -76,12 +76,12 @@ class CapacityIntegrationTests(unittest.TestCase):
     def test_presentation_sharing(self):
         # The contact solver's room for one group and two ghosts and its caller's lists, as measured, and of the persistent
         # prefix what it keeps.
-        four, six = 165_600 + 27_520, 206_028 + 28_352
+        four, six = 167_660 + 27_520, 210_148 + 28_352
         regions = ((304, 34_560, six), (288, 25_216, six), (240, 20_224, four), (232, 16_128, four))
         left = [region * KIB - (prefix - 9_728) - room for region, prefix, room in regions]
-        self.assertEqual(left, [52_084, 45_044, 42_144, 38_048])
-        self.assertIn("`52,084 / 45,044 / 42,144 / 38,048 B`", CAPACITY)
-        for size in (165_600, 206_028):
+        self.assertEqual(left, [47_964, 40_924, 40_084, 35_988])
+        self.assertIn("`47,964 / 40,924 / 40,084 / 35,988 B`", CAPACITY)
+        for size in (167_660, 210_148):
             self.check_bytes(size)
         tail = left[-1]
         one_batch = 512 * 32

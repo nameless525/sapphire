@@ -194,6 +194,30 @@ fn a_hit_that_stops_everybody_still_bends_them() {
     assert!(alone.iter().zip(&off).all(|(one, other)| (one[0] - other[0]).abs() < 1e-5));
 }
 
+/// Nor does anybody go on twice in a frame, whether the group's clock moves them or the world's.
+#[test]
+fn a_frame_solved_twice_is_one_frame() {
+    for plays in [true, false] {
+        let run = |times: usize| {
+            let (mut stage, ..) = shaking(1);
+            assert!(stage.groups.strike(who(0), blow(2, 0)));
+            stage.actors.iter_mut().for_each(|actor| actor.plays = plays);
+            let begins = drawn(&stage)[0];
+            let mut seen = Vec::new();
+            for _ in 0..12 {
+                stage.frame_solved(TICK, times);
+                seen.push(drawn(&stage));
+            }
+            let far = seen.iter().map(|now| apart(&now[0], &begins)).fold(0.0, f32::max);
+            assert!(far > 0.03, "{far} m, or this shows nothing");
+            seen
+        };
+        for (frame, (once, twice)) in run(1).iter().zip(&run(2)).enumerate() {
+            assert!((0..2).all(|who| is_same(&once[who], &twice[who])), "clocks run: {plays}, frame {frame}");
+        }
+    }
+}
+
 /// A game that's paused draws what it drew.
 #[test]
 fn a_pause_holds_everything() {

@@ -292,7 +292,7 @@ impl Group {
     /// This frame, once every member has said where it stands ([`Self::pose`]). If none has a new pose or has moved, and no
     /// time has gone by, nothing runs, and what's drawn stays to the bit. If only time goes by, the contacts run, and once
     /// they stay as they are nothing else does. While somebody who was struck isn't home their bodies run, by the world's
-    /// clock if no member's moves.
+    /// clock if no member's moves. A second call in a frame has no time left to go by, and changes nothing.
     pub fn solve(&mut self, work: &mut Work) {
         let has_news = std::mem::take(&mut self.has_news);
         if self.pushes.is_none() {
@@ -301,7 +301,9 @@ impl Group {
             }
             return;
         }
-        let span = if self.span > 0 { self.span } else { self.world }.min(MOST_SPAN);
+        // Both are taken, the group's own by `run`.
+        let world = std::mem::take(&mut self.world);
+        let span = if self.span > 0 { self.span } else { world }.min(MOST_SPAN);
         let (mut was, origin) = (self.answers(), self.origin.unwrap_or_default());
         work.leads.clear();
         work.leads.push(Lead { at: 0, led: push::led(&self.seats, self.contacts.rows()) });

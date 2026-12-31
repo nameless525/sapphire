@@ -121,12 +121,17 @@ impl Stage {
 
     /// One frame of `span` subticks.
     pub fn frame(&mut self, span: u64) {
+        self.frame_solved(span, 1);
+    }
+
+    /// The same, with every group solved so many `times`.
+    pub fn frame_solved(&mut self, span: u64, times: usize) {
         self.ticks += span / TICK;
         let Self { groups, work, actors, events, kept, .. } = self;
         groups.settle(span, |who, left| kept.push((who, left)));
         for group in groups.groups() {
             pose(group, actors, span);
-            group.solve(work);
+            (0..times).for_each(|_| group.solve(work));
             read(group, actors);
         }
         groups.close();

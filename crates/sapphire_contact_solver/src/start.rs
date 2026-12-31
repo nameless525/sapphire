@@ -265,8 +265,9 @@ mod tests {
         assert_eq!(pulls, std::array::from_fn(|k| (40 - MOST_PUSHES + k) as f32));
     }
 
-    /// A start made of a pose begins at that pose, however far its joints have turned from the clip. A clip bends an elbow
-    /// about other axes than the solver does, so it has crooked ones here.
+    /// A start made of a pose begins at that pose, wherever it stands and however far its joints have turned from the clip.
+    /// No forearm is told to have turned the long way round, as what that costs has no end. A clip bends an elbow about other
+    /// axes than the solver does, so it has crooked ones here.
     #[test]
     fn a_start_of_a_pose_is_at_it() {
         let mut dice = Dice(5);
@@ -285,12 +286,22 @@ mod tests {
                 let on_the_clip = || Figure::<f32>::new(&member, &clip);
                 let mut figure = on_the_clip();
                 figure.step(
-                    &Moves { turns: std::array::from_fn(|_| Vector::of(turn(most))), ..Moves::default() },
+                    &Moves {
+                        root: Vector::of(turn(0.2)),
+                        turns: std::array::from_fn(|_| Vector::of(turn(most))),
+                    },
                     1.0,
                 );
                 let pose = figure.frames();
                 let mut again = on_the_clip();
-                Start::at(body, &clip, &pose).expect("they're of its body").lay_on(&mut again);
+                // Both signs of a rotation are the same turn, and a pose may come with either.
+                let told = pose.map(|frame| Frame { rotation: -frame.rotation, ..frame });
+                Start::at(body, &clip, &told).expect("they're of its body").lay_on(&mut again);
+                for s in 0..SEGMENTS {
+                    let is_short =
+                        |turned: Turned<f32>| !matches!(turned, Turned::Hinge([_, on]) if on.cos < 0.0);
+                    assert!(is_short(again.turned(s)), "{most}, {s}: {:?}", again.turned(s));
+                }
                 for (s, (is, was)) in again.frames().iter().zip(&pose).enumerate() {
                     let off = quat_angle_between(is.rotation, was.rotation);
                     assert!(

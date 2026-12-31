@@ -112,8 +112,14 @@ fn run() -> anyhow::Result<ExitCode> {
                 scenarios,
                 architecture: ARCHITECTURE,
             })?;
+            for left in &outcome.left {
+                eprintln!("LEFT {left}");
+            }
+            if !outcome.left.is_empty() {
+                eprintln!("{} replays left as they were", outcome.left.len());
+            }
             if outcome.failures.is_empty() {
-                return Ok(ExitCode::SUCCESS);
+                return Ok(if outcome.left.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
             }
             for failure in &outcome.failures {
                 eprintln!("FAILED {failure}");

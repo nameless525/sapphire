@@ -36,8 +36,8 @@ pub enum PlayError {
     #[error(
         "the move data, controller setup or collision world changed since this replay was recorded (hash \
          {recorded:016x}, now {current:016x}), \
-         so it would run a different fight: re-record it with `cargo xtask replay --update`, then review \
-         what moved"
+         so it may run a different fight: `cargo xtask replay --update` re-records it if it doesn't, and \
+         says where they part if it does"
     )]
     MovesChanged { recorded: u64, current: u64 },
     /// The digest covers who starts, where each stands and faces, and what's cleared.

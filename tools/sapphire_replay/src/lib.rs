@@ -4,6 +4,16 @@
 //! Owns the suite's files on disk: it plays every `<name>.sreplay` in a directory against that
 //! directory's `checksums.<architecture>.txt`, fails a run that differs or allocates in a step,
 //! rewrites this architecture's file on `--update`, and records new replays from scripts.
+//!
+//! **What `--update` does when a replay's tables changed** (the moves, the controllers, the collision, whatever
+//! `tables_hash` covers): it stamps the new hash in the file and keeps the actions, but only of a replay that's
+//! shown to give the same fight. Either it reaches its recorded checksums on the new tables, every one, or it did on
+//! the old ones and its fight there ([`Fight`]) is the one it gives now. A run of the suite that passes keeps each
+//! replay's fight in `<out>/fights/`, so the way is: run it, change the tables, run it with `--update`. Reaching
+//! the recorded checksums also shows that the runner sets the replay up as it was, which one from before the setup
+//! marker can't say itself. The others are named and left as they are: look at what they show now, and record
+//! them again from their input.
+//!
 //! Its binary's `settle` writes a playtest session's runs as files from their journals (M4 F3), and `report`
 //! reads a session out, replaying each run on the game's scenarios
 //! (`sapphire_playtest`'s `Report`, M4 F2), which is what `cargo xtask playtest report` runs.
@@ -16,6 +26,7 @@
 //! The binary installs the counting allocator, and the suite refuses to run without one, because
 //! gate 4 reads zero then, whatever the steps do.
 
+mod fight;
 #[path = "../../output_paths.rs"]
 mod output_paths;
 
@@ -30,6 +41,8 @@ use sapphire_gameplay::replay::{
     checksums_file_name, find_scenario, find_script, is_valid_name,
 };
 use sapphire_playtest::write_artifact;
+
+pub use fight::Fight;
 
 /// A replay file's extension.
 pub const EXTENSION: &str = "sreplay";
@@ -65,6 +78,9 @@ pub struct Suite<'a> {
 pub struct Outcome {
     /// One line per failure, naming its replay. Empty is a pass.
     pub failures: Vec<String>,
+    /// Replays an update left as they were, one line each: their tables changed, and they aren't shown to give the
+    /// same fight on the new ones. The rest of the update is written all the same.
+    pub left: Vec<String>,
     /// Replays with nothing recorded for this architecture.
     pub unrecorded: Vec<String>,
     /// How many replays ran to their end.
@@ -132,46 +148,89 @@ fn read_recorded(path: &Path, architecture: &str) -> anyhow::Result<Result<Check
     })
 }
 
-/// Plays one replay to its end. Stage any migration until the whole selection has passed.
-fn play_one(
-    suite: &Suite<'_>,
-    name: &str,
-    migrations: &mut Vec<(PathBuf, Vec<u8>)>,
-) -> Result<Played, String> {
+/// One replay, played to its end.
+struct Run {
+    played: Played,
+    fight: Fight,
+    /// The tables its file names, and those it was played on: the same, unless `--update` would stamp it.
+    recorded_tables: u64,
+    played_tables: u64,
+    /// Its file as it is, and as `--update` would stamp it if its tables changed.
+    file: Vec<u8>,
+    stamped: Option<Vec<u8>>,
+}
+
+fn play_one(suite: &Suite<'_>, name: &str) -> Result<Run, String> {
     if !is_valid_name(name) {
         return Err("that can't name a replay: 1 to 64 of a-z, 0-9, - and _".to_owned());
     }
-    let path = replay_path(suite.dir, name);
-    let bytes = fs::read(&path).map_err(|error| format!("reading it: {error}"))?;
-    let replay = Replay::decode(&bytes).map_err(|error| error.to_string())?;
-    let plain = replay.recorded_plain();
-    let mut migration = None;
+    let file = fs::read(replay_path(suite.dir, name)).map_err(|error| format!("reading it: {error}"))?;
+    let replay = Replay::decode(&file).map_err(|error| error.to_string())?;
+    let configured = replay.recorded_configured();
+    let recorded_tables = replay.tables_hash();
+    let mut stamped = None;
     let started = match Player::new(replay, suite.scenarios) {
-        Err(PlayError::MovesChanged { recorded, current }) if !plain => {
+        Err(PlayError::MovesChanged { recorded, current }) if configured => {
             return Err(format!(
-                "tables differ ({recorded:016x}, now {current:016x}). This replay requires its original runtime setup \
-                 or has no setup marker. The headless runner cannot migrate it. Use its recording build and configuration"
+                "tables differ ({recorded:016x}, now {current:016x}). This replay requires its original runtime setup. \
+                 The headless runner cannot migrate it. Use its recording build and configuration"
             ));
         }
         Err(PlayError::MovesChanged { current, .. }) if suite.update => {
             // Only the exceptional migration path needs the replay again. Normal checks move
             // its action stream into the player without a second full copy.
-            let mut replay = Replay::decode(&bytes).map_err(|error| error.to_string())?;
+            let mut replay = Replay::decode(&file).map_err(|error| error.to_string())?;
             replay.set_tables_hash(current);
-            migration = Some(replay.encode());
+            stamped = Some(replay.encode());
             Player::new(replay, suite.scenarios)
         }
         started => started,
     };
     let mut player = started.map_err(|error| error.to_string())?;
-    player.run_to_end();
+    let ticks = player.replay().ticks();
+    // The player starts only on the tables its replay names.
+    let played_tables = player.replay().tables_hash();
+    let mut fight = Fight::default();
+    let mut tick = 0;
+    while player.step() {
+        tick += 1;
+        fight.after_step(player.simulation(), tick, ticks);
+    }
     player.check_commands()?;
     let played = player.finish();
     played.allocation_gate().map_err(|error| error.to_string())?;
-    if let Some(bytes) = migration {
-        migrations.push((path, bytes));
+    Ok(Run { played, fight, recorded_tables, played_tables, file, stamped })
+}
+
+/// Why `--update` can't stamp a run on new tables, if it can't: see the crate's docs.
+fn other_fight(
+    suite: &Suite<'_>,
+    name: &str,
+    recorded: Option<&RecordedTrail>,
+    run: &Run,
+) -> anyhow::Result<Option<String>> {
+    let Some(recorded) = recorded else {
+        return Ok(Some("its tables changed, and nothing says what it reached on the old ones".to_owned()));
+    };
+    if recorded.ticks() == run.played.trail.ticks() && recorded.first_difference(&run.played.trail).is_none()
+    {
+        return Ok(None);
     }
-    Ok(played)
+    let Some(old) = fight::kept(suite.out, name, run.recorded_tables, &run.file, recorded) else {
+        return Ok(Some(format!(
+            "its tables changed, and so did its checksums, and {} has no fight of it on the old ones to hold it to. \
+             Run the suite where it still passes, on the build from before the change, with the same output \
+             directory, and then this again",
+            suite.out.display()
+        )));
+    };
+    let Some(difference) = old.first_difference(&run.fight) else { return Ok(None) };
+    let path = fight::write_other(suite.out, name, &run.fight)?;
+    Ok(Some(format!(
+        "it gives another fight on the new tables, {difference}. {} has all of it, beside the old one. Look at what \
+         it shows now, and record it again from its input",
+        path.display()
+    )))
 }
 
 /// Runs the suite and reports what it found. An `Err` is a suite that couldn't run at all.
@@ -212,25 +271,33 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
     ensure!(!selected.is_empty(), "no replays in {}", suite.dir.display());
 
     let mut current = recorded;
-    let mut migrations = Vec::new();
+    let mut runs = Vec::new();
     for name in selected {
-        let played = match play_one(suite, name, &mut migrations) {
-            Ok(played) => played,
+        let run = match play_one(suite, name) {
+            Ok(run) => run,
             Err(failure) => {
                 outcome.failures.push(format!("{name}: {failure}"));
                 continue;
             }
         };
         outcome.played += 1;
-        let verdict = compare(suite, name, current.get(name), &played);
+        if run.stamped.is_some()
+            && let Some(why) = other_fight(suite, name, current.get(name), &run)?
+        {
+            outcome.left.push(format!("{name}: {why}"));
+            continue;
+        }
+        let played = &run.played;
+        let verdict = compare(suite, name, current.get(name), played);
         current.set(name, RecordedTrail::from_trail(&played.trail));
         let summary = format!(
             "{} ticks, ends at {:016x}, {}",
             played.trail.ticks(),
             played.trail.end(),
-            describe_steps(&played)
+            describe_steps(played)
         );
 
+        let passed = matches!(verdict, Verdict::Same | Verdict::Moved(_));
         match verdict {
             Verdict::Same => eprintln!("ok {name}: {summary}"),
             Verdict::Moved(how) => eprintln!("moved {name}: {how}; {summary}"),
@@ -241,6 +308,12 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
                     .push(format!("{name}: nothing is recorded for it on {}", suite.architecture));
             }
             Verdict::Differs(failure) => outcome.failures.push(format!("{name}: {failure}")),
+        }
+        if passed {
+            runs.push((name, run));
+        } else {
+            // What it gives now, for whoever looks, on a CI runner too: an update there is made from its artifact.
+            fight::write_other(suite.out, name, &run.fight)?;
         }
     }
 
@@ -267,13 +340,23 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
     write_artifact(&out_path, text.as_bytes()).with_context(|| format!("writing {}", out_path.display()))?;
 
     if suite.update && outcome.failures.is_empty() {
-        for (path, bytes) in migrations {
-            write_artifact(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
+        for (name, run) in &mut runs {
+            let Some(stamped) = run.stamped.take() else { continue };
+            let path = replay_path(suite.dir, name);
+            write_artifact(&path, &stamped).with_context(|| format!("writing {}", path.display()))?;
             eprintln!("{}: stamped the new move data's hash, keeping the actions", path.display());
+            run.file = stamped;
         }
         update_file(&file_path, &file_name, suite.architecture, &text)?;
     } else if outcome.failures.is_empty() {
         eprintln!("{} replays reach their checksums on {}", outcome.played, suite.architecture);
+    }
+    // An update that wrote nothing leaves each fight that was kept to answer for the next.
+    if !suite.update || outcome.failures.is_empty() {
+        for (name, run) in &runs {
+            let trail = current.get(name).expect("a run that passed is in it");
+            fight::keep(suite.out, name, run.played_tables, &run.file, trail, &run.fight)?;
+        }
     }
     Ok(outcome)
 }

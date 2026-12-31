@@ -7,26 +7,27 @@ use sapphire_ragdoll::RagdollReactions;
 use super::*;
 use crate::ragdolls::PoweredReaction;
 
-/// Pelvis and chest: a blow moves everything of a torso but its root.
+/// Pelvis and chest: a blow moves everything of a torso but its root. The chest's middle is over its joint, or no blow
+/// would tilt it.
 fn reels() -> RagdollDriver {
+    const HIGH: Vec3 = Vec3::new(0.0, 0.15, 0.0);
     let bytes = skeleton();
     let pose = CharacterPose::new(Skeleton::read(&bytes).expect("a valid skeleton"), &[], &[], Vec::new());
     let part = |id: SegmentId| RagdollBody {
         joint: id.index() as u16,
         shape: BodyShape::Box { half_extents: Vec3::splat(0.1) },
-        offset: Vec3::ZERO,
+        offset: if id == SegmentId::Chest { HIGH } else { Vec3::ZERO },
         turn: Quat::IDENTITY,
     };
     let (pelvis, chest) = (SegmentId::Pelvis.index(), SegmentId::Chest.index());
     let up = pose.model()[chest].translation - pose.model()[pelvis].translation;
-    let spine =
-        RagdollJoint { parent: 0, child: 1, anchor_in_parent: up.into(), anchor_in_child: Vec3::ZERO };
+    let spine = RagdollJoint { parent: 0, child: 1, anchor_in_parent: up.into(), anchor_in_child: -HIGH };
     let profile =
         RagdollProfile { bodies: vec![part(SegmentId::Pelvis), part(SegmentId::Chest)], joints: vec![spine] };
     RagdollDriver::new(&profile, Body::clone(&body()).into(), &pose).expect("a valid ragdoll")
 }
 
-/// A heavy blow takes somebody out of a hold, the ragdoll gives them back to their clip, and they take the same hand
+/// A blow takes somebody out of a hold, the ragdoll gives them back to their clip, and they take the same hand
 /// again. Neither hand jumps, from the blow until they hold on again.
 #[test]
 fn whoever_was_struck_takes_the_hand_again() {
@@ -41,7 +42,7 @@ fn whoever_was_struck_takes_the_hand_again() {
     ragdoll.ask_powered(PoweredReaction {
         serial: STRUCK,
         lands: None,
-        strike: Blow { velocity: Vec3::Z * -reactions.strike[2], spin: Vec3::ZERO },
+        strike: Blow { velocity: Vec3::Z * -reactions.strike[0], spin: Vec3::ZERO },
         reactions,
     });
     assert!(ragdoll.take_slot(&mut stage.slots));
@@ -63,7 +64,8 @@ fn whoever_was_struck_takes_the_hand_again() {
         assert!(held < 40, "it never gave them back");
     }
     let least = reactions.timing(false).least;
-    assert!(held > least && reeled > 0.05, "for {held} ticks, by {reeled}");
+    // The handshake alone has them lean by 0.03 as the blow falls.
+    assert!(held > least && reeled > 0.1, "for {held} ticks, by {reeled}");
 
     // As long as the last frame drew them reeling, nobody can take their hand.
     assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));

@@ -13,7 +13,7 @@
 //! **Whoever is held keeps their own weights.** Their arms giving more changes nothing. Their trunk giving less as well has
 //! fewer of them bent by over 20°, 234 and not 303 of 900. But then a palm on a breastbone isn't flat any more, by 6°.
 //!
-//! How firmly the hand is held doesn't change with it. A contact is as soft as a share of what its bodies give
+//! How firmly the hand is held at its place doesn't change with it. A contact is as soft as a share of what its bodies give
 //! (`Hold::softness`), and these arms' giving is taken out of that again ([`gives`]).
 
 use sapphire_body::SegmentId;

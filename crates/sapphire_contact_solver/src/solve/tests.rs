@@ -613,7 +613,9 @@ fn a_settled_pose_goes_no_farther() {
 /// left for the same pull. A solve ends by how far its next steps would still go, [`SETTLED_WAY`] at [`SETTLED_ARM`] from
 /// the joint, and that is the limit here. The most is 1.5 mrad of 2.
 ///
-/// **Going on, nothing is left at all,** whatever a joint weighs and however much it's stiffened.
+/// **Going on, nothing is left at all,** whatever a joint weighs and however much it's stiffened. The limit above is only
+/// sound with that, so the 300 steps aren't to be shortened: with joints stiffened 20 times too much a ring of six calls
+/// itself settled with 18 mrad left, of which the next step goes 0.33, and then moves by 4 mm.
 #[test]
 fn a_settled_pose_is_in_balance() {
     for (case, scene) in cases_and_more() {

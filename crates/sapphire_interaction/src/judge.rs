@@ -9,6 +9,7 @@
 //! | A member is over 256 m from most others | 15 | As above |
 //! | A contact at full weight, over 20 mm open | 15, and up to 40 more while its answer is on the way | It's let go ([`Notes`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
 //! | A contact at full weight, within 5 mm | | It's met |
+//! | A contact at full weight, neither that near nor open | 15 | It's met too: it looks held, and gets no nearer |
 //!
 //! Everything is counted from the group's tick at which it was first seen. A frame is judged as a whole, so at 15 frames a
 //! second, or four ticks each, a count can begin three ticks later than at 60 and end three later again.
@@ -181,6 +182,8 @@ struct Note {
     key: ContactKey,
     met: bool,
     open: Patience,
+    /// Since when it has been neither met nor open.
+    near: Patience,
     /// The tick it was read at last, and for how many it was open and still on its way.
     read: u64,
     on_its_way: u64,
@@ -201,11 +204,12 @@ impl Notes {
 
     fn note(&mut self, key: ContactKey) -> &mut Note {
         let place = self.0.iter().position(|note| note.key == key).unwrap_or_else(|| {
-            let open = Patience::default();
+            let (open, near) = (Patience::default(), Patience::default());
             self.0.push(Note {
                 key,
                 met: false,
                 open,
+                near,
                 read: 0,
                 on_its_way: 0,
                 nearest: f32::MAX,
@@ -229,7 +233,7 @@ impl Notes {
         let Some(gap) = gap else {
             // One that has just ended is still drawn for a moment, and isn't noted anew for it.
             if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
-                note.open = Patience::default();
+                (note.open, note.near) = (Patience::default(), Patience::default());
             }
             return Finding::Nothing;
         };
@@ -250,7 +254,8 @@ impl Notes {
         if note.open.is_over(tick, is_open) {
             return Finding::Open;
         }
-        if gap <= MET.max(tolerance) && !std::mem::replace(&mut note.met, true) {
+        let stays_near = note.near.is_over(tick, !note.met && !is_open);
+        if (gap <= MET.max(tolerance) || stays_near) && !std::mem::replace(&mut note.met, true) {
             return Finding::Met;
         }
         Finding::Nothing
@@ -263,9 +268,9 @@ impl Notes {
         }
     }
 
-    /// Whether any is open and may have to be let go.
+    /// Whether time alone will say something of any: that it's open for too long, or near for long enough.
     pub(crate) fn are_counting(&self) -> bool {
-        self.0.iter().any(|note| note.open.is_counting())
+        self.0.iter().any(|note| note.open.is_counting() || note.near.is_counting())
     }
 
     /// Notes why the group lets a contact go. The first reason stands.
@@ -452,6 +457,27 @@ mod tests {
         assert_eq!(judge(3, 0.029, 0.03), Finding::Met);
         for tick in 0..100 {
             assert_eq!(notes.judge(key(4), tick, Some(0.029), 0.03, false) == Finding::Met, tick == 0);
+        }
+    }
+
+    #[test]
+    fn what_stays_near_is_met_after_fifteen_ticks() {
+        for per in [1, 2, 4] {
+            let mut notes = Notes::with_room(4);
+            let mut judge = |tick| notes.judge(key(1), tick, Some(0.008), 0.0, false);
+            let found = frames(3, per).find(|&tick| judge(tick) != Finding::Nothing);
+            assert_eq!(found, Some(3 + 15_u64.next_multiple_of(per)));
+            assert!((100..200).all(|tick| judge(tick) == Finding::Nothing), "once");
+            assert!(!notes.are_counting());
+        }
+        // Open once, or under its full weight once, and it's counted anew.
+        for between in [Some(0.021), None] {
+            let mut notes = Notes::with_room(4);
+            for tick in 0..100 {
+                let gap = if tick % 15 == 14 { between } else { Some(0.019) };
+                assert_eq!(notes.judge(key(1), tick, gap, 0.0, false), Finding::Nothing);
+                assert_eq!(notes.are_counting(), gap.is_some(), "a group at rest would miss it");
+            }
         }
     }
 

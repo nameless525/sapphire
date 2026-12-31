@@ -100,7 +100,7 @@ class CapacityIntegrationTests(unittest.TestCase):
         self.assertGreater(4 * one_batch, tail)
         self.check_bytes(4 * one_batch - tail)
         # What deciding the ticks takes doesn't fit beside those, so the persistent region has it, with what the groups keep.
-        deciding, keeps = 78_720, 146_960
+        deciding, keeps = 78_720, 150_032
         self.assertGreater(deciding, rest[-1])
         paid = [deciding + scenes * keeps for scenes in (4, 2, 2, 1)]
         self.assertIn("`" + " / ".join(f"{size:,}" for size in paid) + " B`", CAPACITY)

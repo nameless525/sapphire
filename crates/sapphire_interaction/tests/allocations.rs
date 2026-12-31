@@ -103,6 +103,6 @@ fn a_group_keeps_as_much_as_planned() {
         let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size });
         let (_, used) = alloc::count_in_scope(|| groups.create_group().expect("a place"));
         let made = used.bytes as usize + size_of::<Group>();
-        assert_eq!(made, 146_960, "{size:?}");
+        assert_eq!(made, 150_032, "{size:?}");
     }
 }

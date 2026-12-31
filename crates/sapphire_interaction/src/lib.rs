@@ -15,7 +15,8 @@
 //! # Does not own
 //!
 //! - **Which contacts are in force and how firm.** The group's `ContactSet` alone says. The group keeps the rows of one
-//!   tick more, to blend their weights, and a few notes a contact: since when it's open, and why it was let go.
+//!   tick more, to blend their weights, and a few notes a contact: since when it's open, why it was let go, and from how far
+//!   out it came.
 //! - **Poses from clips, roots, joints and the ground:** the stage's. It gives each member's segments
 //!   ([`Group::pose`]) and writes what's drawn back to the joints.
 //! - **Contacts that game systems add one by one,** and scenes. They keep a source's list and hand it over whole.
@@ -56,8 +57,8 @@
 //! in as many ticks at 30 frames a second as at 144. Only what no solve did fades like a [`Kept`]: what tries have moved
 //! somebody new by, and what's left after a cut for those whom the one with the cut clip holds.
 //!
-//! **Bodies keep out of each other,** but for a ghost, of whom nobody does. A hand gets round somebody only if its straight
-//! way there is nearly free. If it isn't, it stops in front of them, and is let go as open.
+//! **A hand comes to its place from in front of the skin** and leaves it that way, so it gets round somebody
+//! (`approach`). Bodies keep out of each other all the while, but for a ghost, of whom nobody does.
 //!
 //! # Coming and going
 //!
@@ -116,6 +117,7 @@
 
 #![forbid(unsafe_code)]
 
+mod approach;
 mod event;
 mod goals;
 mod group;

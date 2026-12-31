@@ -17,6 +17,7 @@ use sapphire_contact_solver::{
 };
 use sapphire_math::Vec3;
 
+use crate::approach::Approaches;
 use crate::event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
 use crate::goals::{self, Asked, Figure, Figures};
 use crate::groups::GroupSize;
@@ -222,6 +223,7 @@ pub struct Group {
     /// Whether this frame was solved.
     is_drawn_anew: bool,
     pub(crate) holds: Holds,
+    pub(crate) approaches: Approaches,
     pub(crate) tries: Tries,
     /// How many places may be taken, ghosts among them.
     most: usize,
@@ -422,6 +424,9 @@ impl Group {
         }
         for tick in interval.ticks() {
             self.tick(tick);
+            let Self { seats, contacts, before, approaches, .. } = &mut *self;
+            let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
+            approaches.step([before, contacts.rows()], |spec| goals::out(spec, &figures));
         }
         self.clock = interval.end();
     }
@@ -481,7 +486,7 @@ impl Group {
         let Work { scratch, solution, poses, segments, goals, asked } = work;
         let figures = in_solve(&self.seats, segments, goes_in);
         let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
-        goals::list([&self.before, self.contacts.rows()], share, &figures, goals, asked);
+        goals::list([&self.before, self.contacts.rows()], share, &self.approaches, &figures, goals, asked);
 
         let mut members = [None; MemberKey::SLOTS];
         for (figure, seat) in figures.iter().zip(&self.seats) {
@@ -882,6 +887,7 @@ impl Group {
             is_stale: true,
             is_drawn_anew: false,
             holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
+            approaches: Approaches::with_room(2 * ContactSet::MAX_ROWS),
             tries: Tries::default(),
             most: size.seats(),
             events: Vec::with_capacity(ContactSet::MAX_ROWS),

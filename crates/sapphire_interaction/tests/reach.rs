@@ -1,6 +1,6 @@
 //! Which holds can be had when the hand has to go round somebody. **What the group is measured by.**
 //!
-//! No hand goes faster than somebody can move. When a scene changes, its row does too.
+//! A hand comes from in front of the skin, and no faster than somebody can move. When a scene changes, its row does too.
 
 use std::f32::consts::PI;
 
@@ -75,8 +75,8 @@ fn scenes() -> Vec<Scene> {
         scene("an embrace at 0.4 m", Arms::Round, &facing(0.4), &both_arms, Round, Some(20)),
         scene("an embrace at 0.5 m", Arms::Round, &facing(0.5), &both_arms, Round, Some(21)),
         scene("a hand on the back beside, 0.35 m", Hang, &beside(0.35), &on_the_back, ClipsToSolve, None),
-        scene("a hand on the back beside, 0.5 m", Hang, &beside(0.5), &on_the_back, ClipsToSolve, None),
-        scene("two beside one", Hang, &inward, &on_one, ClipsToSolve, None),
+        scene("a hand on the back beside, 0.5 m", Hang, &beside(0.5), &on_the_back, Round, Some(40)),
+        scene("two beside one", Hang, &inward, &on_one, Round, Some(43)),
         scene("across to the far shoulder, 0.4 m", Hang, &facing(0.4), &across, Round, Some(48)),
         scene("across to the far shoulder, 0.5 m", Hang, &facing(0.5), &across, Round, Some(47)),
         scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Round, Some(32)),

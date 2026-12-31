@@ -474,6 +474,74 @@ fn a_cut_and_a_crossing_make_the_next_solve_begin_at_the_clips() {
     assert_eq!(goes_on(group), [false, true, true]);
 }
 
+/// While a hold comes in or goes, its goal hangs on its weight alone, whatever people do meanwhile.
+#[test]
+fn how_far_out_a_hand_comes_from_is_settled_as_its_ramp_begins() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.5, PI)]);
+    let (group, members) = stage.together(&[0, 1]);
+    stage.frame(TICK);
+    let shoulder = |number| grip(number, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0);
+    // The goal's distance from the skin at the end of the last tick, and the weight it goes by.
+    let out = |stage: &mut Stage| {
+        let group = &stage.groups.groups()[0];
+        let row = group.contacts.rows().first().expect("it's in force");
+        (group.approaches.out(row, row.weight().share()), row.weight().share())
+    };
+    stage.want(group, &[shoulder(1)]);
+    stage.frame(TICK);
+    let (first, weight) = out(&mut stage);
+    let whole = first / (1.0 - weight * weight);
+    let way = goals_way(&stage);
+    assert!((whole - (0.5 * way).min(0.3)).abs() < 0.01, "{whole} for a way of {way}");
+    let follows = |(out, weight): (f32, f32)| (out - whole * (1.0 - weight * weight)).abs() < 1e-5;
+    // The other comes nearer, the contact goes on under another number, and it's let go of and asked for again.
+    for tick in 0..30 {
+        match tick {
+            5 => stage.actors[1].root.translation.z = 0.4,
+            10 => stage.want(group, &[shoulder(2)]),
+            15 => stage.want(group, &[]),
+            18 => stage.want(group, &[shoulder(2)]),
+            _ => {}
+        }
+        stage.frame(TICK);
+        let now = out(&mut stage);
+        assert!(follows(now), "tick {tick}: {now:?}");
+    }
+    stage.until("met", |stage| stage.happened(What::Met(key(group, &shoulder(2)))));
+    // It stays there when more is asked of it, and goes out as far as its way is by then.
+    let half = |request| Request {
+        motion: Motion::Follow,
+        ..but(request, |spec| spec.weight = ContactLoad::from_share(0.5).expect("a share"))
+    };
+    stage.want(group, &[half(shoulder(2))]);
+    stage.frames(30);
+    stage.want(group, &[shoulder(2)]);
+    for _ in 0..30 {
+        stage.frame(TICK);
+        assert_eq!(out(&mut stage).0, 0.0);
+    }
+    stage.want(group, &[]);
+    let mut last = 0.0;
+    while stage.groups.groups()[0].contacts.rows().first().is_some_and(|row| row.weight().share() > 0.1) {
+        let now = out(&mut stage).0;
+        assert!(now >= last, "it only goes out");
+        last = now;
+        stage.frame(TICK);
+    }
+    assert!(last > 0.1, "{last} m");
+}
+
+/// How far the first one's hand has to go to the other's far shoulder, by their clips.
+fn goals_way(stage: &Stage) -> f32 {
+    let of = |number: usize, anchor: &str| {
+        let actor = &stage.actors[number];
+        let place = stage.body.anchor(named(anchor)).expect("everybody has it");
+        let frame = actor.root.then(sapphire_body::Body::in_model(&actor.clip)[place.segment.index()]);
+        frame.point(Vec3::from_array(place.point))
+    };
+    of(0, "palm_r").distance(of(1, "shoulder_top_r"))
+}
+
 /// A step to the side for everybody but one.
 fn aside_but_for(stage: &mut Stage, one: usize, by: f32) {
     for (number, actor) in stage.actors.iter_mut().enumerate() {

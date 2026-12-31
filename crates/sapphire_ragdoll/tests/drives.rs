@@ -367,3 +367,39 @@ fn let_loose_a_powered_ragdoll_falls_and_sleeps() {
     let low = ragdoll.bodies().map(|(middle, _)| middle.y).fold(f32::INFINITY, f32::min);
     assert!(low < 0.3, "it lies on the floor: its lowest body at {low} m");
 }
+
+/// Started again to fall, without being let loose, it falls to the bit as one that no drive ever held.
+#[test]
+fn a_fall_after_a_drive_is_the_fall_of_one_never_driven() {
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let at = Mat4::from_translation(Vec3::Y * 0.5);
+    let fall = |driven: bool| {
+        let (pose, mut ragdoll) = humanoid();
+        let rest = pose.rest().to_vec();
+        if driven {
+            let drives = RagdollReactions::shipped().drives();
+            ragdoll.start_powered((&rest, &rest, 0.0), &at, &at, drives);
+            // Toward a pose past its limits, which open for it.
+            let mut bent = rest.clone();
+            for local in &mut bent[1..] {
+                local.rotation = quat_mul(local.rotation, quat_from_axis_angle(Vec3::X, 0.3));
+            }
+            for _ in 0..5 {
+                ragdoll.drive_toward(&bent, &at);
+                ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+            }
+        }
+        ragdoll.start(&rest, &rest, 0.0, &at);
+        ragdoll.throw(Vec3::Z * 2.0, Vec3::X * 3.0);
+        let mut locals = rest.clone();
+        for _ in 0..90 {
+            ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+        }
+        ragdoll.write_pose(&mut locals);
+        locals.iter().map(|local| (local.translation, local.rotation)).collect::<Vec<_>>()
+    };
+    let (never, once) = (fall(false), fall(true));
+    let off = never.iter().zip(&once).map(|(a, b)| a.0.distance(b.0)).fold(0.0, f32::max);
+    assert!(never == once, "its root lies {off} m from where it would");
+}

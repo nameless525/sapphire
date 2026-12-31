@@ -1850,7 +1850,7 @@ jobs:
           -- --ignored --test-threads=1
       # Long CPU runs no pull request waits for, a step each so one failing runs the rest: the ward's whole walk
       # recorded, the navmesh bake attacked, random characters' movement, the ragdoll's terrain landings from every
-      # height (release, as their docs ask), a keep near its cap (release, as its reason asks) and dyld under
+      # height (release, as their docs ask), six people in one figure for ten minutes, a keep near its cap (release, as its reason asks) and dyld under
       # concurrent dlclose (Xcode's cc).
       - name: The ward's walk recorded
         if: ${{ !cancelled() }}
@@ -1866,6 +1866,9 @@ jobs:
         run: >-
           cargo test --package sapphire_ragdoll --release --locked --test drops -- --ignored --exact
           a_terrain_landing_from_every_height_stays_within_the_skin
+      - name: Six people pushing each other for ten minutes
+        if: ${{ !cancelled() }}
+        run: cargo test --package sapphire_physics --locked --test six -- --ignored
       - name: A keep near its cap (release)
         if: ${{ !cancelled() }}
         run: cargo test --package sapphire_playtest --release --locked --test keep_bytes -- --ignored

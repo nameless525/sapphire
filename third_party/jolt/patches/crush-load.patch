@@ -1,0 +1,35 @@
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.h b/Jolt/Physics/Constraints/ContactConstraintManager.h
+index ed6f06d..01f6e6a 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -31,6 +31,8 @@ class PhysicsUpdateContext;
+ /// WARNING: This class is an internal part of PhysicsSystem, it has no functions that can be called by users of the library.
+ class JPH_EXPORT ContactConstraintManager : public NonCopyable
+ {
++	friend class SapphireStateVisitor;																	///< Read-only export, see SapphireStateVisitor in the bridge
++
+ public:
+ 	JPH_OVERRIDE_NEW_DELETE
+ 
+@@ -407,6 +409,8 @@ private:
+ 		bool					RestoreState(const ManifoldCache &inReadCache, StateRecorder &inStream, const StateRecorderFilter *inFilter);
+ 
+ 	private:
++		friend class SapphireStateVisitor;
++
+ 		/// Block size used when allocating new blocks in the contact cache
+ 		static constexpr uint32	cAllocatorBlockSize = 4096;
+ 
+diff --git a/Jolt/Physics/PhysicsSystem.h b/Jolt/Physics/PhysicsSystem.h
+index b244a51..661728f 100644
+--- a/Jolt/Physics/PhysicsSystem.h
++++ b/Jolt/Physics/PhysicsSystem.h
+@@ -265,6 +265,8 @@ public:
+ #endif
+ 
+ private:
++	friend class SapphireStateVisitor;														///< Read-only export, see SapphireStateVisitor in the bridge
++
+ 	using CCDBody = PhysicsUpdateContext::Step::CCDBody;
+ 
+ 	// Various job entry points

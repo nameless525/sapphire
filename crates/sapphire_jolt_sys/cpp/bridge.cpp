@@ -20,6 +20,7 @@
 #include "field.h"
 #include "ground.h"
 #include "library.h"
+#include "visitor.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -267,6 +268,8 @@ struct World final : public WorldView
         if (part != nullptr)
             part->OnStep(seconds);
         out.overflow = uint32(system.Update(seconds, 1, &temp, &jobs));
+        if (out.overflow != 0)
+            SapphireStateVisitor::sLookAgain(system);
         out.active_bodies = system.GetNumActiveBodies(EBodyType::RigidBody);
         out.temp_peak = temp.GetPeak();
         out.temp_capacity = temp.GetSize();

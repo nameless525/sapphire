@@ -23,13 +23,13 @@
 
 use sapphire_body::{Body, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
-use sapphire_math::det::{max, min, quat_conjugate, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::det::{held, max, min, quat_conjugate, quat_mul, quat_normalize, quat_rotate, spin};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_pose_formats::ragdoll::{
     BodyShape, Frame, MAX_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
 };
 
-use crate::maths::{frame_of, held, spin};
+use crate::maths::frame_of;
 
 /// Gravity, in metres a second squared, down the world's −Y.
 pub(crate) const GRAVITY: f32 = 9.81;

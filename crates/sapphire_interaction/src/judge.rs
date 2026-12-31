@@ -267,8 +267,8 @@ impl Notes {
         if is_met && !std::mem::replace(&mut note.met, true) { Finding::Met } else { Finding::Nothing }
     }
 
-    /// What it was open for is over: another that it hangs together with was let go, or a clip was cut. It's counted anew, and
-    /// has all its ticks to come back.
+    /// What it was open for is over: another that it hangs together with was let go. It's counted anew, and has all its
+    /// ticks to come back.
     pub(crate) fn begin_afresh(&mut self, key: ContactKey) {
         if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
             (note.open, note.on_its_way, note.nearest) = (Patience::default(), 0, f32::MAX);

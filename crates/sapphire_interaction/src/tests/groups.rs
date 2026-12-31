@@ -1136,17 +1136,17 @@ fn an_arm_goes_through_nobody() {
 
 /// How many of 36 pairs who stand 10 cm apart, turned every way, had bad tries, and how many of those didn't come in within
 /// five.
-fn on_one_spot(is_cut: bool) -> [usize; 2] {
+fn on_one_spot(from_the_clips: bool) -> [usize; 2] {
     let mut found = [0; 2];
     for turn in 0..12_u8 {
         for side in 0..3_u8 {
             let (sin, cos) = sin_cos(f32::from(side) * 0.7);
             let mut stage =
                 Stage::new(&[(0.0, 0.0, 0.0), (0.1 * sin, 0.1 * cos, f32::from(turn) * PI / 6.0)]);
-            let (_, members) = stage.together(&[0, 1]);
+            stage.together(&[0, 1]);
             for _ in 0..5 {
-                if is_cut {
-                    members.iter().for_each(|&member| stage.groups.groups()[0].cut(member));
+                if from_the_clips {
+                    stage.groups.groups()[0].seats.iter_mut().flatten().for_each(|seat| seat.start = None);
                 }
                 stage.frame(TICK);
             }
@@ -2224,20 +2224,4 @@ fn a_hand_doesnt_go_after_somebody_who_runs_off() {
         let left = apart(&stage.actors[0].drawn, &stage.actors[0].clip);
         assert!(left < SAME, "{held}: still {left} m out");
     }
-}
-
-/// Their clip is cut to one that has them turned away. The answer has the hands together at once and what's drawn takes a
-/// while to get there, but nobody has let go.
-#[test]
-fn a_cut_opens_no_hold() {
-    let (mut stage, _, members, (hold, _)) = holding(0.75);
-    for turn in [0.9, -1.8, 0.9] {
-        people::turn(&mut stage.actors[1].clip, SegmentId::Pelvis, Vec3::Y, turn);
-        stage.groups.groups()[0].cut(members[1]);
-        stage.frame(TICK);
-        assert!(stage.hands() > 0.1, "{} m", stage.hands());
-        stage.frames(40);
-        assert!(stage.is_held(hold) && stage.hands() < HELD);
-    }
-    assert_eq!(stage.said(hold), [HoldNews::Begun]);
 }

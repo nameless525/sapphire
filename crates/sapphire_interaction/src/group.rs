@@ -153,7 +153,7 @@ pub(crate) struct Seat {
     pub(crate) drawn: Option<Pose>,
     pub(crate) added: Kept,
     /// Where the next solve goes on from: what the last one with them in it came to. It's kept against the target, so it
-    /// stays whatever the clip and the group's origin do. None at first, after a cut, and after a solve in which a limb went
+    /// stays whatever the clip and the group's origin do. None at first, after a hold that couldn't be had from there, and after a solve in which a limb went
     /// through somebody.
     pub(crate) start: Option<Start>,
     /// How long they couldn't be led, for a pose that nobody can read or a place that's too far off.
@@ -751,8 +751,8 @@ impl Group {
     ///
     /// **Whoever has a pace is drawn as the answer has them,** since that came no farther than it. Only after a jump that no
     /// solve made does what's drawn go there by itself, as a [`Kept`] fades, `ticks` of it a frame: for somebody new, whom a
-    /// good try has at its answer at once and whose clip drew them until now, for whoever made room for them, for the
-    /// partners of somebody whose clip was cut, and for whoever is new again.
+    /// good try has at its answer at once and whose clip drew them until now, for whoever made room for them, for
+    /// whoever begins at their clip again, and for whoever is new again.
     fn show(&mut self, work: &Work, solved: &Solved, ticks: f32) -> bool {
         let origin = self.origin.unwrap_or_default();
         let mut is_behind = false;
@@ -821,30 +821,6 @@ impl Group {
         self.has_news |= is_moved || span > 0;
         self.is_stale |= is_moved;
         self.span = self.span.max(span);
-    }
-
-    /// Says that a member's clip was cut to somewhere else altogether, with no blend, in the frame that gives the new one.
-    /// The next solve then begins at the clips for them and for whoever they hold or are held by, and not where the last
-    /// one ended. Whoever is moved away as a whole is [torn out](crate::Groups::tear) instead. A stale key does nothing.
-    pub fn cut(&mut self, member: MemberKey) {
-        let Self { seats, contacts, notes, .. } = self;
-        if !seats[member.slot()].as_ref().is_some_and(|seat| seat.key == member) {
-            return;
-        }
-        for seat in seats.iter_mut().flatten() {
-            let is_beside = |row: &Row| {
-                let spec = row.contact().spec();
-                names(spec, member) && names(spec, seat.key)
-            };
-            if seat.key == member || contacts.rows().iter().any(is_beside) {
-                seat.start = None;
-                self.is_stale = true;
-            }
-        }
-        // What's drawn takes its time to where the answer is now.
-        for row in contacts.rows().iter().filter(|row| names(row.contact().spec(), member)) {
-            notes.begin_afresh(row.key());
-        }
     }
 
     /// A member's segments as they're to be drawn, against the root it gave last. A group at rest still has them, and

@@ -32,7 +32,7 @@
 //! ```text
 //!  the game and scenes   Groups::hold, let_go, tear
 //!  the stage   settle    who has left is drawn on from where they were (Kept)
-//!              pose      each member's clip, then Group::pose, and Group::cut if that clip was cut
+//!              pose      each member's clip, then Group::pose
 //!              solve     Group::solve, a job a group:
 //!                          1 place   everybody in the group's own frame
 //!                          2 run     the ticks owed: what the holds ask for, which contacts hold, and how firm
@@ -53,15 +53,15 @@
 //! them still moves their arms, so they're to be drawn as well.
 //!
 //! **A solve goes on from the last answer,** which is kept a member, against their clip. It begins at the clip for whoever
-//! has just come in. If a limb went through somebody in it, whose limb it was goes on from before that. **The stage has to
-//! say when a clip was cut** ([`Group::cut`]): nothing in the poses tells a cut from a fast move, and what the last answer
-//! added to the old clip would be laid on the new one.
+//! has just come in. If a limb went through somebody in it, whose limb it was goes on from before that. **Whoever's
+//! clip is cut to another place is to be [torn out](Groups::tear):** nothing in the poses tells a cut from a fast move, and
+//! what the last answer added to the old clip would be laid on the new one.
 //!
 //! **What's drawn is the answer, and nobody jumps,** since a solve takes nobody farther than [`Kept::MOST_WAY`] a tick
 //! beyond what their clip does. That's a way that a body can go, past whoever is in between, and it's by time: a hold closes
 //! in as many ticks at 30 frames a second as at 144. Only what no solve did fades like a [`Kept`]: a try moves somebody
-//! new as far as it takes, and those within a metre of them, who make room; and something is left after a cut for those
-//! whom the one with the cut clip holds.
+//! new as far as it takes, and those within a metre of them, who make room; and a hold's next try may begin at
+//! the clips again.
 //!
 //! **A hand comes to its place from in front of the skin** and leaves it that way, so it gets round somebody
 //! (`approach`). Bodies keep out of each other all the while, but for a ghost, of whom nobody does.

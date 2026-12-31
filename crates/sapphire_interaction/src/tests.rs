@@ -531,21 +531,14 @@ fn the_waits_begin_afresh_when_it_may_go_better() {
 }
 
 #[test]
-fn a_cut_and_a_crossing_make_the_next_solve_begin_at_the_clips() {
+fn a_crossing_makes_the_next_solve_begin_before_it() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.4, 0.0)]);
-    let (_, members) = stage.together(&[0, 1, 2]);
+    stage.together(&[0, 1, 2]);
     let goes_on = |group: &Group| group.living().map(|seat| seat.start.is_some()).collect::<Vec<_>>();
     assert_eq!(goes_on(&stage.groups.groups()[0]), [false; 3]);
     stage.frame(TICK);
     stage.hold(&[handshake()]);
     stage.frames(3);
-    let group = &mut stage.groups.groups()[0];
-    assert_eq!(goes_on(group), [true; 3]);
-    // Whoever they hold is where they are for them.
-    group.cut(members[1]);
-    assert_eq!(goes_on(group), [false, false, true]);
-    assert!(group.is_stale);
-    stage.frame(TICK);
     let group = &mut stage.groups.groups()[0];
     assert_eq!(goes_on(group), [true; 3]);
     let mut lanes = [None; MemberKey::SLOTS];

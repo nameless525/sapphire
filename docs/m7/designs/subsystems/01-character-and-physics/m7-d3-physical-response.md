@@ -293,7 +293,7 @@ Aligned with [m7-acceptance.md](../../m7-acceptance.md#scenario-register):
 | Mesh cloth particle inside collider | `≤4 mm` p99 / `≤8 mm` max, 0 side flips (`0.000 mm` curved-flank penetration) |
 | Swept collider (`0.5 m`/frame) / entering collider / rest settle | 0 far-side tails / `≤5 mm`/tick move / `<1 mm/s` within 60 ticks |
 | Post-blend + re-seat contact error / `Bodies` interpenetration | tol `+2 mm` support/grip (`+5 mm` touch), subject to the tighter Step 8 and fixture limits including `≤5 mm` held error. Hard cores `≤2 mm`, active push-out `≤1.5 mm` |
-| Impulse recovery / grip error & break / level swap | under 5 mm and `1°` within 24, 30 and 36 ticks of a light, medium and heavy blow while a clip plays / `≤5 mm` & break by the second consecutive committed overload tick across either level change / `≤0.5°` & `≤1 mm`/tick |
+| Impulse recovery / grip error & break / level swap | under 5 mm and `1°` within 24, 30 and 36 ticks of a light, medium and heavy blow while a clip plays, and 4 more for the turn of two hands that hold each other / `≤5 mm` & break by the second consecutive committed overload tick across either level change / `≤0.5°` & `≤1 mm`/tick |
 
 ### 5.2 Controls & Escalation Rules
 

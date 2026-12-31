@@ -22784,7 +22784,7 @@
       ],
       "record": "m7-plan.md#pkg-d5",
       "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and waits for that one. It needs nothing of `D3`, though the graph still requires it. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, [what holds led and every other segment pulled by its own strength](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#segment-drives), once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
-      "done_when": "`G6` holds, whoever is hit while their clip plays is under 5 mm and 1° off it after 24, 30 and 36 ticks (light, medium, heavy), supine recoil avoids bed slide, and sim digests match. `1/N` joins them with the solver's [second thread](#physics-now). **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives.",
+      "done_when": "`G6` holds, whoever is hit while their clip plays is under 5 mm and 1° off it after 24, 30 and 36 ticks (light, medium, heavy; two hands that hold each other may turn by more for 4 ticks longer), supine recoil avoids bed slide, and sim digests match. `1/N` joins them with the solver's [second thread](#physics-now). **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives.",
       "verification_and_fallback": "Test pose order, masked drives, limp, hitstop, and 0–4 tick catch-up against single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else (`<=30 mm` pelvis). Its ticks go between the last two quiet poses. Fallback: serial step or `R3.mobile` Springs. **Recovery** Refuse the group before stepping if any bound exceeds its reservation. [S1](m7-integration.md#work-d5)",
       "original_days": 3.0,
       "build_days": 1.0,
@@ -22835,7 +22835,7 @@
         "I9"
       ],
       "record": "m7-plan.md#pkg-d6",
-      "specification": "**Dynamic shells, breakable grips & re-seat.** In `sapphire_response`, apply `SoftContactPairOverride` (`5,778` body-body + `108×76` body↔prop) in `SimShapeFilter` pre-leaf (preserving hard cores, zero restitution) + `GroupFilterTable` + `ContactKey` `SixDOFConstraint` grips (`HeldByPartner`, wall braces); read each step's [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) and the grips' own pulls, send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), run `I8` post-blend, and publish `ResponseStats`. [Active 6.0 owner-days](m7-delivery.md#job-d6). **Integration** Validate unique finite points before sorting joined samples by substep, oriented endpoints with generations, local witnesses and impulse. Attribute only physical samples. Compare ordered reduction with the full scan on the same canonical sequence.",
+      "specification": "**Dynamic shells, breakable grips & re-seat.** In `sapphire_response`, where [two who hold each other](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#held-bodies) have joints and thinner bodies since `D5`, apply `SoftContactPairOverride` (`5,778` body-body + `108×76` body↔prop) in `SimShapeFilter` pre-leaf (preserving hard cores, zero restitution) + `GroupFilterTable` + `ContactKey` `SixDOFConstraint` grips (`HeldByPartner`, wall braces); read each step's [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) and the grips' own pulls, send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), run `I8` post-blend, and publish `ResponseStats`. [Active 6.0 owner-days](m7-delivery.md#job-d6). **Integration** Validate unique finite points before sorting joined samples by substep, oriented endpoints with generations, local witnesses and impulse. Attribute only physical samples. Compare ordered reduction with the full scan on the same canonical sequence.",
       "done_when": "the isolated D6 `G6`–`G8` and `S1`–`S9` fixtures pass (`<=1.5 mm` push-out, `<=2 mm` pierce, `<=5 mm` held error, 10-min soak). Carry the fixture identities into I11 for A and D7 for the B soft-prop rerun. **Regression** Shuffle worker arrivals and collide hash keys. Require identical point attribution and grip decisions with no duplicate publication. Exclude offline pressure sites and deck reactions.",
       "verification_and_fallback": "Toggle resting grip without moving bodies, invalidate cached roles and verify two rigid child contacts with equal normals stay distinct. Check break impulses, `108×76` lookup, and carried support inside `512 KiB` measured scratch. Fallback: force cache invalidation/wake on transition. **Recovery** Keep the full scan on regression and reject invalid samples before publication. [S1](m7-integration.md#work-d6)",
       "original_days": 3.0,
@@ -38775,7 +38775,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L382"
+        "L388"
       ],
       "scenarios": {
         "S1": [
@@ -38848,7 +38848,7 @@
       ],
       "groups": [],
       "passages": [
-        "L382"
+        "L388"
       ],
       "scenarios": {
         "S1": [
@@ -38872,8 +38872,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L382",
-        "L387"
+        "L388",
+        "L393"
       ],
       "scenarios": {
         "S1": [
@@ -38900,8 +38900,8 @@
       ],
       "groups": [],
       "passages": [
-        "L387",
-        "L403"
+        "L393",
+        "L409"
       ],
       "scenarios": {
         "S12": [
@@ -62651,7 +62651,7 @@
     },
     "G7": {
       "scope": "I4, D5, D6, D8 and active R3",
-      "checks": "After blend-back keep support and grip within authored tolerance plus 2 mm, touch within tolerance plus 5 mm and all tighter local gates. Require recovery to under 5 mm and 1° within 24, 30 and 36 ticks of a light, medium and heavy blow (R3's springs: `<1°` within 30), break after one or two consecutive overloads per the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks) and verified `ResponseStats`. Test equality, interrupted counts, opposite signed impulses, friction exclusion and missing evidence. Preserve unreduced child identities and attribute each solved point to at most one eligible logical contact by the D1 witness rule. Reverse body order and permute manifolds. Check both final visual witnesses before Step 12b and after subsequent deformation and interpolation. Enforce `≤5 mm` visual gap error and tighter authored limits. On failure correct or exit safely without replaying a Step 8 impulse, changing its loads or publishing an invalid pose."
+      "checks": "After blend-back keep support and grip within authored tolerance plus 2 mm, touch within tolerance plus 5 mm and all tighter local gates. Require recovery to under 5 mm and 1° within 24, 30 and 36 ticks of a light, medium and heavy blow (4 ticks more for the turn of two hands that hold each other; R3's springs: `<1°` within 30), break after one or two consecutive overloads per the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks) and verified `ResponseStats`. Test equality, interrupted counts, opposite signed impulses, friction exclusion and missing evidence. Preserve unreduced child identities and attribute each solved point to at most one eligible logical contact by the D1 witness rule. Reverse body order and permute manifolds. Check both final visual witnesses before Step 12b and after subsequent deformation and interpolation. Enforce `≤5 mm` visual gap error and tighter authored limits. On failure correct or exit safely without replaying a Step 8 impulse, changing its loads or publishing an invalid pose."
     },
     "G8": {
       "scope": "Presentation independence",

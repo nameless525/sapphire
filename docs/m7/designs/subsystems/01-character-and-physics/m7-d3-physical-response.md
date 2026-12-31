@@ -253,7 +253,7 @@ impl Scene {
     pub fn set_strength(&mut self, member: Entity, profile: StrengthId, blend_ticks: u16) -> Result<(), ResponseError>;
     pub fn scale_strength(&mut self, member: Entity, region: BodyRegion, scale: f32, ramp_ticks: u16) -> Result<(), ResponseError>;
     pub fn apply_impulse(&mut self, member: Entity, site: ImpulseSite, impulse: Vec3, stagger: Stagger) -> Result<(), ResponseError>;
-    // Grips use unified D1 GroupMut::{set_grip, release_grip} with ContactKey (ContactKind::Grip) & ramp_ticks: u16
+    // A grip is a contact of a hold (D1's Scene::hold), with a ContactKey of its own (ContactKind::Grip) & ramp_ticks: u16
     pub fn reset_response(&mut self, member: Entity) -> Result<(), ResponseError>;
     pub fn register_colliders(&mut self, owner: ColliderOwner, shapes: &[ExtraCollider]) -> Result<ColliderSetId, ResponseError>;
     pub fn move_colliders(&mut self, set: ColliderSetId, world_from_set: Affine3A) -> Result<(), ResponseError>;

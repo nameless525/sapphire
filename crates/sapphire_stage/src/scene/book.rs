@@ -20,7 +20,8 @@ use thiserror::Error;
 /// Right palm to right palm.
 pub const HANDSHAKE: Name = Name::new("handshake");
 
-/// From how far apart two people could reach each other at all, in metres.
+/// From how far apart two people could reach each other at all, in metres. Whoever greets has to call somebody gone only
+/// farther off than that, or they'd be greeted again and again.
 const FARTHEST: f32 = 1.5;
 
 /// Every hold somebody may ask a scene for.
@@ -231,7 +232,26 @@ mod tests {
         };
         assert_eq!(book.find(HANDSHAKE), Some(&Hold::new(2, vec![hands]).expect("a hold")));
         assert_eq!(book.apart(HANDSHAKE), Some((0.5, 0.85)));
+        let shoulder = AnchorId::named("shoulder_top_l").expect("a standard anchor");
+        let hand = HoldContact { to: (1, shoulder), kind: ContactKind::Touch, ..hands };
+        let name = Name::new("hand_on_shoulder");
+        assert_eq!(book.find(name), Some(&Hold::new(2, vec![hand]).expect("a hold")));
+        assert_eq!(book.apart(name), Some((0.5, 0.65)));
         assert_eq!(book.find(Name::new("a dance")), None);
+    }
+
+    /// Its kinds, and how far off its place it may lie.
+    #[test]
+    fn a_contact_is_what_it_says() {
+        for (written_as, kind) in
+            [("Support", ContactKind::Support), ("Grip", ContactKind::Grip), ("Touch", ContactKind::Touch)]
+        {
+            let one = written("kind: Grip", &format!("kind: {written_as}, slide: 0.05"));
+            let book = book(&one).expect("a good book");
+            let contact = book.find(Name::new("wave")).expect("it's in it").contacts()[0];
+            assert_eq!((contact.kind, contact.slide, contact.facing), (kind, 0.05, false));
+        }
+        assert!(book(&written("kind: Grip", "kind: KeepOut")).is_err());
     }
 
     /// Whatever is wrong, the message says in which hold.

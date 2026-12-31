@@ -879,8 +879,8 @@ fn check_simulation_clippy_files(config: &Config, root: &Path) -> anyhow::Result
 }
 
 /// Each crate must have a clippy.toml (`None` if not), holding every ban in the workspace's, and
-/// the same bytes as the first crate's, so a ban can't quietly go missing from one. A crate that
-/// `[simulation]` doesn't list needs none, but one it has is held to the same: it replaces the workspace's.
+/// the same bytes as the first crate's, so a ban can't quietly go missing from one. `crates` are those of
+/// `[simulation]` and `[solvers]`, which need one, and any other that has one: it replaces the workspace's.
 fn check_simulation_clippy(
     workspace: &str,
     crates: &[(&str, Option<String>)],

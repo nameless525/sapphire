@@ -260,7 +260,7 @@ impl RagdollGround {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_PI_2;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
 
     use sapphire_math::det::quat_from_axis_angle;
 
@@ -287,6 +287,51 @@ mod tests {
         near(triangle, Vec3::new(0.0, 0.3, 0.0), 0.3);
         near(triangle, Vec3::new(0.0, -0.3, 0.0), -0.3);
         near(triangle, Vec3::new(0.0, 0.0, -2.0), 1.0);
+    }
+
+    /// Whether a shape may touch a box says that it does on every side it reaches, and no longer a centimetre past that. A
+    /// plane is solid all the way down.
+    #[test]
+    fn a_shape_may_touch_the_boxes_it_reaches() {
+        let turned = quat_from_axis_angle(Vec3::Y, FRAC_PI_4);
+        let half_extents = Vec3::new(1.0, 0.1, 1.0);
+        let [a, b, c] = [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(0.0, 0.5, 1.0), Vec3::new(1.0, 0.0, -1.0)];
+        let ends = [Vec3::NEG_X, Vec3::X];
+        // Each about the origin, and how far it reaches along the world's axes.
+        for (shape, low, high) in [
+            (RagdollShape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::splat(-0.5), Vec3::splat(0.5)),
+            (
+                RagdollShape::Capsule { a: ends[0], b: ends[1], radius: 0.2 },
+                Vec3::new(-1.2, -0.2, -0.2),
+                Vec3::new(1.2, 0.2, 0.2),
+            ),
+            (
+                RagdollShape::Box { center: Vec3::ZERO, rotation: turned, half_extents },
+                Vec3::new(-SQRT_2, -0.1, -SQRT_2),
+                Vec3::new(SQRT_2, 0.1, SQRT_2),
+            ),
+            (RagdollShape::Triangle { a, b, c }, Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 0.5, 1.0)),
+        ] {
+            let small = Vec3::splat(0.05);
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let middle = (low + high) * 0.5;
+                for (end, out) in [(high, axis), (low, -axis)] {
+                    let edge = middle * (Vec3::ONE - axis) + end * axis;
+                    let touches = |gap: f32| {
+                        let at = edge + out * (0.05 + gap);
+                        shape.may_touch(at - small, at + small)
+                    };
+                    assert!(touches(-0.01), "{shape:?} along {out}");
+                    assert!(!touches(0.01), "{shape:?} along {out}");
+                }
+            }
+        }
+        let slope = RagdollShape::Plane { normal: Vec3::new(0.6, 0.8, 0.0), offset: 1.0 };
+        let around = |at: Vec3| slope.may_touch(at - 0.1, at + 0.1);
+        // A box of 20 cm reaches 14 cm down this slope.
+        assert!(around(Vec3::new(0.6, 0.8, 5.0) + Vec3::new(0.6, 0.8, 0.0) * 0.13));
+        assert!(!around(Vec3::new(0.6, 0.8, 5.0) + Vec3::new(0.6, 0.8, 0.0) * 0.15));
+        assert!(around(Vec3::new(0.0, -100.0, 0.0)), "it's solid below");
     }
 
     #[test]

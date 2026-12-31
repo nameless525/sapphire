@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits from it, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, the simulation's [props](#6-props) and the ground that presentation asks, with none of them in it yet, the first two parts of the contact solver, and groups with posing and no response, which nothing calls yet. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits from it, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, the simulation's [props](#6-props) and the ground that presentation asks, with none of them in it yet, the contact solver, and groups with posing and no response, which a handshake in the look-dev scene uses. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -124,9 +124,9 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 
 **The same for any number of workers.** A group is one job, and what's split further inside it is joined in a fixed order. So a group's contacts, poses and events are the same bytes with one worker or eight, and a test holds that.
 
-**The solver's warm start** is no second memory of it. The group keeps it for the solver between frames, a member's each, as a value it can't read. It only says where the solver starts looking, and holds what the solve added to the target. So it stays when somebody else joins or leaves, and when ticks were dropped. It goes with its member, when somebody's clip is cut, and for all of a group when a limb went through somebody. It isn't built yet: today every solve begins at the targets.
+**The solver's warm start** is no second memory of it. The group keeps one for each member between frames, as a value it can't read. It only says where the solver starts looking for that member, by what the last solve added to their target. So it stays when others join or leave, when ticks were dropped, when the group's origin moves, and after a solve that gave up. After one that took a limb through another (`Report::crossing`) those whose limb it may have been go on from the start before it, and a failed solve makes none. It goes when that member is moved, trips or gets another body, when their clip is cut to another place, and at a restart. When a clip is cut, the starts of whoever that member holds, or is held by, go too. Of 74 groups in which one was moved at once, 3 to 5 then ended dearer than with no starts at all, and 6 to 14 with only the moved one's left out.
 
-- **The pose drawn** is the solve's own, so any refresh rate works, and a held hand is where it's held in every frame. Nothing is blended and nothing pinned after it. A test at 30, 60 and 144 frames a second holds a handshake to 5 mm. A solve may go from one answer to another at once. Easing such a jump, so that no point goes more than 50 mm a tick by it and no joint turns more than 10°, comes with the warm start.
+- **The pose drawn** is the solve's own, so any refresh rate works, and a held hand is where it's held in every frame. Nothing is blended and nothing pinned after it. A test at 30, 60 and 144 frames a second holds a handshake to 5 mm. No solve takes anybody farther than 50 mm a tick from the last answer, beyond what their clip does, so none goes from one answer to another at once.
 - **A graph that stood still** is no special case: the target is still the graph's, never the solver's last answer, wherever the character stands now. Partners move its arm all the same, and it's drawn so.
 - **The response** goes between the last two quiet poses.
 
@@ -242,8 +242,8 @@ Each step is a pull request of its own. The first four move no picture and no ch
 5. **Props** (D3b's part C): `PropId`, two states, drawn and heard. The simulation has the first two, and `Ground` waits for them. Until a show places them they stop a body and nobody sees them.
 6. **The ragdoll from the body** (D4), and the cook's checks. Its limits are (built). Its shapes and its masses aren't yet. The masses have one fault to mend: as a body lands on a light foot, the foot goes past its ankle's limit, by 11° for one frame on the warrior and 19° for 14 on the lancer. At three times the mass it's 7° and 9°. At ten more passes, 10° and 2°. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
 7. **The group's three crates,** in the order the plan's edges give:
-   1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone. Its first two parts are built.
-   2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`. Both are built, and a handshake is what's shown. Going on from the last answer, easing, slides, props and keep-outs aren't.
+   1. I4 makes `sapphire_contact_solver`, on I2 and I3. It's built, and I8's repair calls the same solve.
+   2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`. Both are built, and a handshake is what's shown. Props, keep-outs and what stands around aren't.
    3. D5 makes `sapphire_response` and gives the group its second solver. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
    4. D6 comes last, on D5, I6, I8 and I9.
 

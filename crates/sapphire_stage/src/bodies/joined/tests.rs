@@ -15,7 +15,7 @@ use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_body::{AnchorId, Body, Joints, Physique, ProxyId, SegmentId};
 use sapphire_contact::{GroupKey, Source};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
@@ -728,22 +728,28 @@ fn each_way_out_of_a_hold() {
 }
 
 /// Somebody far off is stood elsewhere while the group rests between two poses. The hand that held theirs doesn't go
-/// after them: it's where its own clip has it, as if nobody had been there.
+/// after them: it goes home from where it was, as fast as anybody's.
 #[test]
 fn nobody_reaches_after_whoever_is_stood_elsewhere() {
     let mut stage = Stage::shaking(SWAYS);
+    let mut alone = Stage::pairs(SWAYS, 1);
+    alone.frames(63, 1.0);
+    let off = |stage: &Stage, alone: &Stage| stage.palm(1).distance(alone.palm(1));
+    let mut last = off(&stage, &alone);
+    assert!(last > 0.1, "it never had to reach");
     stage.people.iter_mut().for_each(|person| person.pace = AnimPace::Hold { off_screen: false });
     stage.frame(1.0);
     stage.people[0].root.w_axis += Vec3::new(6.0, 0.0, 3.0).extend(0.0);
     stage.people[0].cut = true;
-    let mut alone = Stage::pairs(SWAYS, 1);
-    alone.frames(63, 1.0);
-    for frame in 0..4 {
-        stage.frame(1.0);
+    for frame in 0..20 {
+        let most = stage.farthest(&[1], 1);
+        assert!(most < JUMP, "{most} m in frame {frame}");
         assert_eq!(stage.left(), (frame == 0).then_some(Some(Torn::Moved)));
-        let off = stage.palm(1).distance(alone.palm(1));
-        assert!(off < 1e-4, "{off} m from its clip in frame {frame}");
+        let now = off(&stage, &alone);
+        assert!(now < last + 0.005, "{now} m from its clip in frame {frame}, and {last} before");
+        last = now;
     }
+    assert!(last < 1e-4, "{last} m from its clip");
 }
 
 /// Everybody in a group is posed when its leader is, and rests when it does: whoever is nearest among those who show.

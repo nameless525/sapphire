@@ -9,10 +9,10 @@ use std::thread;
 use sapphire_body::{Body, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
-    check_target, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
+    Unsolved, check_target, solve,
 };
-use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::det::{cos, quat_from_axis_angle, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 
 mod common;
@@ -123,9 +123,6 @@ fn a_hold_out_of_reach_leaves_the_feet() {
     // A grip pulls with 3 at most, however far it is.
     assert!((bench.out.goal(hands).pull - 3.0).abs() < 1e-2, "{:?}", bench.out.goal(hands));
     assert!(report.past_limit < 2.0 * PI / 180.0, "{report:?}");
-    // Each would have to go farther toward the other than it may.
-    let wants = [0, 1].map(|member| bench.out.root_wants(member));
-    assert!(wants[0].z > 0.5 && wants[1].z < -0.5, "{wants:?}");
 }
 
 /// The most a hold pulls goes by its weight: at a third, one that's far out of reach comes near a third of it and no
@@ -161,8 +158,6 @@ fn a_root_stops_at_its_limit() {
     assert_eq!(report.root_stopped, 1);
     assert!(moved < 0.2515 && lean < 20.5 * PI / 180.0, "{moved} m, {lean} rad");
     assert!(moved > 0.249 || lean > 19.9 * PI / 180.0, "it goes as far as it may: {moved} m, {lean} rad");
-    let wants = bench.out.root_wants(0);
-    assert!(wants.x > 1.0, "and would go on: {wants}");
 }
 
 /// Somebody who may only move and lean as a whole, asked far past both limits, goes round along them to where they are
@@ -191,8 +186,8 @@ fn every_case_finds_its_balance() {
     let mut bench = Bench::with(Room { numbers: 12_000, ..Room::EIGHT });
     for (name, _, scene) in cases() {
         let report = bench.solve(&scene, 200);
-        assert!(report.settled && !report.gave_up && report.deepest < 1e-4, "{name}: {report:?}");
-        assert!(report.left_out == 0 && !report.crossing, "{name}: {report:?}");
+        assert!(report.settled && report.gave_up == 0 && report.deepest < 1e-4, "{name}: {report:?}");
+        assert!(report.left_out == 0 && report.crossing == 0, "{name}: {report:?}");
         assert!(report.past_limit < 1e-4, "{name}: {report:?}");
         if !name.contains("half weight") {
             assert!(bench.widest(&scene) < 1.2e-3, "{name}: {}", bench.widest(&scene));
@@ -410,23 +405,8 @@ fn a_facing_costs_no_more_than_it_pulls() {
     }
 }
 
-/// What's asked of a hand goes to the hips too, by the pose weights: the offsets say what was added to each target.
-#[test]
-fn offsets_are_what_the_pose_adds_to_its_target() {
-    let scene = handshake(0.75, 1.0);
-    let mut bench = Bench::new();
-    bench.solve(&scene, 8);
-    for (member, target) in scene.targets.iter().enumerate() {
-        let (pose, offsets) = (bench.pose(member), bench.out.offsets(member));
-        for (s, (from, offset)) in target.iter().zip(offsets).enumerate() {
-            let turned = quat_normalize(quat_mul(offset.rotation, from.rotation));
-            assert!(between(turned, pose[s].rotation) < 1e-3, "{member}, {s}");
-            assert!((from.translation + offset.translation).distance(pose[s].translation) < 1e-6);
-        }
-    }
-}
-
-/// Arms and legs within 5° of straight that are asked 15 cm back along themselves, all of one body or one limb alone.
+/// Arms and legs within 5° of straight that are asked 15 cm back along themselves, all of one body or one limb alone. They're
+/// asked from the start, or only once a solve goes on from another.
 #[test]
 fn a_straight_limb_bends() {
     let mut bench = Bench::new();
@@ -466,16 +446,23 @@ fn a_straight_limb_bends() {
                     }
                     let wanted = Site::At(Place { point: asked, ..place });
                     let asked = scene.add(goal(ContactKind::Grip, [acting, wanted]));
-                    bench.solve(&scene, 8);
-                    let gap = bench.gap(&scene, asked);
-                    (met, count) = (met + usize::from(gap < 5e-3), count + 1);
-                    worst = worst.max(gap);
+                    for later in [false, true] {
+                        if later {
+                            scene.goals[asked].weight = ContactLoad::ZERO;
+                            bench.tick(&mut scene, 8);
+                            scene.goals[asked].weight = ContactLoad::FULL;
+                        }
+                        bench.solve(&scene, 8);
+                        let gap = bench.gap(&scene, asked);
+                        (met, count) = (met + usize::from(gap < 5e-3), count + 1);
+                        worst = worst.max(gap);
+                    }
                 }
             }
         }
     }
     eprintln!("{met} of {count} within 5 mm, the worst {:.2} mm off", worst * 1e3);
-    assert_eq!(count, 120);
+    assert_eq!(count, 240);
     assert_eq!(met, count, "{met} of {count} within 5 mm, the worst {worst} m off");
 }
 
@@ -592,7 +579,15 @@ fn a_full_room_leaves_out_the_farthest_limits() {
     let whole = bench.solve(&scene, 200);
     assert_eq!(whole.left_out, 0);
     // The feet's four places are twelve rows, six of each leg's own.
-    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15, obstacles: 0, pairs: 200 };
+    let goals = Room {
+        members: 1,
+        goals: 4,
+        rows: 12,
+        numbers: 2 * 15,
+        obstacles: 0,
+        pairs: 200,
+        work: Room::FOUR.work,
+    };
     let mut last = usize::from(u16::MAX);
     for more in [0, 3, 8] {
         let mut small = Bench::with(Room { rows: goals.rows + more, ..Room { numbers: 400, ..goals } });
@@ -705,11 +700,14 @@ fn a_goal_has_as_many_rows_as_it_says() {
         scene.goals.clear();
         let hand = scene.grip((0, "palm", Right), (1, "chest", Right));
         (scene.goals[hand].flags, scene.goals[hand].slide) = (flags, slide);
-        let fits = |rows| {
+        let fits = |scene: &Scene, rows| {
             let mut bench = Bench::with(Room { rows, ..Room::EIGHT });
             scene.problem(0, |problem| solve(problem, &mut bench.scratch, &mut bench.out)).is_ok()
         };
-        assert_eq!([rows - 1, rows].map(fits), [false, true], "{flags:?}, {slide} m");
+        assert_eq!([rows - 1, rows].map(|rows| fits(&scene, rows)), [false, true], "{flags:?}, {slide} m");
+        // One that asks for nothing takes none.
+        scene.goals[hand].weight = ContactLoad::ZERO;
+        assert!(fits(&scene, 0), "{flags:?}, {slide} m");
     }
     assert_eq!(Goal::rows(ContactKind::KeepOut, frame, 0.05), 0);
     // What a group's budget counts on: a pin costs what no slide does, and more is never cheaper.
@@ -790,7 +788,8 @@ fn a_bad_problem_moves_nothing() {
     });
 
     let target = &scene.targets[0][..18];
-    let members = [Member { body: &scene.body, target, free: Free::ALL }];
+    let members =
+        [Member { body: &scene.body, target, free: Free::ALL, solid: true, start: None, pace: None }];
     let problem = Problem { members: &members, goals: &[], obstacles: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }

@@ -17,7 +17,7 @@ use sapphire_math::{Quat, Transform, Vec3};
 use sapphire_serialize::AssetId;
 
 use super::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 
 pub const SEGMENTS: usize = SegmentId::COUNT;
@@ -342,9 +342,16 @@ pub struct Scene {
     pub scale: f32,
     pub targets: Vec<Pose>,
     pub free: Vec<Free>,
+    /// Whose bodies nobody keeps out of: a bit each.
+    pub gone: u8,
     pub goals: Vec<Goal>,
     pub obstacles: Vec<Obstacle>,
     pub keep_out: bool,
+    /// How far a solve may take anybody, in metres, but for those who may go as far as they like: a bit each.
+    pub pace: Option<f32>,
+    pub at_once: u8,
+    /// Where each member's last solve left them. Those past its end have none.
+    pub starts: Vec<Option<Start>>,
 }
 
 impl Scene {
@@ -358,9 +365,13 @@ impl Scene {
             scale: 1.0,
             targets,
             free,
+            gone: 0,
             goals: Vec::new(),
             obstacles: Vec::new(),
             keep_out: true,
+            pace: None,
+            at_once: 0,
+            starts: Vec::new(),
         };
         for member in 0..places.len() {
             scene.plant(member, [0.0; 2]);
@@ -396,8 +407,12 @@ impl Scene {
 
     /// Calls `with` with the whole problem.
     pub fn problem<T>(&self, iterations: u8, with: impl FnOnce(&Problem<'_>) -> T) -> T {
-        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free))
-            .map(|(target, &free)| Member { body: &self.body, target, free })
+        let starts = self.starts.iter().map(Option::as_ref).chain(std::iter::repeat(None));
+        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(starts).enumerate())
+            .map(|(m, ((target, &free), start))| {
+                let pace = self.pace.filter(|_| self.at_once >> m & 1 == 0);
+                Member { body: &self.body, target, free, solid: self.gone >> m & 1 == 0, start, pace }
+            })
             .collect();
         let Self { goals, obstacles, keep_out, .. } = self;
         with(&Problem { members: &members, goals, obstacles, keep_out: *keep_out, iterations })
@@ -689,23 +704,28 @@ impl Dice {
 pub fn playing(scene: &Scene, tick: usize) -> Scene {
     let mut now = scene.clone();
     for (member, target) in now.targets.iter_mut().enumerate() {
-        let wave = |times: f32| {
-            let share = tick as f32 / 60.0 * times + member as f32 * 0.3;
-            sapphire_math::det::sin_cos(share * 2.0 * PI).0
-        };
-        target[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
-        turn(target, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
-        for (id, axis, most) in [
-            (SegmentId::Head, Vec3::Y, 0.1),
-            (SegmentId::LeftUpperArm, Vec3::X, 0.1),
-            (SegmentId::RightUpperArm, Vec3::Z, 0.1),
-            (SegmentId::RightForearm, Vec3::X, 0.15),
-            (SegmentId::LeftHand, Vec3::Z, 0.1),
-        ] {
-            turn(target, id, axis, most * wave(2.0));
-        }
+        sway(target, member, tick as f32 / 60.0);
     }
     now
+}
+
+/// What [`playing`] does to one of them, `seconds` on.
+pub fn sway(pose: &mut Pose, member: usize, seconds: f32) {
+    let wave = |times: f32| {
+        let share = seconds * times + member as f32 * 0.3;
+        sapphire_math::det::sin_cos(share * 2.0 * PI).0
+    };
+    pose[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
+    turn(pose, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
+    for (id, axis, most) in [
+        (SegmentId::Head, Vec3::Y, 0.1),
+        (SegmentId::LeftUpperArm, Vec3::X, 0.1),
+        (SegmentId::RightUpperArm, Vec3::Z, 0.1),
+        (SegmentId::RightForearm, Vec3::X, 0.15),
+        (SegmentId::LeftHand, Vec3::Z, 0.1),
+    ] {
+        turn(pose, id, axis, most * wave(2.0));
+    }
 }
 
 /// People who stand anywhere within `wide` of one place, their joints bent any way by up to `bent`, each with both hands on
@@ -758,6 +778,13 @@ impl Bench {
         scene.problem(iterations, |problem| solve(problem, &mut self.scratch, &mut self.out)).expect("solved")
     }
 
+    /// A tick: solves from the starts that `scene` has, and leaves it with those for the next.
+    pub fn tick(&mut self, scene: &mut Scene, iterations: u8) -> Report {
+        let report = self.solve(scene, iterations);
+        scene.starts = (0..scene.targets.len()).map(|member| Some(self.scratch.start(member))).collect();
+        report
+    }
+
     pub fn pose(&self, member: usize) -> Pose {
         self.out.pose(member).try_into().expect("a frame a segment")
     }
@@ -800,7 +827,7 @@ impl Bench {
 /// Every bit of an answer.
 pub fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
     let mut bits = vec![report.cost.to_bits(), u32::from(report.iterations), report.past_limit.to_bits()];
-    for frame in (0..scene.targets.len()).flat_map(|m| [bench.out.pose(m), bench.out.offsets(m)].concat()) {
+    for frame in (0..scene.targets.len()).flat_map(|m| bench.out.pose(m)) {
         bits.extend(frame.translation.to_array().map(f32::to_bits));
         bits.extend(frame.rotation.to_array().map(f32::to_bits));
     }

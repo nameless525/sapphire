@@ -21,7 +21,7 @@ const PACE: f32 = 0.025;
 const PEAK: f32 = 1.4;
 /// The farthest a hand goes, in metres: an arm and a lean. What's farther away stays out of reach, and doesn't make the
 /// ramp longer.
-const REACH: f32 = 2.0;
+pub(crate) const REACH: f32 = 2.0;
 /// The most ticks that may be asked, five seconds. A hand that goes that slowly already looks as if it stood still, and
 /// whoever waits for it to let go waits as long.
 const SLOWEST: u16 = 300;
@@ -197,6 +197,12 @@ impl Wishes {
         };
         let mut lists = SOURCES.iter().zip(&self.asked);
         lists.find(|(_, asked)| asked.iter().any(is_it)).map(|(&source, _)| source)
+    }
+
+    /// Whether somebody wants it, also while its members may hold nobody.
+    pub(crate) fn is_wanted(&self, contact: ContactKey) -> bool {
+        let mut wanted = self.lists.iter().flatten().map(|request| request.contact.spec());
+        wanted.any(|spec| (spec.id, spec.generation) == (contact.contact, contact.generation))
     }
 
     /// Everything that's wanted, whoever wants it.

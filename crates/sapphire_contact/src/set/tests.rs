@@ -1863,6 +1863,38 @@ fn a_pinned_contact_slides_once_there_is_room() {
     assert!((1..20).contains(&alone), "alone for {alone} ticks");
 }
 
+/// Others come and go without a pause, so something is always letting go, and never enough of it at once.
+#[test]
+fn a_contact_turns_though_others_come_and_go() {
+    let dear = |spec: &ContactSpec| if spec.flags.contains(ContactFlags::ALIGN_FRAME) { 5 } else { 1 };
+    let mut group = Group::within(Budget { most: 8, cost: dear });
+    let touch = |number, who, part| spec(number, ContactKind::Touch, anchor(member(who), part), FLOOR);
+    // One is asked for over nine ticks, and its part again eighteen later.
+    let other = |turn: usize| {
+        let part = [RIGHT_PALM, LEFT_HEEL, PELVIS][turn / 3 % 3];
+        let generation = turn as u32 / 20;
+        ContactSpec { generation, ..touch(2 + (turn % 20) as u16, (turn % 3) as u8, part) }
+    };
+    let first = touch(1, 0, LEFT_PALM);
+    let three = |turn: usize| [other(turn), other(turn + 1), other(turn + 2)];
+    let with = |first: ContactSpec, turn: usize| {
+        let [a, b, c] = three(turn);
+        [first, a, b, c].map(|spec| Request { let_go_ticks: 12, ..follow(spec) })
+    };
+    let mut turn = 0;
+    for tick in 0..30 {
+        turn = tick / 3;
+        group.tick(&with(first, turn));
+    }
+    let turned = ContactSpec { flags: ContactFlags::ALIGN_FRAME, ..first };
+    let took = (0..200).find(|tick| {
+        group.tick(&with(turned, turn + tick / 3));
+        let first = group.set.rows().iter().find(|row| row.key().contact == id(1));
+        first.is_some_and(|row| row.contact().spec().flags.contains(ContactFlags::ALIGN_FRAME))
+    });
+    assert!(took.is_some_and(|ticks| (1..=24).contains(&ticks)), "it took {took:?}");
+}
+
 #[test]
 fn what_mandatory_contacts_ask_of_one_costs_as_much_as_all_of_it() {
     let palm = required(spec(1, ContactKind::Touch, anchor(member(0), LEFT_PALM), FLOOR));

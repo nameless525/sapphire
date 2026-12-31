@@ -2,18 +2,19 @@
 
 #![allow(dead_code, reason = "each test binary uses its own part")]
 
+use std::f32::consts::PI;
 use std::sync::Arc;
 
-use sapphire_body::{AnchorId, Body, Frame, SegmentId};
+use sapphire_body::{AnchorId, Body, Frame, ProxyId, SegmentId};
 use sapphire_contact::{
     Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSpec, Endpoint,
     GroupClock, GroupKey, MemberKey, Motion, Request, SupportMode,
 };
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_math::Vec3;
-use sapphire_math::det::{quat_from_axis_angle, quat_rotate};
+use sapphire_math::det::{quat_from_axis_angle, quat_rotate, sin_cos};
 
 use super::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Work};
 
@@ -28,6 +29,7 @@ pub const CAPS: Caps = Caps { groups: 4, size: GroupSize::Six, all_members: 12 }
 #[derive(Clone)]
 pub struct Actor {
     pub who: Who,
+    pub body: Arc<Body>,
     pub root: Frame,
     pub clip: Pose,
     pub stands: [f32; 4],
@@ -63,8 +65,10 @@ impl Stage {
     /// People as they stand at `places`: x, z and which way they face. Nobody is in a group.
     pub fn new(places: &[(f32, f32, f32)]) -> Self {
         let clip = standing(1.0);
+        let body = Arc::new(people::person(1.0));
         let actor = |(number, &(x, z, yaw))| Actor {
             who: who(number),
+            body: body.clone(),
             root: root(x, z, yaw),
             clip,
             stands: [1.0; 4],
@@ -75,17 +79,24 @@ impl Stage {
         Self {
             groups: Groups::new(7, CAPS),
             work: Work::new(CAPS.size),
-            body: Arc::new(people::person(1.0)),
             actors: (0..).zip(places).map(actor).collect(),
+            body,
             events: Vec::new(),
             kept: Vec::new(),
             ticks: 0,
         }
     }
 
+    /// Makes somebody another size, before they join.
+    pub fn resize(&mut self, number: usize, scale: f32) {
+        let actor = &mut self.actors[number];
+        (actor.body, actor.clip) = (Arc::new(people::person(scale)), standing(scale));
+        actor.drawn = actor.clip;
+    }
+
     /// Two who face each other and can shake hands, in a group and posed once. `far` is between them.
     pub fn pair(far: f32) -> (Self, GroupKey, [MemberKey; 2]) {
-        let mut stage = Self::new(&[(0.0, 0.0, 0.0), (0.0, far, std::f32::consts::PI)]);
+        let mut stage = Self::new(&[(0.0, 0.0, 0.0), (0.0, far, PI)]);
         let (group, members) = stage.together(&[0, 1]);
         stage.frame(TICK);
         (stage, group, [members[0], members[1]])
@@ -98,7 +109,8 @@ impl Stage {
     }
 
     pub fn join(&mut self, group: GroupKey, number: u64) -> MemberKey {
-        self.groups.add_member(group, who(number), &self.body).expect("a place")
+        let body = self.actors.get(number as usize).map_or(&self.body, |actor| &actor.body);
+        self.groups.add_member(group, who(number), body).expect("a place")
     }
 
     pub fn want(&mut self, group: GroupKey, contacts: &[Request]) {
@@ -154,7 +166,7 @@ impl Stage {
     /// Where an anchor of somebody is in the world, as they're drawn.
     pub fn at(&self, number: usize, anchor: &str) -> Place {
         let actor = &self.actors[number];
-        let place = self.body.anchor(named(anchor)).expect("everybody has it");
+        let place = actor.body.anchor(named(anchor)).expect("everybody has it");
         let frame = actor.root.then(Body::in_model(&actor.drawn)[place.segment.index()]);
         let [point, normal, tangent] = [place.point, place.normal, place.tangent].map(Vec3::from_array);
         let turned = |v| quat_rotate(frame.rotation, v);
@@ -166,10 +178,91 @@ impl Stage {
         self.at(a.0, a.1).point.distance(self.at(b.0, b.1).point)
     }
 
+    /// How deep any part of one is in the other as they're drawn, in metres, and below zero how far off. Hands and feet don't
+    /// count: they hold and stand.
+    pub fn depth(&self, one: usize, other: usize) -> f32 {
+        let capsules = |number: usize| {
+            let actor = &self.actors[number];
+            let segments = Body::in_model(&actor.drawn);
+            let end = |id: ProxyId| {
+                let proxy = actor.body.proxy(id);
+                let frame = actor.root.then(segments[proxy.segment.index()]);
+                let [a, b] = [proxy.a, proxy.b].map(|end| frame.point(Vec3::from_array(end)));
+                [(a, proxy.radius_a), (b, proxy.radius_b)]
+            };
+            let counts = |id: &&ProxyId| !id.segment().is_hand() && !is_foot(id.segment());
+            ProxyId::ALL.iter().filter(counts).map(|&id| end(id)).collect::<Vec<_>>()
+        };
+        // Along the middle of each, a sixteenth at a time.
+        let along = |[(a, thick), (b, other)]: [(Vec3, f32); 2]| {
+            (0..=16).map(|at| at as f32 / 16.0).map(move |at| (a.lerp(b, at), thick + (other - thick) * at))
+        };
+        let (ours, theirs) = (capsules(one), capsules(other));
+        let mut deepest = f32::MIN;
+        for (a, thick) in ours.into_iter().flat_map(along) {
+            for &[(b, one), (c, other)] in &theirs {
+                let line = c - b;
+                let at = ((a - b).dot(line) / line.dot(line).max(1e-9)).clamp(0.0, 1.0);
+                deepest = deepest.max(thick + one + (other - one) * at - a.distance(b + line * at));
+            }
+        }
+        deepest
+    }
+
     /// How far the right palms of the first two are apart.
     pub fn hands(&self) -> f32 {
         self.gap((0, "palm_r"), (1, "palm_r"))
     }
+}
+
+fn is_foot(segment: SegmentId) -> bool {
+    matches!(segment, SegmentId::LeftFoot | SegmentId::RightFoot)
+}
+
+/// `clip` with the arms round whoever stands in front, the right one high and the left one low, so that two who do so have
+/// theirs past each other.
+pub fn arms_round(clip: &mut Pose) {
+    for (arm, forearm, side, up) in [
+        (SegmentId::LeftUpperArm, SegmentId::LeftForearm, 1.0, 1.05),
+        (SegmentId::RightUpperArm, SegmentId::RightForearm, -1.0, 1.55),
+    ] {
+        people::turn(clip, arm, Vec3::X, -up);
+        people::turn(clip, arm, Vec3::Y, side * 0.35);
+        people::turn(clip, forearm, Vec3::Z, -side);
+    }
+}
+
+/// `clip` walking on one spot, `strides` of two steps on, and how much each sole stands. A foot swings for two fifths of its
+/// stride, with the knee bent, and the arms go against the legs.
+pub fn walking(clip: &Pose, strides: f32) -> (Pose, [f32; 4]) {
+    use SegmentId as S;
+    let sine = |turns: f32| sin_cos(turns * 2.0 * PI).0;
+    let mut pose = *clip;
+    pose[0].translation += Vec3::new(0.02 * sine(strides), 0.015 * sine(2.0 * strides), 0.0);
+    people::turn(&mut pose, S::Pelvis, Vec3::Y, 0.08 * sine(strides));
+    people::turn(&mut pose, S::Chest, Vec3::Y, -0.12 * sine(strides));
+    let mut stands = [0.0; 4];
+    for (side, [thigh, shin, foot, arm]) in [
+        [S::LeftThigh, S::LeftShin, S::LeftFoot, S::LeftUpperArm],
+        [S::RightThigh, S::RightShin, S::RightFoot, S::RightUpperArm],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        const SWING: f32 = 0.4;
+        let at = (strides + 0.5 * side as f32).fract();
+        let bent = if at < SWING { sine(0.5 * at / SWING) } else { 0.0 };
+        let ahead =
+            if at < SWING { 0.7 * at / SWING - 0.35 } else { 0.35 - 0.7 * (at - SWING) / (1.0 - SWING) };
+        people::turn(&mut pose, thigh, Vec3::X, -ahead - 0.3 * bent);
+        people::turn(&mut pose, shin, Vec3::X, 0.9 * bent);
+        people::turn(&mut pose, foot, Vec3::X, ahead - 0.4 * bent);
+        people::turn(&mut pose, arm, Vec3::X, 0.25 * ahead);
+        // It comes down and lifts off over a twelfth of the stride.
+        let share = ((at - SWING).min(1.0 - at) * 12.0).clamp(0.0, 1.0);
+        stands[2 * side..2 * side + 2].fill(share);
+    }
+    (pose, stands)
 }
 
 /// Gives a group the poses of its members' clips.

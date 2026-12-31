@@ -4,6 +4,8 @@ use sapphire_body::{Body, Frame, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::Vec3;
 
+use crate::start::Start;
+
 /// A point with its outward normal and a direction along the surface, in metres. The two directions are unit vectors
 /// at right angles.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,6 +111,26 @@ pub struct Member<'a> {
     /// pelvis's in the group's frame.
     pub target: &'a [Frame],
     pub free: Free,
+    /// Whether there's a body to keep out of, where the [problem](Problem::keep_out) keeps any apart. False for somebody
+    /// who's drawn elsewhere already, while a hand still lets go of where they were: then nobody keeps out of them nor they
+    /// of anybody, of an obstacle or of themselves, whatever a keep-out asks. Goals pull at them as at anybody.
+    pub solid: bool,
+    /// Where the last solve left it, for this one to go on from. None where there was none, and where there's nothing to go
+    /// on from: when it has just been moved, or its clip was cut. It's then looked for from the target.
+    ///
+    /// The solver can't tell a start that's out of date, but for one of another body. The group's origin may have moved
+    /// since, and its axes may not have turned. A start also stays with the answer it had: where a hold can't close from
+    /// there, a solve of the same problem without it may.
+    pub start: Option<&'a Start>,
+    /// How far the solve may take anything of it from where it begins, in metres and all its steps together. None for as
+    /// far as it has to go. **For people who may not jump:** what the solve adds to the clip then changes by no more than
+    /// this, on a way on which no limb goes through another, and the next one goes on from there with the [`Start`]s of this.
+    /// What the clip does itself isn't counted. [`Report::held_back`](crate::Report::held_back) says who still has a way
+    /// to go.
+    ///
+    /// Those whom contacts join go together: once one has gone as far as it may, so have the others that may go as far or
+    /// less. Whoever may go farther does, so a hand can be left to follow at once where a blow throws what it holds.
+    pub pace: Option<f32>,
 }
 
 /// Something in the world that bodies keep out of. Nothing pushes it.
@@ -145,9 +167,9 @@ pub struct Problem<'a> {
     /// contact joins doesn't, as far as its weight goes: what acts, and the surface with all within 2 cm of its place. One
     /// body's own capsules may be as deep in each other as its target has them. Off only to look for a better start.
     pub keep_out: bool,
-    /// The most iterations. Eight are enough for a frame's solve, 12 for a repair, and up to 200 for a cold start that has
-    /// the time. With four, a hand that has a way to go can stop short of what it could reach, as the groups' crate
-    /// found when this kept nobody apart yet. With none the targets come back as they are, and how far off each goal is
-    /// there.
+    /// The most iterations. With starts eight are enough for one or two members in a tick, and four from three members on.
+    /// From the clips take eight for any number: with four, a hand that has a way to go can stop short of what it could
+    /// reach. 12 do for a repair, and up to 200 for a cold start that has the time. With none everybody stays where the
+    /// solve begins, and it says how far off each goal is there.
     pub iterations: u8,
 }

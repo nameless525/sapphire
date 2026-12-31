@@ -38,7 +38,8 @@
 //!   ([`Row::took_over`]).
 //! - **What a contact costs can change while it's in force,** with its facing and its slide. Like any other it's accepted
 //!   for what it costs now. If it isn't, it lets go, though what it had would still fit. If it is, and others that let
-//!   go still take too much of the [`Budget`], it keeps the facing and the slide it had until there's enough.
+//!   go still take too much of the [`Budget`], it keeps the facing and the slide it had until there's enough. What it lacks
+//!   is kept for it, so nobody new starts with that meanwhile, however often others come and go.
 //! - **What's letting go doesn't turn back while a mandatory contact waits for its place** under a limit, unless
 //!   it's mandatory too. Otherwise two that are asked for by turns could keep the place between them for good.
 //! - **Weights move by at most a sixth a tick**, both ways, and what's new starts from zero.
@@ -947,11 +948,16 @@ impl ContactSet {
         for former in self.rows.iter().filter(|row| !row.is_over()) {
             room.take(&former.contact);
         }
+        // What those lack that are to cost more and have to wait for it.
+        let mut lacking = 0;
         for (former, heir) in self.rows.iter().zip(heirs).filter(|(row, _)| !row.is_over()) {
             let mut row = Row { took_over: None, ..*former };
             let request = heir.map(|wanted| wanted.held(batch));
             if let (Some(wanted), Some(Request { mut contact, .. })) = (heir, request) {
                 if !room.change(&former.contact, &contact) {
+                    let [had, wanted] =
+                        [&former.contact, &contact].map(|contact| room.share(Cap::Budget, contact));
+                    lacking += wanted - had;
                     contact = contact.as_exact_as(&former.contact);
                 }
                 let key = self.key(&contact);
@@ -971,6 +977,7 @@ impl ContactSet {
             row.step(request.as_ref(), newcomer);
             self.next.push(row);
         }
+        room.taken[Cap::Budget.index()] += lacking;
         for wanted in self.wanted.iter().filter(|wanted| wanted.row.is_none()) {
             let request = wanted.held(batch);
             let contact = request.contact;

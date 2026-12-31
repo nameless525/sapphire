@@ -386,14 +386,16 @@ fn nobody_goes_farther_in_a_solve_than_they_may() {
 
 /// Two hold hands while their clips play, and somebody comes to stand in one of them who can only get out at a pace. Whoever
 /// has gone as far as they may stops the others too, but not so that hands open: those are closed first. Without that they
-/// open by more than 3 cm in 17 of these 40, and with it in the 6 where the third is hemmed in and finds no way out.
+/// open by more than 3 cm in 17 of these 40, and with it in 3, where the third is hemmed in and finds no way out. No joint
+/// pays for it: with planted soles closed first too, one is over a degree past its limit in 184 ticks, by 20° at most. It's
+/// 51 and 10° without any order, and 12 and 4° with it.
 #[test]
 fn a_pace_seldom_opens_a_hand_that_holds() {
     const PACE: f32 = 0.05;
     let mut bench = Bench::new();
     let pair = [(0.0, 0.0, 0.0), (0.75, 0.0, 0.0)];
     let mut dice = Dice(5);
-    let (mut stopped, mut wide) = (0, 0);
+    let (mut stopped, mut wide, mut bent, mut most_bent) = (0, 0, 0, 0.0_f32);
     for _ in 0..40 {
         let third = (0.3 * dice.next(), 0.3 * dice.next(), PI * dice.next());
         let mut scene = Scene::standing(&pair);
@@ -415,6 +417,8 @@ fn a_pace_seldom_opens_a_hand_that_holds() {
             if tick >= 40 {
                 stopped += usize::from(report.held_back != 0);
                 widest = widest.max(bench.gap(&now, hands));
+                bent += usize::from(report.past_limit > 0.02);
+                most_bent = most_bent.max(report.past_limit);
                 fastest = fastest.max(went(&now, &before, &bench.poses(&now)));
             }
             scene.starts = now.starts;
@@ -423,7 +427,29 @@ fn a_pace_seldom_opens_a_hand_that_holds() {
         assert!(fastest < PACE * 1.01, "{third:?}: {fastest} m in a solve");
     }
     assert!(stopped > 300, "the pace stopped them in {stopped} solves only");
-    assert!(wide < 10, "hands came open in {wide} of 40");
+    assert!(wide < 5, "hands came open in {wide} of 40");
+    assert!(bent < 30 && most_bent < 0.12, "over 1° past a limit in {bent} ticks, by {most_bent} at most");
+}
+
+/// A step in order takes up limits that are broken, and with a matrix that's full already they have to go without.
+#[test]
+fn a_step_in_order_keeps_to_its_room() {
+    let mut dice = Dice(5);
+    let pair = [(0.0, 0.0, 0.0), (0.75, 0.0, 0.0)];
+    let mut full = 0;
+    for run in 0..160 {
+        let third = (0.3 * dice.next(), 0.3 * dice.next(), PI * dice.next());
+        let mut scene = Scene::standing(&[pair[0], pair[1], third]);
+        scene.grip((0, "palm", Left), (1, "palm", Right));
+        scene.pace = Some(0.05);
+        let mut bench = Bench::with(Room { numbers: 480 + 5 * run, ..Room::EIGHT });
+        for tick in 0..20 {
+            let mut now = playing(&scene, tick);
+            full += usize::from(bench.tick(&mut now, 8).left_out > 0);
+            scene.starts = now.starts;
+        }
+    }
+    assert!(full > 200, "only {full} matrices were too small");
 }
 
 /// The first step of a solve often goes farther than its answer is. That ends nothing: with a pace a twentieth longer

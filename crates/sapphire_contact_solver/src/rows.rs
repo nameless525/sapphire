@@ -491,6 +491,11 @@ impl<R: Real> Aim<R> {
         [self.ends[0].mover, self.ends[1].mover]
     }
 
+    /// Whether it's on two people, and not on one and the world or themselves.
+    pub fn joins_two(&self) -> bool {
+        matches!(self.movers(), [Some(a), Some(b)] if a.member() != b.member())
+    }
+
     /// Whether any joint changes it: its ends aren't one rigid part, nor both held.
     fn can_change(&self) -> bool {
         let [a, b] = self.movers();
@@ -875,10 +880,11 @@ impl<R: Real> Rows<R> {
         aims.map(move |aim| (aim, off(aim))).filter(move |&(_, off)| off < near)
     }
 
-    /// Leaves of `wanted`, by row, what those [that hold](Self::holding) want, and `with_others` what the limits and pairs do.
+    /// Leaves of `wanted`, by row, what those [that hold](Self::holding) two people together want, and `with_others` what
+    /// the others that hold, the limits and the pairs do.
     pub fn keep_wanted(&self, wanted: &mut [R], near: R, with_others: bool) {
         let mut at = 0;
-        for (aim, _) in self.holding(near) {
+        for (aim, _) in self.holding(near).filter(|(aim, _)| with_others || aim.joins_two()) {
             wanted[at..aim.all_rows().start].fill(R::ZERO);
             at = aim.all_rows().end;
         }
@@ -886,6 +892,23 @@ impl<R: Real> Rows<R> {
         wanted[at..of_goals].fill(R::ZERO);
         if !with_others {
             wanted[of_goals..].fill(R::ZERO);
+        }
+    }
+
+    /// Puts the limits in force that are broken and aren't, as many as there's room for, and lists them in `new`.
+    pub fn take_up_broken_limits(&mut self, new: &mut Vec<u16>) {
+        new.clear();
+        for at in 0..self.list.len() {
+            let row = &mut self.list[at];
+            if row.why != Why::Limit || row.on || row.waits || !row.can_change() || row.error >= R::ZERO {
+                continue;
+            }
+            row.on = true;
+            if self.numbers() > self.most[1] {
+                self.list[at].on = false;
+                return;
+            }
+            new.push(at as u16);
         }
     }
 

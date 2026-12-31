@@ -113,17 +113,19 @@ mod tests {
         scene
     }
 
+    /// The members of `scene` as their targets stand, and as easy as their pose weights say.
+    fn stand(scene: &Scene) -> Vec<Figure<f64>> {
+        scene.problem(1, |problem| {
+            (problem.members.iter())
+                .map(|member| Figure::new(member, member.target.try_into().expect("a frame a segment")))
+                .collect()
+        })
+    }
+
     /// How many times as easily as their pose weights say the right hand, elbow and shoulder of the first member give, their
     /// collarbone, chest, belly and pelvis. And how many times as firmly the last goal holds.
     fn eased(scene: &Scene) -> ([f32; 7], f32) {
-        let stand = || -> Vec<Figure<f64>> {
-            scene.problem(1, |problem| {
-                (problem.members.iter())
-                    .map(|member| Figure::new(member, member.target.try_into().expect("a frame a segment")))
-                    .collect()
-            })
-        };
-        let (own, mut now) = (stand(), stand());
+        let (own, mut now) = (stand(scene), stand(scene));
         reach(&mut now, &scene.goals);
         let arm = [SegmentId::RightHand, SegmentId::RightForearm, SegmentId::RightUpperArm];
         let rest = [SegmentId::RightClavicle, SegmentId::Chest, SegmentId::Abdomen, SegmentId::Pelvis];
@@ -167,6 +169,54 @@ mod tests {
         less.weight = ContactLoad::from_share(0.2).expect("a share");
         two.goals.insert(0, less);
         assert_near(eased(&two), 1.6, 1.0 / 1.75);
+        // The other way round the last goal is the lighter one, which holds as firmly as its own weight says.
+        two.goals.reverse();
+        let (times, firm) = eased(&two);
+        assert_near((times, 1.6), 1.6, 1.0 / 1.75);
+        assert!((firm - 1.0 / 0.85).abs() < 1e-4, "{firm}");
+    }
+
+    /// Each hand that holds somebody counts for its own arm: a left one as a right one, both of a handshake, and one that
+    /// only touches.
+    #[test]
+    fn each_hand_eases_its_own_arm() {
+        use SegmentId as S;
+        let arms = [
+            [S::LeftHand, S::LeftForearm, S::LeftUpperArm],
+            [S::RightHand, S::RightForearm, S::RightUpperArm],
+        ];
+        let faced = || Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.4, std::f32::consts::PI)]);
+        // Which arms give: the first one's left and right, the other's left and right.
+        let ease = |ends: [Site; 2], kind: ContactKind| -> [bool; 4] {
+            let mut scene = faced();
+            scene.goals.push(goal(kind, ends));
+            let (own, mut now) = (stand(&scene), stand(&scene));
+            reach(&mut now, &scene.goals);
+            let times = [0, 1].map(|m: usize| -> [f64; SEGMENTS] {
+                std::array::from_fn(|s| now[m].eases.turns[s] / own[m].eases.turns[s])
+            });
+            [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(m, side)| {
+                let arm = arms[side].map(|s| times[m][s.index()] > 1.1);
+                assert!(arm == [arm[0]; 3], "{ends:?}: {times:?}");
+                arm[0]
+            })
+        };
+        let hand = |member, side| on(member, 1.0, "palm", side);
+        for kind in [ContactKind::Grip, ContactKind::Touch] {
+            assert_eq!(
+                ease([hand(0, Left), on(1, 1.0, "shoulder", Right)], kind),
+                [true, false, false, false]
+            );
+            assert_eq!(
+                ease([hand(0, Right), on(1, 1.0, "shoulder", Left)], kind),
+                [false, true, false, false]
+            );
+            assert_eq!(
+                ease([on(0, 1.0, "shoulder", Left), hand(1, Right)], kind),
+                [false, false, false, true]
+            );
+            assert_eq!(ease([hand(0, Right), hand(1, Right)], kind), [false, true, false, true]);
+        }
     }
 
     /// A table, a ledge and one's own chest leave everybody as they were, and so does what only keeps two apart.

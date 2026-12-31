@@ -85,7 +85,8 @@ pub enum NotNow {
     /// There was no frame yet, or one is being posed.
     #[error("no frame is finished")]
     Midway,
-    /// Somebody isn't in the last frame, falls, or hasn't been posed since they came or were stood where they are.
+    /// Somebody isn't in the last frame, falls, or hasn't been posed since they came or were stood where they are. So it is
+    /// with an entity that plays no graph, as one may be given to it.
     #[error("somebody isn't drawn where they are")]
     NotDrawn,
     /// It reads its hits from the pose that's drawn.
@@ -106,6 +107,11 @@ pub enum Never {
     NoSuchHold,
     #[error("it's for another number of people, or somebody is in it twice")]
     WrongPeople,
+    /// On this tier: phones have smaller groups.
+    #[error("it has more people or contacts than a group may have")]
+    TooMany,
+    #[error("somebody isn't there any more")]
+    Gone,
     #[error("somebody's mesh has no body")]
     NoBody,
     #[error("a body has no such place, or none that can take hold")]
@@ -118,6 +124,7 @@ impl From<NoHold> for HoldError {
             NoHold::NoRoom => NotNow::NoRoom.into(),
             NoHold::TwoGroups => NotNow::TwoGroups.into(),
             NoHold::WrongPeople => Never::WrongPeople.into(),
+            NoHold::TooMany => Never::TooMany.into(),
             NoHold::NoAnchor => Never::NoAnchor.into(),
         }
     }
@@ -425,7 +432,8 @@ fn why_not(world: &World, listed: &Listed) -> Option<Torn> {
 
 /// `entity` as a hold takes them: who they are, and their mesh's body at the size that `last` draws them.
 fn come(world: &World, last: &Finished, entity: Entity) -> Result<(Who, Arc<Body>), HoldError> {
-    let driver = world.get::<GraphDriver>(entity).ok_or(NotNow::NotDrawn)?;
+    let there = world.get_entity(entity).map_err(|_| Never::Gone)?;
+    let driver = there.get::<GraphDriver>().ok_or(NotNow::NotDrawn)?;
     // Whoever was cut and isn't posed there yet, or falls, would only be torn out as the next frame begins.
     let is_drawn =
         |listed: &&Listed| driver.posed.is_some() && !listed.falls && (!listed.cut || listed.pace.updates());

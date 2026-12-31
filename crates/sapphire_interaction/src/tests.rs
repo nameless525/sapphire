@@ -266,7 +266,7 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
                         stage.groups.groups().iter().map(|group| group.members().count()).sum::<usize>();
                     match stage.hold_by(by, &contacts) {
                         Ok(hold) => assert_eq!(told.asked.insert(hold, false), None, "a key given out twice"),
-                        Err(NoHold::NoRoom | NoHold::TwoGroups) => {
+                        Err(NoHold::NoRoom | NoHold::TwoGroups | NoHold::TooMany) => {
                             let after =
                                 stage.groups.groups().iter().map(|group| group.members().count()).sum();
                             assert_eq!(before, after, "somebody was taken in all the same");

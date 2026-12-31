@@ -111,6 +111,11 @@ impl Groups {
         if who.len() != hold.people() || (0..who.len()).any(is_twice) {
             return Err(NoHold::WrongPeople);
         }
+        let Caps { size, all_members, .. } = self.caps;
+        let (all_members, contacts) = (usize::from(all_members), hold.contacts().len());
+        if who.len() > size.members().min(all_members) || contacts > ContactSet::MAX_ROWS {
+            return Err(NoHold::TooMany);
+        }
         let can_hold = |contact: &crate::HoldContact| {
             let ends = [contact.from, contact.to];
             goals::can_hold(ends.map(|(place, _)| &**who[place].1), ends.map(|(_, anchor)| anchor))
@@ -125,14 +130,10 @@ impl Groups {
         }
         let all = self.groups.iter().map(|group| group.members().count()).sum::<usize>();
         let joining = who.iter().filter(|(one, _)| self.seat(*one).is_none()).count();
-        let Caps { size, all_members, .. } = self.caps;
-        let contacts = hold.contacts().len();
         let (there, has_room) = group
             .and_then(|group| self.group(group))
-            .map_or((0, contacts <= ContactSet::MAX_ROWS), |group| {
-                (group.members().count(), group.holds.have_room(contacts))
-            });
-        if !has_room || there + joining > size.members() || all + joining > usize::from(all_members) {
+            .map_or((0, true), |group| (group.members().count(), group.holds.have_room(contacts)));
+        if !has_room || there + joining > size.members() || all + joining > all_members {
             return Err(NoHold::NoRoom);
         }
         let key = match group {

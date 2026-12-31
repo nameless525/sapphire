@@ -50,6 +50,9 @@ pub enum NoHold {
     NoRoom,
     #[error("they're in two groups already")]
     TwoGroups,
+    /// However many leave.
+    #[error("it has more people or contacts than a group may have")]
+    TooMany,
     #[error("it's a hold for another number of people, or somebody is in it twice")]
     WrongPeople,
     #[error("a body has no such anchor, or none that can act")]

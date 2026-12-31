@@ -1068,6 +1068,8 @@ fn who_may_hold() {
     let is_not_drawn = Err(NotNow::NotDrawn.into());
     assert_eq!(hold(&mut stage, HANDSHAKE, &[one, nobody]), is_not_drawn);
     assert_eq!(hold(&mut stage, HANDSHAKE, &[one, new]), is_not_drawn, "before they are");
+    stage.scene.world_mut().despawn(nobody);
+    assert_eq!(hold(&mut stage, HANDSHAKE, &[one, nobody]), Err(Never::Gone.into()));
     assert_eq!(hold(&mut stage, Name::new("a dance"), &[one, two]), Err(Never::NoSuchHold.into()));
     for who in [&[one][..], &[one, one], &[one, two, one]] {
         assert_eq!(hold(&mut stage, HANDSHAKE, who), Err(Never::WrongPeople.into()));

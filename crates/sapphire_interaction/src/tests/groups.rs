@@ -1905,16 +1905,21 @@ fn with_an_error_nobody_is_taken_in_and_no_ghost_is_gone() {
     ] {
         assert_eq!(groups.hold(hold, &people, by), Err(why));
     }
-    // More contacts than one source may ask for.
-    let many = Hold::new(2, vec![handshake(); 97]).expect("a hold");
+    // One contact more than a group may have.
+    let shakes = |many| Hold::new(2, vec![handshake(); many]).expect("a hold");
     for people in [of(&[0, 1]), of(&[1, 2])] {
-        assert_eq!(groups.hold(&many, &people, by), Err(NoHold::NoRoom));
+        assert_eq!(groups.hold(&shakes(97), &people, by), Err(NoHold::TooMany));
     }
     assert_eq!([1, 2].map(|number| groups.seat(who(number))), [None; 2]);
     assert_eq!(groups.seat(who(0)), Some((group, members[0])));
     assert_eq!(groups.groups().len(), 2, "nor was a group made");
     stage.frames(2);
     assert!(!stage.happened(What::Ended(hands, Why::Torn)), "the ghost is still held");
+    // With as many as it may, it has no room for one more until they go.
+    let groups = &mut stage.groups;
+    let all = groups.hold(&shakes(96), &of(&[0, 1]), by).expect("a hold");
+    assert_eq!(groups.hold(&hold, &of(&[0, 1]), by), Err(NoHold::NoRoom));
+    assert!(groups.let_go(all) && groups.hold(&hold, &of(&[0, 1]), by).is_ok());
 
     assert_eq!(stage.said(held).len(), 2);
 }
@@ -1938,6 +1943,10 @@ fn past_a_cap_nobody_joins_and_nobody_is_dropped() {
     assert_eq!(sixth.group, first);
     [4, 5].into_iter().for_each(|number| stage.leave(number));
     assert_eq!(hold(&mut stage, 0, 7), Err(NoHold::NoRoom), "they're still there");
+    // Five have no room in a group of four whoever leaves, and no one is taken in for it.
+    let five: Vec<_> = (0..5).map(|number| (who(number), &stage.body)).collect();
+    let all_five = Hold::new(5, vec![handshake()]).expect("a hold");
+    assert_eq!(stage.groups.hold(&all_five, &five, Source::Authored), Err(NoHold::TooMany));
     stage.groups.close();
     let third = hold(&mut stage, 0, 7).expect("their slot is free");
     assert!(third.group.slot == second.slot && third.group != second);

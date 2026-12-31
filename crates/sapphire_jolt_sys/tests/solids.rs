@@ -141,6 +141,35 @@ fn room_that_goes_unused_changes_nothing() {
     }
 }
 
+/// Crates drift down on a slab, more than there's room for, so slowly that Jolt would take them for still. One gets no
+/// contact. Once others have left and there's room, the next step holds it, and not only when it's 1 mm in.
+#[test]
+fn a_contact_that_had_no_room_is_back_in_the_next_step() {
+    const ROOM: u32 = 16;
+    const DOWN: f32 = -0.03;
+    let (slab, under) = ground();
+    let config = WorldConfig { max_contact_constraints: ROOM, gravity: [0.0; 3], ..config(ROOM + 2) };
+    let solids = Solids::try_new(&config, &falling_only(ROOM + 1), &[(&slab, under, GROUND)]).unwrap();
+    for number in 0..=ROOM {
+        let place = at(1.5 * f64::from(number) - 12.0, 0.5, 0.0);
+        let solid = falling(SHAPE_BOX, BOX, place);
+        assert_eq!(solids.put(number, &solid), Status::OK);
+        assert_eq!(solids.push(number, [0.0, solid.mass * DOWN, 0.0], place.position), Status::OK);
+    }
+    let falls = |solids: &Solids| -> Vec<u32> {
+        let moved = solids.moved().into_iter();
+        moved.filter(|solid| solid.velocity.linear[1] < 0.5 * DOWN).map(|solid| solid.number).collect()
+    };
+    assert_eq!(solids.world.step_for(1.0 / 60.0).0, Status::STEP_OVERFLOW);
+    let lost = falls(&solids);
+    assert_eq!(lost.len(), 1, "one had no room: {lost:?}");
+    for number in (0..=ROOM).filter(|number| !lost.contains(number)).take(4) {
+        assert_eq!(solids.take(number), Status::OK);
+    }
+    solids.world.step();
+    assert_eq!(falls(&solids), [0; 0], "still falls through the slab");
+}
+
 #[test]
 fn a_number_is_for_one_kind_of_body() {
     let (slab, under) = ground();

@@ -657,6 +657,25 @@ pub fn slerp_direction(from: Vec3, to: Vec3, t: f32) -> Vec3 {
     (a * (sin((1.0 - t) * angle) / sin_angle) + b * (sin(t * angle) / sin_angle)).normalize()
 }
 
+/// The angular velocity that turns `from` into `to` over `seconds`, the short way round.
+#[must_use]
+pub fn spin(from: Quat, to: Quat, seconds: f32) -> Vec3 {
+    let [x, y, z, w] = quat_mul(to, quat_conjugate(from)).to_array();
+    let rate = 2.0 / seconds;
+    let sign = if w < 0.0 { -rate } else { rate };
+    Vec3::new(x * sign, y * sign, z * sign)
+}
+
+/// `v`, no longer than `most`, and nothing if it isn't finite.
+#[must_use]
+pub fn held(v: Vec3, most: f32) -> Vec3 {
+    if !v.is_finite() {
+        return Vec3::ZERO;
+    }
+    let square = v.length_squared();
+    if square > most * most { v * (most / square.sqrt()) } else { v }
+}
+
 #[cfg(test)]
 mod tests {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
@@ -1448,5 +1467,21 @@ mod tests {
             assert!(ours.abs_diff_eq(glams, 1e-6), "{angle}: {ours} vs {glams}");
             assert!(ours.is_normalized());
         }
+    }
+
+    #[test]
+    fn a_spin_over_a_step_turns_as_far_as_the_turn() {
+        let from = quat_from_axis_angle(Vec3::Y, 0.3);
+        let to = quat_mul(quat_from_axis_angle(Vec3::X, 0.01), from);
+        let spin = spin(from, to, 0.5);
+        assert!((spin - Vec3::X * 0.02).length() < 1e-4, "{spin}");
+    }
+
+    #[test]
+    fn a_speed_is_held_to_the_most_there_is() {
+        assert_eq!(held(Vec3::X * 3.0, 4.0), Vec3::X * 3.0);
+        assert!((held(Vec3::new(3.0, 0.0, 4.0), 1.0) - Vec3::new(0.6, 0.0, 0.8)).length() < 1e-6);
+        assert_eq!(held(Vec3::X * 3.0, f32::INFINITY), Vec3::X * 3.0);
+        assert_eq!(held(Vec3::new(f32::NAN, 1.0, 0.0), 4.0), Vec3::ZERO);
     }
 }

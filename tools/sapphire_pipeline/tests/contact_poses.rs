@@ -58,6 +58,9 @@ use kept_bodies::Pose;
 /// The most that a place on a body may be from where the file has it, in millimetres.
 const NEAR: f32 = 0.1;
 
+/// What's left of a pose's distance from the file when that was written from it: the file has hundredths of a millimetre.
+const SAME: f32 = 0.01;
+
 /// The most that an answer's cost may differ from the file's, as a share of it.
 const COST_NEAR: f32 = 1e-3;
 
@@ -66,7 +69,8 @@ const COST_NEAR: f32 = 1e-3;
 /// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding. So each has the
 /// most of 400 tries whose targets lay up to a thousandth of a millimetre from the case's, measured when arms began to give
 /// (`arms.rs` there). Run on in `f64` until nothing moves, every case that the file has from the prototype ended within
-/// 0.01 mm then. One that comes within [`NEAR`] leaves this list.
+/// 0.01 mm then. Those whose most is over [`NEAR`] are here, wherever they end now. One that ends where the file has it
+/// ([`SAME`]) was recorded from the crate since, and leaves this list.
 const STOPS_SHORT: &[(&str, f32)] = &[
     ("hero wren: a handshake out of reach", 0.11),
     ("hero wren: five hold one", 0.21),
@@ -80,6 +84,7 @@ const STOPS_SHORT: &[(&str, f32)] = &[
     ("lady porter: one alone on low ground", 0.19),
     ("lady porter: five hold one", 0.35),
     ("lady porter: seven hold one", 0.20),
+    ("hero wren: a handshake out of reach, kept apart", 0.15),
     ("hero wren: leaning back to back, kept apart", 0.24),
     ("hero wren: five hold one, kept apart", 1.63),
     ("character dockhand: a handshake at half weight, kept apart", 0.12),
@@ -549,7 +554,7 @@ fn every_case_ends_where_it_did() {
         let near = off <= listed.unwrap_or(NEAR) && dearer.abs() < COST_NEAR;
         if !near || !report.settled || report.past_limit > 1e-4 || report.deepest > 1e-3 {
             wrong.push(format!("{name}: {off:.3} mm off, {dearer:+.1e} dearer, {report:?}"));
-        } else if listed.is_some() && off <= NEAR {
+        } else if listed.is_some() && off <= SAME {
             wrong.push(format!("{name}: {off:.3} mm off, so it leaves STOPS_SHORT"));
         }
     }

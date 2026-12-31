@@ -76,6 +76,10 @@ constexpr float cJointCorrection = 0.5f;
 // The same of each point of a contact. It has up to four, and Jolt works them all out from where the bodies were before
 // the first: with a larger share they'd put right more than is wrong together, and the limb would hop.
 constexpr float cContactCorrection = 0.25f;
+// A joint this far past its limit gets its people more passes over places: the cosine of half of 3°, and how many. A body's
+// weight can hold an elbow 16° past its own against 3 passes, and lie so for good.
+constexpr float cHalfPast = 0.99965732f;
+constexpr uint32 cPastPasses = 12;
 constexpr float cLeastSwing = 0.01f; // rad: Jolt locks an axis that swings by less than half a degree
 constexpr float cShortest = 1.0e-4f; // m: a capsule with less between its ends is a sphere
 
@@ -282,6 +286,30 @@ public:
         const float sides[] = {swing[3], swing[2], swing[0], swing[1]};
         for (uint i = 0; i < 4; ++i)
             mSwing[i] = Clamp(std::abs(sides[i]), cLeastSwing, JPH_PI);
+    }
+
+    // Whether its parts, as they now stand, have it well past its limit, by the way back that Jolt takes.
+    bool IsPast()
+    {
+        if (GetSubType() == EConstraintSubType::Hinge)
+        {
+            const HingeConstraint &hinge = static_cast<const HingeConstraint &>(mJoint);
+            float angle = hinge.GetCurrentAngle();
+            if (angle >= hinge.GetLimitsMin() && angle <= hinge.GetLimitsMax())
+                return false;
+            return max(abs(Cos(0.5f * (angle - hinge.GetLimitsMin()))), abs(Cos(0.5f * (angle - hinge.GetLimitsMax())))) < cHalfPast;
+        }
+        FaceSwing();
+        const SwingTwistConstraint &joint = static_cast<const SwingTwistConstraint &>(mJoint);
+        float plane = joint.GetPlaneHalfConeAngle(), normal = joint.GetNormalHalfConeAngle();
+        SwingTwistConstraintPart limit;
+        limit.SetSwingType(mBall != nullptr ? ESwingType::Cone : ESwingType::Pyramid);
+        limit.SetLimits(joint.GetTwistMinAngle(), joint.GetTwistMaxAngle(), -plane, plane, -normal, normal);
+        Quat turn = joint.GetRotationInConstraintSpace(), swing, twist;
+        turn.GetSwingTwist(swing, twist);
+        uint clamped;
+        limit.ClampSwingTwist(swing, twist, clamped);
+        return clamped != 0 && abs(turn.Dot(swing * twist)) < cHalfPast;
     }
 
 private:
@@ -671,6 +699,11 @@ public:
         if (tell != nullptr)
             for (uint i = 0; i < mPartPlaces; ++i)
                 stood[i] = { mParts[i].body->GetPosition(), mParts[i].body->GetRotation() };
+        // Jolt gives everybody who hangs together, by joints and touches, the most passes that one of their joints asks for,
+        // and no fewer than the step's.
+        for (Joint &joint : mJoints)
+            if (FirmJoint *firm = joint.Get())
+                firm->SetNumPositionStepsOverride(firm->IsPast() ? cPastPasses : 0);
         std::memset(mTouching, 0, sizeof(mTouching));
         mContacts = 0;
         mJointPasses = 0;

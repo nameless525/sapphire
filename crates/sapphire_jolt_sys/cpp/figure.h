@@ -108,7 +108,9 @@ typedef struct SjFigureStep
     float seconds;            // 1e-7 to 0.1
     float gravity[3];         // m/s²
     uint32_t velocity_passes; // 2 to 32
-    uint32_t position_passes; // 0 to 32
+    // 0 to 32, and at least 12 for everybody who hangs together, by joints and touches, while one joint among them stands more
+    // than 3° past its limit as the step begins.
+    uint32_t position_passes;
     const SjLed *led;         // by rising number of their part. Every other part falls
     uint32_t led_count;
     float reach;              // how close two surfaces are whose touch it foresees, 0.02 to 0.2 m

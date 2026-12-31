@@ -7541,6 +7541,29 @@
                        "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 84.4, warp: 89.2),
             ),
+            // The cooper's yard as its recording plays it (M7 D3b): a stack of crates 13 ticks after the swing that
+            // struck it, falling, each drawn as it moves, with its shadow and its motion under temporal AA.
+            (
+                name: "props-crates-falling",
+                ticks: 280,
+                args: ["--arena", "--replay", "tests/replays/coopers-yard.sreplay", "--time-of-day", "16.5", "--tier",
+                       "desktop-high", "--ao", "off", "--capture-frames", "32", "--capture-step", "1"],
+            ),
+            // The same later on, by the barrels: the near one rolling at the far one, which still lies.
+            (
+                name: "props-barrels",
+                ticks: 440,
+                args: ["--arena", "--replay", "tests/replays/coopers-yard.sreplay", "--time-of-day", "16.5", "--tier",
+                       "desktop-high", "--ao", "off", "--capture-frames", "32", "--capture-step", "1"],
+            ),
+            // Someone on a crate in the same yard with no fight in it, whose props lie where its document puts them: the
+            // feet on the crate, by the ground that everything drawn stands on.
+            (
+                name: "props-standing-on-a-crate",
+                ticks: 90,
+                args: ["--zone", "coopers_yard:on_the_crate", "--time-of-day", "16.5", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32"],
+            ),
         ],
     ),
 )

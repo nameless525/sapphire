@@ -119,6 +119,9 @@ pub struct Emitter {
     /// Whether its owner's clock is stopped by hitstop: attached voices do what their cue's
     /// `hitstop` says. An emitter no frame reports any more is out of hitstop.
     pub hitstop: bool,
+    /// Whether its owner's world stands still, as a fight does under a conversation: its loops wait where they are, whatever
+    /// their cue's `hitstop` says, and go on once it doesn't. What plays once rings out.
+    pub held: bool,
     /// How closed it is to the listener (M6 U6), 0 open to 1 closed, as its caller last measured: its attached
     /// voices close toward it by the mix's [`OcclusionCurve`], over its attack or release while one of them
     /// sounds and at once while none does. A value that isn't a number is open, and one outside 0 to 1 is held
@@ -137,7 +140,15 @@ impl Emitter {
     /// An emitter at `position`, open to the listener, with no parameters of its own.
     #[must_use]
     pub const fn new(id: EmitterId, position: Vec3, hitstop: bool) -> Self {
-        Self { id, position, hitstop, occlusion: 0.0, parameters: EmitterParameters::NONE, share: 1.0 }
+        Self {
+            id,
+            position,
+            hitstop,
+            held: false,
+            occlusion: 0.0,
+            parameters: EmitterParameters::NONE,
+            share: 1.0,
+        }
     }
 
     /// Its [`Self::share`] in decibels, from [`SILENCE_DB`] up to 0.
@@ -182,13 +193,15 @@ pub struct CueRequest {
     pub target: CueTarget,
     /// What its tree's switches and blends read (M6 U4a): a footstep's [`SURFACE`](crate::SURFACE).
     pub parameters: CueParameters,
+    /// Starts nothing where this cue is already looping on its emitter: see [`Self::going`].
+    pub going: bool,
 }
 
 impl CueRequest {
     /// `cue` at `target`, with no parameters.
     #[must_use]
     pub const fn new(cue: AssetId, target: CueTarget) -> Self {
-        Self { cue, target, parameters: CueParameters::NONE }
+        Self { cue, target, parameters: CueParameters::NONE, going: false }
     }
 
     /// The same, with `name` set to `value`: [`MAX_CUE_PARAMETERS`](crate::MAX_CUE_PARAMETERS) at most, past
@@ -197,6 +210,14 @@ impl CueRequest {
     #[must_use]
     pub fn with(self, name: Name, value: ParameterValue) -> Self {
         Self { parameters: self.parameters.with(name, value), ..self }
+    }
+
+    /// The same, asked for each frame for as long as something lasts. A loop of this cue that already plays on its emitter
+    /// is the one that's meant, and goes on. One the mixer had no room for starts once it has. That may be in the middle
+    /// of what it's the sound of, so such a loop always fades in, over [`VIRTUAL_FADE`].
+    #[must_use]
+    pub const fn going(self) -> Self {
+        Self { going: true, ..self }
     }
 }
 
@@ -590,6 +611,8 @@ struct Voice {
     group: Option<u16>,
     /// Plays round and round until its emitter goes.
     looped: bool,
+    /// Fades in as it starts: asked for as one to keep [going](CueRequest::going).
+    fades_in: bool,
     /// Its sound's length in seconds.
     length: f64,
     /// The conversation's line: ranked first, never virtual, and outside every limit.
@@ -2154,6 +2177,9 @@ impl<B: AudioBackend> AudioSystem<B> {
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
+        if request.going && self.loops_already(request) {
+            return None;
+        }
         let started = self.start_picked(request, frame, random, speech);
         if let Some((_, plan)) = self.cues.get_mut(&request.cue) {
             if let Some((id, _)) = started {
@@ -2169,6 +2195,17 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         started
+    }
+
+    /// Whether `request` is for a loop that plays on its emitter, or was let in there this frame.
+    fn loops_already(&self, request: &CueRequest) -> bool {
+        let CueTarget::On(id) = request.target else { return false };
+        self.voices.iter().any(|voice| {
+            voice.looped
+                && voice.cue == request.cue
+                && voice.place == Place::On(id)
+                && (voice.playing() || voice.mode == Mode::Asked)
+        })
     }
 
     /// [`Self::start_cue`], its tree's memory left to settle.
@@ -2224,6 +2261,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             priority: cue.priority,
             group: group.map(|group| group as u16),
             looped: cue.looped,
+            fades_in: request.going,
             length: self.lengths.get(&first.sound).copied().unwrap_or_default(),
             protected: speech.is_some(),
             params: VoiceParams::NEUTRAL,
@@ -2394,9 +2432,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.mix.now(BusId::category(voice.bus).index()).pitch != 1.0
     }
 
-    /// Whether `voice` should wait where it is: held by its speech, or frozen by its emitter's hitstop.
+    /// Whether `voice` should wait where it is: held by its speech, a loop whose emitter is held, or frozen by its
+    /// emitter's hitstop.
     fn is_frozen(&self, voice: &Voice) -> bool {
-        voice.held || (self.in_hitstop(voice) && voice.hitstop == HitstopResponse::Freeze)
+        voice.held
+            || (voice.looped && self.tracked(voice).is_some_and(|tracked| tracked.emitter.held))
+            || (self.in_hitstop(voice) && voice.hitstop == HitstopResponse::Freeze)
     }
 
     fn count_unknown(&mut self, message: impl FnOnce() -> String) {
@@ -2568,7 +2609,9 @@ impl<B: AudioBackend> AudioSystem<B> {
         let revived = voice.mode == Mode::Virtual;
         // A stinger short of its line waits for it on the music's clock (M6 U9), even coming back.
         let on_beat = voice.beat;
-        let once = VoiceStart { looped: voice.looped, on_beat, ..VoiceStart::once(voice.params, frozen) };
+        let fade_in = if voice.fades_in { VIRTUAL_FADE } else { Duration::ZERO };
+        let once =
+            VoiceStart { looped: voice.looped, fade_in, on_beat, ..VoiceStart::once(voice.params, frozen) };
         let start = if revived && on_beat.is_none() {
             let from_seconds =
                 if voice.looped && voice.length > 0.0 { voice.seconds % voice.length } else { voice.seconds };
@@ -4748,6 +4791,73 @@ mod tests {
         system.update(&frame(&[], &[]), &mut rng);
         assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(0), STOP_FADE)]);
         assert_eq!(system.stats().voices, 1, "fading out");
+    }
+
+    /// Kept going, a loop is one however often it's asked for: it goes on, and draws nothing from the cues' randomness.
+    #[test]
+    fn a_loop_asked_for_again_goes_on() {
+        let mut system = system_with(Cue { looped: true, ..plain_cue() });
+        let (mut rng, mut once) = (CueRng::new(1), CueRng::new(1));
+        let here = [actor_at(Vec3::ZERO)];
+        let request = CueRequest::new(CUE, CueTarget::On(ACTOR));
+        let twice = [request.going(); 2];
+        for _ in 0..5 {
+            system.update(&frame(&here, &twice), &mut rng);
+        }
+        let calls = system.backend_mut().take_calls();
+        let starts = calls.iter().filter(|call| matches!(call, MockCall::StartVoice { .. })).count();
+        assert_eq!((starts, system.stats().voices, system.stats().cues_played), (1, 1, 1), "{calls:?}");
+        for _ in 0..3 {
+            once.next_u32();
+        }
+        assert_eq!(rng.next_u32(), once.next_u32());
+        // Asked for as any cue is, it's another.
+        system.update(&frame(&here, &[request]), &mut rng);
+        assert_eq!(system.stats().voices, 2);
+    }
+
+    /// With every emitter taken a loop isn't heard, and one that's still asked for once there's room is.
+    #[test]
+    fn a_loop_there_was_no_room_for_starts_once_there_is() {
+        let mut system = system_with(Cue { looped: true, ..plain_cue() });
+        let mut rng = CueRng::new(1);
+        let mut emitters = emitter_set(0);
+        emitters.push(Emitter { id: EmitterId(1000), ..emitters[0] });
+        let wanted = play(CueTarget::On(EmitterId(1000))).map(CueRequest::going);
+        for _ in 0..3 {
+            system.update(&frame(&emitters, &wanted), &mut rng);
+        }
+        assert_eq!((system.stats().voices, system.stats().dropped_unknown), (0, 3));
+        emitters.remove(0);
+        system.update(&frame(&emitters, &wanted), &mut rng);
+        assert!(system.has_voice(EmitterId(1000)));
+        let calls = system.backend_mut().take_calls();
+        let [MockCall::StartVoice { fade_in, looped: true, .. }] = calls[..] else { panic!("{calls:?}") };
+        assert_eq!(fade_in, VIRTUAL_FADE, "what it's the sound of is under way");
+    }
+
+    /// Where the world stands still a loop waits, whatever its cue does in a hitstop, and goes on from there. What plays
+    /// once rings out.
+    #[test]
+    fn a_held_emitters_loops_wait_and_go_on() {
+        for hitstop in [HitstopResponse::Ignore, HitstopResponse::Freeze] {
+            let mut system = system_with(Cue { looped: true, hitstop, ..plain_cue() });
+            system.add_cue(OTHER, Cue { hitstop: HitstopResponse::Freeze, ..plain_cue() });
+            let mut rng = CueRng::new(1);
+            let goes = [actor_at(Vec3::ZERO)];
+            let held = [Emitter { held: true, ..goes[0] }];
+            let both =
+                [CueRequest::new(CUE, CueTarget::On(ACTOR)), CueRequest::new(OTHER, CueTarget::On(ACTOR))];
+            system.update(&frame(&goes, &both), &mut rng);
+            system.backend_mut().take_calls();
+            for (emitters, frozen) in [(&held, true), (&goes, false)] {
+                for _ in 0..3 {
+                    system.update(&frame(emitters, &[]), &mut rng);
+                }
+                let calls = system.backend_mut().take_calls();
+                assert_eq!(calls, [MockCall::FreezeVoice { slot: VoiceSlot(0), frozen }], "{hitstop:?}");
+            }
+        }
     }
 
     /// A loop's playhead goes round with its sound, so its mouth ducks the music each time round, not only the first.

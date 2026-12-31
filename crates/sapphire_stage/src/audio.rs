@@ -152,6 +152,9 @@ pub struct CueSounds<'a> {
     /// The line a conversation says now, if it has a voice (M5 C6).
     pub speech: Option<SpeechRequest>,
     pub emitters: &'a [Emitter],
+    /// The simulation waits, for a conversation, a cutscene or a trip: the loops on its emitters wait with it
+    /// ([`Emitter::held`]), and what plays once rings out.
+    pub held: bool,
     /// The controlled actor, whose own sounds still take a ray across an open doorway.
     pub controlled: Option<EmitterId>,
     /// The world clock's speed where they fire, which a slow motion turns down.
@@ -182,6 +185,7 @@ impl CueSounds<'_> {
         lines: &[],
         speech: None,
         emitters: &[],
+        held: false,
         controlled: Some(CHARACTER),
         world_time_scale: 1.0,
         started_over: false,
@@ -858,7 +862,7 @@ impl Gathered<'_> {
     ) -> (FrameParameters, usize) {
         self.emitters.clear();
         self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
-        self.emitters.extend_from_slice(fight.emitters);
+        self.emitters.extend(fight.emitters.iter().map(|&emitter| Emitter { held: fight.held, ..emitter }));
         self.requests.clear();
         self.requests.extend_from_slice(cues);
         let starts = self.requests.len();

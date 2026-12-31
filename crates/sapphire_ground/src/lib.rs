@@ -33,15 +33,15 @@
 //! # Props
 //!
 //! [`Ground::place_props`] takes where every prop is drawn this frame. Whoever isn't placed has gone. Up to
-//! [`MAX_PROPS`] are bodies in the same physics world as the scenery, so one question answers for both. The first prop
+//! [`GROUND_SLOTS`] are bodies in the same physics world as the scenery, so one question answers for both. The first prop
 //! ever placed takes the room for all of them, and nothing here allocates after that but a change of the scenery. With
 //! no prop there's no room taken, and placing nobody does nothing at all. [`Ground::props_refused`] counts those that
 //! weren't placed. Past the room it's whoever is put last, however near or heavy.
 //!
 //! **What a question costs.** Each first tests its bounds against the props' own, which lie in one flat array, and asks
-//! for the scenery alone if they miss. So at 128 props it costs at most 128 tests of a box against a box. A ray costs
+//! for the scenery alone if they miss. So it costs at most one test of a box against a box for each slot. A ray costs
 //! one more test for each prop whose bounds it meets, and a sweep, a push or an overlap that meets any goes through the
-//! bodies again, for up to 128 more tests of a box, and a test of the shape itself for each that it meets. A purpose
+//! bodies again, for up to as many more tests of a box, and a test of the shape itself for each that it meets. A purpose
 //! that takes no props tests none.
 //!
 //! # Not for the simulation
@@ -54,8 +54,10 @@ mod ask;
 mod props;
 mod purpose;
 
+pub use sapphire_colliders::GROUND_SLOTS;
+
 pub use ask::{Met, Near, PushOut, Touch, Whose};
-pub use props::{GroundProp, MAX_PROPS, Placing, PropNumber, PropRefused, Seen, Weight};
+pub use props::{GroundProp, Placing, PropNumber, PropRefused, Seen, Weight};
 pub use purpose::Purpose;
 pub use sapphire_physics::{ColliderId, HeightField, Pose, RayTally, Shape, StaticView, WorldError};
 
@@ -114,7 +116,7 @@ impl Ground {
     /// and neither of the two sees what the other changes later. The props go, until they're placed again.
     pub fn stand_on(&mut self, place: &PhysicsWorld) {
         self.scenery_changed();
-        let room = if self.props.is_some() { MAX_PROPS } else { 0 };
+        let room = if self.props.is_some() { GROUND_SLOTS } else { 0 };
         self.world = Some(place.statics_with_room(room));
         if let Some(props) = &mut self.props {
             props.clear(self.revision);

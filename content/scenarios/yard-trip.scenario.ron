@@ -1,0 +1,13 @@
+(
+    type: "sapphire::gameplay::ScenarioDocument",
+    version: 1,
+    data: (
+        about: "the player in the cooper's yard as in `coopers-yard`, with the hub on the shelf: a way out of a zone whose props are on the move",
+        max_actors: 8,
+        colliders: "content/zones/coopers_yard/coopers_yard.colliders.ron",
+        zone: Some("content/zones/coopers_yard/coopers_yard.zone.ron"),
+        moves: ["content/combat/player/player.moves.ron"],
+        cast: [(moves: "player", at: "player_start", faction: 1, soft_lock: true)],
+        shelf: ["content/zones/proving_hub/proving_hub.zone.ron"],
+    ),
+)

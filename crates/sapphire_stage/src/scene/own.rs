@@ -79,7 +79,7 @@ impl Scene {
     ) {
         self.pose_frame(
             &mut (),
-            |(), _| {},
+            |(), _, _| false,
             |scene, (), list| scene.list_own(list, clip, graphs.is_some(), alpha),
             |scene, (), listed| scene.pose_own(listed, clip.map(|(clip, _)| clip), graphs),
             |scene, (), frame| scene.count_own(frame),

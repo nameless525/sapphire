@@ -135,6 +135,14 @@ const VERSION_2_LISTS: &[(&str, &[&str])] = &[
     ("vo/ja/swap-in.cue.ron", &["8b3529b7-72fd-4c9a-b105-a0665d2999fc"]),
 ];
 
+/// Those that never were a list: a prop's, by what it's made of (M7 D3b).
+const SINCE: [&str; 4] = [
+    "audio/prop_hit.cue.ron",
+    "audio/prop_landed.cue.ron",
+    "audio/prop_roll.cue.ron",
+    "audio/prop_scrape.cue.ron",
+];
+
 /// Starts drawn of each cue.
 const STARTS: usize = 1000;
 
@@ -238,8 +246,12 @@ fn every_shipped_cue_picks_as_its_list_did() {
         .map(|(path, _)| path.strip_prefix(content()).expect("under content").to_owned())
         .collect();
     let pinned: Vec<_> = VERSION_2_LISTS.iter().map(|(name, _)| PathBuf::from(name)).collect();
+    let (since, lists): (Vec<_>, Vec<_>) =
+        names.iter().zip(&cues).partition(|(name, _)| SINCE.iter().any(|since| name.ends_with(since)));
+    assert_eq!(since.len(), SINCE.len(), "one that was never a list has gone: {since:?}");
+    let names: Vec<_> = lists.iter().map(|(name, _)| (*name).clone()).collect();
     assert_eq!(names, pinned, "a cue added or gone: pin its list");
-    for ((path, cue), (_, ids)) in cues.iter().zip(VERSION_2_LISTS) {
+    for ((_, (path, cue)), (_, ids)) in lists.into_iter().zip(VERSION_2_LISTS) {
         // The tree names the version 2 list's sounds, in its order: one random node over them, or one sound, or
         // for a footstep its first case's (stone's), ahead of the cases added since (M6 A6: grass).
         let list: Vec<_> = ids.iter().map(|id| AssetId::from_text(id)).collect();
@@ -326,11 +338,13 @@ fn a_footstep_switches_on_the_surface_with_stone_its_default_and_grass_its_own()
     for surface in ["stone", "metal"] {
         assert_eq!(played(&step, 5, on(surface)), expected, "{surface}");
     }
-    // Grass (M6 A6) picks among its own five, by the same rule, and never a stone's.
-    assert_eq!(switch.cases.iter().map(|case| case.when.as_str()).collect::<Vec<_>>(), ["stone", "grass"]);
-    let grass: Vec<_> = step.sounds()[ids.len()..].to_vec();
-    assert_eq!(grass.len(), 5);
-    assert_eq!(played(&step, 5, on("grass")), listed(&grass, 5));
+    // Grass (M6 A6) and a crate's wood (M7 D3b) each pick among their own five, by the same rule, and never a stone's.
+    let cases: Vec<_> = switch.cases.iter().map(|case| case.when.as_str()).collect();
+    assert_eq!(cases, ["stone", "grass", "wood"]);
+    let since: Vec<_> = step.sounds()[ids.len()..].to_vec();
+    assert_eq!(since.len(), 10);
+    assert_eq!(played(&step, 5, on("grass")), listed(&since[..5], 5));
+    assert_eq!(played(&step, 5, on("wood")), listed(&since[5..], 5));
 }
 
 /// M6 U12a: an update lists the starts it made of its frame's cue requests, each by its request's place, with the

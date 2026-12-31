@@ -775,7 +775,7 @@ fn count(replay: Replay, scenarios: &[Scenario]) -> Result<(Vec<Part>, u64, u32)
         counts.counters += countered.min((fired - counters_before) as u32);
         counters_before = fired;
         for cue in sim.cues() {
-            let CueFrom::Actor(by) = cue.from;
+            let CueFrom::Actor(by) = cue.from else { continue };
             match cue.about {
                 About::Hit(hit) if members.contains(&hit.target) => {
                     counts.hits_taken += 1;
@@ -791,7 +791,11 @@ fn count(replay: Replay, scenarios: &[Scenario]) -> Result<(Vec<Part>, u64, u32)
                 About::Nothing if cue.cue == PERFECT_DODGE && members.contains(&by) => {
                     counts.perfect_dodges += 1;
                 }
-                About::Hit(_) | About::Outcome(_) | About::Nothing => {}
+                About::Hit(_)
+                | About::Outcome(_)
+                | About::PropHit(_)
+                | About::PropLanded(_)
+                | About::Nothing => {}
             }
         }
         if let Some(&(presses, idle)) = usize::try_from(tick - 1).ok().and_then(|index| input.get(index)) {

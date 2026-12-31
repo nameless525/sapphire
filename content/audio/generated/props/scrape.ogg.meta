@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "6399e378-d1b3-4c68-ad6b-2a01a539f25e",
+        importer: Sound(()),
+    ),
+)

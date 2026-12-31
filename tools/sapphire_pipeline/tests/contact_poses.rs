@@ -41,14 +41,11 @@ use std::sync::{Arc, OnceLock};
 use sapphire_anim::{Clip, HitTaken, Skeleton};
 use sapphire_assets::physique::body_on;
 use sapphire_body::{AnchorId, Body, Frame, Physique, SegmentId};
-use sapphire_contact::{
-    Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSpec, Endpoint,
-    GroupClock, MemberKey, Motion, Request, Source, SupportMode,
-};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad, GroupClock, Source};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
-use sapphire_interaction::{Caps, GroupSize, Groups, Who, Work};
+use sapphire_interaction::{Caps, GroupSize, Groups, Hold, HoldContact, Who, Work};
 use sapphire_math::det::{
     quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin, sin_cos,
 };
@@ -637,13 +634,10 @@ impl Pair {
     fn shaking(pair: [&Someone; 2]) -> Self {
         let size = GroupSize::Four;
         let mut groups = Groups::new(1, Caps { groups: 1, size, all_members: 2, responses: 1 });
-        let group = groups.create_group().unwrap();
         let who = pair.map(|one| (Arc::new(one.body.clone()), one.stands));
-        let members = [0, 1].map(|n| groups.add_member(group, Self::name(n), &who[n].0).unwrap());
+        groups.hold(&handshake(), &[0, 1].map(|n| (Self::name(n), &who[n].0)), Source::Authored).unwrap();
         let mut pair = Self { groups, work: Work::new(size), drawn: who.each_ref().map(|who| who.1), who };
-        pair.frame();
-        pair.groups.want(group, Source::Authored, &[grip(members)]).unwrap();
-        (0..60).for_each(|_| pair.frame());
+        (0..61).for_each(|_| pair.frame());
         pair
     }
 
@@ -684,27 +678,11 @@ fn root(number: usize) -> Frame {
     Frame { translation: Vec3::Z * (0.8 * number as f32), rotation: quat_from_axis_angle(Vec3::Y, facing) }
 }
 
-fn grip(members: [MemberKey; 2]) -> Request {
-    let anchor = AnchorId::named("palm_r").unwrap();
-    let [a, b] = members.map(|member| ContactEnd::Anchor { member, anchor });
-    let contact = Contact::new(ContactSpec {
-        id: ContactId::new(1).unwrap(),
-        generation: 0,
-        a,
-        b,
-        kind: ContactKind::Grip,
-        effector_end: Some(Endpoint::A),
-        support_modes: [SupportMode::Free; 2],
-        gap: 0.0,
-        tolerance: 0.0,
-        slide: 0.0,
-        weight: ContactLoad::FULL,
-        priority: 0,
-        flags: ContactFlags::ALIGN_NORMAL,
-        breaks: None,
-    });
-    let motion = Motion::Ramp { ticks: 0 };
-    Request { contact: contact.unwrap(), motion, let_go_ticks: 0, make_way_ticks: 0 }
+fn handshake() -> Hold {
+    let palm = AnchorId::named("palm_r").unwrap();
+    let (kind, facing, slide) = (ContactKind::Grip, true, 0.0);
+    let (from, to, comes, goes) = ((0, palm), (1, palm), 0, 0);
+    Hold::new(2, vec![HoldContact { from, to, kind, facing, slide, comes, goes, required: true }]).unwrap()
 }
 
 /// Each of the six is hit while they shake hands, light to heavy, from in front, from their left and from behind, as the

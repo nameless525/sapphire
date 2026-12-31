@@ -44,6 +44,13 @@ const CLOSE: ScenarioSetup = ScenarioSetup::Code(duel_on_new_tables::<10>);
 /// The string goes by the opponent.
 const OTHER: ScenarioSetup = ScenarioSetup::Code(duel_on_new_tables::<400_000>);
 
+/// The duel on its own tables under other rules: [`nudge`] stands for a change of code, which no hash covers.
+fn duel_on_other_rules<const X: i32>(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
+    let cast = duel(sim)?;
+    sim.add_combat_system(CombatSet::Resolve, nudge::<X>);
+    Ok(cast)
+}
+
 struct Dir(PathBuf);
 
 impl Dir {
@@ -171,6 +178,39 @@ fn other_checksums_need_the_same_fight() {
     let mut old = Replay::decode(&before.0).unwrap();
     old.set_tables_hash(replay.tables_hash());
     assert_eq!(old, replay, "only the hash moved");
+}
+
+/// The rules changed and the tables didn't: what's new is taken, and said.
+#[test]
+fn on_the_same_tables_another_fight_is_written_and_named() {
+    let dir = Dir::with("update_rules", &["string"]);
+    let before = (fs::read(dir.file("string")).unwrap(), fs::read(dir.checksums_path()).unwrap());
+    let close = ScenarioSetup::Code(duel_on_other_rules::<10>);
+    let other = ScenarioSetup::Code(duel_on_other_rules::<400_000>);
+    let put_back = || fs::write(dir.checksums_path(), &before.1).unwrap();
+
+    let outcome = dir.run(other, true, None);
+    passes(&outcome);
+    assert!(outcome.changed[0].contains("no fight of it from before"), "{outcome:?}");
+
+    put_back();
+    passes(&dir.on_its_own_tables());
+    let outcome = dir.run(close, true, None);
+    passes(&outcome);
+    assert_eq!(outcome.changed, Vec::<String>::new());
+    assert_ne!(fs::read(dir.checksums_path()).unwrap(), before.1);
+
+    put_back();
+    passes(&dir.on_its_own_tables());
+    let outcome = dir.run(other, true, None);
+    passes(&outcome);
+    let changed = &outcome.changed[0];
+    assert!(changed.starts_with("string: ") && changed.contains("first at tick"), "{changed}");
+    // It's written all the same, and the next run holds to it.
+    let outcome = dir.run(other, false, None);
+    passes(&outcome);
+    assert_eq!(outcome.changed, Vec::<String>::new());
+    assert_eq!(fs::read(dir.file("string")).unwrap(), before.0);
 }
 
 /// A run after the change, or on another branch, leaves a fight on its own tables.

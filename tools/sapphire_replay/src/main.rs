@@ -112,6 +112,9 @@ fn run() -> anyhow::Result<ExitCode> {
                 scenarios,
                 architecture: ARCHITECTURE,
             })?;
+            for changed in &outcome.changed {
+                eprintln!("CHANGED {changed}");
+            }
             for left in &outcome.left {
                 eprintln!("LEFT {left}");
             }

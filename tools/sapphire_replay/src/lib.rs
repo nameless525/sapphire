@@ -14,6 +14,10 @@
 //! marker can't say itself. The others are named and left as they are: look at what they show now, and record
 //! them again from their input.
 //!
+//! With the same tables, `--update` takes the new checksums whatever they show, since whoever changed the rules
+//! may have meant it. It still holds the run to its kept fight, and names each replay that gives another one, or
+//! has none kept ([`Outcome::changed`]).
+//!
 //! Its binary's `settle` writes a playtest session's runs as files from their journals (M4 F3), and `report`
 //! reads a session out, replaying each run on the game's scenarios
 //! (`sapphire_playtest`'s `Report`, M4 F2), which is what `cargo xtask playtest report` runs.
@@ -81,6 +85,9 @@ pub struct Outcome {
     /// Replays an update left as they were, one line each: their tables changed, and they aren't shown to give the
     /// same fight on the new ones. The rest of the update is written all the same.
     pub left: Vec<String>,
+    /// Replays whose new checksums an update takes on the same tables, and which aren't shown to give the same
+    /// fight: one line each, with where it first went another way. They are written, so look at them.
+    pub changed: Vec<String>,
     /// Replays with nothing recorded for this architecture.
     pub unrecorded: Vec<String>,
     /// How many replays ran to their end.
@@ -233,6 +240,24 @@ fn other_fight(
     )))
 }
 
+/// What to say of a run on its own tables that no longer reaches `recorded`, if it isn't shown to be the same fight.
+fn changed_fight(
+    suite: &Suite<'_>,
+    name: &str,
+    recorded: &RecordedTrail,
+    run: &Run,
+) -> anyhow::Result<Option<String>> {
+    let Some(old) = fight::kept(suite.out, name, run.recorded_tables, &run.file, recorded) else {
+        return Ok(Some(format!(
+            "{} has no fight of it from before to say whether it's still the same one",
+            suite.out.display()
+        )));
+    };
+    let Some(difference) = old.first_difference(&run.fight) else { return Ok(None) };
+    let path = fight::write_other(suite.out, name, &run.fight)?;
+    Ok(Some(format!("it's another fight now, {difference}. {} has all of it", path.display())))
+}
+
 /// Runs the suite and reports what it found. An `Err` is a suite that couldn't run at all.
 pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
     fail_without_counting()?;
@@ -289,6 +314,13 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
         }
         let played = &run.played;
         let verdict = compare(suite, name, current.get(name), played);
+        if run.stamped.is_none()
+            && matches!(verdict, Verdict::Moved(_))
+            && let Some(recorded) = current.get(name)
+            && let Some(what) = changed_fight(suite, name, recorded, &run)?
+        {
+            outcome.changed.push(format!("{name}: {what}"));
+        }
         current.set(name, RecordedTrail::from_trail(&played.trail));
         let summary = format!(
             "{} ticks, ends at {:016x}, {}",

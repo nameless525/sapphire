@@ -3,6 +3,7 @@
 use sapphire_ragdoll::RagdollReactions;
 
 use super::*;
+use crate::anim_graph::{HANDSHAKE_HITS, SHAKES_TO};
 
 /// How a hit has somebody, light, medium or heavy, from in front of whoever stands first.
 fn blow(weight: usize) -> Blow {
@@ -11,8 +12,7 @@ fn blow(weight: usize) -> Blow {
 
 /// Strikes somebody of a pair, between two frames.
 fn strike(stage: &mut Stage, who: usize, weight: usize) -> bool {
-    let who = stage.scene.who(stage.people[who].entity).expect("in a group");
-    stage.scene.groups_mut().expect("no frame has them").strike(who, blow(weight))
+    stage.scene.hit(stage.people[who].entity, blow(weight))
 }
 
 /// How far somebody's chest and head are drawn from where another stage has them, the farther of the two.
@@ -48,6 +48,54 @@ fn whoever_is_hit_in_a_hold_gives_way_and_comes_back() {
         assert!((least..most).contains(&far), "weight {weight}: {far} m");
         assert!(is_home(&stage, &quiet, 0));
         assert!(stage.is_in(0) && stage.is_in(1));
+    }
+}
+
+/// The look-dev scene: three hits while the hands hold, each over before the next, and the hands stay together.
+#[test]
+fn the_look_dev_character_is_hit_three_times() {
+    let clip = clip(SWAYS);
+    let table = ClipTable::new(0, [(TURNS, Clip::read(&clip).ok())].into_iter());
+    let body = body();
+    let [mut struck, mut quiet] = [GraphScript::HandshakeStruck, GraphScript::Handshake].map(|script| {
+        let mut scene =
+            Scene::with_character(MeshHandle::from_raw(0), [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+        scene.play_graph(driver(&table), GraphShow::new(script));
+        scene.add_partner(driver(&table), &body).expect("they're alike");
+        scene
+    });
+    // Everybody's joints as they're drawn, the character's first.
+    let drawn = |scene: &mut Scene| {
+        let character = scene.character();
+        let mut poses = scene.world_mut().query::<(Entity, &RenderPose)>();
+        let mut poses: Vec<_> =
+            poses.iter(scene.world()).map(|(who, pose)| (who, pose.palette().to_vec())).collect();
+        poses.sort_by_key(|&(who, _)| who != character);
+        poses.into_iter().map(|(_, pose)| pose).collect::<Vec<_>>()
+    };
+    let mut off = Vec::new();
+    for _ in 0..200 {
+        for scene in [&mut struck, &mut quiet] {
+            scene.step();
+            scene.animate_graph(&table, 1.0);
+        }
+        let [now, without] = [&mut struck, &mut quiet].map(drawn);
+        assert!(now[1] == without[1], "the partner feels nothing yet");
+        let head = SegmentId::Head.index();
+        off.push(Vec3::from(now[0][head].translation - without[0][head].translation));
+    }
+    let [(a, ..), (b, ..), (c, ..)] = HANDSHAKE_HITS.map(|(at, from, weight)| (at as usize, from, weight));
+    assert!(off[..a].iter().all(|&off| off == Vec3::ZERO));
+    // Away from where each came from: it stands at the origin and faces +Z, with its left at +X.
+    let hits =
+        [(a, b, Vec3::NEG_Z, 0.01), (b, c, Vec3::NEG_X, 0.018), (c, SHAKES_TO as usize, Vec3::Z, 0.03)];
+    for (from, to, way, least) in hits {
+        let ticks = off[from..to].iter().enumerate();
+        let (after, widest) = ticks.max_by(|a, b| a.1.length().total_cmp(&b.1.length())).expect("some");
+        assert!((1..6).contains(&after), "at {from}: widest after {after}");
+        assert!(widest.dot(way) > 0.9 * widest.length(), "at {from}: {widest}");
+        assert!((least..0.07).contains(&widest.length()), "at {from}: {widest}");
+        assert!(off[to - 1].length() < 0.003, "at {from}: {} is left at {to}", off[to - 1]);
     }
 }
 
@@ -96,10 +144,11 @@ fn whoever_falls_from_a_recoil_starts_from_the_drawn_pose() {
     assert!(begins.distance(drawn) < 0.4 * pushed, "{} m from where it was", begins.distance(drawn));
 }
 
-/// Phones have no bodies for it: there a hit is what it was before.
+/// Phones have no bodies for it, and nobody has them who's in no group: there a hit is what it was before.
 #[test]
-fn a_tier_without_bodies_says_so() {
+fn whoever_has_no_bodies_is_told() {
     let mut stage = Stage::pairs(SWAYS, 1);
+    assert!(!strike(&mut stage, 0, 1));
     stage.scene.set_motion_tier(TierId::MobileHigh);
     stage.frames(3, 1.0);
     stage.shake(0, 1);

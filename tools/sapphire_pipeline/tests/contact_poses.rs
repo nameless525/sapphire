@@ -27,6 +27,8 @@
 //! Huddles and rows of three to eight aren't held to a pose, only to [`Room`]: they fill it as nothing else does. They
 //! are of the bodies as they ship, cooked here, since a room has to hold those. The same groups also play the first ticks of
 //! their clips, each going on from the last, for what a room lets a solve work.
+//!
+//! And two by two, as they ship, one is hit while they shake hands, by the game's own blows.
 
 #![expect(clippy::print_stderr, reason = "how far off each case is, is the figure owed")]
 
@@ -34,18 +36,23 @@ use std::f32::consts::PI;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use sapphire_anim::{Clip, Skeleton};
+use sapphire_anim::{Clip, HitTaken, Skeleton};
 use sapphire_assets::physique::body_on;
 use sapphire_body::{AnchorId, Body, Frame, Physique, SegmentId};
-use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
+use sapphire_contact::{
+    Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSpec, Endpoint,
+    GroupClock, MemberKey, Motion, Request, Source, SupportMode,
+};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
+use sapphire_interaction::{Caps, GroupSize, Groups, Who, Work};
 use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin, sin_cos};
-use sapphire_math::{Quat, Transform, Vec3};
+use sapphire_math::{Mat4, Quat, Transform, Vec2, Vec3};
 use sapphire_pipeline::cook::{Cook, CookReport};
+use sapphire_ragdoll::RagdollReactions;
 
 #[path = "support/characters.rs"]
 mod characters;
@@ -601,6 +608,142 @@ fn close_groups_have_work_left() {
         }
     }
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
+}
+
+/// Two who shake hands, a frame of a tick at a time.
+struct Pair {
+    groups: Groups,
+    work: Work,
+    who: [(Arc<Body>, Pose); 2],
+    /// What's drawn of each, where they stand.
+    drawn: [Pose; 2],
+}
+
+impl Pair {
+    /// Their hands have met.
+    fn shaking(pair: [&Someone; 2]) -> Self {
+        let size = GroupSize::Four;
+        let mut groups = Groups::new(1, Caps { groups: 1, size, all_members: 2, responses: 1 });
+        let group = groups.create_group().unwrap();
+        let who = pair.map(|one| (Arc::new(one.body.clone()), one.stands));
+        let members = [0, 1].map(|n| groups.add_member(group, Self::name(n), &who[n].0).unwrap());
+        let mut pair = Self { groups, work: Work::new(size), drawn: who.each_ref().map(|who| who.1), who };
+        pair.frame();
+        pair.groups.want(group, Source::Authored, &[grip(members)]).unwrap();
+        (0..60).for_each(|_| pair.frame());
+        pair
+    }
+
+    fn name(number: usize) -> Who {
+        Who { number: number as u64, body: 0 }
+    }
+
+    fn frame(&mut self) {
+        let tick = u64::from(GroupClock::SUBTICKS);
+        self.groups.settle(tick, |_, _| {});
+        let group = &mut self.groups.groups()[0];
+        for (member, who) in group.members().collect::<Vec<_>>() {
+            let number = who.number as usize;
+            group.pose(member, root(number), Some((&self.who[number].1, [1.0; 4])), tick);
+        }
+        group.solve(&mut self.work);
+        for (member, who) in group.members() {
+            let mut drawn = *group.drawn(member).unwrap();
+            drawn[0] = root(who.number as usize).then(drawn[0]);
+            self.drawn[who.number as usize] = drawn;
+        }
+        self.groups.close();
+    }
+
+    /// How far their palms are drawn apart, in metres.
+    fn hands(&self) -> f32 {
+        let palm = |number: usize| {
+            let palm = self.who[number].0.anchor(AnchorId::named("palm_r").unwrap()).unwrap();
+            Body::in_model(&self.drawn[number])[palm.segment.index()].point(Vec3::from_array(palm.point))
+        };
+        palm(0).distance(palm(1))
+    }
+}
+
+/// Where each of two stands who shake hands.
+fn root(number: usize) -> Frame {
+    let facing = if number == 0 { 0.0 } else { PI };
+    Frame { translation: Vec3::Z * (0.8 * number as f32), rotation: quat_from_axis_angle(Vec3::Y, facing) }
+}
+
+fn grip(members: [MemberKey; 2]) -> Request {
+    let anchor = AnchorId::named("palm_r").unwrap();
+    let [a, b] = members.map(|member| ContactEnd::Anchor { member, anchor });
+    let contact = Contact::new(ContactSpec {
+        id: ContactId::new(1).unwrap(),
+        generation: 0,
+        a,
+        b,
+        kind: ContactKind::Grip,
+        effector_end: Some(Endpoint::A),
+        support_modes: [SupportMode::Free; 2],
+        gap: 0.0,
+        tolerance: 0.0,
+        slide: 0.0,
+        weight: ContactLoad::FULL,
+        priority: 0,
+        flags: ContactFlags::ALIGN_NORMAL,
+        breaks: None,
+    });
+    let motion = Motion::Ramp { ticks: 0 };
+    Request { contact: contact.unwrap(), motion, let_go_ticks: 0, make_way_ticks: 0 }
+}
+
+/// Each of the six is hit while they shake hands, light to heavy, from in front, from their left and from behind, as the
+/// game's hits have it. How far their joints go, and that they come back to the bit with their hand in the other's.
+#[test]
+fn whoever_is_hit_in_a_handshake_comes_back() {
+    let reactions = RagdollReactions::shipped();
+    let mut wrong = Vec::new();
+    for (pair, struck) in everybody().chunks(2).flat_map(|pair| [(pair, 0), (pair, 1)]) {
+        let pair = [&pair[0], &pair[1]];
+        for (weight, (least, most, ticks)) in
+            [(0.012, 0.03, 26), (0.022, 0.045, 32), (0.035, 0.065, 38)].into_iter().enumerate()
+        {
+            for from in [Vec2::Y, Vec2::X, Vec2::NEG_Y] {
+                let [mut hit, mut quiet] = [(); 2].map(|()| Pair::shaking(pair));
+                let Frame { translation, rotation } = root(struck);
+                let place = Mat4::from_rotation_translation(rotation, translation);
+                let blow = HitTaken::new(from, None, weight as u8, 0.0).unwrap();
+                assert!(hit.groups.strike(Pair::name(struck), reactions.strike(&blow, &place)));
+                let (mut far, mut back, mut open) = (0.0_f32, 0, 0.0_f32);
+                for tick in 1..=75 {
+                    hit.frame();
+                    quiet.frame();
+                    let [now, without] = [&hit, &quiet].map(|pair| Body::in_model(&pair.drawn[struck]));
+                    let off = now.iter().zip(&without).map(|(a, b)| a.translation.distance(b.translation));
+                    let off = off.fold(0.0, f32::max);
+                    far = far.max(off);
+                    if off > 0.005 {
+                        back = tick;
+                    }
+                    open = open.max(hit.hands() - quiet.hands());
+                    assert!(hit.drawn[1 - struck] == quiet.drawn[1 - struck], "the other feels nothing yet");
+                }
+                let name = pair[struck].name;
+                eprintln!(
+                    "{name}, weight {weight}, from {from}: {:.1} mm, under 5 after {back} ticks, hands {:.2} mm",
+                    far * 1e3,
+                    open * 1e3
+                );
+                // The character's arm is all but straight in this hold (0.98 of its length, where the others' are 0.78 to
+                // 0.85), so it can't follow its trunk as far as that goes.
+                let gap = if name == "character" { 0.007 } else { 0.001 };
+                let is_right = (least..most).contains(&far) && back <= ticks && open < gap;
+                if !is_right || hit.drawn != quiet.drawn {
+                    wrong.push(format!(
+                        "{name}, weight {weight}, from {from}: {far} m, {back} ticks, {open} m"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

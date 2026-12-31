@@ -13,6 +13,7 @@ use sapphire_render::quality::TierId;
 
 use super::Scene;
 use crate::bodies::{GraphDriver, JoinError, Joins};
+use crate::ragdolls::Blow;
 
 /// Where the stage's groups are.
 #[derive(Default)]
@@ -77,6 +78,15 @@ impl Scene {
     #[must_use]
     pub fn who(&self, entity: Entity) -> Option<Who> {
         self.ecs.world().get::<GraphDriver>(entity)?.who()
+    }
+
+    /// Somebody in a group is hit, `blow` in the world's space, and from the next frame on they give way to it and come
+    /// back, still holding whom they hold. False if no body answers for them: they're in no group, their group isn't
+    /// posed yet, the tier has no bodies to spare ([`Groups::strike`]), or a frame has the groups. Then a hit is what
+    /// it is for anybody else.
+    pub fn hit(&mut self, entity: Entity, blow: Blow) -> bool {
+        let Some(who) = self.who(entity) else { return false };
+        self.groups_mut().is_some_and(|groups| groups.strike(who, blow))
     }
 
     /// What happened in the groups in the last frame. **For the stage and for scenes: the simulation reads none of it**

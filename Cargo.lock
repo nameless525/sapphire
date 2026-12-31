@@ -4849,6 +4849,7 @@ dependencies = [
  "sapphire_document",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_interaction",
  "sapphire_loc",
  "sapphire_look",
  "sapphire_math",

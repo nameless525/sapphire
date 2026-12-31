@@ -1,5 +1,5 @@
 //! Whom the look-dev character shakes hands with (`--look-dev <shot> --graph handshake`, M7 I5): the smallest scene
-//! that has two characters joined together.
+//! that has two characters joined together. With `handshake-struck` the character is hit meanwhile (M7 D5).
 //!
 //! The partner is of the character's own kind and plays the same graph from the same script, further on in its idle,
 //! so the two sway apart and the hands have something to hold against. It has a mesh, a face and hair, and no IK: its
@@ -74,7 +74,7 @@ impl Partner {
 impl Scene {
     /// Stands somebody of the playable `kind`, which `content` holds, in front of the character of that kind that
     /// [`Self::play_graph`] gave a graph. They shake hands while the script says so
-    /// ([`GraphScript::Handshake`](crate::anim_graph::GraphScript::Handshake)). `springs_on` is for the partner's.
+    /// ([`GraphScript::has_partner`](crate::anim_graph::GraphScript::has_partner)). `springs_on` is for the partner's.
     pub fn stand_partner(
         &mut self,
         content: &Content,

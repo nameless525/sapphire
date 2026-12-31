@@ -100,11 +100,18 @@ pub enum GraphScript {
     Knockdown,
     /// Stands, and shakes hands with a partner in front of it (M7 I5) from tick [`SHAKES_FROM`] to [`SHAKES_TO`].
     Handshake,
+    /// [`Self::Handshake`], and the character is hit three times while it holds on ([`HANDSHAKE_HITS`]): it gives way and
+    /// comes back, and doesn't let go (M7 D5).
+    HandshakeStruck,
 }
 
 /// When [`GraphScript::Handshake`] takes the partner's hand, and when it lets go again, in ticks.
 pub const SHAKES_FROM: u32 = 20;
 pub const SHAKES_TO: u32 = 140;
+
+/// When [`GraphScript::HandshakeStruck`]'s character is hit, from where in its own space (+X its left, +Y ahead) and how
+/// hard (0 light, 2 heavy). It's back from each before the next, and from the last before the hands let go.
+pub const HANDSHAKE_HITS: [(u32, Vec2, u8); 3] = [(45, Vec2::Y, 0), (70, Vec2::X, 1), (102, Vec2::NEG_Y, 2)];
 
 /// When [`GraphScript::HitBehind`] is struck, in steps taken: the stagger it forces starts on that step.
 pub const HIT_TICK: u32 = 20;
@@ -124,7 +131,7 @@ const FROM_FRONT: Vec2 = Vec2::new(0.0, 1.0);
 pub const TURN_TICK: u32 = 40;
 
 impl GraphScript {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Stand,
         Self::Walk,
         Self::Run,
@@ -141,6 +148,7 @@ impl GraphScript {
         Self::StrideWarp,
         Self::Knockdown,
         Self::Handshake,
+        Self::HandshakeStruck,
     ];
 
     pub fn name(self) -> &'static str {
@@ -161,7 +169,15 @@ impl GraphScript {
             Self::StrideWarp => "stride-warp",
             Self::Knockdown => "knockdown",
             Self::Handshake => "handshake",
+            Self::HandshakeStruck => "handshake-struck",
         }
+    }
+
+    /// Whether it has a partner beside the character, who has to be stood there
+    /// ([`Scene::stand_partner`](crate::Scene::stand_partner)).
+    #[must_use]
+    pub fn has_partner(self) -> bool {
+        matches!(self, Self::Handshake | Self::HandshakeStruck)
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -395,6 +411,8 @@ pub struct GraphShow {
     cut: bool,
     /// The hit the script landed, once its reaction has started (M6 A8): presentation's alone.
     struck: Option<HitTaken>,
+    /// A hit that starts no reaction, until a frame takes it.
+    held_hit: Option<HitTaken>,
 }
 
 impl GraphShow {
@@ -438,6 +456,7 @@ impl GraphShow {
             locomotion: LocomotionSamples::default(),
             cut: false,
             struck: None,
+            held_hit: None,
         }
     }
 
@@ -485,6 +504,11 @@ impl GraphShow {
         self.current = view;
         self.locomotion.observe(&view);
         self.cut |= self.script.cut(self.tick);
+        if self.script == GraphScript::HandshakeStruck
+            && let Some(&(_, from, weight)) = HANDSHAKE_HITS.iter().find(|&&(at, ..)| at == self.tick)
+        {
+            self.held_hit = HitTaken::new(from, None, weight, time_ticks(view.clock_now));
+        }
         self.tick += 1;
         // The playing the script's hit forced, from its first tick: what its side chooses a clip for and its
         // impact swings from, as an arena hears a hit's cue (M6 A8).
@@ -510,7 +534,12 @@ impl GraphShow {
 
     /// Whether the script has the character shake hands with its partner now.
     pub(crate) fn shakes_hands(&self) -> bool {
-        self.script == GraphScript::Handshake && (SHAKES_FROM..SHAKES_TO).contains(&self.tick)
+        self.script.has_partner() && (SHAKES_FROM..SHAKES_TO).contains(&self.tick)
+    }
+
+    /// The hit that the character takes in its partner's hold, once.
+    pub(crate) fn take_held_hit(&mut self) -> Option<HitTaken> {
+        self.held_hit.take()
     }
 
     /// The hits the script landed, latest first, for the player's `set_hits` (M6 A8): presentation's alone,

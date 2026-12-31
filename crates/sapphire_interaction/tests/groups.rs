@@ -1386,15 +1386,15 @@ fn a_ghost_is_in_nobodys_way() {
         |stage: &Stage| stage.actors[0].drawn[0].translation.distance(stage.actors[0].clip[0].translation);
     let pushed = pelvis(&stage);
     assert!(pushed > 0.02, "only {pushed} m");
-    // Somebody else stands on the spot of the one who goes.
+    // Somebody else joins on the very spot of the one who goes, while the hand still holds on to their ghost.
     stage.actors.push(Actor { who: who(2), ..stage.actors[1].clone() });
     stage.groups.tear(who(1), Torn::Gone);
-    // Nobody goes home faster than 5 cm a tick, and it's settled a few later.
-    stage.frames((pushed / Kept::MOST_WAY) as usize + 4);
-    let left = pelvis(&stage);
-    assert!(left < pushed / 4.0, "{left} m of {pushed}");
-    let third = stage.join(group, 2);
     stage.frame(TICK);
+    let third = stage.join(group, 2);
+    stage.frames(5);
+    assert!(!stage.happened(What::Ended(key(group, &shoulder), Why::Torn)), "the ghost is still held");
+    assert!(!stage.happened(What::Waits(third)), "a ghost kept somebody out");
+    stage.frames(30);
     assert!(!stage.happened(What::Waits(third)));
     let pushed = pelvis(&stage);
     assert!(pushed > 0.01, "the living do keep out of each other: {pushed} m");

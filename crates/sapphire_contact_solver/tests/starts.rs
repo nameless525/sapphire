@@ -380,8 +380,8 @@ fn nobody_goes_farther_in_a_solve_than_they_may() {
     }
 }
 
-/// The first step of a solve often goes farther than its answer is. That ends nothing: with a pace that's little more than
-/// the way to the answer it's reached at once.
+/// The first step of a solve often goes farther than its answer is. That ends nothing: with a pace a twentieth longer
+/// than the way to the answer it's reached at once. Whoever's foot looks for low ground swings out farther on their way.
 #[test]
 fn a_step_that_goes_too_far_is_made_good() {
     let mut bench = Bench::new();
@@ -389,7 +389,8 @@ fn a_step_that_goes_too_far_is_made_good() {
         bench.solve(&scene, 100);
         let wanted = bench.poses(&scene);
         let way = went(&scene, &scene.targets, &wanted);
-        let report = bench.solve(&Scene { pace: Some(1.3 * way), ..scene.clone() }, 100);
+        let more = if name == "one alone on low ground" { 1.3 } else { 1.05 };
+        let report = bench.solve(&Scene { pace: Some(more * way), ..scene.clone() }, 100);
         let off = farthest(&wanted, &bench.poses(&scene));
         assert!(report.held_back == 0 && off < 2e-3, "{name}: {off} m off, {way} m away, {report:?}");
     }

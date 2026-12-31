@@ -8,8 +8,9 @@
 //! - **[`Joins::settle`]**, once everyone's listed: whoever isn't here any more, falls or was stood somewhere else is
 //!   torn out, those who have left get what they keep, and everybody in a group takes one pace.
 //! - **The poses**, each in its own job: `GraphDriver::join_pose`, after IK. A member's job stops there.
-//! - **[`Joins::finish`]**, once everyone's posed: a job a group solves it, then writes and finishes its members. So
-//!   they wait for their own group alone, and nobody else waits for any.
+//! - **[`Joins::finish`]**, once everyone's posed: a group is solved, and then its members are written and finished. Groups
+//!   take turns in the memory for that ([`Work`]), of which a tier has few. Each is a job with the groups that fall to it.
+//!   So members wait for the groups of their own job alone, and nobody else waits for any.
 //!
 //! **A group's pace is one member's:** whoever shows, moves and is in the nearest band, of equals the first. If each kept
 //! their own, two of one band would be posed in turns, and the group solved twice as often as either is seen to move.
@@ -49,15 +50,23 @@ pub(super) mod tests;
 
 pub(super) use member::Membership;
 
-/// How many groups a tier has, how large, and how many characters in all of them.
-const fn caps(tier: TierId) -> Caps {
-    let (groups, size, all_members) = match tier {
-        TierId::DesktopHigh => (4, GroupSize::Six, 12),
-        TierId::DesktopLow => (2, GroupSize::Six, 6),
-        TierId::MobileHigh => (2, GroupSize::Four, 4),
-        TierId::MobileLow => (1, GroupSize::Four, 4),
+/// What a tier has for groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TierCaps {
+    groups: Caps,
+    /// How many [`Work`]s there are at most, each of which takes some 300 kB. Nothing that's drawn depends on it.
+    works: usize,
+}
+
+/// How many groups a tier has, how large, how many characters in all of them, and how many groups are solved at once.
+const fn caps(tier: TierId) -> TierCaps {
+    let (groups, size, all_members, works) = match tier {
+        TierId::DesktopHigh => (4, GroupSize::Six, 12, 1),
+        TierId::DesktopLow => (2, GroupSize::Six, 6, 1),
+        TierId::MobileHigh => (2, GroupSize::Four, 4, 1),
+        TierId::MobileLow => (1, GroupSize::Four, 4, 1),
     };
-    Caps { groups, size, all_members }
+    TierCaps { groups: Caps { groups, size, all_members }, works }
 }
 
 /// Why there's no hold.
@@ -125,7 +134,7 @@ struct Seat {
     key: Option<MemberKey>,
 }
 
-/// What a group's job has of a member.
+/// What a job has of a member.
 struct Part<'w> {
     seat: Seat,
     driver: Mut<'w, GraphDriver>,
@@ -136,10 +145,12 @@ struct Part<'w> {
     did: Option<FinishWork>,
 }
 
-/// One group's solve, and its members' finishes.
-struct GroupJob<'a, 'w> {
-    group: &'a mut Group,
+/// Some groups' solves, one after the other in the same memory, and their members' finishes.
+struct GroupsJob<'a, 'w> {
     work: &'a mut Work,
+    /// Those from the place `first` on, and the members of all of them, by group.
+    groups: &'a mut [Group],
+    first: usize,
     parts: &'a mut [Part<'w>],
 }
 
@@ -154,14 +165,14 @@ type Members = QueryState<(
 /// Every group on the stage, and what their frame needs.
 pub(crate) struct Joins {
     run: u64,
-    caps: Caps,
+    caps: TierCaps,
     groups: Groups,
-    /// One for each place that has had a group.
+    /// As many as there have been jobs at once.
     works: Vec<Work>,
     seats: Vec<Seat>,
     members: Option<Members>,
     parts: Vec<Part<'static>>,
-    jobs: Vec<GroupJob<'static, 'static>>,
+    jobs: Vec<GroupsJob<'static, 'static>>,
 }
 
 impl Joins {
@@ -170,7 +181,7 @@ impl Joins {
         Self {
             run: 0,
             caps,
-            groups: Groups::new(0, caps),
+            groups: Groups::new(0, caps.groups),
             works: Vec::new(),
             seats: Vec::new(),
             members: None,
@@ -195,7 +206,7 @@ impl Joins {
             let run = self.run + 1;
             // Whoever was in a group learns by their seat that they're out, as the next frame begins.
             let seats = std::mem::take(&mut self.seats);
-            *self = Self { run, groups: Groups::new(run, caps(tier)), seats, ..Self::new(tier) };
+            *self = Self { run, groups: Groups::new(run, caps(tier).groups), seats, ..Self::new(tier) };
         }
     }
 
@@ -293,8 +304,7 @@ impl Joins {
         }
     }
 
-    /// Everyone's posed: solves each group and finishes its members, a job each if `jobs` are on and there's more
-    /// than one.
+    /// Everyone's posed: solves each group and finishes its members, in jobs if `jobs` are on and there's more than one.
     pub(super) fn finish(&mut self, world: &mut World, lines: &mut [Listed], ground: &Ground, jobs: bool) {
         for seat in &mut self.seats {
             // A graph that jumped by itself is known only now, and it leaves nothing to draw them on with.
@@ -313,8 +323,10 @@ impl Joins {
     fn run_jobs(&mut self, world: &mut World, lines: &mut [Listed], ground: &Ground, on_jobs: bool) {
         let Self { groups, works, seats, members, caps, .. } = self;
         let groups = groups.groups();
-        while works.len() < groups.len() {
-            works.push(Work::new(caps.size));
+        // By place, as even as they go.
+        let each = groups.len().div_ceil(caps.works).max(1);
+        while works.len() < groups.len().div_ceil(each) {
+            works.push(Work::new(caps.groups.size));
         }
         let mut parts: Vec<Part<'_>> = reuse_list(std::mem::take(&mut self.parts));
         let members = members.get_or_insert_with(|| world.query());
@@ -336,14 +348,16 @@ impl Joins {
         }
         parts.sort_unstable_by_key(|part| (part.seat.group, part.seat.who));
 
-        let mut jobs: Vec<GroupJob<'_, '_>> = reuse_list(std::mem::take(&mut self.jobs));
+        let mut jobs: Vec<GroupsJob<'_, '_>> = reuse_list(std::mem::take(&mut self.jobs));
         let mut rest = &mut parts[..];
-        for (place, (group, work)) in groups.iter_mut().zip(works).enumerate() {
-            let (parts, others) = rest.split_at_mut(rest.partition_point(|part| part.seat.group <= place));
+        for (place, (groups, work)) in groups.chunks_mut(each).zip(works).enumerate() {
+            let first = place * each;
+            let end = first + groups.len();
+            let (parts, others) = rest.split_at_mut(rest.partition_point(|part| part.seat.group < end));
             rest = others;
-            jobs.push(GroupJob { group, work, parts });
+            jobs.push(GroupsJob { work, groups, first, parts });
         }
-        let run = |job: &mut GroupJob<'_, '_>| job.run(ground);
+        let run = |job: &mut GroupsJob<'_, '_>| job.run(ground);
         if on_jobs && jobs.len() > 1 {
             evaluate_all(&mut jobs, run);
         } else {
@@ -359,30 +373,39 @@ impl Joins {
     }
 }
 
-impl GroupJob<'_, '_> {
-    /// Allocates nothing.
+impl GroupsJob<'_, '_> {
     fn run(&mut self, ground: &Ground) {
-        for part in &mut *self.parts {
-            // Everybody every frame, also whoever has nothing new: they still go where their root goes.
-            if let Some(key) = part.seat.key
-                && let Some(place) = part.driver.membership.placed(&part.root)
-                && let Some((clip, span)) = part.driver.membership.tell(part.ticks)
-            {
-                self.group.pose(key, place, clip, span);
-            }
+        let mut rest = &mut self.parts[..];
+        for (place, group) in (self.first..).zip(&mut *self.groups) {
+            let (parts, others) = rest.split_at_mut(rest.partition_point(|part| part.seat.group == place));
+            rest = others;
+            solve(group, self.work, parts, ground);
         }
-        self.group.solve(self.work);
-        // Everybody's joints before anybody's finish, so that one may read the others where they're drawn. None does yet.
-        // At rest nobody was given anything new, and what's in their joints holds.
-        for part in self.parts.iter_mut().filter(|_| self.group.is_drawn_anew()) {
-            if let Some(segments) = part.seat.key.and_then(|key| self.group.drawn(key)) {
-                part.driver.take_drawn(segments);
-            }
+    }
+}
+
+/// Solves a group and finishes its members. Allocates nothing.
+fn solve(group: &mut Group, work: &mut Work, parts: &mut [Part<'_>], ground: &Ground) {
+    for part in &mut *parts {
+        // Everybody every frame, also whoever has nothing new: they still go where their root goes.
+        if let Some(key) = part.seat.key
+            && let Some(place) = part.driver.membership.placed(&part.root)
+            && let Some((clip, span)) = part.driver.membership.tell(part.ticks)
+        {
+            group.pose(key, place, clip, span);
         }
-        for part in &mut *self.parts {
-            let place = (&part.root, part.is_off_screen);
-            part.did = part.driver.finish_member(&mut part.drawn, place, ground);
+    }
+    group.solve(work);
+    // Everybody's joints before anybody's finish, so that one may read the others where they're drawn. None does yet.
+    // At rest nobody was given anything new, and what's in their joints holds.
+    for part in parts.iter_mut().filter(|_| group.is_drawn_anew()) {
+        if let Some(segments) = part.seat.key.and_then(|key| group.drawn(key)) {
+            part.driver.take_drawn(segments);
         }
+    }
+    for part in &mut *parts {
+        let place = (&part.root, part.is_off_screen);
+        part.did = part.driver.finish_member(&mut part.drawn, place, ground);
     }
 }
 

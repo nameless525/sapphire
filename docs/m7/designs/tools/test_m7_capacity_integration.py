@@ -104,6 +104,8 @@ class CapacityIntegrationTests(unittest.TestCase):
         self.assertGreater(deciding, rest[-1])
         paid = [deciding + scenes * keeps for scenes, keeps in ((4, six), (2, six), (2, four), (1, four))]
         self.assertIn("`" + " / ".join(f"{size:,}" for size in paid) + " B`", CAPACITY)
+        # Room to solve two groups at once.
+        self.check_bytes(206_028 + 28_352 + deciding)
 
     def test_group_contact_arrays(self):
         # Array capacity is determined by the largest contact record, not its mean.

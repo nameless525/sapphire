@@ -72,8 +72,8 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
 | **List** | Each character's root, once, whether it's posed this frame or not; its level; the ragdolls asked for | The frame's thread |
 | **Settle** | Joins and leaves ([section 3](#3-a-group)). From here the members are fixed for the frame | The frame's thread |
 | **Pose** | The graph, clip or simulated body, then IK. For whoever is in no group also the ragdoll and **finish**, in the same job | Jobs, as today |
-| **Solve** | Groups: the ticks owed, then the pose drawn, for all of a group's members | Jobs, one a group |
-| **Finish**, for members | Figure, light rig, springs, palette, morphs, once all poses of the group are drawn | Its group's job |
+| **Solve** | Groups: the ticks owed, then the pose drawn, for all of a group's members | Jobs. Groups take turns in the memory for it, and a tier says how many are solved at once |
+| **Finish**, for members | Figure, light rig, springs, palette, morphs, once all poses of the group are drawn | The job that solved the group |
 | **Read** | Footsteps, strokes, blades, trails, sounds | The frame's thread |
 
 - **Three passes, two calls each.** The stage's own characters, the game's and the crowd keep their own levels and turns for springs. Each first **lists** who it has, where, how detailed, and who leaves. After settling, each **poses** its own. All are posed before the one `solve`, so any two characters can share a group.
@@ -85,7 +85,8 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
 - **What I5 added** (built, with a handshake in the look-dev scene), all in `bodies::joined`:
   - on a line, a character's own clock, whether or not it's posed this frame, and whether it falls;
   - who's gone, falls or was stood somewhere else leaves as a frame settles, before anyone is posed. Whose graph jumped by itself is known only once it's posed, and leaves then;
-  - a member's job stops after its pose, and leaves its `FinishInput` with the character. **A group's job solves, puts everyone's joints where they're drawn, and finishes them.** They wait for their own group alone. A job a member would have had to wait for every group;
+  - a member's job stops after its pose, and leaves its `FinishInput` with the character. **The job that solves a group puts everyone's joints where they're drawn and finishes them,** before it goes on to its next group. A job a member would have had to wait for every group;
+  - a solve takes some 300 kB, so a tier has memory for few at once (`caps`), one for now. A job is one such memory with the groups that fall to it by place. So no group waits for a lock, and what's drawn is the same for any number of them. Whether Desktop-High gets two, a timing decides;
   - what a leaver keeps is laid on after IK and before a ragdoll, so a fall starts from the pose that was drawn;
   - springs are told when others alone moved the pose. Then the chains still hold the springs' own last result, and that isn't the animation's;
   - a group off screen isn't posed, and its time goes on all the same, or whoever lets go there would never be out.
@@ -122,7 +123,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 
 **A failed solve** is one without an answer, or with one that a body can't have: a limb through somebody, a joint more than 10° past its limit, or over 10 mm deep in somebody where the solver had no room for all that keeps them apart. A contact that can't be met is not a failure: the solver comes as near as it can, and the contact is reported with the gap that's left. When a solve does fail, the contacts still commit, because they follow from time and not from the solve, so the set and the clock never part. Without an answer everyone is drawn as far from their target as they last were. After 15 ticks of it every hold is let go, and the group stays. A hold that requires a contact which is more than 20 mm open for 15 ticks, or more than 10 cm open once it was met, lets go, and is tried again later.
 
-**The same for any number of workers.** A group is one job, and what's split further inside it is joined in a fixed order. So a group's contacts, poses and events are the same bytes with one worker or eight, and a test holds that.
+**The same for any number of workers.** A group is solved in one job, wherever that falls, and what's split further inside it is joined in a fixed order. So a group's contacts, poses and events are the same bytes with one worker or eight, and a test holds that.
 
 **The solver's warm start** is no second memory of it. The group keeps one for each member between frames, as a value it can't read. It only says where the solver starts looking for that member, by what the last solve added to their target. So it stays when others join or leave, when ticks were dropped, when the group's origin moves, and after a solve that gave up. After one that took a limb through another (`Report::crossing`) those whose limb it may have been go on from the start before it, and a failed solve makes none. It goes when that member leaves, as whoever is moved, trips, gets another body or has their clip cut to another place does, when a hold's next try is to begin at the clips, and at a restart.
 

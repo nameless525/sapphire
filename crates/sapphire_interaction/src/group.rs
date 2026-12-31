@@ -48,7 +48,7 @@ const NEARLY: f32 = 1.02;
 /// hand go home at some 25 mm a tick, and from farther away faster.
 pub(crate) const LONGEST_GHOST: u16 = 18;
 
-/// The memory that solving takes, one a job. It holds nothing from one solve to the next.
+/// The memory that solving takes, one a job. Groups may take turns in it: it holds nothing from one solve to the next.
 #[derive(Debug)]
 pub struct Work {
     pub(crate) scratch: Scratch,

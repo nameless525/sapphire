@@ -33,7 +33,7 @@
 //!  the game and scenes   Groups::hold, let_go, tear
 //!  the stage   settle    who has left is drawn on from where they were (Kept)
 //!              pose      each member's clip, then Group::pose
-//!              solve     Group::solve, a job a group:
+//!              solve     Group::solve, in jobs or one after the other:
 //!                          1 place   everybody in the group's own frame
 //!                          2 run     the ticks owed: what the holds ask for, which contacts hold, and how firm
 //!                          3 pose    one solve, for the moment drawn, that goes on from the last

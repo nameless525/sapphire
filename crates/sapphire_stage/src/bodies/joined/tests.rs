@@ -473,24 +473,47 @@ fn a_handshake_holds_at_30_60_and_144() {
     }
 }
 
-/// Groups share nothing, so what's drawn is the same to the bit whether they're solved in jobs or one after another.
+/// Groups share nothing but the memory that they're solved in, one after the other. So what's drawn is the same to the bit
+/// whichever order that is, with whom, in how many jobs, and also alone.
 #[test]
-fn groups_in_jobs_draw_the_same() {
-    let [mut one, mut many] = [false, true].map(|jobs| {
+fn groups_that_take_turns_draw_the_same() {
+    let play = |works: usize, jobs: bool, pairs: &[usize]| {
         let mut stage = Stage::pairs(SWAYS, 4);
         stage.scene.set_anim_jobs(jobs);
         stage.frame(1.0);
-        (0..4).for_each(|pair| _ = stage.shake(2 * pair, 2 * pair + 1));
-        stage
-    });
-    for _ in 0..60 {
-        one.frame(1.0);
-        many.frame(1.0);
-        for who in 0..8 {
-            assert_eq!(one.drawn(who), many.drawn(who));
+        pairs.iter().for_each(|pair| _ = stage.shake(2 * pair, 2 * pair + 1));
+        stage.scene.joins().expect("somebody has held somebody").caps.works = works;
+        let drawn: Vec<_> = (0..60)
+            .map(|_| {
+                stage.frame(1.0);
+                (0..8).map(|who| stage.drawn(who)).collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(pairs.iter().all(|pair| stage.hands(2 * pair, 2 * pair + 1) < 0.005));
+        let made = stage.scene.joins().expect("still there").works.len();
+        assert_eq!(made, works.min(pairs.len()), "{pairs:?}");
+        drawn
+    };
+    let all = play(1, false, &[0, 1, 2, 3]);
+    for (works, pairs) in [(1, [3, 1, 0, 2]), (2, [0, 1, 2, 3]), (2, [3, 1, 0, 2]), (4, [0, 1, 2, 3])] {
+        for jobs in [false, true] {
+            assert!(play(works, jobs, &pairs) == all, "{works} at once, {pairs:?}, jobs {jobs}");
         }
     }
-    assert!((0..4).all(|pair| many.hands(2 * pair, 2 * pair + 1) < 0.005));
+    let alone = |drawn: &[Vec<Vec<[u32; 12]>>], pair: usize| {
+        drawn.iter().map(|all| all[2 * pair..2 * pair + 2].to_vec()).collect::<Vec<_>>()
+    };
+    for works in [1, 2] {
+        let three = play(works, true, &[0, 2, 3]);
+        assert!([0, 2, 3].iter().all(|&pair| alone(&three, pair) == alone(&all, pair)), "{works} at once");
+        assert!(alone(&play(works, true, &[2]), 2) == alone(&all, 2), "{works} at once, one alone");
+    }
+}
+
+/// As the plan's memory has it: every group of a tier takes its turn in the same.
+#[test]
+fn a_tier_has_memory_for_one_solve() {
+    assert!(TierId::ALL.iter().all(|&tier| super::caps(tier).works == 1));
 }
 
 fn fall() -> RagdollDriver {

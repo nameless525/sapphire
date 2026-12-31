@@ -142,6 +142,24 @@ impl<'a, R: Real> Pull<'a, R> {
     }
 }
 
+/// What each row's number should change by.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Wanted<'a, R> {
+    /// By row.
+    Listed(&'a [R]),
+    /// It's where the row's pull goes.
+    InPulls,
+}
+
+impl<R: Real> Wanted<'_, R> {
+    fn of(self, rows: &Rows<R>, row: usize) -> R {
+        match self {
+            Self::Listed(wanted) => wanted[row],
+            Self::InPulls => rows.list[row].pull,
+        }
+    }
+}
+
 /// The matrix of a step. From one set of rows in force to the next only their difference is worked out.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Matrix<R> {
@@ -201,8 +219,14 @@ impl<R: Real> Matrix<R> {
     }
 
     /// Solves for the pulls of the rows that are on, and writes them. The others get none. `wanted` is what each row's
-    /// number should change by, by row.
-    pub fn solve(&mut self, figures: &[Figure<R>], eases: &[Eases<R>], rows: &mut Rows<R>, wanted: &[R]) {
+    /// number should change by.
+    pub fn solve(
+        &mut self,
+        figures: &[Figure<R>],
+        eases: &[Eases<R>],
+        rows: &mut Rows<R>,
+        wanted: Wanted<'_, R>,
+    ) {
         if !(self.begun && self.change(eases, rows, wanted)) {
             self.make(figures, eases, rows, wanted);
         }
@@ -212,7 +236,7 @@ impl<R: Real> Matrix<R> {
 
     /// Takes out the rows that aren't in force any more, and adds those that are now. False where there's no room for that
     /// without putting all in order again.
-    fn change(&mut self, eases: &[Eases<R>], rows: &Rows<R>, wanted: &[R]) -> bool {
+    fn change(&mut self, eases: &[Eases<R>], rows: &Rows<R>, wanted: Wanted<'_, R>) -> bool {
         for line in (self.rest..self.rows.len()).rev() {
             if !rows.list[usize::from(self.rows[line])].on {
                 self.factor.remove(line);
@@ -223,7 +247,7 @@ impl<R: Real> Matrix<R> {
     }
 
     /// Makes it from nothing.
-    fn make(&mut self, figures: &[Figure<R>], eases: &[Eases<R>], rows: &Rows<R>, wanted: &[R]) {
+    fn make(&mut self, figures: &[Figure<R>], eases: &[Eases<R>], rows: &Rows<R>, wanted: Wanted<'_, R>) {
         self.begun = true;
         self.factor.clear();
         self.rows.clear();
@@ -250,7 +274,14 @@ impl<R: Real> Matrix<R> {
 
     /// Solves the rows of one leg's goals up to their pull on the pelvis, and takes that from what the rest meets there.
     /// False where it has none.
-    fn fold(&mut self, member: usize, leg: usize, eases: &[Eases<R>], rows: &Rows<R>, wanted: &[R]) -> bool {
+    fn fold(
+        &mut self,
+        member: usize,
+        leg: usize,
+        eases: &[Eases<R>],
+        rows: &Rows<R>,
+        wanted: Wanted<'_, R>,
+    ) -> bool {
         let first = self.factor.len();
         let (before, moved) = (self.spreads[member][0], self.moved[member]);
         self.legs[member][leg] = Folded { first, end: first, before, moved };
@@ -263,7 +294,7 @@ impl<R: Real> Matrix<R> {
                 let more = self.under_way(&mut pull, row, other, rows, eases);
                 self.factor.put(moved + more);
             }
-            let (mut through, mut value) = (Motion::default(), wanted[row]);
+            let (mut through, mut value) = (Motion::default(), wanted.of(rows, row));
             for (_, act) in acts(push).into_iter().flatten() {
                 if let Act::Pull(wrench) = act {
                     through = self.spreads[member][0].answer(wrench);
@@ -299,7 +330,7 @@ impl<R: Real> Matrix<R> {
     }
 
     /// Adds what is in force, isn't folded and isn't there yet. False where there's no room.
-    fn add_rest(&mut self, eases: &[Eases<R>], rows: &Rows<R>, wanted: &[R]) -> bool {
+    fn add_rest(&mut self, eases: &[Eases<R>], rows: &Rows<R>, wanted: Wanted<'_, R>) -> bool {
         // The first line that touches each member: a row meets none before those of its own members.
         let mut touched = [usize::MAX; MEMBERS];
         for (line, &row) in self.rows.iter().enumerate().skip(self.rest) {
@@ -318,7 +349,7 @@ impl<R: Real> Matrix<R> {
                 return false;
             }
             let mut pull = Pull::new(push);
-            let mut value = wanted[row];
+            let mut value = wanted.of(rows, row);
             for k in 0..2 {
                 let Some((on, act)) = pull.acts[k] else { continue };
                 if let Some(lines) = self.folded_lines(on) {

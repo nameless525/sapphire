@@ -148,6 +148,25 @@ impl<R: Real> Moves<R> {
             *turn = *turn + more;
         }
     }
+
+    pub fn times(&self, by: R) -> Self {
+        Self { root: self.root.times(by), turns: self.turns.map(|turn| turn.times(by)) }
+    }
+
+    /// `share` of the way from this to `other`.
+    pub fn toward(&self, other: &Self, share: R) -> Self {
+        let part = |from: Vector<R>, to: Vector<R>| from + (to - from).times(share);
+        Self {
+            root: part(self.root, other.root),
+            turns: std::array::from_fn(|s| part(self.turns[s], other.turns[s])),
+        }
+    }
+
+    /// The longest way that it moves anything, in metres, with a turn counted `arm` a radian.
+    pub fn length(&self, arm: R) -> R {
+        let turn = self.turns.iter().fold(R::ZERO, |most, turn| most.max(turn.squared()));
+        self.root.length().max(turn.sqrt() * arm)
+    }
 }
 
 /// How easily each of those moves: the metres that the root goes under a push of 1, and the radians that a joint turns

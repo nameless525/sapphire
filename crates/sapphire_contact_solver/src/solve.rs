@@ -1,5 +1,7 @@
 //! The iteration: list the rows, solve them all at once, step, and again, until the pose stands still.
 
+mod held;
+
 use sapphire_body::Frame;
 use sapphire_contact::{ContactFlags, ContactKind};
 use sapphire_math::Vec3;
@@ -10,7 +12,7 @@ use crate::figure::{Eases, Figure, Moves, Pose, SEGMENTS};
 use crate::joins::{has_capsule, joined_by_a_joint};
 use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
-use crate::matrix::Matrix;
+use crate::matrix::{Matrix, Wanted};
 use crate::obstacles;
 use crate::pace::{Began, HARDLY};
 use crate::pairs::Pairs;
@@ -44,7 +46,7 @@ pub(crate) struct Ended {
 
 /// What was taken of a step.
 struct Taken<R> {
-    /// How much of it each member took.
+    /// How much of it each member took. Of one that was taken [in order](held), of what goes last.
     shares: [R; MEMBERS],
     /// Who has gone as far as they may, or as somebody of their part may, a bit each.
     held_back: u8,
@@ -328,7 +330,7 @@ impl<R: Real> Work<R> {
         let (went, before) = (parts.most(&own), parts.most(lengths));
         *lengths = own;
         // A step that goes past the bound may have been too long. The next one tells, from where this one ends.
-        let may_go = |m: usize| taken.held_back >> m & 1 == 0 || taken.shares[m] > R::of(HARDLY);
+        let may_go = |m: usize| taken.held_back >> m & 1 == 0 || taken.shares[m] >= R::of(HARDLY);
         let is_done = |m: usize| !may_go(m) || stands_still(taken.shares[m], went[m], before[m]);
         Some((0..self.figures.len()).all(is_done))
     }
@@ -467,7 +469,7 @@ impl<R: Real> Work<R> {
     /// Solves for the pulls with the rows that are in force, and for the step they make. Gives how that moves each segment.
     fn pull(&mut self) -> [[Motion<R>; SEGMENTS]; MEMBERS] {
         self.rows.make_fit();
-        self.matrix.solve(&self.figures, &self.eases, &mut self.rows, &self.wanted);
+        self.matrix.solve(&self.figures, &self.eases, &mut self.rows, Wanted::Listed(&self.wanted));
         let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
         for (m, figure) in self.figures.iter().enumerate() {
             let mut moves = pulled(figure, m, &self.rows.list, &self.eases[m]);
@@ -493,8 +495,7 @@ impl<R: Real> Work<R> {
     fn lengths(&self, arm: R) -> [R; MEMBERS] {
         let mut lengths = [R::ZERO; MEMBERS];
         for (length, moves) in lengths.iter_mut().zip(&self.step) {
-            let turn = moves.turns.iter().fold(R::ZERO, |most, turn| most.max(turn.squared()));
-            *length = moves.root.length().max(turn.sqrt() * arm);
+            *length = moves.length(arm);
         }
         lengths
     }
@@ -537,21 +538,21 @@ impl<R: Real> Work<R> {
 
     /// Takes so much of each member's step, or as much as their part may. Nobody goes farther in a solve than their
     /// [pace](Member::pace) lets them, and those of a part who may go as far as each other take the same share, so that what
-    /// they hold comes no farther apart.
+    /// they hold comes no farther apart. Where that would leave it open, the step is taken [in order](held).
     fn take_step(&mut self, parts: &Parts, omegas: [R; MEMBERS], began: &[Began<R>; MEMBERS]) -> Taken<R> {
         let longest = parts.most(&self.lengths(R::of(STEP_MOVE / STEP_TURN)));
         let mut shares: [R; MEMBERS] = std::array::from_fn(|m| {
             let (most, omega) = (longest[m], omegas[m]);
             if omega * most > R::of(STEP_MOVE) { R::of(STEP_MOVE) / most } else { omega }
         });
-        let mut held_back = 0;
+        let (whole, mut held_back) = (shares, 0);
         if self.pace.iter().any(Option::is_some) {
             let count = self.figures.len();
             // As far as each may go themselves.
             let mut own = shares;
             for (m, own) in own.iter_mut().enumerate().take(count) {
                 let (Some(pace), figure) = (self.pace[m], &self.figures[m]) else { continue };
-                *own = began[m].within(figure, &motions(figure, &self.step[m], !0), pace, *own);
+                *own = began[m].within(figure, None, &motions(figure, &self.step[m], !0), pace, *own);
             }
             for (m, share) in shares.iter_mut().enumerate().take(count) {
                 let Some(pace) = self.pace[m] else { continue };
@@ -564,15 +565,24 @@ impl<R: Real> Work<R> {
                 }
             }
         }
-        let steps = self.figures.iter_mut().zip(&mut self.limits).zip(&self.step);
-        for (((figure, limits), moves), by) in steps.zip(shares) {
-            for s in (1..SEGMENTS).filter(|s| figure.turning >> s & 1 != 0) {
-                let [x, y, z] = moves.turns[s].0.map(R::abs);
-                limits.turned(s, (x + y + z) * by);
-            }
-            figure.step(moves, by);
+        if held_back != 0 && self.would_open(held_back, &shares) {
+            return self.take_in_order(parts, whole, held_back, began);
+        }
+        for (m, by) in shares.into_iter().enumerate().take(self.figures.len()) {
+            let moves = self.step[m];
+            self.move_by(m, &moves, by);
         }
         Taken { shares, held_back }
+    }
+
+    /// Moves member `m` by so much of `moves`.
+    fn move_by(&mut self, m: usize, moves: &Moves<R>, by: R) {
+        let (figure, limits) = (&mut self.figures[m], &mut self.limits[m]);
+        for s in (1..SEGMENTS).filter(|s| figure.turning >> s & 1 != 0) {
+            let [x, y, z] = moves.turns[s].0.map(R::abs);
+            limits.turned(s, (x + y + z) * by);
+        }
+        figure.step(moves, by);
     }
 }
 

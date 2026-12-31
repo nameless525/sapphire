@@ -868,6 +868,27 @@ impl<R: Real> Rows<R> {
         self.aims.iter().map(|aim| aim.all_rows().len()).sum()
     }
 
+    /// The goals in full force that are within `near` metres of their place, and how far each is off it.
+    pub fn holding(&self, near: R) -> impl Iterator<Item = (&Aim<R>, R)> {
+        let off = |aim: &Aim<R>| open(&self.list[aim.rows.start..aim.rows.start + aim.place_rows()]);
+        let aims = self.aims.iter().filter(|aim| aim.weight >= R::ONE && !aim.rows.is_empty());
+        aims.map(move |aim| (aim, off(aim))).filter(move |&(_, off)| off < near)
+    }
+
+    /// Leaves of `wanted`, by row, what those [that hold](Self::holding) want, and `with_others` what the limits and pairs do.
+    pub fn keep_wanted(&self, wanted: &mut [R], near: R, with_others: bool) {
+        let mut at = 0;
+        for (aim, _) in self.holding(near) {
+            wanted[at..aim.all_rows().start].fill(R::ZERO);
+            at = aim.all_rows().end;
+        }
+        let of_goals = self.of_goals();
+        wanted[at..of_goals].fill(R::ZERO);
+        if !with_others {
+            wanted[of_goals..].fill(R::ZERO);
+        }
+    }
+
     /// The rows of the facing that `row` is one of, and whose joints its two ends hang from.
     #[cfg(test)]
     pub fn facing_of(&self, row: usize) -> Option<(Range<usize>, [Option<On>; 2])> {

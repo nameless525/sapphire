@@ -133,6 +133,14 @@ pub(crate) const READING_RATE: f32 = 2.0;
 /// much was measured to do: the rest of the matrix stiffens a step too.
 pub(crate) const CURVATURE: f32 = 0.15;
 
+/// How near its place a contact in full force is one that holds, in metres: a pace doesn't open it. Farther off it's still
+/// on its way.
+pub(crate) const HOLDS: f32 = 0.05;
+/// How far a step that a pace cuts short may leave it open before the step is taken in another order, in metres. That order
+/// costs up to two more matrices. In hugs, which are drawn as far as they can go, people come deeper with half as much, and
+/// with twice as much go a fiftieth past their pace.
+pub(crate) const MAY_OPEN: f32 = 0.01;
+
 /// The most one step moves a pelvis, in metres, and turns a joint, in radians. Its slopes hold for a small step only.
 pub(crate) const STEP_MOVE: f32 = 0.25;
 pub(crate) const STEP_TURN: f32 = 0.5;

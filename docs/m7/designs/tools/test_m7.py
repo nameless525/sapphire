@@ -1246,7 +1246,7 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertEqual(tuple(ext for _, _, ext, _ in entries),
                          check_links.M6_PACKED_EXTS + check_links.M7_EXP_EXTS + check_links.M7_CORE_EXTS)
         bumps = [version for *_, version in entries[:42] if "→" in version]
-        self.assertEqual(len(bumps), 24)
+        self.assertEqual(len(bumps), 25)
         for version in bumps:
             old, new = version[1:].split("→")
             ver = lambda s: tuple(int(p) for p in s.split("/")[0].split("."))

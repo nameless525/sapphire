@@ -462,31 +462,20 @@ fn rests(seed: u64, restless: bool) -> (Vec<GroupEvent>, usize, f32) {
     (stage.events, rested, farthest)
 }
 
-/// Not solving a group at rest shows nowhere. A solve that goes on from a settled one still moves by a hair, and a hand on its
-/// way from there is a little elsewhere: now and then, in one script of a hundred, it's near enough a tick or two sooner.
+/// Not solving a group at rest shows nowhere. A solve that goes on from a settled one still moves by a hair.
 #[test]
 fn a_group_at_rest_is_as_if_it_were_solved_every_frame() {
-    let (mut rested, mut shifted) = (0, 0);
+    let mut rested = 0;
     // Few scripts come upon a mistake, so each known one has a test of its own.
     for seed in 100..124 {
         let ((told, frames, nothing), (all_told, as_many, way)) = (rests(seed, false), rests(seed, true));
-        if told != all_told {
-            let is_told_as_well = |(one, other): (&GroupEvent, &GroupEvent)| {
-                one.what == other.what && one.tick.abs_diff(other.tick) <= 2
-            };
-            assert!(
-                told.len() == all_told.len() && told.iter().zip(&all_told).all(is_told_as_well),
-                "seed {seed}"
-            );
-            shifted += 1;
-        }
+        assert!(told == all_told, "seed {seed}");
         assert!(frames.abs_diff(as_many) <= 1, "seed {seed}: {frames} and {as_many} frames");
         assert_eq!(nothing, 0.0);
         assert!(way < 0.001, "seed {seed}: {way} m");
         rested += frames;
     }
     assert!(rested > 500, "only {rested} frames were at rest");
-    assert!(shifted <= 1, "{shifted} scripts were told otherwise");
 }
 
 /// A pair who hold hands, and a third beside them who's one too many for the solve.

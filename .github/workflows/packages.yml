@@ -354,7 +354,7 @@ jobs:
       # shipped game: the falling pile, the queries and the ragdoll must give the digests pinned for x86-64.
       - name: Jolt under the SDK's compiler
         shell: bash
-        run: cargo test --locked --no-fail-fast --package sapphire_jolt_sys --package sapphire_physics --package sapphire_ragdoll
+        run: cargo test --locked --no-fail-fast --package sapphire_jolt_sys --package sapphire_physics --package sapphire_ragdoll --package sapphire_response
       # The cooker's texture encoders (C3) call an AVX2 intrinsic GCC 11 added, and the SDK compiles with GCC
       # 10: the cooker's C++ takes a header that defines it (`SAPPHIRE_COOKER_CXXFLAGS`). The SDK's newer GCCs
       # can't link here (gcc-14 finds no libgcc_s), and the game needs neither. It's packaged though Jolt's tests

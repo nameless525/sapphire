@@ -799,6 +799,21 @@ fn whoever_is_out_of_sight_still_parts() {
     assert!(gone.is_some(), "still there after 40 ticks");
 }
 
+/// Somebody new whose clock isn't known yet owes nothing for the time before it is.
+#[test]
+fn a_clock_begins_when_it_is_first_told() {
+    let mut stage = Stage::shaking(SWAYS);
+    stage.scene.start_run_over();
+    let group = stage.scene.groups_mut().expect("there").create_group().expect("room");
+    stage.scene.join(group, stage.people[0].entity, &stage.body).expect("they may join");
+    let entity = stage.people[0].entity;
+    let mut driver = stage.scene.world_mut().get_mut::<GraphDriver>(entity).expect("spawned");
+    let spans = [None, Some(5000.0), None, Some(5001.0), Some(5001.5)];
+    let tick = super::member::subticks(1.0);
+    let spans = spans.map(|ticks| driver.membership.tell(ticks).expect("in a group").1);
+    assert_eq!(spans, [0, 0, 0, tick, tick / 2]);
+}
+
 /// A copy of somebody isn't in their group, and nobody can bring a body that isn't theirs.
 #[test]
 fn who_may_join() {

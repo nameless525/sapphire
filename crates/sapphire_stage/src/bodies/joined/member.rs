@@ -59,7 +59,7 @@ struct Member {
     last: FinishInput,
 }
 
-fn subticks(ticks: f64) -> u64 {
+pub(super) fn subticks(ticks: f64) -> u64 {
     // Whole up to a hundred days of play, and at 0 for what's no time.
     (ticks * SUBTICKS) as u64
 }
@@ -256,9 +256,10 @@ impl Membership {
     /// What their group is told of them at `ticks`. A clip is told once.
     pub(super) fn tell(&mut self, ticks: Option<f64>) -> Option<Told<'_>> {
         let member = self.member()?;
-        let now = ticks.map_or_else(|| member.posed_at.unwrap_or(0), subticks);
-        let span = now.saturating_sub(member.posed_at.unwrap_or(now));
-        member.posed_at = Some(now);
+        // Whoever has no clock this frame keeps the time they had, if they had any.
+        let now = ticks.map(subticks).or(member.posed_at);
+        let span = now.zip(member.posed_at).map_or(0, |(now, then)| now.saturating_sub(then));
+        member.posed_at = now;
         let is_new = std::mem::take(&mut member.is_new);
         Some((is_new.then_some((&member.clip, member.stands)), span))
     }

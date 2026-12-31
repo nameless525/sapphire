@@ -929,6 +929,8 @@ mod tests {
             // Past what a foot goes, or past what the document lets it.
             ("resting: {LeftFoot: (down: 60.0)}", "resting.LeftFoot.down"),
             ("resting: {RightFoot: (down: -60.0)}", "resting.RightFoot.down"),
+            // Weaker than the foot's weight, which 0 for none isn't.
+            ("resting: {LeftFoot: (stiffness: 0.1)}", "resting.LeftFoot.stiffness"),
         ] {
             match figure.try_make(&[], &document(data)).map(|_| ()) {
                 Err(MakeError::Document(PhysiqueDocumentError::Invalid { field: named, .. })) => {

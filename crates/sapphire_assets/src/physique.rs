@@ -199,9 +199,11 @@ pub struct AnchorOverride {
 #[serde(deny_unknown_fields, default)]
 pub struct RestOverride {
     /// How far its toes hang from how the skeleton rests, in degrees, or below 0 how far they're up. Within the foot's limit.
+    /// The cook's own is 22.5: on a skeleton that has its feet pitched it comes on top of that, so set this there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub down: Option<f32>,
-    /// Its spring's, in newton metres a radian. 0 for a foot that stays as it falls.
+    /// Its spring's, in newton metres a radian, no weaker than the foot's weight pulls at the ankle. 0 for a foot that stays as
+    /// it falls.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stiffness: Option<f32>,
 }

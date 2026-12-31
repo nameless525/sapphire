@@ -21,7 +21,7 @@ use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton};
 use sapphire_body::{Body, JointLimit, LimitReading, Physique, SegmentId};
 use sapphire_math::det::{
-    quat_angle_between, quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate,
+    quat_angle_between, quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, spin,
 };
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{EnemyDocument, MoveSetDocument};
@@ -705,6 +705,40 @@ fn a_foot_in_the_air_rests_where_its_body_says() {
             eprintln!("{}: {id:?} {off:.2}° from its rest, {:.1} N m/rad", character.name, rest.stiffness);
             assert!(off < 2.0, "{}: {id:?} is {off}° from its rest", character.name);
         }
+    }
+}
+
+/// The weakest spring that a document may give a foot, a tenth of the cook's, doesn't swing it past its rest by over 5%.
+#[test]
+fn a_foot_on_the_weakest_spring_hardly_swings_past() {
+    for character in &shipped().characters {
+        let skeleton = Skeleton::read(&character.skeleton).unwrap();
+        let mut body = Physique::read(&character.body).unwrap().to_native();
+        body.segments.iter_mut().filter_map(|segment| segment.rest.as_mut()).for_each(|rest| {
+            rest.stiffness *= 0.1;
+        });
+        let body = Arc::new(body_on(body, character.rig, skeleton).unwrap().unwrap());
+        let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body.clone());
+        let mut held = rest_pose(skeleton);
+        let off = |held: &[Transform]| {
+            let segments = body.segments_from_joints(held);
+            [SegmentId::LeftFoot, SegmentId::RightFoot].map(|id| {
+                let rest = Quat::from_array(body.segment(id).rest.unwrap().turn);
+                spin(rest, segments[id.index()].rotation, 1.0)
+            })
+        };
+        let began = off(&held);
+        ragdoll.start(&held, &held, 0.0, &Mat4::IDENTITY);
+        let mut past = 0.0_f32;
+        for _ in 0..300 {
+            ragdoll.update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::MOBILE_LOW);
+            ragdoll.write_pose(&mut held);
+            for (now, began) in off(&held).iter().zip(&began) {
+                past = past.max(-now.dot(*began) / began.length_squared());
+            }
+        }
+        eprintln!("{}: past its rest by {:.1}% at most", character.name, past * 100.0);
+        assert!(past < 0.05, "{}: {past}", character.name);
     }
 }
 

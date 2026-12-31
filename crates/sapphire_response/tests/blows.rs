@@ -63,6 +63,33 @@ fn it_begins_and_ends_without_a_jump() {
     }
 }
 
+/// And that fade neither begins nor ends with a jolt: it takes over at the speed at which they were coming home, and slows down.
+#[test]
+fn what_is_left_fades_without_a_jolt() {
+    const FADES: usize = 12;
+    for (weight, way) in (0..3).flat_map(|weight| (0..WAYS.len()).map(move |way| (weight, way))) {
+        let mut stage = Stage::alone(1.0);
+        stage.frames(30);
+        stage.actors[0].blow = Some(blow(weight, way));
+        let mut offs = Vec::new();
+        while offs.is_empty() || stage.response.is_awake() {
+            stage.frame(TICK);
+            let [drawn, is] = [&stage.actors[0].drawn, &stage.actors[0].is].map(Body::in_model);
+            offs.push(drawn.iter().zip(&is).map(|(a, b)| a.translation - b.translation).collect::<Vec<_>>());
+        }
+        offs.push(vec![Vec3::ZERO; offs[0].len()]);
+        // By how much any joint's speed changes from a tick to the next, in millimetres a tick.
+        let jolt = |three: &[Vec<Vec3>]| {
+            let two = three[0].iter().zip(&three[2]);
+            two.zip(&three[1]).map(|((&a, &c), &b)| (a - b * 2.0 + c).length() * 1e3).fold(0.0, f32::max)
+        };
+        let jolts: Vec<f32> = offs[offs.len() - FADES - 4..].windows(3).map(jolt).collect();
+        let (begins, ends) = jolts.split_at(jolts.len() - 3);
+        assert!(begins.iter().all(|&jolt| jolt < 0.33), "weight {weight} way {way}: {jolts:?}");
+        assert!(ends.iter().all(|&jolt| jolt < 0.06), "weight {weight} way {way}: {jolts:?}");
+    }
+}
+
 /// With a pose that stands still a blow is the same to the bit at any frame rate. With one that swings, the clip is sampled
 /// more or less finely.
 #[test]

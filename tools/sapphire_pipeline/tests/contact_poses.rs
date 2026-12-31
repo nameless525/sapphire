@@ -811,8 +811,7 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
             eprintln!("{line}");
             let [far, other] = felt.far;
             let is_far = (least..most).contains(&far) && other < 0.25 * far;
-            // Two hands that hold each other turn with what both arms are still off, so they're the last.
-            let is_back = felt.back.iter().all(|&back| back <= ticks) && felt.hands_back <= ticks + 4;
+            let is_back = felt.back.iter().chain([&felt.hands_back]).all(|&back| back <= ticks);
             if !is_far || !is_back || !felt.is_home || felt.open > 0.004 {
                 wrong.push(line);
             }

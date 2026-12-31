@@ -450,8 +450,12 @@ impl Person {
             self.offsets[0].clone()
         } else {
             *gone += 1;
-            let share = *gone as f32 / FADE as f32;
-            let to = if share < 1.0 { self.left.blend(&Offset::NOTHING, share) } else { Offset::NOTHING };
+            // It begins as fast as they were coming home, a twelfth of the way a tick, is quickest in the third and ends slowly:
+            // so nothing jolts, and what's near is soon home.
+            let ahead = 1.0 - *gone as f32 / FADE as f32;
+            let square = ahead * ahead;
+            let share = 1.0 - square * square * (4.0 - 3.0 * ahead);
+            let to = if ahead > 0.0 { self.left.blend(&Offset::NOTHING, share) } else { Offset::NOTHING };
             self.offsets[0].toward(&to, 1.0, &self.body, &self.pose)
         };
         self.offsets != [Offset::NOTHING, Offset::NOTHING]

@@ -42,7 +42,7 @@
 //! ([`Member::led`]) stays with it to the bit, and holds what hangs from it.
 //!
 //! **All bodies go together,** once each part of whoever feels it is within 5 mm and 3° of the pose and stays there for a tick,
-//! or 60 ticks after the last blow. What's left fades over 12 more.
+//! or 60 ticks after the last blow. What's left fades over 12 more, at first as fast as they were coming home.
 //!
 //! **What's drawn is up to a tick late in the push, and never in the animation:** [`Response::pushed`] lays the last two
 //! ticks' offsets, blended, on the pose of the frame. So a blow looks the same at any frame rate.

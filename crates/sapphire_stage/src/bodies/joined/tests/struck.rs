@@ -166,8 +166,7 @@ fn the_look_dev_character_is_hit_three_times() {
         assert!((1..6).contains(&after), "at {from}: widest after {after}");
         assert!(widest.dot(way) > 0.9 * widest.length(), "at {from}: {widest}");
         assert!((least..0.07).contains(&widest.length()), "at {from}: {widest}");
-        // Their own hand goes along too since the partner's does, and takes a little longer to be back.
-        assert!(off[to - 1].length() < 0.004, "at {from}: {} is left at {to}", off[to - 1]);
+        assert!(off[to - 1].length() < 0.003, "at {from}: {} is left at {to}", off[to - 1]);
         // Whoever has it goes along, by less.
         let partner = partners[from..to].iter().copied().fold(0.0, f32::max);
         assert!((0.0005..0.5 * widest.length()).contains(&partner), "at {from}: the partner by {partner}");

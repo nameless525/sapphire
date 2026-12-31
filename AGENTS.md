@@ -97,6 +97,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L3 | `sapphire_text` | Fonts, shaping, the glyph atlas |
 | L4 | `sapphire_ground` | What presentation asks about surfaces: the scenery and the props, by purpose (presentation, outside the checksum) |
 | L4 | `sapphire_ragdoll` | Ragdolls: death falls and powered reactions, on the physics crate's solver (presentation, outside the checksum) |
+| L4 | `sapphire_response` | How people in a group take a blow, on the physics crate's solver (presentation, outside the checksum) |
 | L4 | `sapphire_world` | Time of day at runtime, light rigs, screen effects, zone streaming |
 | L4 | `sapphire_simulation` | The headless simulation: moves, controller, hits, brains, party, checksums |
 | L4 | `sapphire_gameplay` | The simulation re-exported, with the project's arena, named scenarios and replays |

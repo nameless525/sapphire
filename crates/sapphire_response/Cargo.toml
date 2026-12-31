@@ -1,0 +1,29 @@
+[package]
+name = "sapphire_response"
+description = "How people in a group take a blow: bodies that carry it, and what that adds to each one's pose. Presentation only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# [names] in xtask/layers.toml holds the workspace's crates to these four.
+[dependencies]
+# What a body weighs, how strong it is and how far it bends, and what a blow is.
+sapphire_body.workspace = true
+# The keys that a group's members go by.
+sapphire_contact.workspace = true
+sapphire_math.workspace = true
+# The bodies and their joints.
+sapphire_physics.workspace = true
+
+[dev-dependencies]
+# Whose made-up people the tests strike.
+sapphire_contact_solver.workspace = true
+# The allocation test's counting allocator.
+sapphire_core.workspace = true
+# The IDs that a made-up body's profile carries.
+sapphire_serialize.workspace = true
+
+[lints]
+workspace = true

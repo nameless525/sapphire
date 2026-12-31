@@ -1088,8 +1088,8 @@ The GPU's factor grows down the tiers, from about 0.3 on the desktops to 0.34 to
  L6  Game               game_combat · game_ui · game_flow
  L5  Stage and controls sapphire_stage (a GPU, cooked content and a scene, for an app, a game or the editor's viewport)
                         sapphire_controls · sapphire_cues · sapphire_interaction
- L4  Framework          sapphire_ground · sapphire_ragdoll · sapphire_world · sapphire_simulation · sapphire_gameplay · sapphire_camera · sapphire_sequencer · sapphire_script · sapphire_save
-                        sapphire_patch · sapphire_online (later)
+ L4  Framework          sapphire_ground · sapphire_ragdoll · sapphire_response · sapphire_world · sapphire_simulation · sapphire_gameplay · sapphire_camera · sapphire_sequencer · sapphire_script
+                        sapphire_save · sapphire_patch · sapphire_online (later)
  L3  Subsystems         sapphire_render · sapphire_tod · sapphire_anim · sapphire_physics · sapphire_audio · sapphire_vfx
                         sapphire_ui · sapphire_text · sapphire_input · sapphire_nav · sapphire_body_pose
                         sapphire_contact_solver
@@ -1318,6 +1318,7 @@ pub struct FramePacket {
 | `sapphire_gameplay` | L4 | Project scenarios, arena, replays and the simulation API | `sapphire_simulation` | M2 |
 | `sapphire_ground` | L4 | What presentation asks about surfaces: the scenery round a scene and its props, by purpose ([ADR 0006](adr/0006-how-subsystems-join.md#6-props)) | `sapphire_physics` | M7 |
 | `sapphire_ragdoll` | L4 | Ragdolls: death falls and powered reactions, each in a physics world of its own | `sapphire_physics`, `sapphire_body`, `sapphire_body_pose` | M7 |
+| `sapphire_response` | L4 | How people in a group take a blow: bodies that carry it, and what that adds to each one's pose (§5.34) | `sapphire_physics`, `sapphire_body`, `sapphire_contact` | M7 |
 | `sapphire_camera` | L4 | The camera director: rigs, sphere-cast collision, springs on its own clock, shakes | `sapphire_ground` | M2 |
 | `sapphire_controls` | L5 | Combat's bindings, the mapping from each frame's input to each tick's, and the pause | `sapphire_input`, `sapphire_gameplay` | M2 |
 | `sapphire_cues` | L5 | What a gameplay cue fires: effects, sound, shake, screen effects and rumble, from one table in one frame | `sapphire_gameplay`, `sapphire_audio`, `sapphire_vfx`, `sapphire_camera`, `sapphire_ground`, `sapphire_world` | M2 |
@@ -7046,6 +7047,21 @@ The `resolve` module's "A perfect dodge", `moves`'s "A counter window" and `test
 - **Can't yet:** open an embrace from hanging arms, but for one arm each: the clip does. It knows nothing of what stands around. It takes no contact on the world, a prop or a keep-out, and says so by name.
 - **Memory:** `GroupSize` says it once, for the groups and for a job's `Work`: four members and two ghosts with the rows of `Room::FOUR` on phones (267,984 B beside the `Work` itself), and six and two with those of `Room::SIX` on desktops (309,244 B). 78,720 B of either are what deciding a frame's ticks takes. Between two frames a group keeps 146,960 B, whatever its size. `tests/allocations.rs` holds all three to what `m7-capacity.md` counts, to the byte.
 - **Tests:** `tests/groups.rs` has a named test for each rule, on made-up people. `tests/reach.rs` says what can be held round somebody and how fast it closes, and `tests/shown.rs` plays each kind of hold at 30, 60 and 144 frames a second and asks that nobody jumps, goes through anybody or is let go. `src/tests.rs` makes 60 runs of 400 calls in an order nobody would think of, and checks after each that nobody is in two places, no wish or contact names whoever is gone, no ghost stays past 18 ticks and every contact's end is told once. In every other run the solver has room for three only, so solves are refused too. `tests/allocations.rs` counts none in 300 frames.
+
+### 5.34 `sapphire_response` (L4)
+
+- **Owns:** how people in a group take a blow: the bodies of whoever was pushed, from the blow until they're home, and what those add to the pose that clips and contacts give (`Response::pushed`). It names `sapphire_body`, `sapphire_contact`, `sapphire_math` and `sapphire_physics` alone, and is one of `[solvers]`: none reaches another (ADR 0006). What it gives is only drawn, so the simulation may not reach it. A group's crate alone will ask it (§5.33).
+- **As built (M7 D5):**
+  - **The pose stays the animation's.** What a push adds is a turn a segment and a way for the pelvis (`sapphire_body::Offset`), which begins with a blow and dies away. Between blows nothing is stepped.
+  - **A tick** (`Response::step`) takes everybody's pose without a push, as the frame began and as it ended, how much of the frame had gone by, what the pose doesn't let go of (`Member::led`), whose time stands still and who was struck. All bodies are carried with what the pose's speed changes by, so nobody trails their clip. Then come two steps of half a tick each: every part is turned to its pose by its segment's own strength, the whole person goes home at 2.5 Hz, and the physics crate's `Figure` solves joints and their limits.
+  - **How far and how long,** for somebody of 63 kg who stands while their arms swing: a light blow (2 kg m/s) 22 to 25 mm at most for 19 to 22 ticks, a medium one 36 to 39 mm for 25 to 29, a heavy one 54 to 57 mm for 30 to 35, from any of three sides.
+  - **What's led stays,** to the bit, and holds what hangs from it: a hand that holds stays where it is, and its arm bends. What the pose takes hold of in a recoil goes there by itself, 30% of the way a tick.
+  - **In hitstop** somebody is held as far back as the blow took them in its first two ticks, and goes on with the speeds they had.
+  - **When it ends:** bodies go once every part has been within 5 mm and 3° of the pose for a tick, or 60 ticks after the last blow, and what's left fades over 12 ticks. A cut, a clip that jumps or an answer that can't be drawn ends them too, by the same fade.
+  - **The same at any frame rate:** ticks are the group's, and what's drawn is the last two ticks' push, blended, on the frame's own pose. So the push is up to a tick late, and the animation never.
+- **Can't yet:** push anybody else. Whoever holds somebody who's struck doesn't give way, nor does what stands around. No grip says how hard it's pulled, and nobody goes limp. It isn't in a group yet either.
+- **Memory:** all of it when it's made, for as many as the group has members. A tick allocates nothing (`tests/allocations.rs`, which counts the solver's too).
+- **Tests:** `tests/blows.rs`, on made-up people: a named test for each rule above, at 30, 60 and 144 frames a second.
 
 ---
 

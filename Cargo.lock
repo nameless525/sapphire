@@ -5010,6 +5010,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sapphire_response"
+version = "0.3.0"
+dependencies = [
+ "sapphire_body",
+ "sapphire_contact",
+ "sapphire_contact_solver",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_physics",
+ "sapphire_serialize",
+]
+
+[[package]]
 name = "sapphire_rhi"
 version = "0.3.0"
 dependencies = [

@@ -146,6 +146,48 @@ fn capsule(id: ProxyId) -> ([[f32; 3]; 2], [f32; 2]) {
     }
 }
 
+/// What a segment of a person of 1.7 m weighs, and where. No contact reads it, and a blow does.
+struct Heft {
+    mass: f32,
+    /// About `middle`, along the axes that `turn` gives.
+    inertia: [f32; 3],
+    turn: [f32; 4],
+    middle: [f32; 3],
+}
+
+fn heft(id: SegmentId) -> Heft {
+    use SegmentId as S;
+    let mass = match id {
+        S::Pelvis | S::Chest => 9.0,
+        S::Abdomen | S::LeftThigh | S::RightThigh => 7.0,
+        S::Head => 5.0,
+        S::Neck | S::LeftClavicle | S::RightClavicle | S::LeftFoot | S::RightFoot => 1.0,
+        S::LeftUpperArm | S::RightUpperArm => 2.0,
+        S::LeftForearm | S::RightForearm => 1.3,
+        S::LeftHand | S::RightHand => 0.35,
+        S::LeftShin | S::RightShin => 3.5,
+    };
+    // As even as its capsule, whose middle is its own. A clavicle has none.
+    let of_it = ProxyId::ALL.iter().rfind(|proxy| proxy.segment() == id);
+    let ([a, b], [thick, _]) = of_it.map_or(([[0.0; 3]; 2], [0.05; 2]), |&proxy| capsule(proxy));
+    let [a, b] = [a, b].map(Vec3::from_array);
+    let long = a.distance(b) + 2.0 * thick;
+    let across = mass * (3.0 * thick * thick + long * long) / 12.0;
+    // The capsule's own axis is y.
+    let turn = match (b - a).try_normalize() {
+        Some(along) if along.y.abs() < 0.7 => {
+            quat_from_axis_angle(Vec3::Y.cross(along).normalize(), sapphire_math::det::acos(along.y))
+        }
+        _ => Quat::IDENTITY,
+    };
+    Heft {
+        mass,
+        inertia: [across, mass * thick * thick / 2.0, across],
+        turn: turn.to_array(),
+        middle: ((a + b) / 2.0).to_array(),
+    }
+}
+
 /// A person `scale` × 1.7 m tall.
 pub fn person(scale: f32) -> Body {
     person_with_flesh(scale, &[])
@@ -160,10 +202,10 @@ pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
         binding: SegmentBinding::Joint { joint: id.index() as u16, helpers: Span::default() },
         has_solved_translation: id == SegmentId::Pelvis,
         strength: SegmentStrength { frequency_hz: 4.0, damping_ratio: 1.0 },
-        mass: 3.0,
-        inertia: [0.02, 0.01, 0.02],
-        inertia_turn: [0.0, 0.0, 0.0, 1.0],
-        com_offset: [0.0; 3],
+        mass: heft(id).mass,
+        inertia: heft(id).inertia.map(|about| about * scale * scale),
+        inertia_turn: heft(id).turn,
+        com_offset: heft(id).middle.map(|x| x * scale),
         limit: limit(id),
         pose_weight: POSE_WEIGHTS[id.index()],
     });
@@ -218,7 +260,7 @@ pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
             thigh: 0.42 * scale,
             shin: 0.4 * scale,
             foot: 0.22 * scale,
-            mass: 3.0 * SEGMENTS as f32,
+            mass: SegmentId::ALL.iter().map(|&id| heft(id).mass).sum(),
         },
         ..Physique::none(rig)
     };

@@ -86,6 +86,7 @@ mod limit;
 mod link;
 mod offset;
 mod profile;
+mod segments;
 
 /// The tests' plain body, which names this crate as every other's tests do.
 #[cfg(test)]
@@ -109,3 +110,4 @@ pub use profile::{
     MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, PHYSIQUE_SUB_ASSET, Physique, PhysiqueError,
     Segment, SegmentBinding, SegmentStrength, SelfPair, SoftRegion, Span,
 };
+pub use segments::Segments;

@@ -44,6 +44,7 @@ flowchart TB
         ground[sapphire_ground]
         script[sapphire_script]
         ragdoll[sapphire_ragdoll]
+        response[sapphire_response]
         save_patch["sapphire_save, sapphire_patch, sapphire_sequencer"]
     end
     subgraph L3["L3 subsystems"]
@@ -120,7 +121,7 @@ What the shape buys:
 - **The simulation is headless.** The crates in `[simulation]` (gameplay, physics, moves, nav, timeline, script and their plain data) may never reach SDL, wgpu, the renderer, the world, animation, input or the platform, so a replay builds fast and runs with no window or GPU ([m2-plan.md](m2-plan.md) §3).
 - **The pipeline links no renderer.** `[cooker]` forbids render, world, physics and the mixers in `sapphire_pipeline`'s tree, so a shader edit doesn't rebuild the cooker and a cook reads only plain cooked formats ([spec §4.1's A8 note](engine-spec.md#41-layer-map)).
 - **Dev tools enter only through apps.** Dev-only crates (the overlay, hot reload, live link, the playtest recorder) are reached through an app's `dev` or `playtest` feature, so a store build can't link them (rule R8, [spec §1.4](engine-spec.md#14-engine-rules-enforced-in-review-and-ci)).
-- **Solvers never see each other** ([ADR 0006](adr/0006-how-subsystems-join.md)). A crate that solves one thing takes plain data and gives plain data, and what needs two of them sits above both. `check-layers` refuses any path between two crates in `[solvers]`. `sapphire_ragdoll` and `sapphire_contact_solver` are there so far.
+- **Solvers never see each other** ([ADR 0006](adr/0006-how-subsystems-join.md)). A crate that solves one thing takes plain data and gives plain data, and what needs two of them sits above both. `check-layers` refuses any path between two crates in `[solvers]`. `sapphire_ragdoll`, `sapphire_response` and `sapphire_contact_solver` are there so far.
 - **Presentation asks one ground.** Feet, ragdolls, the camera, footsteps, floaters and sound ask `sapphire_ground`, which the scene owns, and each question says what it's for. The simulation asks its own world, and `check-layers` keeps it and the solvers from this one.
 - **Nothing depends on a tool** (rule R1). Tools run each other as processes: xtask runs the pipeline, the replay runner and the testkit.
 
@@ -157,7 +158,7 @@ Of this the rules `check-layers` holds are built, the contact solver, the groups
 | Crate | Layer | Will hold |
 |---|---|---|
 | `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, what keeps bodies out of each other and of obstacles, going on from the last tick's pose, and lanes |
-| `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
+| `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate. Built so far: whoever is struck gives way and comes back, on their own. Nobody pushes anybody yet |
 | `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far: members, clock, contacts, judging, events, and poses that never jump. No pushes |
 
 ## The content pipeline

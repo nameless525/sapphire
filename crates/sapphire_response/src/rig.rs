@@ -1,0 +1,209 @@
+//! A body as parts that a figure moves, with the joints between them.
+
+use std::f32::consts::PI;
+use std::iter::successors;
+
+use sapphire_body::{Body, Frame, JointLimit, Link, SegmentId, SegmentStrength};
+use sapphire_math::det::{quat_conjugate, quat_rotate};
+use sapphire_math::{Quat, Vec3};
+use sapphire_physics::Shape;
+use sapphire_physics::dynamics::{Hung, Joint, JointLimit as Limit, MOST_SLACK, Part, carried};
+
+use crate::Pose;
+
+/// How many parts somebody has at most.
+pub(crate) const PARTS: usize = 17;
+
+/// Whose part each is: every segment's but the clavicles', which lie in the chest. Each comes after the one it hangs from.
+pub(crate) const SEGMENTS: [SegmentId; PARTS] = [
+    SegmentId::Pelvis,
+    SegmentId::Abdomen,
+    SegmentId::Chest,
+    SegmentId::Neck,
+    SegmentId::Head,
+    SegmentId::LeftUpperArm,
+    SegmentId::RightUpperArm,
+    SegmentId::LeftForearm,
+    SegmentId::RightForearm,
+    SegmentId::LeftHand,
+    SegmentId::RightHand,
+    SegmentId::LeftThigh,
+    SegmentId::RightThigh,
+    SegmentId::LeftShin,
+    SegmentId::RightShin,
+    SegmentId::LeftFoot,
+    SegmentId::RightFoot,
+];
+
+/// The pelvis's place among them.
+pub(crate) const PELVIS: usize = 0;
+
+/// The least of a part's moments of inertia, as a share of its greatest. A pull trembles where it's under a half.
+const LEAST_INERTIA: f32 = 0.7;
+
+/// The least an elbow may stray, in radians: some, for the solver.
+const LEAST_SLACK: f32 = 1e-3;
+
+/// What a figure takes for a part that somebody hasn't.
+pub(crate) const NO_PART: Part = Part { shape: SHAPE, mass: 1.0, inertia: Vec3::ONE };
+
+/// Nobody meets anybody or anything yet, so this is no more than a size that the solver takes.
+const SHAPE: Shape = Shape::Sphere { radius: 0.05 };
+
+/// A segment as a part.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Piece {
+    /// Its middle of mass and the axes of its inertia, in its segment's frame.
+    pub own: Frame,
+    /// With the mass of what rides it, such as the clavicles on a chest.
+    pub part: Part,
+    pub strength: SegmentStrength,
+    /// How heavy it and all that hangs from it are about its joint, kg m². The pelvis has none, so it's about its middle.
+    pub carried: f32,
+    /// None for the pelvis.
+    pub hinge: Option<Hinge>,
+}
+
+/// What hangs a part from the one above it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hinge {
+    /// The place of the part above.
+    pub above: usize,
+    link: Link,
+    /// Where the socket is in the segment above as the body rests, and how it's turned.
+    seat: Frame,
+}
+
+/// Somebody's parts, each in its place in [`SEGMENTS`]. A neck without a joint of its own is none.
+pub(crate) type Pieces = [Option<Piece>; PARTS];
+
+/// The nearest segment that has a part, from `id` up, by its place.
+fn place_of(body: &Body, id: Option<SegmentId>) -> Option<usize> {
+    successors(id, |id| id.parent())
+        .find_map(|id| SEGMENTS.iter().position(|&part| part == id && body.ride(id).on == id))
+}
+
+/// What a body is made of, all of it as the body says: nothing here is tuned.
+pub(crate) fn pieces(body: &Body) -> Pieces {
+    let mut masses = [0.0; PARTS];
+    for &id in SegmentId::ALL {
+        if let Some(place) = place_of(body, Some(id)) {
+            masses[place] += body.segment(id).mass;
+        }
+    }
+    let rest = body.rest();
+    let under_parents: Pose = std::array::from_fn(|index| {
+        let above = SegmentId::ALL[index].parent().map(|id| rest[id.index()]);
+        above.map_or(rest[index], |above| above.inverse().then(rest[index]))
+    });
+    let mut hung = [Hung::default(); PARTS + 1];
+    // The pelvis hangs from nothing, about its own middle.
+    let mut joints = [([PARTS, PELVIS], Vec3::ZERO); PARTS];
+    let mut count = 0;
+    let mut pieces: Pieces = std::array::from_fn(|place| {
+        let id = SEGMENTS[place];
+        let segment = (body.ride(id).on == id).then(|| body.segment(id))?;
+        // What rides it lies close, so it's taken for more of the same.
+        let mass = masses[place];
+        let moments = Vec3::from_array(segment.inertia) * (mass / segment.mass);
+        let own = Frame {
+            translation: Vec3::from_array(segment.com_offset),
+            rotation: Quat::from_array(segment.inertia_turn),
+        };
+        let at = rest[id.index()];
+        let middle = at.point(own.translation);
+        hung[place] = Hung::new(mass, moments, middle);
+        let hinge = place_of(body, id.parent()).and_then(|above| {
+            let link = body.link(SEGMENTS[above], id)?;
+            Some(Hinge { above, link, seat: link.seat(&under_parents) })
+        });
+        joints[count] =
+            hinge.map_or(([PARTS, place], middle), |hinge| ([hinge.above, place], at.translation));
+        count += 1;
+        let inertia = moments.max(Vec3::splat(LEAST_INERTIA * moments.max_element()));
+        let part = Part { shape: SHAPE, mass, inertia };
+        Some(Piece { own, part, strength: segment.strength, carried: 0.0, hinge })
+    });
+    let mut weights = [0.0; PARTS];
+    carried(&mut hung, joints[..count].iter().copied(), &mut weights);
+    for (&([_, child], _), &weight) in joints[..count].iter().zip(&weights) {
+        if let Some(piece) = &mut pieces[child] {
+            piece.carried = weight;
+        }
+    }
+    pieces
+}
+
+/// The joint that hangs `place` from the part above it, in a pose, with how far it goes there. `first` is where the figure has
+/// somebody's first part.
+pub(crate) fn joint(
+    pieces: &Pieces,
+    place: usize,
+    first: usize,
+    pose: &Pose,
+    limit: &JointLimit,
+) -> Option<Joint> {
+    let piece = pieces[place].as_ref()?;
+    let Hinge { above, link, seat } = piece.hinge?;
+    let parent = pieces[above].as_ref()?.own;
+    // Where nothing can move the socket it stays to the bit, and so does what the solver keeps for the joint.
+    let seat = if link.moves() { link.seat(pose) } else { seat };
+    let axes = limit.axes(seat.rotation).unwrap_or([[Vec3::Y; 2], [Vec3::X; 2]]);
+    let into = |frame: Frame, v: Vec3| quat_rotate(quat_conjugate(frame.rotation), v);
+    let [axis, reference] =
+        axes.map(|[above, own]| [into(parent, above).normalize(), into(piece.own, own).normalize()]);
+    Some(Joint {
+        parent: first + above,
+        child: first + place,
+        anchor: [
+            into(parent, seat.translation - parent.translation),
+            into(piece.own, -piece.own.translation),
+        ],
+        axis,
+        reference,
+        limit: match *limit {
+            JointLimit::SwingTwist { swing, twist, .. } => Limit::Ball { swing, twist },
+            JointLimit::Hinge { range: [min, max], slack, turn, .. } => {
+                Limit::LooseHinge { min, max, slack: slack.clamp(LEAST_SLACK, MOST_SLACK), turn }
+            }
+            // A body bounds how far a hand is turned from the upper arm, and no joint of a figure sees that. The pull holds it.
+            JointLimit::Wrist { swing, .. } => Limit::Ball { swing, twist: [-PI, PI] },
+            JointLimit::Free => Limit::Ball { swing: [-PI, PI, -PI, PI], twist: [-PI, PI] },
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_body::Joints;
+    use sapphire_math::Transform;
+    use sapphire_serialize::AssetId;
+
+    use super::*;
+    use crate::plain;
+
+    /// Everything that a body weighs is in some part, whether it has a neck or not, and every part but the pelvis hangs from
+    /// one that comes before it.
+    #[test]
+    fn a_body_is_whole_in_its_parts() {
+        let rig = AssetId::from_bytes([7; 16]);
+        let (profile, parents) = plain::body(rig);
+        let rest = vec![Transform { translation: Vec3::NEG_Y * 0.1, ..Transform::IDENTITY }; parents.len()];
+        let joints = Joints { parents: &parents, rest: &rest };
+        let body = Body::new(profile, rig, joints).expect("made for it").expect("a body");
+        let pieces = pieces(&body);
+        let all: f32 = SegmentId::ALL.iter().map(|&id| body.segment(id).mass).sum();
+        let parts: f32 = pieces.iter().flatten().map(|piece| piece.part.mass).sum();
+        assert!((parts / all - 1.0).abs() < 1e-5, "{parts} of {all} kg");
+        for (place, piece) in pieces.iter().enumerate() {
+            let Some(piece) = piece else {
+                assert_eq!(SEGMENTS[place], SegmentId::Neck, "this one has no joint for it");
+                continue;
+            };
+            assert_eq!(piece.hinge.is_none(), place == PELVIS);
+            assert!(piece.hinge.is_none_or(|hinge| hinge.above < place && pieces[hinge.above].is_some()));
+            let [least, most] = [piece.part.inertia.min_element(), piece.part.inertia.max_element()];
+            assert!(least >= 0.69 * most, "part {place} would tremble");
+        }
+    }
+}

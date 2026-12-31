@@ -5,8 +5,8 @@
 //! before anything is hung on them, so whoever reads a drawn pose reads a member's like anybody's, and needn't know
 //! of groups.
 //!
-//! - **[`Joins::settle`]**, once everyone's listed: whoever isn't here any more or falls is torn out, those who have
-//!   left get what they keep, and everybody in a group takes one pace.
+//! - **[`Joins::settle`]**, once everyone's listed: whoever isn't here any more, falls or was stood somewhere else is
+//!   torn out, those who have left get what they keep, and everybody in a group takes one pace.
 //! - **The poses**, each in its own job: `GraphDriver::join_pose`, after IK. A member's job stops there.
 //! - **[`Joins::finish`]**, once everyone's posed: a job a group solves it, then writes and finishes its members. So
 //!   they wait for their own group alone, and nobody else waits for any.
@@ -252,7 +252,7 @@ impl Joins {
     /// than one.
     pub(super) fn finish(&mut self, world: &mut World, lines: &mut [Listed], ground: &Ground, jobs: bool) {
         for seat in &mut self.seats {
-            // Known only now, and it leaves nothing to draw them on with.
+            // A graph that jumped by itself is known only now, and it leaves nothing to draw them on with.
             let why = world.get_mut::<GraphDriver>(seat.entity).and_then(|mut driver| driver.leaves_now());
             if let Some(why) = why {
                 self.groups.tear(seat.who, why);
@@ -341,14 +341,18 @@ impl GroupJob<'_, '_> {
     }
 }
 
-/// Why whoever's there can't stay as they're `listed`: they fall, or are drawn at another size than when they came. Their
-/// body is of that size, and no hold is solved for one that grows.
+/// Why whoever's there can't stay as they're `listed`: they're somewhere else at once, or fall, or are drawn at another
+/// size than when they came. Their body is of that size, and no hold is solved for one that grows.
 fn why_not(world: &World, listed: &Listed) -> Option<Torn> {
     let is_as_large = || {
         let driver = world.get::<GraphDriver>(listed.entity);
         driver.is_some_and(|driver| driver.membership.placed(&listed.root).is_some())
     };
-    if listed.falls { Some(Torn::Fell) } else { (!is_as_large()).then_some(Torn::Forced) }
+    match listed {
+        Listed { cut: true, .. } => Some(Torn::Moved),
+        Listed { falls: true, .. } => Some(Torn::Fell),
+        _ => (!is_as_large()).then_some(Torn::Forced),
+    }
 }
 
 /// Whether whoever has `seat` is still who took it: neither gone nor with another mesh or one that's just landing.

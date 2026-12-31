@@ -276,6 +276,7 @@ impl Stage {
                 for person in people {
                     let mut listed = Listed::standing(person.entity, person.root);
                     (listed.pace, listed.ticks) = (person.pace, Some(person.ticks));
+                    listed.cut = person.cut;
                     listed.falls = person.fall.as_ref().is_some_and(|fall| fall.is_active() || fall.waits());
                     list.add(listed);
                 }
@@ -285,6 +286,9 @@ impl Stage {
                     let listed = *everyone.of(person.entity).expect("listed");
                     let since = person.down.map(|began| person.ticks - began);
                     let blow = |position| CombatInput { name: DOWN, serial: 1, position };
+                    if !listed.pace.updates() {
+                        continue;
+                    }
                     let input = GraphInput {
                         ticks: person.ticks,
                         combat: since.filter(|&since| since < 20.0).map(blow),
@@ -292,9 +296,6 @@ impl Stage {
                         cut: std::mem::take(&mut person.cut),
                         ..GraphInput::default()
                     };
-                    if !listed.pace.updates() {
-                        continue;
-                    }
                     let (driver, render, figure, rig) =
                         query.get_mut(scene.world_mut(), person.entity).expect("spawned");
                     let springs = SpringTurn { run: true, floor: false, wind: Vec3::ZERO };
@@ -639,7 +640,9 @@ enum Leaves {
 }
 
 /// Whoever leaves goes back to their own clip, and nobody's hand jumps by it: not theirs, and not that of whoever is
-/// left. It's all over within a second.
+/// left. It's all over within a second. **But for one:** if somebody is somewhere else at once, the hand of whoever is
+/// left is at its own clip with the next tick, 0.4 m away. The crate just ends such a hold, and is to bound that hand by
+/// its pace. Then it's watched here too.
 #[test]
 fn each_way_out_of_a_hold() {
     use Leaves::*;
@@ -704,6 +707,25 @@ fn each_way_out_of_a_hold() {
             let [own, there] = [&alone, &stage].map(|stage| stage.joint(0, hand).w_axis);
             assert!(own.distance(there) < 1e-4, "{way:?}: {} m from the clip", own.distance(there));
         }
+    }
+}
+
+/// Somebody far off is stood elsewhere while the group rests between two poses. The hand that held theirs doesn't go
+/// after them: it's where its own clip has it, as if nobody had been there.
+#[test]
+fn nobody_reaches_after_whoever_is_stood_elsewhere() {
+    let mut stage = Stage::shaking(SWAYS);
+    stage.people.iter_mut().for_each(|person| person.pace = AnimPace::Hold { off_screen: false });
+    stage.frame(1.0);
+    stage.people[0].root.w_axis += Vec3::new(6.0, 0.0, 3.0).extend(0.0);
+    stage.people[0].cut = true;
+    let mut alone = Stage::pairs(SWAYS, 1);
+    alone.frames(63, 1.0);
+    for frame in 0..4 {
+        stage.frame(1.0);
+        assert_eq!(stage.left(), (frame == 0).then_some(Some(Torn::Moved)));
+        let off = stage.palm(1).distance(alone.palm(1));
+        assert!(off < 1e-4, "{off} m from its clip in frame {frame}");
     }
 }
 

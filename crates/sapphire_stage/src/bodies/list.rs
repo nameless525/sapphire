@@ -33,6 +33,9 @@ pub struct Listed {
     pub ticks: Option<f64>,
     /// Whether a ragdoll has it or is to have it from this frame on. Then nobody else moves it.
     pub falls: bool,
+    /// Whether its pass has stood it somewhere else at once, or started it afresh. Its graph hears of that with its next
+    /// pose, but whoever it's joined with can't wait for that.
+    pub cut: bool,
     /// What its frame did, once it's posed. Read from a [`Finished`](super::Finished) frame, as its pose is.
     pub(super) outcome: Outcome,
 }
@@ -42,7 +45,7 @@ impl Listed {
     #[must_use]
     pub fn standing(entity: Entity, root: Mat4) -> Self {
         let pace = AnimPace::Hold { off_screen: false };
-        Self { entity, root, pace, ticks: None, falls: false, outcome: Outcome::default() }
+        Self { entity, root, pace, ticks: None, falls: false, cut: false, outcome: Outcome::default() }
     }
 
     /// Draws it where it stands, by its own `transform`: touched only when it moved, since extraction watches it.

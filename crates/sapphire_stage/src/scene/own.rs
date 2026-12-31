@@ -193,7 +193,7 @@ impl Scene {
             }
             listed.pace = AnimPace::FULL;
             self.own.graph = Some(GraphFrame { input, travel });
-            listed.ticks = Some(input.ticks);
+            (listed.ticks, listed.cut) = (Some(input.ticks), input.cut);
             // Its defeat falls, with `--ragdoll-drop` (M6 A11): thrown as a heavy blow from in front throws a
             // fighter, the script having no blow of its own.
             if let Some(fall) = &mut self.graph_fall
@@ -236,7 +236,7 @@ impl Scene {
             own.set_if_neq(mesh);
         }
         let mut listed = Listed::standing(partner.entity, root);
-        (listed.pace, listed.ticks) = (AnimPace::FULL, Some(input.ticks));
+        (listed.pace, listed.ticks, listed.cut) = (AnimPace::FULL, Some(input.ticks), input.cut);
         if let Some(mut transform) = entity.get_mut::<RenderTransform>() {
             listed.draw_at_root(&mut transform);
         }

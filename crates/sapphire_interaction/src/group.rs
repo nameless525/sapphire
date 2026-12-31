@@ -768,9 +768,9 @@ impl Group {
     /// with their partners'. Gives whether anybody's answer is still ahead of what's drawn of them.
     ///
     /// **Whoever has a pace is drawn as the answer has them,** since that came no farther than it. Only after a jump that no
-    /// solve made does what's drawn go there by itself, as a [`Kept`] fades, `ticks` of it a frame: once somebody new is in,
-    /// whose tries have moved them apart from the others, for the partners of somebody whose clip was cut, and for whoever
-    /// is new again.
+    /// solve made does what's drawn go there by itself, as a [`Kept`] fades, `ticks` of it a frame: for somebody new, whom a
+    /// good try has at its answer at once and whose clip drew them until now, for whoever made room for them, for the
+    /// partners of somebody whose clip was cut, and for whoever is new again.
     fn show(&mut self, work: &Work, solved: &Solved, ticks: f32) -> bool {
         let origin = self.origin.unwrap_or_default();
         let mut is_behind = false;
@@ -792,7 +792,7 @@ impl Group {
                 None => (seat.added.clone(), seat.added.on(target)),
             };
             let most = Kept::MOST_WAY * NEARLY * ticks;
-            if seat.drawn.is_some() && seat.added.way_to(&answer, &seat.body, target) > most {
+            if seat.added.way_to(&answer, &seat.body, target) > most {
                 seat.added = seat.added.toward(&answer, ticks, &seat.body, target);
                 seat.drawn = Some(seat.added.on(target));
                 is_behind = true;

@@ -2004,3 +2004,23 @@ fn whoever_joins_far_away_moves_nobody() {
         }
     }
 }
+
+/// Two who only stand there join in each other, and what moves them apart begins at their clips.
+#[test]
+fn whoever_joins_comes_from_their_clip() {
+    let mut came_in = 0;
+    for turn in 0..12_u8 {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.15, f32::from(turn) * PI / 6.0)]);
+        stage.together(&[0, 1]);
+        for _ in 0..40 {
+            let before = [0, 1].map(|one| stage.actors[one].drawn);
+            stage.frame(TICK);
+            for (actor, before) in stage.actors.iter().zip(&before) {
+                let went = farthest(&stage, before, &actor.drawn);
+                assert!(went < 1.05 * Kept::MOST_WAY, "{turn}: {went} m in a tick");
+            }
+        }
+        came_in += usize::from(stage.actors.iter().any(|actor| apart(&actor.drawn, &actor.clip) > 0.05));
+    }
+    assert!(came_in > 6, "only {came_in} were moved at all");
+}

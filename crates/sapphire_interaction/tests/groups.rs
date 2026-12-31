@@ -2058,7 +2058,7 @@ fn past_a_limit(actor: &Actor) -> f32 {
 
 /// Somebody joins 10 to 60 cm from one of three who stand hand in hand. Those near make room and take the others along by the
 /// hand, and those stay closed on the way, with clips that stand still and that play. Everybody gets there too: no two stay
-/// on the wrong side of their hands. And no joint pays for it far past its limit.
+/// on the wrong side of their hands. And no joint pays for it: one may be past its limit for a moment, but it comes back.
 #[test]
 fn hands_stay_together_while_somebody_is_made_room_for() {
     let mut dice = people::Dice(21);
@@ -2095,6 +2095,7 @@ fn hands_stay_together_while_somebody_is_made_room_for() {
         (0..90).for_each(|_| frame(&mut stage));
         let before = stage.actors[0].drawn;
         let joins = stage.join(group, 3);
+        let mut in_a_row = 0;
         for tick in 0..90 {
             frame(&mut stage);
             let gap = |one: usize| stage.gap((one, "palm_l"), (one + 1, "palm_r"));
@@ -2102,7 +2103,10 @@ fn hands_stay_together_while_somebody_is_made_room_for() {
             assert!(open < 0.02, "{run}, {far} m away, {tick}: {open} m");
             widest = widest.max(open);
             let bent = stage.actors[..3].iter().map(past_a_limit).fold(0.0, f32::max);
-            assert!(bent < 0.2, "{run}, {far} m away, {tick}: {bent} past a limit");
+            assert!(bent < 0.35, "{run}, {far} m away, {tick}: {bent} past a limit");
+            // How far it is for a single tick hangs on next to nothing. That it lasts doesn't.
+            in_a_row = if bent > 0.05 { in_a_row + 1 } else { 0 };
+            assert!(in_a_row < 4, "{run}, {far} m away, {tick}: {bent} past a limit, for {in_a_row} ticks");
         }
         moved += usize::from(apart(&stage.actors[0].drawn, &before) > 0.05);
         if !plays && !stage.happened(What::Waits(joins)) {

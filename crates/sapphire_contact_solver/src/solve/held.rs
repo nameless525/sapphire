@@ -13,7 +13,7 @@
 //! contact on its way doesn't go first, or a hand that has to come round somebody would go straight at them. Nor does a
 //! sole: the ankle would pay for it, far past its limit, as somebody is pushed over.
 //!
-//! **A limit that's broken is in force here,** also where it isn't in the whole step. There the rest of the step brings the
+//! **A limit that's broken is in force here,** as far as there's room, also where it isn't in the whole step. There the rest of the step brings the
 //! joint back, and here that may be cut off, tick after tick.
 
 use super::{Taken, Work};

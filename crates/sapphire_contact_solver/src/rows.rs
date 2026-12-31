@@ -895,7 +895,7 @@ impl<R: Real> Rows<R> {
         }
     }
 
-    /// Puts the limits in force that are broken and aren't, as many as there's room for, and lists them in `new`.
+    /// Puts each limit in force that's broken and isn't, if there's room for it, and lists them in `new`.
     pub fn take_up_broken_limits(&mut self, new: &mut Vec<u16>) {
         new.clear();
         for at in 0..self.list.len() {
@@ -906,9 +906,9 @@ impl<R: Real> Rows<R> {
             row.on = true;
             if self.numbers() > self.most[1] {
                 self.list[at].on = false;
-                return;
+            } else {
+                new.push(at as u16);
             }
-            new.push(at as u16);
         }
     }
 
@@ -1208,7 +1208,9 @@ mod tests {
     use sapphire_body::SegmentId;
 
     use super::*;
-    use crate::common::{Left, Right, Scene};
+    use crate::common::{Dice, Left, Right, Scene, heap};
+    use crate::report::Room;
+    use crate::solve::Work;
     use crate::tuning::ARM_GIVES;
 
     /// A hand holds as firmly as its kind says, however easily its arm gives: what the arm gives more is taken out once.
@@ -1224,6 +1226,43 @@ mod tests {
             let of_its_kind = hold(problem.goals[hand].kind).softness;
             assert!((softness * ARM_GIVES / of_its_kind - 1.0).abs() < 1e-5, "{softness}");
         });
+    }
+
+    /// Broken limits are taken up while there's room, also behind one that had none, and never beyond it.
+    #[test]
+    fn broken_limits_are_taken_up_as_far_as_they_fit() {
+        let scene = heap(&mut Dice(4), 3, 0.5, 0.1);
+        let mut work = Work::<f64>::new(Room::EIGHT);
+        scene.problem(1, |problem| work.solve(problem)).expect("it's solved");
+        let rows = &mut work.rows;
+        let put_off = |rows: &mut Rows<f64>| {
+            for row in &mut rows.list {
+                (row.on, row.waits) = (row.why != Why::Limit && row.can_change(), false);
+                if row.why == Why::Limit {
+                    row.error = -0.1;
+                }
+            }
+        };
+        let (mut new, mut left_out) = (Vec::new(), 0);
+        put_off(rows);
+        let bare = rows.numbers();
+        rows.take_up_broken_limits(&mut new);
+        let (all, whole) = (new.len(), rows.numbers());
+        for room in bare..whole {
+            rows.most[1] = room;
+            put_off(rows);
+            rows.take_up_broken_limits(&mut new);
+            assert!(rows.numbers() <= room, "{} numbers in a room of {room}", rows.numbers());
+            left_out += all - new.len();
+            for at in 0..rows.list.len() {
+                if rows.list[at].why == Why::Limit && !rows.list[at].on && rows.list[at].can_change() {
+                    rows.list[at].on = true;
+                    assert!(rows.numbers() > room, "row {at} would have had room in {room}");
+                    rows.list[at].on = false;
+                }
+            }
+        }
+        assert!(all > 5 && left_out > 100, "of {all} limits {left_out} were left out in all");
     }
 
     #[test]

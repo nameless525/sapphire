@@ -26,7 +26,7 @@ use sapphire_stage::turntable::Turntable;
 
 #[path = "../../../../crates/sapphire_stage/tests/limbed/mod.rs"]
 pub(super) mod limbed;
-use limbed::limbed;
+use limbed::{limbed, plain};
 
 const HIPS: [f32; 3] = [0.0, 0.8, 0.0];
 

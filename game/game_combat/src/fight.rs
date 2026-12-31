@@ -4059,9 +4059,6 @@ mod falls_tests;
 #[cfg(all(test, feature = "dev"))]
 mod live_terrain_tests;
 #[cfg(test)]
-#[path = "../../../crates/sapphire_body/tests/plain/mod.rs"]
-mod plain;
-#[cfg(test)]
 mod posing_tests;
 #[cfg(test)]
 mod scene_tests;

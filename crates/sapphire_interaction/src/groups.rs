@@ -184,6 +184,9 @@ impl Groups {
     /// bodies. They give way, what they hold stays held, and they come back. Several before that tick add up. False if they're
     /// drawn as if nothing had hit them: they're in no group, they still wait to come in, or as many groups as may be are at
     /// it ([`Caps::responses`]).
+    ///
+    /// **True is said of that tick, and only whoever is still there takes the blow.** If they're out before it, by
+    /// [`Self::tear`], or by [`Self::part`] with nothing holding them, it's gone, and what they keep has nothing of it.
     pub fn strike(&mut self, who: Who, blow: Blow) -> bool {
         let Some((key, member)) = self.seat(who) else { return false };
         let Self { groups, responses, .. } = self;

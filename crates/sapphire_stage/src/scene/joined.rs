@@ -83,7 +83,7 @@ impl Scene {
     /// Somebody in a group is hit, `blow` in the world's space, and from the next frame on they give way to it and come
     /// back, still holding whom they hold. False if no body answers for them: they're in no group, their group isn't
     /// posed yet, the tier has no bodies to spare ([`Groups::strike`]), or a frame has the groups. Then a hit is what
-    /// it is for anybody else.
+    /// it is for anybody else. So it is after a true one too, for whoever leaves the group before that frame.
     pub fn hit(&mut self, entity: Entity, blow: Blow) -> bool {
         let Some(who) = self.who(entity) else { return false };
         self.groups_mut().is_some_and(|groups| groups.strike(who, blow))

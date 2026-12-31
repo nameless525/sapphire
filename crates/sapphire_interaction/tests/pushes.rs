@@ -361,6 +361,51 @@ fn whoever_leaves_takes_the_push_along() {
     assert!(most < 0.004, "{most} m");
 }
 
+/// Struck and gone before the next tick: nothing of the blow is seen on them or on whoever stays, and the bodies are there
+/// for somebody else. Struck once they're gone, they're told.
+#[test]
+fn whoever_leaves_before_the_tick_takes_no_blow_along() {
+    let leave = |strikes: bool, tears: bool| {
+        let (mut stage, group, _) = shaking(1);
+        if !tears {
+            // Nothing holds them any more, so they're out as soon as they're told to go.
+            stage.want(group, &[]);
+            stage.frames(40);
+        }
+        assert!(!strikes || stage.groups.strike(who(0), blow(2, 0)));
+        if tears {
+            stage.groups.tear(who(0), Torn::Forced)
+        } else {
+            stage.groups.part(who(0))
+        }
+        assert!(!stage.groups.strike(who(0), blow(2, 0)), "they're out");
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            stage.frame(TICK);
+            seen.push(drawn(&stage)[1]);
+        }
+        let mut pose = stage.actors[0].clip;
+        if let Some((_, kept)) = stage.kept.first_mut() {
+            kept.lay_on(&stage.body, &mut pose, 0);
+        }
+        seen.push(pose);
+        (stage, seen)
+    };
+    for tears in [true, false] {
+        let ((mut stage, struck), (_, quiet)) = (leave(true, tears), leave(false, tears));
+        assert!(struck.iter().zip(&quiet).all(|(one, other)| is_same(one, other)), "torn: {tears}");
+        assert!(stage.groups.strike(who(1), blow(1, 0)), "torn: {tears}, and the bodies are free");
+    }
+
+    // Whoever still has to let go is there for the tick, and gives way until they're out.
+    let (mut stage, ..) = shaking(1);
+    stage.groups.part(who(0));
+    let before = drawn(&stage)[0];
+    assert!(stage.groups.strike(who(0), blow(2, 0)));
+    stage.frames(2);
+    assert!(apart(&drawn(&stage)[0], &before) > 0.03);
+}
+
 /// A trunk goes with a blow, whoever's hand is on it, and the hand stays where it was.
 #[test]
 fn a_hand_on_a_chest_holds_nobody_up() {

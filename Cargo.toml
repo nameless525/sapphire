@@ -457,6 +457,8 @@ similar = { version = "2.7.0", default-features = false }
 [patch.crates-io]
 # Its Luau compiler made optional, so a shipping game can leave it out (M7 ED12): third_party/mlua-sys/SOURCE.md.
 mlua-sys = { path = "third_party/mlua-sys" }
+# 30.0.2 as published, for the fix that follows: third_party/wgpu-hal/SOURCE.md.
+wgpu-hal = { path = "third_party/wgpu-hal" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

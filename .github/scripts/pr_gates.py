@@ -11,8 +11,8 @@ compare API read at most are no limit).
 
 - **WARP** runs on a pull request whose change touches `WARP_PATHS`: the packages its shards test (the renderer, the
   RHI, the world, the overlay, the stage, the sandbox, combat and the game's interface), any shader, the workspace's
-  manifests and lock file (wgpu is pinned there), and WARP's workflow and scripts. On `main` its own workflow runs on
-  every push, as before.
+  manifests and lock file (wgpu is pinned there), our copy of wgpu-hal, and WARP's workflow and scripts. On `main`
+  its own workflow runs on every push, as before.
 - **The flash lanes** are `flash_lanes.lanes`'s.
 - **Dependabot's weekly actions bump takes neither** (`actions_bump`, M6 line 50): its branch is
   `dependabot/github_actions/…`, it changes only files in `.github/workflows` and `.github/actions`, and every line
@@ -59,6 +59,7 @@ WARP_PATHS = (
     "Cargo.lock",
     ".cargo/*",
     "rust-toolchain.toml",
+    "third_party/wgpu-hal/*",
     ".github/workflows/ci.yml",
     ".github/workflows/gpu-tests-warp.yml",
     ".github/scripts/setup_rust.py",

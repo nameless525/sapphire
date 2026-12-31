@@ -37,7 +37,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `bench/` | The benchmark's documents only (a district, prefabs, procedural texture specs, figure specs): `cargo xtask bench-content` generates and cooks them under `target/bench/`, never committed or shipped ([bench/README.md](bench/README.md)) |
 | `tests/` | `golden/` (scenes.ron and reference PNGs per backend), `replays/` (`.sreplay` files and per-architecture checksums), `saves/` (save fixtures) |
 | `platform/` | Per-platform packaging: `android/` (Gradle), `ios/`, `macos/`, `windows/`, the icon, `identity.toml`, `patch.toml`, `steam.toml` |
-| `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them, never edited in place ([its README](third_party/jolt/README.md)); `mlua-sys/`, the crates.io package with a change of ours, which its `SOURCE.md` explains |
+| `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them, never edited in place ([its README](third_party/jolt/README.md)); `mlua-sys/`, the crates.io package with a change of ours, which its `SOURCE.md` explains; `wgpu-hal/`, the same |
 | `docs/` | Spec, plans, runbooks, handoffs, ADRs, store checklists ([index](docs/README.md)) |
 | `research_notes/`, `reports/` | Background reading behind the packages (web research, marked unverified where it is) |
 | `.github/` | CI workflows, composite actions, CI scripts (the privacy guard among them) |

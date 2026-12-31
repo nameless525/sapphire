@@ -141,4 +141,4 @@ The spec's [milestones](docs/engine-spec.md#10-milestones) have each one's exit 
 
 ## License
 
-Sapphire is licensed under the [MIT License](LICENSE). Third-party content in [content/third_party/](content/third_party/) keeps its own licenses (CC0, the SIL Open Font License and the VRM Public License 1.0); each folder's `SOURCE.md` gives its author, source and terms. So does [third_party/](third_party/), which holds MIT-licensed code with changes.
+Sapphire is licensed under the [MIT License](LICENSE). Third-party content in [content/third_party/](content/third_party/) keeps its own licenses (CC0, the SIL Open Font License and the VRM Public License 1.0); each folder's `SOURCE.md` gives its author, source and terms. So does [third_party/](third_party/), which holds code under the MIT License, or under it or Apache-2.0, with changes.

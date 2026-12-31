@@ -1844,6 +1844,22 @@ mod tests {
         );
     }
 
+    /// `wgpu-hal` is our copy, changed for one version (third_party/wgpu-hal/SOURCE.md). Cargo only warns that a
+    /// patch goes unused, so a `wgpu` moved without it would build crates.io's again.
+    #[test]
+    fn the_wgpu_hal_a_build_links_is_our_copy() {
+        let lock = std::fs::read_to_string(workspace::root().join("Cargo.lock")).unwrap();
+        let lock: toml::Table = lock.parse().unwrap();
+        let held: Vec<_> = lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|package| package["name"].as_str() == Some("wgpu-hal"))
+            .map(|package| (package["version"].as_str().unwrap(), package.get("source")))
+            .collect();
+        assert_eq!(held, [("30.0.2", None)], "third_party/wgpu-hal/SOURCE.md says how to take another");
+    }
+
     #[test]
     fn comparison_and_symbol_readers_are_tool_only() {
         let mut policy = config();

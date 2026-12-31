@@ -41,6 +41,7 @@ use crate::scene::{Figure, handshake};
 mod met;
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
 mod people;
+mod struck;
 
 const DOWN: Name = Name::new("down");
 /// The playing of that move by whoever is struck.
@@ -224,6 +225,8 @@ struct Stage {
     slots: RagdollSlots,
     /// What a frame places before it lists anybody.
     props: Vec<GroundProp>,
+    /// The world's time, in ticks, which goes on whoever's stands still.
+    ticks: f64,
 }
 
 impl Stage {
@@ -240,6 +243,7 @@ impl Stage {
             query,
             slots: RagdollSlots::new(2),
             props: Vec::new(),
+            ticks: 60.0,
         };
         for pair in 0..pairs {
             for (z, yaw, ahead) in [(0.0, 0.0, 0.0), (APART, PI, 23.0)] {
@@ -285,7 +289,8 @@ impl Stage {
 
     /// One frame, `span` ticks after the last.
     fn frame(&mut self, span: f64) {
-        let Self { scene, clip, people, query, props, .. } = self;
+        self.ticks += span;
+        let Self { scene, clip, people, query, props, ticks, .. } = self;
         let table = ClipTable::new(0, [(TURNS, Clip::read(clip).ok())].into_iter());
         for person in &mut *people {
             if person.runs {
@@ -300,6 +305,7 @@ impl Stage {
                 true
             },
             |_, people, list| {
+                list.set_world_ticks(*ticks);
                 for person in people {
                     let mut listed = Listed::standing(person.entity, person.root);
                     (listed.pace, listed.ticks) = (person.pace, Some(person.ticks));

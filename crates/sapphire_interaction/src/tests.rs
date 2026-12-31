@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 
-use sapphire_body::{Frame, Offset, SegmentId};
+use sapphire_body::{Blow, Frame, Offset, SegmentId};
 use sapphire_contact::{
     Cap, ContactEnd, ContactFlags, ContactKey, ContactLoad, ContactSet, GroupKey, MemberKey, Motion, Request,
     Source,
@@ -12,7 +12,8 @@ use sapphire_contact_solver::Room;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
-use crate::group::{LONGEST_GHOST, Seat, Standing, has_let_go};
+use crate::group::{LONGEST_GHOST, Lead, Seat, Standing, has_let_go};
+use crate::push::led_at;
 use crate::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, What, Who, Why, Work};
 
 #[path = "../tests/common/mod.rs"]
@@ -20,7 +21,7 @@ mod common;
 use common::*;
 
 const PEOPLE: u32 = 8;
-const CAPS_HERE: Caps = Caps { groups: 3, size: GroupSize::Four, all_members: 7 };
+const CAPS_HERE: Caps = Caps { groups: 3, size: GroupSize::Four, all_members: 7, responses: 1 };
 
 /// What the events have said so far.
 #[derive(Default)]
@@ -102,8 +103,15 @@ fn check(groups: &mut Groups) {
             let is_in = matches!(seat.standing, Standing::In | Standing::Parting);
             let is_drawn = seat.drawn.is_some_and(|drawn| drawn.iter().all(is_finite));
             assert!(!is_in || is_drawn, "somebody is drawn nowhere");
+            assert!(seat.pushed.is_none_or(|drawn| drawn.iter().all(is_finite)), "or pushed there");
         }
     }
+    let responding = groups.groups().iter().filter(|group| group.pushes.is_some()).count();
+    assert_eq!(
+        responding + groups.responses.len(),
+        1,
+        "a response is lost, or there are more than were made"
+    );
     assert!(living <= usize::from(CAPS_HERE.all_members));
 }
 
@@ -174,7 +182,7 @@ fn wishes(
 
 #[test]
 fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
-    let (mut met, mut ghosts, mut gave_way, mut ended_all) = (0, 0, 0, 0);
+    let (mut met, mut ghosts, mut gave_way, mut ended_all, mut struck) = (0, 0, 0, 0, 0);
     for seed in 0..60 {
         let random = &mut Pcg32::new(seed, 1);
         // Two rows that face each other, all within reach of somebody.
@@ -190,7 +198,15 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
         for _ in 0..400 {
             let anyone = random.below(PEOPLE);
             let person = who(u64::from(anyone));
-            match random.below(70) {
+            match random.below(74) {
+                70..=73 => {
+                    let along = [Vec3::X, Vec3::NEG_X, Vec3::Z][random.below(3) as usize];
+                    let blow = Blow { velocity: along * (1.0 + random.below(4) as f32), spin: Vec3::Y };
+                    let is_posed = stage.groups.seat(person).is_some();
+                    let is_answered = stage.groups.strike(person, blow);
+                    assert!(is_posed || !is_answered);
+                    struck += usize::from(is_answered);
+                }
                 0..=2 => groups.extend(stage.groups.create_group().ok()),
                 3..=8 => {
                     if let Some(group) = some(random, &groups) {
@@ -266,8 +282,8 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
         (gave_way, ended_all) = (gave_way + told.gave_way, ended_all + told.over.len());
     }
     // It's no use if none of it came about.
-    let came_about = [met, ghosts, gave_way, ended_all];
-    let least = [100, 200, 10, 200];
+    let came_about = [met, ghosts, gave_way, ended_all, struck];
+    let least = [100, 200, 10, 200, 200];
     assert!(came_about.iter().zip(least).all(|(&times, least)| times > least), "{came_about:?}");
 }
 
@@ -309,7 +325,7 @@ fn rests(seed: u64, restless: bool) -> (Vec<GroupEvent>, usize, f32) {
         }
         let span = [TICK / 4, TICK, TICK, 2 * TICK][random.below(4) as usize];
         let Stage { groups, work, actors, events, .. } = &mut stage;
-        groups.settle(|_, _| ());
+        groups.settle(TICK, |_, _| ());
         for group in groups.groups() {
             pose(group, actors, span);
             group.solve(work);
@@ -659,7 +675,7 @@ fn a_full_group_that_stands_fits_its_work() {
         let members = size.members();
         let place = |n: usize| (0.75 * (n / 2) as f32, 0.75 * (n % 2) as f32, PI * (n % 2) as f32);
         let mut stage = Stage::new(&(0..members).map(place).collect::<Vec<_>>());
-        let caps = Caps { groups: 1, size, all_members: members as u8 };
+        let caps = Caps { groups: 1, size, all_members: members as u8, responses: 0 };
         (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(size));
         let (group, keys) = stage.together(&(0..members as u64).collect::<Vec<_>>());
         let room = stage.work.goals.capacity();
@@ -781,7 +797,7 @@ fn a_joint_goes_home_at_ten_degrees_a_tick() {
 #[test]
 fn a_group_has_two_places_more_than_members() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
-    stage.groups = Groups::new(1, Caps { groups: 1, size: GroupSize::Four, all_members: 2 });
+    stage.groups = Groups::new(1, Caps { groups: 1, size: GroupSize::Four, all_members: 2, responses: 0 });
     let (group, first) = stage.together(&[0, 1]);
     let mut other = first[1];
     stage.frame(TICK);
@@ -803,4 +819,42 @@ fn a_group_has_two_places_more_than_members() {
     }
     assert_eq!((GroupSize::Four.members(), most), (4, 6));
     assert_eq!((GroupSize::Six.members(), GroupSize::Six.seats()), (6, 8));
+}
+
+/// Whoever waits is drawn as if there were no group, so there's nothing that a blow could go into.
+#[test]
+fn whoever_waits_is_struck_by_nobody() {
+    let (mut stage, _, [.., third]) = one_too_many();
+    stage.frame(TICK);
+    let blow = Blow { velocity: Vec3::X, ..Blow::default() };
+    assert!(stage.groups.groups()[0].drawn(third).is_some());
+    assert!(!stage.groups.strike(who(2), blow));
+    assert!(stage.groups.strike(who(1), blow));
+}
+
+/// In a frame of several ticks each has the contacts of its own end.
+#[test]
+fn a_hand_holds_from_the_tick_on_that_has_it() {
+    let (mut stage, group, members) = Stage::pair(0.75);
+    let hand = |stage: &Stage| {
+        let of = |leads: &[Lead], at| led_at(leads, at)[members[0].slot()].has(SegmentId::RightHand);
+        (0..=4).map(|tick| of(&stage.work.leads, tick * TICK)).collect::<Vec<_>>()
+    };
+    // Kept awake by a blow a frame.
+    let frame = |stage: &mut Stage| {
+        assert!(stage.groups.strike(who(0), Blow { velocity: Vec3::X, ..Blow::default() }));
+        stage.frame(4 * TICK);
+        let weight = stage.groups.groups()[0].contacts.rows().first().map_or(0.0, |row| row.weight().share());
+        (hand(stage), weight)
+    };
+    assert_eq!(frame(&mut stage).0, [false; 5]);
+    stage.want(group, &[handshake(members)]);
+    let frames: Vec<_> = (0..8).map(|_| frame(&mut stage)).collect();
+    let begins = frames.iter().position(|(held, _)| held[4]).expect("they hold hands");
+    let before = if begins == 0 { 0.0 } else { frames[begins - 1].1 };
+    assert!(before < 0.5 && frames[begins].1 >= 0.5, "{frames:?}");
+    // The weight goes up evenly, a ninth or less a tick, so half of it comes within a frame and not at its end.
+    let held = frames[begins].0.iter().filter(|&&held| held).count();
+    assert!((2..5).contains(&held), "{frames:?}");
+    assert!(frames[begins + 1..].iter().all(|(held, _)| held == &[true; 5]));
 }

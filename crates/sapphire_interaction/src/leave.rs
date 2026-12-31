@@ -79,7 +79,7 @@ impl Group {
         let now = self.clock.tick();
         let holds_somebody = self.is_held(member);
         let seat = self.seat_mut(member)?;
-        let (who, kept) = (seat.who, Kept(seat.added.clone()));
+        let (who, kept) = (seat.who, Kept(seat.drawn_with()));
         seat.standing = Standing::Ghost { since: now };
         // What they gave for this frame isn't what was solved.
         seat.given_clip = seat.target;
@@ -124,7 +124,7 @@ impl Group {
 
     fn leave(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
         let seat = self.seat_mut(member)?;
-        let (who, kept) = (seat.who, Kept(seat.added.clone()));
+        let (who, kept) = (seat.who, Kept(seat.drawn_with()));
         self.drop_wishes(member);
         self.empty(member, Why::Asked);
         self.say(What::Left(member, who, None));

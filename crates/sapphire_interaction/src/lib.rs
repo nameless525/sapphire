@@ -20,12 +20,12 @@
 //! - **Poses from clips, roots, joints and the ground:** the stage's. It gives each member's segments
 //!   ([`Group::pose`]) and writes what's drawn back to the joints.
 //! - **Contacts that game systems add one by one,** and scenes. They keep a source's list and hand it over whole.
-//! - **Pushes, blows and breaking grips:** `sapphire_response`, to come.
+//! - **What a hit is worth as a blow:** the game's. How somebody gives way to one: `sapphire_response`'s ([`Groups::strike`]).
 //!
 //! # A frame
 //!
 //! ```text
-//!  the game and scenes   create_group, add_member, want, part, tear
+//!  the game and scenes   create_group, add_member, want, part, tear, strike
 //!  the stage   settle    who has left is drawn on from where they were (Kept)
 //!              pose      each member's clip, then Group::pose, and Group::cut if that clip was cut
 //!              solve     Group::solve, a job a group:
@@ -34,6 +34,7 @@
 //!                          3 pose    one solve, for the moment drawn, that goes on from the last
 //!                          4 judge   who's in, what's met, what's let go from the next tick on
 //!                          5 show    each member's pose against their own root
+//!                          6 respond what blows add to that, for whoever isn't home from one
 //!              finish    Group::drawn to the joints
 //!              close     who has let go leaves; events
 //! ```
@@ -61,6 +62,10 @@
 //! **A hand comes to its place from in front of the skin** and leaves it that way, so it gets round somebody
 //! (`approach`). Bodies keep out of each other all the while, but for a ghost, of whom nobody does.
 //!
+//! **A blow is laid on the answer and never in it** (`push`): what's solved, judged and gone on from is how everybody would
+//! stand if nobody had been hit. So hands stay together, contacts are the same with blows as without, and once a blow is over
+//! what's drawn is the answer again, to the bit.
+//!
 //! # Coming and going
 //!
 //! - **Whoever joins** is drawn as their clip has them until a solve with them is good. They're tried on five ticks in a
@@ -85,7 +90,7 @@
 //!     clip: impl Fn(u64) -> (Frame, [Frame; 19]),
 //!     mut draw: impl FnMut(u64, &[Frame; 19]),
 //! ) {
-//!     groups.settle(|_who, _kept| { /* lay it on their next poses */ });
+//!     groups.settle(16_384_000, |_who, _kept| { /* lay it on their next poses */ });
 //!     for group in groups.groups() {
 //!         let members: Vec<_> = group.members().collect();
 //!         for &(member, who) in &members {
@@ -114,7 +119,8 @@
 //!
 //! # Not built yet
 //!
-//! Nothing in the world is in anybody's way. The page of `group` says where that goes.
+//! Nothing in the world is in anybody's way. The page of `group` says where that goes. Whoever holds somebody who's struck
+//! doesn't give way with them, no grip breaks, and nobody goes limp.
 
 #![forbid(unsafe_code)]
 
@@ -125,6 +131,7 @@ mod group;
 mod groups;
 mod judge;
 mod leave;
+mod push;
 mod wishes;
 
 #[cfg(test)]

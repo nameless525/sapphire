@@ -407,7 +407,7 @@ sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 sapphire_contact = ["sapphire_body", "sapphire_math"]
 sapphire_contact_solver = ["sapphire_body", "sapphire_contact", "sapphire_math"]
 sapphire_response = ["sapphire_body", "sapphire_contact", "sapphire_math", "sapphire_physics"]
-sapphire_interaction = ["sapphire_body", "sapphire_contact", "sapphire_contact_solver", "sapphire_math"]
+sapphire_interaction = ["sapphire_body", "sapphire_contact", "sapphire_contact_solver", "sapphire_math", "sapphire_response"]
 sapphire_assets = [
     "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",

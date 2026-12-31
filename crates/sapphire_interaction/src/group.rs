@@ -1,13 +1,10 @@
 //! One group: who sits in it, its clock, and what a frame does to it. [`Group::solve`] is that frame, a call a step.
 //!
-//! **To come, each in its place:**
-//! - *What stands around* is one more argument of [`Group::solve`], handed on to the problem.
-//! - *Each tick's rows,* which the response to blows needs, go into [`Work`], and [`Group::tick`] puts them there. The group
-//!   itself keeps the last two.
+//! **To come:** *what stands around* is one more argument of [`Group::solve`], handed on to the problem.
 
 use std::sync::Arc;
 
-use sapphire_body::{Body, Frame, Offset, SegmentId};
+use sapphire_body::{Blow, Body, Frame, Offset, SegmentId, Segments};
 use sapphire_contact::{
     BatchError, ContactEnd, ContactId, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS,
     Draft, GroupClock, GroupKey, GroupTick, LeftOut, MemberKey, Request, Row, Source,
@@ -23,6 +20,7 @@ use crate::goals::{self, Asked, Figure, Figures};
 use crate::groups::GroupSize;
 use crate::judge::{Answer, Finding, Holds, Patience, Tries};
 use crate::leave::{Pose, Torn};
+use crate::push::{self, Pushes};
 use crate::wishes::{Asks, Wishes, names, ramp_ticks};
 
 /// How far most members may be from the group's origin, in metres, before that moves. Up to here `f32` counts in a thousandth
@@ -39,7 +37,7 @@ const ELSEWHERE: f32 = 0.10;
 /// hand that could reach a neighbour's shoulder from there stops so far short that the hold is let go as open.
 const STEPS: u8 = 8;
 /// The most time a frame may owe, in subticks.
-const MOST_SPAN: u64 = GroupClock::MAX_OWED as u64 * GroupClock::SUBTICKS as u64;
+pub(crate) const MOST_SPAN: u64 = GroupClock::MAX_OWED as u64 * GroupClock::SUBTICKS as u64;
 /// How much farther than its pace an answer may be from what's drawn and still be drawn as it is: the solver adds up its
 /// steps as if they were straight.
 const NEARLY: f32 = 1.02;
@@ -63,6 +61,16 @@ pub struct Work {
     /// What a frame's ticks ask for, and what one of them makes of it.
     asks: Asks,
     draft: Draft,
+    /// What nobody lets go of in this frame, if anybody was struck: as it begins, and from each tick on.
+    pub(crate) leads: Vec<Lead>,
+}
+
+/// What everybody has in place from a moment on, by their place in the group.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lead {
+    /// In subticks from the frame's beginning.
+    pub(crate) at: u64,
+    pub(crate) led: [Segments; MemberKey::SLOTS],
 }
 
 impl Work {
@@ -83,6 +91,7 @@ impl Work {
             asked: Vec::with_capacity(ContactSet::MAX_ROWS * 2),
             asks: Asks::new(),
             draft: Draft::new(),
+            leads: Vec::with_capacity(1 + GroupClock::MAX_OWED),
         }
     }
 }
@@ -151,9 +160,15 @@ pub(crate) struct Seat {
     pub(crate) given_clip: Clip,
     /// What the solve has as their target: the last of those that could be read, once they're in.
     pub(crate) target: Clip,
-    /// What was drawn last, once anything was, and what it adds to the target.
+    /// What was drawn last without any push, once anything was, and what it adds to the target.
     pub(crate) drawn: Option<Pose>,
     pub(crate) added: Offset,
+    /// What's drawn in its place while a push has them off it.
+    pub(crate) pushed: Option<Pose>,
+    /// All that struck them since the last tick, added up.
+    pub(crate) blow: Option<Blow>,
+    /// How far their own clock moved this frame, in subticks.
+    pub(crate) span: u64,
     /// Where the next solve goes on from: what the last one with them in it came to. It's kept against the target, so it
     /// stays whatever the clip and the group's origin do. None at first, after a cut, and after a solve in which a limb went
     /// through somebody.
@@ -224,14 +239,17 @@ pub struct Group {
     pub(crate) generations: [u32; MemberKey::SLOTS],
     /// Where the group's own frame begins, in the world. Its axes are the world's.
     pub(crate) origin: Option<Vec3>,
-    /// How far the group's clock is to move this frame, in subticks.
+    /// How far the group's clock is to move this frame, in subticks, and how far the world's did.
     pub(crate) span: u64,
+    world: u64,
     /// Whether anybody gave a pose this frame, moved, or had time go by.
     pub(crate) has_news: bool,
     /// Whether a solve could come out otherwise than the last one did, or has something to count.
     pub(crate) is_stale: bool,
-    /// Whether this frame was solved.
-    is_drawn_anew: bool,
+    /// Whether this frame was solved, or a push drawn on or gone.
+    pub(crate) is_drawn_anew: bool,
+    /// The bodies of whoever was struck, until they're home.
+    pub(crate) pushes: Option<Pushes>,
     pub(crate) holds: Holds,
     pub(crate) approaches: Approaches,
     pub(crate) tries: Tries,
@@ -273,10 +291,31 @@ pub(crate) type Lanes = [Option<u8>; MemberKey::SLOTS];
 impl Group {
     /// This frame, once every member has said where it stands ([`Self::pose`]). If none has a new pose or has moved, and no
     /// time has gone by, nothing runs, and what's drawn stays to the bit. If only time goes by, the contacts run, and once
-    /// they stay as they are nothing else does.
+    /// they stay as they are nothing else does. While somebody who was struck isn't home their bodies run, by the world's
+    /// clock if no member's moves.
     pub fn solve(&mut self, work: &mut Work) {
         let has_news = std::mem::take(&mut self.has_news);
-        if !has_news || !self.living().any(|seat| seat.given != Given::Never) {
+        if self.pushes.is_none() {
+            if has_news {
+                self.answer(work);
+            }
+            return;
+        }
+        let span = if self.span > 0 { self.span } else { self.world }.min(MOST_SPAN);
+        let (mut was, origin) = (self.answers(), self.origin.unwrap_or_default());
+        work.leads.clear();
+        work.leads.push(Lead { at: 0, led: push::led(&self.seats, self.contacts.rows()) });
+        if has_news {
+            self.answer(work);
+        }
+        let moved = origin - self.origin.unwrap_or_default();
+        was.iter_mut().flatten().for_each(|pose| pose[0].translation += moved);
+        self.respond(work, &was, span);
+    }
+
+    /// Steps 1 to 5: how everybody would be drawn if nobody were struck.
+    fn answer(&mut self, work: &mut Work) {
+        if !self.living().any(|seat| seat.given != Given::Never) {
             return;
         }
         // Where somebody moves and nobody's clock does, the hands on them still have to follow.
@@ -435,6 +474,10 @@ impl Group {
         }
         for tick in interval.ticks() {
             self.tick(tick, &mut work.asks, &mut work.draft);
+            if self.pushes.is_some() {
+                let at = u64::from(tick.crossing().numerator);
+                work.leads.push(Lead { at, led: push::led(&self.seats, self.contacts.rows()) });
+            }
             let Self { seats, contacts, before, approaches, .. } = &mut *self;
             let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
             approaches.step([before, contacts.rows()], |spec| goals::out(spec, &figures));
@@ -841,6 +884,7 @@ impl Group {
             (seat.given_clip.pose, seat.given_clip.stands) = (pose, stands);
             seat.given = Given::Now;
         }
+        seat.span = span;
         self.has_news |= is_moved || span > 0;
         self.is_stale |= is_moved;
         self.span = self.span.max(span);
@@ -873,10 +917,10 @@ impl Group {
     pub fn drawn(&self, member: MemberKey) -> Option<&[Frame; SegmentId::COUNT]> {
         let seat =
             self.seats[member.slot()].as_ref().filter(|seat| seat.key == member && !seat.is_ghost())?;
-        seat.drawn.as_ref()
+        seat.pushed.as_ref().or(seat.drawn.as_ref())
     }
 
-    /// Whether [`Self::solve`] had something to do in this frame. If so, what's drawn is new **for every member who has a
+    /// Whether [`Self::solve`] had something to draw in this frame. If so, what's drawn is new **for every member who has a
     /// pose, also for one whose clip had nothing new.** Whoever never gave one, or was just lost, has none. If not, it's last
     /// frame's for all of them, to the bit.
     #[must_use]
@@ -899,9 +943,11 @@ impl Group {
             generations: [0; MemberKey::SLOTS],
             origin: None,
             span: 0,
+            world: 0,
             has_news: false,
             is_stale: true,
             is_drawn_anew: false,
+            pushes: None,
             holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
             approaches: Approaches::with_room(2 * ContactSet::MAX_ROWS),
             tries: Tries::default(),
@@ -910,9 +956,9 @@ impl Group {
         }
     }
 
-    /// A frame begins: nobody has a pose for it yet.
-    pub(crate) fn begin(&mut self) {
-        (self.has_news, self.is_drawn_anew) = (false, false);
+    /// A frame begins, `world` subticks after the last: nobody has a pose for it yet.
+    pub(crate) fn begin(&mut self, world: u64) {
+        (self.world, self.has_news, self.is_drawn_anew) = (world, false, false);
         for seat in self.seats.iter_mut().flatten() {
             if seat.given == Given::Now {
                 seat.given = Given::Before;
@@ -961,6 +1007,9 @@ impl Group {
             target: rest,
             drawn: None,
             added: Offset::NOTHING,
+            pushed: None,
+            blow: None,
+            span: 0,
             start: None,
             astray: Patience::default(),
             trouble: Patience::default(),

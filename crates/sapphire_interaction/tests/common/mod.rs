@@ -23,7 +23,7 @@ pub mod people;
 pub use people::{Pose, standing};
 
 pub const TICK: u64 = GroupClock::SUBTICKS as u64;
-pub const CAPS: Caps = Caps { groups: 4, size: GroupSize::Six, all_members: 12 };
+pub const CAPS: Caps = Caps { groups: 4, size: GroupSize::Six, all_members: 12, responses: 1 };
 
 /// Somebody on the stage.
 #[derive(Clone)]
@@ -123,7 +123,7 @@ impl Stage {
     pub fn frame(&mut self, span: u64) {
         self.ticks += span / TICK;
         let Self { groups, work, actors, events, kept, .. } = self;
-        groups.settle(|who, left| kept.push((who, left)));
+        groups.settle(span, |who, left| kept.push((who, left)));
         for group in groups.groups() {
             pose(group, actors, span);
             group.solve(work);

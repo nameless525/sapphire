@@ -422,7 +422,7 @@ fn a_hold_comes_in_by_time_alone() {
     stage.want(group, &[hands]);
     let Stage { groups, work, actors, .. } = &mut stage;
     for _ in 0..40 {
-        groups.settle(|_, _| ());
+        groups.settle(TICK, |_, _| ());
         for group in groups.groups() {
             for (member, actor) in members.into_iter().zip(&*actors) {
                 group.pose(member, actor.root, None, TICK);
@@ -1408,7 +1408,7 @@ fn a_ghost_is_where_they_were_solved_last_and_not_where_they_were_posed_since() 
             let hand = stage.at(torn, "palm_r").point;
             stage.actors[torn].root.translation.x += away;
             let Stage { groups, work, actors, .. } = &mut stage;
-            groups.settle(|_, _| ());
+            groups.settle(TICK, |_, _| ());
             groups.groups().iter_mut().for_each(|group| pose(group, actors, TICK));
             // The frame's poses are in, and nobody has solved.
             groups.tear(who(torn as u64), Torn::Fell);
@@ -1531,7 +1531,7 @@ fn what_a_leaver_keeps_fades() {
 /// far each went.
 fn frame_with_kept(stage: &mut Stage, clips: &[Pose], kept: &mut Vec<(Who, Kept)>) -> Vec<f32> {
     let before: Vec<_> = stage.actors.iter().map(|actor| actor.drawn).collect();
-    stage.groups.settle(|who, left| kept.push((who, left)));
+    stage.groups.settle(TICK, |who, left| kept.push((who, left)));
     kept.retain_mut(|(who, kept)| {
         let actor = &mut stage.actors[who.number as usize];
         actor.clip = clips[who.number as usize];
@@ -1696,7 +1696,7 @@ fn two_pairs(alone: Option<usize>, solve: impl Fn(&mut [Group], &mut Work)) -> V
             }
         }
         let Stage { groups, work, actors, .. } = &mut stage;
-        groups.settle(|_, _| ());
+        groups.settle(TICK, |_, _| ());
         groups.groups().iter_mut().for_each(|group| pose(group, actors, TICK));
         solve(groups.groups(), work);
         groups.groups().iter().for_each(|group| read(group, actors));
@@ -1809,7 +1809,7 @@ fn what_no_group_can_hold_is_refused_by_name() {
 #[test]
 fn past_a_cap_nobody_joins_and_nobody_is_dropped() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0); 8]);
-    let caps = Caps { groups: 2, size: GroupSize::Four, all_members: 6 };
+    let caps = Caps { groups: 2, size: GroupSize::Four, all_members: 6, responses: 0 };
     stage.groups = Groups::new(1, caps);
     let (first, _) = stage.together(&[0, 1, 2, 3]);
     let (second, _) = stage.together(&[4, 5]);

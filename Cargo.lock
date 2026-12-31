@@ -4647,6 +4647,8 @@ dependencies = [
  "sapphire_contact_solver",
  "sapphire_core",
  "sapphire_math",
+ "sapphire_physics",
+ "sapphire_response",
  "sapphire_serialize",
  "thiserror 2.0.21",
 ]

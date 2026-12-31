@@ -83,7 +83,7 @@ TextureLevel = { kind = 26, file = "crates/sapphire_assets/src/texture_level.rs"
 ReflectionProbes = { kind = 27, file = "crates/sapphire_assets/src/reflections.rs", constant = "ReflectionProbes::VERSION", pin = 1, tag = 1 }
 Playable = { kind = 28, file = "crates/sapphire_moves/src/playable.rs", constant = "Playable::VERSION", pin = 4, tag = 4 }
 Motion = { kind = 29, file = "crates/sapphire_assets/src/motion.rs", constant = "Motion::VERSION", pin = 2, tag = 2 }
-Ambient = { kind = 30, file = "crates/sapphire_zone/src/ambient.rs", constant = "Ambient::VERSION", pin = 1, tag = 1 }
+Ambient = { kind = 30, file = "crates/sapphire_zone/src/ambient.rs", constant = "Ambient::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "I6", written = true }] }
 Mix = { kind = 31, file = "crates/sapphire_assets/src/mix.rs", constant = "Mix::VERSION", pin = 4, tag = 4 }
 Effects = { kind = 32, file = "crates/sapphire_assets/src/effects.rs", constant = "Effects::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "VX3" }] }
 EffectSheet = { kind = 33, file = "crates/sapphire_assets/src/effect_sheet.rs", constant = "EffectSheet::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "VX1" }] }

@@ -22,7 +22,7 @@
 # crates.io's, with a change of ours (third_party/mlua-sys/SOURCE.md). All its features but `luau-compiler` are
 # upstream's, and a build here takes `luau` and that one alone.
 mlua-sys = { kind = "runtime", layer = 0, features = ["external", "lua-src", "lua51", "lua52", "lua53", "lua54", "lua55", "luajit", "luajit-src", "luajit52", "luau", "luau-codegen", "luau-compiler", "luau-vector4", "luau0-src", "module", "vendored"] }
-# crates.io's too (third_party/wgpu-hal/SOURCE.md). Its features are upstream's, and `wgpu`'s choose among them.
+# crates.io's, with a fix of wgpu 31's (third_party/wgpu-hal/SOURCE.md). Its features are upstream's, and `wgpu`'s choose among them.
 wgpu-hal = { kind = "runtime", layer = 0, features = ["device_lost_panic", "drm", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "internal_error_panic", "metal", "portable-atomic", "renderdoc", "static-dxc", "validation_canary", "vulkan"] }
 # L0 foundation: pure Rust, no OS windowing.
 # `mimalloc`: the global allocator apps opt into (alloc::EngineAllocator).

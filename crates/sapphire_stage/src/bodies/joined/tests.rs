@@ -384,7 +384,7 @@ impl Stage {
 }
 
 /// A point that moves farther in a tick, beyond the clip's own motion, is seen to jump.
-const JUMP: f32 = 0.075;
+const JUMP: f32 = 0.055;
 
 /// Whoever is in no group is drawn to the bit as if there were none, and a frame of theirs takes nothing from the heap.
 /// Nothing is made for groups until somebody asks.
@@ -576,15 +576,15 @@ fn whoever_is_drawn_smaller_holds_and_is_held_as_well() {
             let slid = foot(&stage).distance(stood);
             assert!(slid < 0.005, "slid by {slid} m, person {small} the smaller");
         }
-        // Out and in again, they have the same body, and what's left of the last hold, so they don't jump. The other one
-        // does, at any size: a group drops somebody's ghost as they come back, and with it the hand that still lets go.
+        // Out and in again, they have the same body, and what's left of the last hold, so nobody jumps: not them, and not
+        // whoever still lets go of them. The group drops their ghost as they come back.
         let entity = stage.people[small].entity;
         let who = stage.scene.who(entity).expect("in a group");
         stage.scene.groups_mut().expect("there").tear(who, Torn::Forced);
         let jump = stage.farthest(&[0, 1], 3);
         assert!(!stage.is_in(small));
         stage.scene.join(group, entity, &stage.body).expect("room for one");
-        let jump = jump.max(stage.farthest(&[small], 20));
+        let jump = jump.max(stage.farthest(&[0, 1], 20));
         assert!(jump < JUMP, "{jump} m in a tick");
     }
 }
@@ -607,6 +607,29 @@ fn whoever_grows_is_out() {
         } else {
             assert_eq!(came, Err(JoinError::NoSize));
         }
+    }
+}
+
+/// Whoever is another size at once comes back so while the hand on them still lets go, alone or with the other, and
+/// nobody jumps by it.
+#[test]
+fn whoever_comes_back_at_another_size_makes_nobody_jump() {
+    for back in [&[0][..], &[0, 1]] {
+        let mut stage = Stage::shaking(SWAYS);
+        stage.people[0].root *= Mat4::from_scale(Vec3::splat(1.1));
+        let mut most = stage.farthest(&[1], 1);
+        assert_eq!(stage.left(), Some(Some(Torn::Forced)));
+        most = most.max(stage.farthest(&[0, 1], 2));
+        let group = stage.scene.groups_mut().expect("there").groups()[0].key();
+        for &who in back {
+            let entity = stage.people[who].entity;
+            if let Some(who) = stage.scene.who(entity).filter(|_| who == 1) {
+                stage.scene.groups_mut().expect("there").tear(who, Torn::Forced);
+            }
+            stage.scene.join(group, entity, &stage.body).expect("room for them");
+        }
+        most = most.max(stage.farthest(&[0, 1], 30));
+        assert!(most < JUMP, "{most} m in a tick with {back:?} back");
     }
 }
 
@@ -651,9 +674,7 @@ enum Leaves {
 }
 
 /// Whoever leaves goes back to their own clip, and nobody's hand jumps by it: not theirs, and not that of whoever is
-/// left. It's all over within a second. **But for one:** if somebody is somewhere else at once, the hand of whoever is
-/// left is at its own clip with the next tick, 0.4 m away. The crate just ends such a hold, and is to bound that hand by
-/// its pace. Then it's watched here too.
+/// left, also if somebody is somewhere else at once. It's all over within a second.
 #[test]
 fn each_way_out_of_a_hold() {
     use Leaves::*;
@@ -674,12 +695,13 @@ fn each_way_out_of_a_hold() {
             }
             Jumps => {
                 stage.people[0].cut = true;
-                watched = Vec::new();
+                stage.people[0].root.w_axis += Vec3::new(6.0, 0.0, 3.0).extend(0.0);
+                watched = vec![1];
                 Some(Torn::Moved)
             }
             Rewinds => {
                 stage.people[0].ticks -= 60.0;
-                watched = Vec::new();
+                watched = vec![1];
                 Some(Torn::Moved)
             }
             Dies => {

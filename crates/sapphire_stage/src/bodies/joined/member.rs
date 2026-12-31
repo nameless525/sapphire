@@ -129,7 +129,20 @@ impl GraphDriver {
             (member.who, member.posed_at, member.is_new, member.has_jumped) = (who, None, true, false);
             return;
         }
-        let own = body.segments_from_joints(self.player.pose().locals());
+        let place = self.posed.map_or(Mat4::IDENTITY, |posed| posed.root);
+        // One of another size is still drawn away from its clip. What's in the joints has that in it, and what
+        // the graph gave hasn't.
+        let had = self.membership.member().filter(|member| Arc::ptr_eq(&member.made, made));
+        let grown = had.and_then(|member| {
+            let by = body.size() / member.body.size();
+            let own = member.own.map(|frame| Frame { translation: frame.translation * by, ..frame });
+            Some((member.kept.take()?.at_size(by), own, member.laid_at))
+        });
+        let (kept, own, laid_at) = match grown {
+            Some((kept, own, laid_at)) => (Some(kept), own, laid_at),
+            None => (None, body.segments_from_joints(self.player.pose().locals()), 0),
+        };
+        let clip = body.segments_from_joints(self.player.pose().locals());
         let ticks = self.posed.map_or(0.0, |posed| posed.ticks);
         let still = FinishInput {
             pose: PoseChange::None,
@@ -140,20 +153,19 @@ impl GraphDriver {
             on_ground: false,
             torso_contact: false,
         };
-        let place = self.posed.map_or(Mat4::IDENTITY, |posed| posed.root);
-        let stands = self.stands(body, &own, &place);
+        let stands = self.stands(body, &clip, &place);
         self.membership.0 = Some(Box::new(Member {
             who,
             made: Arc::clone(made),
             body: Arc::clone(body),
             is_in: false,
-            kept: None,
+            kept,
             own,
-            clip: own,
+            clip,
             stands,
             is_new: true,
             has_jumped: false,
-            laid_at: 0,
+            laid_at,
             posed_at: None,
             owed: None,
             last: still,

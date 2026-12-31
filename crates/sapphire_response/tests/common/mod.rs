@@ -6,13 +6,13 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use sapphire_body::{Blow, Body, ProxyId, SegmentId, Segments};
-use sapphire_contact::{GroupClock, GroupKey, MemberKey};
+use sapphire_contact::{ContactId, ContactKey, GroupClock, GroupKey, MemberKey};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_angle_between, sin_cos};
-use sapphire_response::{Response, Tick};
+use sapphire_response::{Response, Tick, Tie};
 
 #[path = "../../../sapphire_contact_solver/tests/common/mod.rs"]
 pub mod people;
@@ -63,6 +63,26 @@ pub fn swinging(scale: f32, rate: f32, seconds: f32) -> Pose {
     let slip = Body::in_model(&pose)[feet[0].index()].translation - stood;
     pose[0].translation -= slip;
     pose
+}
+
+pub const GROUP: GroupKey = GroupKey { run: 1, slot: 0, generation: 1 };
+
+/// Has the first of `sites` lie on the second, wherever `poses` have it there.
+pub fn tie(number: u16, sites: [Site; 2], poses: &[Pose]) -> Tie {
+    let [hand, held] = sites.map(|site| match site {
+        Site::On { member, segment, place } => (usize::from(member), segment, place.point),
+        Site::At(_) => panic!("nobody's"),
+    });
+    let frame =
+        |(member, segment, _): (usize, SegmentId, Vec3)| Body::in_model(&poses[member])[segment.index()];
+    let on = frame(held).inverse().point(frame(hand).point(hand.2));
+    let who = |member: usize| key(member as u8);
+    Tie {
+        key: ContactKey { group: GROUP, contact: ContactId::new(number).expect("a number"), generation: 0 },
+        ends: [(who(held.0), held.1, on), (who(hand.0), hand.1, hand.2)],
+        tolerance: 0.02,
+        is_firm: true,
+    }
 }
 
 pub fn key(slot: u8) -> MemberKey {
@@ -131,6 +151,7 @@ pub struct Stage {
     pub actors: Vec<Actor>,
     pub clock: GroupClock,
     pub origin: Vec3,
+    pub ties: Vec<Tie>,
     /// How far the first one's push has them from the pose of the frame as each tick ended ([`apart`]).
     pub offs: Vec<(f32, f32)>,
     /// The same push on somebody who stands: so two runs can be compared whose clips are elsewhere.
@@ -140,16 +161,33 @@ pub struct Stage {
 
 impl Stage {
     pub fn new(actors: Vec<Actor>) -> Self {
-        let group = GroupKey { run: 1, slot: 0, generation: 1 };
         Self {
             response: Response::new(6).expect("a solver"),
             actors,
-            clock: GroupClock::start(group),
+            clock: GroupClock::start(GROUP),
             origin: Vec3::ZERO,
+            ties: Vec::new(),
             offs: Vec::new(),
             ticks: Vec::new(),
             stands: people::standing(1.0),
         }
+    }
+
+    /// Everybody of `scene` as it settles, with whoever has a hand on somebody holding them there.
+    pub fn of(scene: &people::Scene) -> Self {
+        let mut bench = people::Bench::new();
+        bench.solve(scene, 200);
+        Self::posed(bench.poses(scene), scene)
+    }
+
+    /// Everybody of `scene` in these poses.
+    pub fn posed(poses: Vec<Pose>, scene: &people::Scene) -> Self {
+        let between = |goal: &&Goal| matches!(goal.ends, [Site::On { .. }, Site::On { .. }]);
+        let ties = scene.goals.iter().filter(between).enumerate();
+        let ties = ties.map(|(number, goal)| tie(number as u16, goal.ends, &poses)).collect();
+        let actors = poses.into_iter().enumerate();
+        let actors = actors.map(|(slot, pose)| Actor::new(slot as u8, 1.0, move |_| pose)).collect();
+        Self { ties, ..Self::new(actors) }
     }
 
     /// Somebody of 1.7 m whose clip swings `rate` times a second.
@@ -159,7 +197,7 @@ impl Stage {
 
     /// A frame of `span` subticks. Whoever has a blow takes it with its first tick.
     pub fn frame(&mut self, span: u64) {
-        let Self { response, actors, clock, origin, offs, ticks, stands } = self;
+        let Self { response, actors, clock, origin, ties, offs, ticks, stands } = self;
         for actor in &mut *actors {
             actor.time += if actor.is_frozen { 0 } else { span };
             actor.was = actor.is;
@@ -185,6 +223,7 @@ impl Stage {
                 epoch: tick.epoch(),
                 origin: *origin,
                 members: &members,
+                ties,
             });
             let first = &actors[0];
             let on = |pose: &Pose| response.pushed(first.key, 1.0, pose).unwrap_or(*pose);

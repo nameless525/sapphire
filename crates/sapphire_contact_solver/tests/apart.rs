@@ -70,29 +70,6 @@ fn deepest(scene: &Scene, poses: &[Pose]) -> f32 {
     deepest
 }
 
-/// Two face to face and chest to chest, who each lay both palms on the other's back, with their arms open for it.
-fn hug() -> Scene {
-    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.32, PI)]);
-    // One arm of each over the other's and one under, as people do.
-    for target in &mut scene.targets {
-        for (upper, forearm, side, up) in [
-            (SegmentId::LeftUpperArm, SegmentId::LeftForearm, 1.0, 1.75),
-            (SegmentId::RightUpperArm, SegmentId::RightForearm, -1.0, 1.0),
-        ] {
-            turn(target, upper, Vec3::NEG_X, up);
-            turn(target, upper, Vec3::Y, 0.6 * side);
-            turn(target, forearm, Vec3::NEG_X, 0.3);
-        }
-    }
-    for (member, other) in [(0, 1), (1, 0)] {
-        for side in [Left, Right] {
-            let ends = [on(member, 1.0, "palm", side), on(other, 1.0, "shoulder blade", side)];
-            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
-        }
-    }
-    scene
-}
-
 /// Nobody is in anybody in any case, once it has settled, and the report says so as the search does.
 #[test]
 fn nobody_is_in_anybody() {

@@ -116,7 +116,7 @@ fn a_group_keeps_as_much_as_planned() {
     }
     assert_eq!(size_of::<Start>(), 1008);
     let body = Arc::new(people::person(1.0));
-    for (size, keeps) in [(GroupSize::Four, 156_016), (GroupSize::Six, 157_552)] {
+    for (size, keeps) in [(GroupSize::Four, 156_112), (GroupSize::Six, 157_648)] {
         let everybody: Vec<_> = (0..size.members() as u64).map(|number| (who(number), &body)).collect();
         let hold = Hold::new(everybody.len(), vec![handshake()]).expect("a hold");
         let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size, responses: 0 });

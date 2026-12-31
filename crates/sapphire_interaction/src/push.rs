@@ -116,7 +116,9 @@ impl Group {
             });
             let share = at as f32 / span as f32;
             let origin = origin.unwrap_or_default();
-            response.step(&Tick { share, epoch: clock.epoch(), origin, members: &members });
+            // Nobody is told yet who holds whom: a hand that holds is led.
+            let ties = &[];
+            response.step(&Tick { share, epoch: clock.epoch(), origin, members: &members, ties });
         }
         *fraction = (gone % TICK) as u32;
         let share = *fraction as f32 / TICK as f32;

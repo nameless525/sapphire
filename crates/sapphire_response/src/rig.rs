@@ -3,11 +3,13 @@
 use std::f32::consts::PI;
 use std::iter::successors;
 
-use sapphire_body::{Body, Frame, JointLimit, Link, SegmentId, SegmentStrength};
+use sapphire_body::{Body, Frame, JointLimit, Link, ProxyId, SegmentId, SegmentStrength};
 use sapphire_math::det::{quat_conjugate, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 use sapphire_physics::Shape;
-use sapphire_physics::dynamics::{Hung, Joint, JointLimit as Limit, MOST_SLACK, Part, PartShape, carried};
+use sapphire_physics::dynamics::{
+    Ball, Hung, Joint, JointLimit as Limit, Limb, MOST_SLACK, Part, PartShape, carried,
+};
 
 use crate::Pose;
 
@@ -45,18 +47,19 @@ const LEAST_INERTIA: f32 = 0.7;
 const LEAST_SLACK: f32 = 1e-3;
 
 /// What a figure takes for a part that somebody hasn't.
-pub(crate) const NO_PART: Part = Part { shape: SHAPE, mass: 1.0, inertia: Vec3::ONE };
-
-/// Nobody meets anybody or anything yet, so this is no more than a size that the solver takes.
-const SHAPE: PartShape = PartShape::Middle(Shape::Sphere { radius: 0.05 });
+pub(crate) const NO_PART: Part =
+    Part { shape: PartShape::Middle(Shape::Sphere { radius: 0.05 }), mass: 1.0, inertia: Vec3::ONE };
 
 /// A segment as a part.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Piece {
     /// Its middle of mass and the axes of its inertia, in its segment's frame.
     pub own: Frame,
+    /// Its capsules, as thick as the skin: a chest has two.
+    pub skin: [Option<Limb>; 2],
     /// With the mass of what rides it, such as the clavicles on a chest.
-    pub part: Part,
+    mass: f32,
+    inertia: Vec3,
     pub strength: SegmentStrength,
     /// How heavy it and all that hangs from it are about its joint, kg m². The pelvis has none, so it's about its middle.
     pub carried: f32,
@@ -74,11 +77,25 @@ pub(crate) struct Hinge {
     seat: Frame,
 }
 
+impl Piece {
+    /// It as a part, each of its capsules thinner by what it `lost`.
+    pub fn part(&self, lost: [f32; 2]) -> Part {
+        let thinner = |which: usize| {
+            self.skin[which].map(|limb| limb.map(|ball| Ball { radius: ball.radius - lost[which], ..ball }))
+        };
+        let shape = match thinner(0) {
+            Some(first) => PartShape::Limbs(first, thinner(1)),
+            None => NO_PART.shape,
+        };
+        Part { shape, mass: self.mass, inertia: self.inertia }
+    }
+}
+
 /// Somebody's parts, each in its place in [`SEGMENTS`]. A neck without a joint of its own is none.
 pub(crate) type Pieces = [Option<Piece>; PARTS];
 
 /// The nearest segment that has a part, from `id` up, by its place.
-fn place_of(body: &Body, id: Option<SegmentId>) -> Option<usize> {
+pub(crate) fn place_of(body: &Body, id: Option<SegmentId>) -> Option<usize> {
     successors(id, |id| id.parent())
         .find_map(|id| SEGMENTS.iter().position(|&part| part == id && body.ride(id).on == id))
 }
@@ -121,8 +138,15 @@ pub(crate) fn pieces(body: &Body) -> Pieces {
             hinge.map_or(([PARTS, place], middle), |hinge| ([hinge.above, place], at.translation));
         count += 1;
         let inertia = moments.max(Vec3::splat(LEAST_INERTIA * moments.max_element()));
-        let part = Part { shape: SHAPE, mass, inertia };
-        Some(Piece { own, part, strength: segment.strength, carried: 0.0, hinge })
+        let middle = own.inverse();
+        // A neck that rides a chest has a capsule of its own, which is left out.
+        let mut capsules = ProxyId::ALL.iter().map(|&proxy| body.proxy(proxy)).filter(|it| it.segment == id);
+        let skin = std::array::from_fn(|_| {
+            let proxy = capsules.next()?;
+            let ball = |end, radius| Ball { center: middle.point(Vec3::from_array(end)), radius };
+            Some([ball(proxy.a, proxy.radius_a), ball(proxy.b, proxy.radius_b)])
+        });
+        Some(Piece { own, skin, mass, inertia, strength: segment.strength, carried: 0.0, hinge })
     });
     let mut weights = [0.0; PARTS];
     carried(&mut hung, joints[..count].iter().copied(), &mut weights);
@@ -186,25 +210,16 @@ fn turned_about(joint: Joint) -> Joint {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_body::Joints;
-    use sapphire_math::Transform;
-    use sapphire_serialize::AssetId;
-
     use super::*;
-    use crate::plain;
 
     /// Everything that a body weighs is in some part, whether it has a neck or not, and every part but the pelvis hangs from
     /// one that comes before it.
     #[test]
     fn a_body_is_whole_in_its_parts() {
-        let rig = AssetId::from_bytes([7; 16]);
-        let (profile, parents) = plain::body(rig);
-        let rest = vec![Transform { translation: Vec3::NEG_Y * 0.1, ..Transform::IDENTITY }; parents.len()];
-        let joints = Joints { parents: &parents, rest: &rest };
-        let body = Body::new(profile, rig, joints).expect("made for it").expect("a body");
+        let body = crate::tests::somebody();
         let pieces = pieces(&body);
         let all: f32 = SegmentId::ALL.iter().map(|&id| body.segment(id).mass).sum();
-        let parts: f32 = pieces.iter().flatten().map(|piece| piece.part.mass).sum();
+        let parts: f32 = pieces.iter().flatten().map(|piece| piece.mass).sum();
         assert!((parts / all - 1.0).abs() < 1e-5, "{parts} of {all} kg");
         for (place, piece) in pieces.iter().enumerate() {
             let Some(piece) = piece else {
@@ -213,8 +228,10 @@ mod tests {
             };
             assert_eq!(piece.hinge.is_none(), place == PELVIS);
             assert!(piece.hinge.is_none_or(|hinge| hinge.above < place && pieces[hinge.above].is_some()));
-            let [least, most] = [piece.part.inertia.min_element(), piece.part.inertia.max_element()];
+            let [least, most] = [piece.inertia.min_element(), piece.inertia.max_element()];
             assert!(least >= 0.69 * most, "part {place} would tremble");
+            let count = piece.skin.iter().flatten().count();
+            assert_eq!(count, if SEGMENTS[place] == SegmentId::Chest { 2 } else { 1 }, "part {place}");
         }
     }
 }

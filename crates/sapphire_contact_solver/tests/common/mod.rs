@@ -620,6 +620,29 @@ pub fn seven_hold_one() -> Scene {
     scene
 }
 
+/// Two face to face and chest to chest, who each lay both palms on the other's back, with their arms open for it.
+pub fn hug() -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.32, PI)]);
+    // One arm of each over the other's and one under, as people do.
+    for target in &mut scene.targets {
+        for (upper, forearm, side, up) in [
+            (SegmentId::LeftUpperArm, SegmentId::LeftForearm, 1.0, 1.75),
+            (SegmentId::RightUpperArm, SegmentId::RightForearm, -1.0, 1.0),
+        ] {
+            turn(target, upper, Vec3::NEG_X, up);
+            turn(target, upper, Vec3::Y, 0.6 * side);
+            turn(target, forearm, Vec3::NEG_X, 0.3);
+        }
+    }
+    for (member, other) in [(0, 1), (1, 0)] {
+        for side in [Left, Right] {
+            let ends = [on(member, 1.0, "palm", side), on(other, 1.0, "shoulder blade", side)];
+            scene.add(Goal { slide: 0.05, ..goal(ContactKind::Touch, ends) });
+        }
+    }
+    scene
+}
+
 /// So many in a ring, that far from the next, each with an arm over both neighbours' shoulders. Their clips have the arms
 /// up from their sides by `up`.
 pub fn huddle(count: usize, apart: f32, up: f32) -> Scene {

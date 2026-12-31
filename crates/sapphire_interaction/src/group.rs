@@ -30,6 +30,9 @@ use crate::wishes::{Wishes, names, ramp_ticks};
 /// and whoever runs in three. What's kept from one solve to the next is against each one's clip, so a move changes nothing in
 /// it.
 const FAR: f32 = 16.0;
+/// Within how much of somebody who is tried others make room for them at once, in metres. Whoever stands farther off goes on
+/// at their pace: a hand on its way round somebody would come through them otherwise, whoever joins, and wherever.
+const BESIDE: f32 = 1.0;
 /// How far somebody new has to move against the others for their waits to begin afresh, in metres.
 const ELSEWHERE: f32 = 0.10;
 /// The most iterations a solve has, for any number of members. Whoever has just come in begins at their clip. With four, a
@@ -491,6 +494,12 @@ impl Group {
         let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
         goals::list([&self.before, self.contacts.rows()], share, &self.approaches, &figures, goals, asked);
 
+        // Whoever comes to stand on somebody's spot has a way to go, and those around them make room.
+        let is_beside_who_is_tried = |seat: &Seat| {
+            let mut tried = self.living().filter(|other| tried >> other.key.slot() & 1 != 0);
+            let at = seat.target.root.translation;
+            tried.any(|other| other.target.root.translation.distance(at) < BESIDE)
+        };
         let mut members = [None; MemberKey::SLOTS];
         for (figure, seat) in figures.iter().zip(&self.seats) {
             let (Some(figure), Some(seat)) = (figure, seat) else { continue };
@@ -501,8 +510,7 @@ impl Group {
                 free: Free::ALL,
                 solid: !seat.is_ghost(),
                 start: seat.start.as_ref(),
-                // Whoever stands on somebody's spot has a way to go, and the others make room.
-                pace: (tried == 0).then_some(Kept::MOST_WAY * ticks),
+                pace: (!is_beside_who_is_tried(seat)).then_some(Kept::MOST_WAY * ticks),
             });
         }
         let count = members.iter().flatten().count();

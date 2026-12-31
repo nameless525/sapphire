@@ -1973,3 +1973,34 @@ fn a_heap_costs_nobody_beside_it_their_hold() {
     }
     assert!(trouble > 5, "only {trouble} heaps were any");
 }
+
+/// A hand is on its way round somebody as a third joins, metres away: that's no matter of theirs, to the bit.
+#[test]
+fn whoever_joins_far_away_moves_nobody() {
+    let ways = [
+        ((0.5, 0.0, 0.0), "palm_l", "upper_back"),
+        ((0.0, 0.5, PI), "palm_r", "shoulder_top_r"),
+        ((0.0, 0.4, PI), "palm_r", "mid_back"),
+    ];
+    for (place, hand, part) in ways {
+        let run = |joins: Option<usize>| {
+            let mut stage = Stage::new(&[(0.0, 0.0, 0.0), place, (5.0, 0.0, 0.0)]);
+            let (group, members) = stage.together(&[0, 1]);
+            stage.frame(TICK);
+            stage.want(group, &[grip(1, (members[0], hand), (members[1], part), 0)]);
+            let mut drawn = Vec::new();
+            for tick in 0..60 {
+                if joins == Some(tick) {
+                    stage.join(group, 2);
+                }
+                stage.frame(TICK);
+                drawn.push([stage.actors[0].drawn, stage.actors[1].drawn]);
+            }
+            drawn
+        };
+        let alone = run(None);
+        for tick in (2..50).step_by(4) {
+            assert!(run(Some(tick)) == alone, "{part}: who joined after {tick} ticks moved them");
+        }
+    }
+}

@@ -9852,7 +9852,6 @@ pub(crate) mod tests {
         let hips = RagdollBody {
             joint: 0,
             shape: BodyShape::Box { half_extents: Vec3::splat(0.1) },
-            mass: 9.0,
             offset: Vec3::ZERO,
             turn: Quat::IDENTITY,
         };
@@ -9997,7 +9996,6 @@ pub(crate) mod tests {
         let part = |joint| RagdollBody {
             joint,
             shape: BodyShape::Box { half_extents: Vec3::splat(0.05) },
-            mass: 5.0,
             offset: Vec3::ZERO,
             turn: Quat::IDENTITY,
         };

@@ -105,8 +105,6 @@ pub struct RagdollBody {
     /// The skeleton's joint it drives: the bone turns as the body does.
     pub joint: u16,
     pub shape: BodyShape,
-    /// In kilograms.
-    pub mass: f32,
     /// The body's middle, in its joint's frame (model units), and its turn from the joint's.
     pub offset: Vec3,
     pub turn: Quat,
@@ -141,7 +139,7 @@ pub enum RagdollError {
     NoSuchJoint { body: usize, joint: u16, joints: usize },
     #[error("bodies {0} and {1} drive the same joint")]
     SameJoint(usize, usize),
-    #[error("body {0} has a mass, a shape or an offset that isn't finite and above zero")]
+    #[error("body {0} has a shape or an offset that isn't finite and above zero")]
     BadBody(usize),
     #[error("joint {0} joins a body that isn't there, or a body to itself")]
     NoSuchBody(usize),
@@ -187,7 +185,7 @@ impl RagdollProfile {
                 }
             };
             let turn_ok = body.turn.is_finite() && is_unit(body.turn, 1e-3);
-            if !(shape_ok && turn_ok && body.mass.is_finite() && body.mass > 0.0 && body.offset.is_finite()) {
+            if !(shape_ok && turn_ok && body.offset.is_finite()) {
                 return Err(RagdollError::BadBody(index));
             }
         }
@@ -216,7 +214,7 @@ impl RagdollProfile {
     /// humanoid bone (as `sapphire_body_pose`'s `IkRig::new` takes it): a box for the hips,
     /// a capsule for the spine, a box for the chest (when the humanoid has one), a capsule each for the
     /// head, the upper and lower arms and legs, and a box for each foot, joined where the
-    /// skeleton's joints lie as it rests. Sizes follow the legs' length and masses add to about 63 kg. Hands and
+    /// skeleton's joints lie as it rests. Sizes follow the legs' length. Hands and
     /// fingers, eyes, toes and shoulders ride the bodies above them. Every bone of [`HumanBone::REQUIRED`] must be
     /// mapped. Each bone and joint can occur only once, even for optional markers like the toes.
     /// A vertical toe gives the foot box the same direction and length as a missing toe.
@@ -267,7 +265,7 @@ impl RagdollProfile {
 
         let mut profile = Self::default();
         // A capsule on `joint` from `from` to `to` in the model's space.
-        let capsule = |joint: usize, from: Vec3, to: Vec3, radius: f32, mass: f32| {
+        let capsule = |joint: usize, from: Vec3, to: Vec3, radius: f32| {
             let along = to - from;
             let direction = unit(along).unwrap_or(Vec3::Y);
             let radius = radius * size;
@@ -277,13 +275,12 @@ impl RagdollProfile {
                 joint,
                 (from + to) * 0.5,
                 profile_arc(Vec3::Y, direction),
-                mass,
                 BodyShape::Capsule { half_height, radius },
             )
         };
         // A box on `joint`, its middle at `middle` and its axes the model's, or `turn` from them.
-        let cuboid = |joint: usize, middle: Vec3, turn: Quat, half: Vec3, mass: f32| {
-            body_at(&rest[joint], joint, middle, turn, mass, BodyShape::Box { half_extents: half * size })
+        let cuboid = |joint: usize, middle: Vec3, turn: Quat, half: Vec3| {
+            body_at(&rest[joint], joint, middle, turn, BodyShape::Box { half_extents: half * size })
         };
 
         let sockets = (at(upper_legs[0]) + at(upper_legs[1])) * 0.5;
@@ -293,11 +290,9 @@ impl RagdollProfile {
             (at(hips) + sockets) * 0.5,
             Quat::IDENTITY,
             Vec3::new(hip_width + 0.05, 0.08, 0.09),
-            9.0,
         ));
         let torso_top = chest.map_or(top, at);
-        let spine_mass = if chest.is_some() { 7.0 } else { 19.0 };
-        profile.bodies.push(capsule(spine, at(spine), torso_top, 0.1, spine_mass));
+        profile.bodies.push(capsule(spine, at(spine), torso_top, 0.1));
         let mut torso = 1;
         if let Some(chest) = chest {
             let shoulders = at(upper_arms[0]).distance(at(upper_arms[1])) * 0.5 / size;
@@ -307,36 +302,23 @@ impl RagdollProfile {
                 (at(chest) + top) * 0.5,
                 Quat::IDENTITY,
                 Vec3::new(sapphire_math::det::max(shoulders * 0.8, 0.1), height + 0.02, 0.1),
-                12.0,
             ));
             torso = 2;
         }
         let up = Vec3::Y * (0.24 * size);
-        profile.bodies.push(capsule(head, at(head), at(head) + up, 0.1, 5.0));
+        profile.bodies.push(capsule(head, at(head), at(head) + up, 0.1));
         let head_body = profile.bodies.len() - 1;
         let mut arms = [[0; 2]; 2];
         for side in 0..2 {
-            profile.bodies.push(capsule(
-                upper_arms[side],
-                at(upper_arms[side]),
-                at(lower_arms[side]),
-                0.045,
-                2.0,
-            ));
+            profile.bodies.push(capsule(upper_arms[side], at(upper_arms[side]), at(lower_arms[side]), 0.045));
             let reach = at(lower_arms[side]) + (at(hands[side]) - at(lower_arms[side])) * 1.25;
-            profile.bodies.push(capsule(lower_arms[side], at(lower_arms[side]), reach, 0.04, 1.6));
+            profile.bodies.push(capsule(lower_arms[side], at(lower_arms[side]), reach, 0.04));
             arms[side] = [profile.bodies.len() - 2, profile.bodies.len() - 1];
         }
         let mut legs = [[0; 3]; 2];
         for side in 0..2 {
-            profile.bodies.push(capsule(
-                upper_legs[side],
-                at(upper_legs[side]),
-                at(lower_legs[side]),
-                0.07,
-                7.0,
-            ));
-            profile.bodies.push(capsule(lower_legs[side], at(lower_legs[side]), at(feet[side]), 0.055, 3.5));
+            profile.bodies.push(capsule(upper_legs[side], at(upper_legs[side]), at(lower_legs[side]), 0.07));
+            profile.bodies.push(capsule(lower_legs[side], at(lower_legs[side]), at(feet[side]), 0.055));
             let ankle = at(feet[side]);
             let toward = toes[side].map_or(Vec3::Z * (0.15 * size), |toes| (at(toes) - ankle) * 1.3);
             // A toe directly below the ankle says as little about the sole as a missing toe.
@@ -348,7 +330,6 @@ impl RagdollProfile {
                 ankle + flat * (length * 0.4) - Vec3::Y * (0.03 * size),
                 profile_arc(Vec3::Z, flat),
                 Vec3::new(0.045, 0.035, length * 0.6 / size),
-                1.0,
             ));
             let count = profile.bodies.len();
             legs[side] = [count - 3, count - 2, count - 1];
@@ -386,8 +367,8 @@ impl RagdollProfile {
 
 impl RagdollProfile {
     /// Changes the bodies `document` names (M6 A13): each, by the humanoid bone it rides in `bones`, takes the document's
-    /// mass, its capsule's radius (its ends where they were, unless the radius is past half its length: then a sphere, its
-    /// middle kept) or its box's half extents. What it leaves out stays as it was, and the result is checked against a
+    /// radius for its capsule (its ends where they were, unless the radius is past half its length: then a sphere, its
+    /// middle kept) or half extents for its box. What it leaves out stays as it was, and the result is checked against a
     /// skeleton of `joints`. Refuses a bone with no body and a radius for a box or extents for a capsule, by the
     /// document's field; a bone no body rides is refused naming the one that does, where that is the chest's other bone.
     /// On error the profile stays as it was. Allocates. A change to what it gives changes cooked profiles: bump
@@ -419,13 +400,10 @@ impl RagdollProfile {
             }
         };
         let mut candidate = self.clone();
-        for (&bone, &BodyOverride { mass, radius, half_extents }) in &document.bodies {
+        for (&bone, &BodyOverride { radius, half_extents }) in &document.bodies {
             let field = format!("bodies.{bone:?}");
             let body = body_of(bone).ok_or_else(|| refuse(field.clone(), &rides(bone)))?;
             let body = &mut candidate.bodies[body];
-            if let Some(mass) = mass {
-                body.mass = mass;
-            }
             match (&mut body.shape, radius, half_extents) {
                 (BodyShape::Capsule { half_height, radius: was }, Some(radius), None) => {
                     *half_height = sapphire_math::det::max(*half_height + *was - radius, 0.0);
@@ -469,7 +447,6 @@ impl RagdollProfile {
                         CookedShape::Box { half_extents: half_extents.to_array() }
                     }
                 },
-                mass: body.mass,
                 offset: body.offset.to_array(),
                 turn: body.turn.to_array(),
             })
@@ -504,7 +481,6 @@ impl RagdollProfile {
                             BodyShape::Box { half_extents: Vec3::from(half_extents) }
                         }
                     },
-                    mass: body.mass,
                     offset: Vec3::from(body.offset),
                     turn: Quat::from_array(body.turn),
                 })
@@ -544,19 +520,11 @@ pub fn rest_frames(skeleton: &ArchivedSkeleton) -> Vec<Frame> {
 
 /// A body on `joint`, whose rest frame in the model is `joint_rest`, with its middle and turn in the
 /// model's space at rest.
-fn body_at(
-    joint_rest: &Frame,
-    joint: usize,
-    middle: Vec3,
-    turn: Quat,
-    mass: f32,
-    shape: BodyShape,
-) -> RagdollBody {
+fn body_at(joint_rest: &Frame, joint: usize, middle: Vec3, turn: Quat, shape: BodyShape) -> RagdollBody {
     let undo = joint_rest.inverse();
     RagdollBody {
         joint: joint as u16,
         shape,
-        mass,
         offset: undo.point(middle),
         turn: quat_mul(quat_conjugate(joint_rest.rotation), turn),
     }

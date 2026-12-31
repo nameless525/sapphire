@@ -1,6 +1,7 @@
 //! Body profiles at cook (M7 I2): what each humanoid mesh's body is made of, for poses that touch.
 //!
 //! - [`rig`]: its 19 segments, from its skeleton and that skeleton's ragdoll.
+//! - [`masses`]: what each of them weighs.
 //! - [`skin`]: what of its mesh is its body, as the skeleton rests.
 //! - [`fit`]: the 18 capsules in that skin.
 //! - [`anchors`]: the 67 places on it that a contact can name.
@@ -9,8 +10,8 @@
 //! - [`report`]: how well it all fits, for whoever tunes it.
 //!
 //! Every skinned mesh whose skeleton has a humanoid map cooks one beside it (`lady.sphysique` beside `lady.smesh`),
-//! whether the skeleton is its own or another source's. The masses are the skeleton's ragdoll's ([`crate::ragdoll`]),
-//! after its document. The limits are made here, and nowhere else. `<name>.body.ron` beside the mesh's source ([`document_path`], a
+//! whether the skeleton is its own or another source's. The masses and the limits are made here, and
+//! nowhere else: the skeleton's ragdoll ([`crate::ragdoll`]) says only where its bodies are. `<name>.body.ron` beside the mesh's source ([`document_path`], a
 //! [`PhysiqueOverride`]) changes that mesh's profile alone.
 //!
 //! - **With no document,** a skeleton that makes no body, or none that the format takes, cooks the "none" and a
@@ -51,16 +52,17 @@ pub mod anchors;
 mod figure;
 pub mod fit;
 pub mod limits;
+pub mod masses;
 pub mod parts;
 pub mod report;
 pub mod rig;
 pub mod skin;
 
 /// Reading the body document. Bump it whenever the same document changes a profile differently.
-pub const IMPORTER: Stage = Stage { name: "body document", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "body document", version: 2 };
 /// The fit and the `.sphysique` writer. Bump it whenever they write other bytes, or another report, for the same
 /// mesh, skeleton, ragdoll, clips and document.
-pub const COOKER: Stage = Stage { name: "sphysique", version: 2 };
+pub const COOKER: Stage = Stage { name: "sphysique", version: 3 };
 
 /// A mesh's body profile, beside it.
 pub const RECIPE: Recipe =
@@ -372,9 +374,9 @@ pub struct Made {
 
 /// The body profile of `source`.
 pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
-    let body = rig::Body::new(source.skeleton, source.bones, source.ragdoll)?;
-    let rest = rig::rest_frames(source.skeleton)?;
     let document = source.document;
+    let body = rig::Body::new(source.skeleton, source.bones, source.ragdoll, &masses::masses(document))?;
+    let rest = rig::rest_frames(source.skeleton)?;
     let alike = !document.asymmetric;
     skin_in_reach(&body, document)?;
     let mut skin = skin::Skin::new(source.mesh, &body, &rest, &choice(document, source.mesh)?);

@@ -93,9 +93,9 @@ pub(super) fn figure_of(shape: Shape) -> Figure {
         *at *= shape.size;
     }
     let (skeleton, bones) = tests::skeleton(&points);
-    let ragdoll = tests::ragdoll(&skeleton, &bones, &[]);
+    let ragdoll = tests::ragdoll(&skeleton, &bones);
     let read = Skeleton::read(&skeleton).expect("reads");
-    let body = Body::new(read, &bones, &ragdoll).expect("a body");
+    let body = Body::new(read, &bones, &ragdoll, &tests::weighing(&[])).expect("a body");
     let rest = rest_frames(read).expect("no scale");
     let capsules = ratios(&body);
 

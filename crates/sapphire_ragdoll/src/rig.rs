@@ -21,6 +21,7 @@
 //! constraints keep up can't either, and after [`SETTLE_LIMIT`] on the ground it sleeps whatever it does. All three sleep
 //! only on a frame a contact pushed in.
 
+use sapphire_body::{Body, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{max, min, quat_conjugate, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
@@ -123,6 +124,8 @@ pub(crate) struct RagdollRig {
     /// its joints, with their anchors in the bodies' own.
     bodies: Vec<RagdollBody>,
     joints: Vec<RagdollJoint>,
+    /// What each body weighs, in kilograms ([`masses`]).
+    masses: Vec<f32>,
     /// Each body's frame's scale since the last start: the world's metres to the model's units.
     scales: Vec<f32>,
     /// Each skeleton joint's parent, or [`NONE`], and the body that drives it, or [`NONE`].
@@ -142,8 +145,8 @@ pub(crate) struct RagdollRig {
 }
 
 impl RagdollRig {
-    /// `profile` on characters posed as `pose` is.
-    pub fn new(profile: &RagdollProfile, pose: &CharacterPose) -> Result<Self, RagdollError> {
+    /// `profile` on characters posed as `pose` is, which weigh what `body` does.
+    pub fn new(profile: &RagdollProfile, body: &Body, pose: &CharacterPose) -> Result<Self, RagdollError> {
         let joints = pose.joint_count();
         profile.check(joints)?;
         let mut driven = vec![NONE; joints];
@@ -194,6 +197,7 @@ impl RagdollRig {
         Ok(Self {
             bodies: profile.bodies.iter().map(in_joint).collect(),
             joints: profile.joints.clone(),
+            masses: masses(&profile.bodies, body),
             scales: vec![1.0; profile.bodies.len()],
             parents,
             driven,
@@ -204,6 +208,11 @@ impl RagdollRig {
             place: Frame::IDENTITY,
             groups,
         })
+    }
+
+    /// Whether a segment rides each body, so that it weighs something.
+    pub fn weighed(&self) -> bool {
+        self.masses.iter().all(|&mass| mass > 0.0)
     }
 
     /// Reads a pose, `now`, placed in the world by `world_from_model`, into bodies that move as they moved from
@@ -250,8 +259,8 @@ impl RagdollRig {
                     velocity,
                     spin,
                     shape,
-                    inverse_mass: 1.0 / profile.mass,
-                    inverse_inertia: inverse_inertia(shape, profile.mass),
+                    inverse_mass: 1.0 / self.masses[index],
+                    inverse_inertia: inverse_inertia(shape, self.masses[index]),
                 },
             );
         }
@@ -289,13 +298,14 @@ impl RagdollRig {
         let mut square = [0.0_f32; MAX_BODIES];
         for (index, profile) in self.bodies.iter().enumerate() {
             let position = body(index).0 - origin;
-            mass[index] = profile.mass;
-            moment[index] = position * profile.mass;
+            let own = self.masses[index];
+            mass[index] = own;
+            moment[index] = position * own;
             // A scalar drive represents all axes. Add the mean principal moment
             // to the point-mass term so a body centred on its anchor still turns.
-            let moments = profile.shape.scaled(self.scales[index]).principal_moments(profile.mass);
+            let moments = profile.shape.scaled(self.scales[index]).principal_moments(own);
             let centered = (moments.x + moments.y + moments.z) / 3.0;
-            square[index] = position.length_squared() * profile.mass + centered;
+            square[index] = position.length_squared() * own + centered;
         }
         for joint in self.joints.iter().rev() {
             let (parent, child) = (usize::from(joint.parent), usize::from(joint.child));
@@ -524,6 +534,23 @@ pub(crate) fn swept_box(shape: BodyShape, position: Vec3, velocity: Vec3, second
     let reach = Vec3::splat(shape.reach() + REACH);
     let carried = position + travel;
     (position.min(carried) - reach, position.max(carried) + reach)
+}
+
+/// What each of `bodies` weighs, in kilograms: the segments of `body` that ride it, its own and each that has none nearer
+/// above it, as a hand rides its forearm's and a neck the chest's. Added in `f64` and rounded once. Nothing for one that
+/// no segment rides.
+fn masses(bodies: &[RagdollBody], body: &Body) -> Vec<f32> {
+    let mut masses = vec![0.0_f64; bodies.len()];
+    for &id in SegmentId::ALL {
+        let part = std::iter::successors(Some(id), |id| id.parent()).find_map(|above| {
+            let ride = body.ride(above);
+            bodies.iter().position(|part| ride.on == above && part.joint == ride.joint)
+        });
+        if let Some(part) = part {
+            masses[part] += f64::from(body.segment(id).mass);
+        }
+    }
+    masses.into_iter().map(|mass| mass as f32).collect()
 }
 
 /// The inverse of a body's inertia about its axes, its least moment held to [`LEAST_INERTIA`] of its greatest.

@@ -38,10 +38,11 @@
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
-//! - **Its limits are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the character's mesh,
-//!   which says how far its joints go, so the clips are read against and a ragdoll is held to one set of numbers. The
-//!   ragdoll opens them itself where a pose goes further: nothing here has to know. A mesh the cook made no body for, whose
-//!   why it warned of, has no ragdoll either and keeps its authored motion.
+//! - **Its limits and masses are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
+//!   character's mesh, which says what each segment weighs and how far its joints go, so the clips are read against and
+//!   a ragdoll is held to one set of numbers. The ragdoll opens the limits itself where a pose goes further: nothing
+//!   here has to know. A mesh the cook made no body for, whose why it warned of, has no ragdoll either and keeps its
+//!   authored motion.
 //! - **[`gather_ground`]** reads what a fall meets of the ground near a box ([`Ground::near`]), in ID order,
 //!   into a [`RagdollGround`]:
 //!   boxes, spheres and capsules as themselves, a mesh's triangles one by one, and a terrain's squares
@@ -1178,7 +1179,6 @@ mod tests {
             bodies: vec![CookedBody {
                 joint,
                 shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
-                mass: 1.0,
                 offset: [0.0; 3],
                 turn: [0.0, 0.0, 0.0, 1.0],
             }],
@@ -1461,14 +1461,12 @@ mod tests {
                 RagdollBody {
                     joint: 0,
                     shape: BodyShape::Box { half_extents: Vec3::new(0.15, 0.1, 0.1) },
-                    mass: 9.0,
                     offset: Vec3::ZERO,
                     turn: Quat::IDENTITY,
                 },
                 RagdollBody {
                     joint: 1,
                     shape: BodyShape::Capsule { half_height: 0.1, radius: 0.1 },
-                    mass: 7.0,
                     offset: Vec3::new(0.0, 0.2, 0.0),
                     turn: Quat::IDENTITY,
                 },

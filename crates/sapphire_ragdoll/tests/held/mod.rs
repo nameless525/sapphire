@@ -111,6 +111,22 @@ pub fn person(pose: &CharacterPose) -> Body {
     })
 }
 
+/// What a segment weighs, in kilograms: about a person's 63 in all.
+fn mass(id: SegmentId) -> f32 {
+    use SegmentId as S;
+    match id {
+        S::Pelvis | S::Chest => 9.0,
+        S::Abdomen | S::LeftThigh | S::RightThigh => 7.0,
+        S::Neck | S::LeftClavicle | S::RightClavicle | S::LeftFoot | S::RightFoot => 1.0,
+        S::Head => 5.0,
+        S::LeftUpperArm | S::RightUpperArm => 2.0,
+        S::LeftForearm | S::RightForearm => 1.28,
+        // The two add up to 1.6 exactly.
+        S::LeftHand | S::RightHand => 1.6 - 1.28,
+        S::LeftShin | S::RightShin => 3.5,
+    }
+}
+
 /// Its body, each joint's limit as `limit` changes the plain one.
 fn made(
     pose: &CharacterPose,
@@ -125,7 +141,9 @@ fn made(
             *rotation = [0.0, 0.0, 0.0, 1.0];
         }
         segment.limit = limit(segment.id, segment.limit);
+        segment.mass = mass(segment.id);
     }
+    body.measures.mass = body.segments.iter().map(|segment| segment.mass).sum();
     let joints = Joints { parents: &parents, rest };
     Body::new(body, RIG, joints).expect("its own skeleton").expect("a body")
 }

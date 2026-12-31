@@ -201,14 +201,14 @@ pub struct Ragdoll {
 }
 
 impl Ragdoll {
-    /// A ragdoll of `profile` for characters posed as `pose` is, not yet started, its joints held to the limits of `body`,
-    /// theirs: see the [module docs](self). Allocates; nothing after it does.
+    /// A ragdoll of `profile` for characters posed as `pose` is, not yet started, which weighs what `body` does and whose
+    /// joints are held to its limits, theirs: see the [module docs](self). Allocates; nothing after it does.
     pub fn new(
         profile: &RagdollProfile,
         body: Arc<Body>,
         pose: &CharacterPose,
     ) -> Result<Self, RagdollMakeError> {
-        let mut rig = RagdollRig::new(profile, pose)?;
+        let mut rig = RagdollRig::new(profile, &body, pose)?;
         let limbs = Limbs::new(&mut rig, body, pose.rest())?;
         let count = limbs.states.len();
         Ok(Self {
@@ -704,6 +704,7 @@ impl Held {
             let seat = seat(&segments, &between, id);
             Some(HeldJoint { id, between, moves, seat, turns: [parent.turn, child.turn] })
         };
+        let same = same && rig.weighed();
         let joints = same.then(|| rig.joints().iter().map(held).collect::<Option<Vec<_>>>()).flatten();
         Ok(Self { joints: joints.ok_or(RagdollMakeError::OtherSkeleton)?, body })
     }

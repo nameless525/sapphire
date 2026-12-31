@@ -1894,6 +1894,44 @@ fn what_no_hold_can_be_is_refused_by_name() {
         assert_eq!(Hold::new(2, vec![contact]), Err(why));
     }
     assert!(Hold::new(2, vec![HoldContact { comes: 300, goes: 300, ..good }]).is_ok());
+
+    // The same hand by its back, at somebody's chin: it can lie against both, and grip only one.
+    let place = |name| AnchorId::named(name).expect("a standard anchor");
+    let chin = HoldContact { from: (0, place("hand_back_r")), to: (1, place("chin")), ..good };
+    assert_eq!(Hold::new(2, vec![good, chin]), Err(HoldFault::Exclude));
+    assert_eq!(Hold::new(2, vec![good, good]), Err(HoldFault::Exclude));
+    let touches = HoldContact { kind: ContactKind::Touch, ..chin };
+    assert!(Hold::new(2, vec![good, touches]).is_ok());
+    let left = HoldContact { from: (0, place("palm_l")), ..chin };
+    assert!(Hold::new(2, vec![good, left]).is_ok());
+
+    assert!(Hold::new(6, vec![good]).is_ok());
+    assert_eq!(Hold::new(7, vec![good]), Err(HoldFault::TooMany));
+    assert!(Hold::new(2, touches_of(24)).is_ok());
+    assert_eq!(Hold::new(2, touches_of(25)), Err(HoldFault::TooMany));
+
+    // Nor more of one's supports, or more grips though nobody has too many contacts.
+    let supports = |many| {
+        let support = |touch| HoldContact { kind: ContactKind::Support, ..touch };
+        Hold::new(2, touches_of(many).into_iter().map(support).collect())
+    };
+    assert!(supports(12).is_ok());
+    assert_eq!(supports(13), Err(HoldFault::TooMany));
+    let grips = |many: usize| {
+        let hands = ["palm_l", "palm_r", "heel_l"].map(place);
+        let of = |one: usize| {
+            hands.map(|hand| HoldContact { from: (one, hand), to: ((one + 1) % 6, hand), ..good })
+        };
+        Hold::new(6, (0..6).flat_map(of).take(many).collect())
+    };
+    assert!(grips(16).is_ok());
+    assert_eq!(grips(17), Err(HoldFault::TooMany));
+}
+
+/// So many different places of the second, that the first touches with one hand.
+fn touches_of(many: usize) -> Vec<HoldContact> {
+    let touch = |to| HoldContact { to: (1, to), kind: ContactKind::Touch, facing: false, ..handshake() };
+    AnchorId::standard().take(many).map(touch).collect()
 }
 
 /// Whatever the reason, those who were in a group stay as they were, and so does the ghost whose place somebody would have
@@ -1925,21 +1963,17 @@ fn with_an_error_nobody_is_taken_in_and_no_ghost_is_gone() {
     ] {
         assert_eq!(groups.hold(hold, &people, by), Err(why));
     }
-    // One contact more than a group may have.
-    let shakes = |many| Hold::new(2, vec![handshake(); many]).expect("a hold");
-    for people in [of(&[0, 1]), of(&[1, 2])] {
-        assert_eq!(groups.hold(&shakes(97), &people, by), Err(NoHold::TooMany));
-    }
     assert_eq!([1, 2].map(|number| groups.seat(who(number))), [None; 2]);
     assert_eq!(groups.seat(who(0)), Some((group, members[0])));
     assert_eq!(groups.groups().len(), 2, "nor was a group made");
     stage.frames(2);
     assert!(!stage.happened(What::Ended(hands, Why::Torn)), "the ghost is still held");
-    // With as many as it may, it has no room for one more until they go.
+    // With as many contacts as it may have, 96, it has no room for one more until some go.
     let groups = &mut stage.groups;
-    let all = groups.hold(&shakes(96), &of(&[0, 1]), by).expect("a hold");
+    let many = Hold::new(2, touches_of(24)).expect("a hold");
+    let all = [(); 4].map(|()| groups.hold(&many, &of(&[0, 1]), by).expect("a hold"));
     assert_eq!(groups.hold(&hold, &of(&[0, 1]), by), Err(NoHold::NoRoom));
-    assert!(groups.let_go(all) && groups.hold(&hold, &of(&[0, 1]), by).is_ok());
+    assert!(groups.let_go(all[0]) && groups.hold(&hold, &of(&[0, 1]), by).is_ok());
 
     assert_eq!(stage.said(held).len(), 2);
 }

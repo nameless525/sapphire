@@ -36,7 +36,7 @@ use crate::ik::{IkControls, IkDriver};
 use crate::lookdev::FigureJoints;
 use crate::ragdolls::{Blow, RagdollBed, RagdollDriver, RagdollSlots};
 use crate::scene::Figure;
-use crate::scene::joined::{Ending, HANDSHAKE, HoldEvent, HoldKey, HoldNews, Source};
+use crate::scene::joined::{Ending, HANDSHAKE, HoldBook, HoldEvent, HoldKey, HoldNews, Source};
 
 mod met;
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
@@ -1151,6 +1151,40 @@ fn whoever_isnt_drawn_where_they_are_waits() {
     stage.frame(1.0);
     assert_eq!(stage.left(), Some(Some(Torn::Fell)));
     assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));
+}
+
+/// Whoever holds somebody as the book is saved goes on as they began and lets go in the old way, and nobody begins that
+/// hold anew. A book that has it again has it as it says now.
+#[test]
+fn a_book_saved_in_the_middle_lets_the_old_hold_end() {
+    let book = |name: &str, goes: u16| {
+        let text = include_str!("../../../default_holds.ron").replacen("handshake", name, 1);
+        HoldBook::from_ron(&text.replacen("goes: 18", &format!("goes: {goes}"), 1)).expect("a good book")
+    };
+    let mut stage = Stage::pairs(SWAYS, 1);
+    stage.scene.set_holds(book("handshake", 60));
+    stage.frames(3, 1.0);
+    let old = stage.shake(0, 1);
+    stage.frames(40, 1.0);
+    stage.scene.set_holds(book("wave", 60));
+    assert_eq!(stage.try_to_shake(0, 1), Err(Never::NoSuchHold.into()));
+    // How long the two stay in the group after they were told to let go.
+    let leaves = |stage: &mut Stage, hold| {
+        stage.frames(20, 1.0);
+        assert!(stage.hands(0, 1) < 0.005, "held: {} m", stage.hands(0, 1));
+        assert!(stage.scene.let_go(hold));
+        (1..200).find(|_| {
+            stage.frame(1.0);
+            !stage.is_in(0)
+        })
+    };
+    let slowly = leaves(&mut stage, old).expect("they leave");
+    assert!((60..70).contains(&slowly), "{slowly} ticks");
+    stage.scene.set_holds(book("handshake", 18));
+    let new = stage.shake(0, 1);
+    stage.frames(20, 1.0);
+    let sooner = leaves(&mut stage, new).expect("they leave");
+    assert!((18..28).contains(&sooner), "{sooner} ticks");
 }
 
 /// An entity that's put away and stood up as somebody else, all between two frames, is no longer who was in the hold.

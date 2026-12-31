@@ -53,7 +53,7 @@ use sapphire_platform::{
 };
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
-use sapphire_stage::scene::joined::{Ending, HoldNews};
+use sapphire_stage::scene::joined::{Ending, HANDSHAKE, HoldBook, HoldNews};
 use sapphire_stage::{
     CaptureTextures, Content, Readback, RenderMesh, RenderTransform, Stage, StageDesc, headless_gpu,
 };
@@ -564,9 +564,13 @@ fn step_and_draw(stage: &mut Stage<GameShow>) -> Result<Drawn, AppInitError> {
 }
 
 /// A run of `ground-trip` on its stage, and what started it.
-fn stand_a_run(platform: &mut Platform) -> Result<(Stage<GameShow>, CombatOption), AppInitError> {
+fn stand_a_run(
+    platform: &mut Platform,
+    holds: HoldBook,
+) -> Result<(Stage<GameShow>, CombatOption), AppInitError> {
     let gpu = headless_gpu()?;
     let documents = FightDocuments::read(platform.content()).map_err(AppInitError::msg)?;
+    let documents = FightDocuments { holds, ..documents };
     let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
     let desc = fight_stage(StageDesc::new(platform.host(), &gpu, FORMAT, QualitySettings::default()));
     let mut content = Content::new(platform.host(), desc.character, desc.sky)?;
@@ -589,7 +593,7 @@ fn stand_a_run(platform: &mut Platform) -> Result<(Stage<GameShow>, CombatOption
 /// restarts one, with no wipe of the flow's over it: the new run stands in the proving ground, and the stage
 /// goes back there by a trip of its own, under the trip's wipe, the run waiting at its first tick.
 fn restart_after_a_trip(platform: &mut Platform) -> Result<(), AppInitError> {
-    let (mut stage, option) = stand_a_run(platform)?;
+    let (mut stage, option) = stand_a_run(platform, HoldBook::shipped())?;
     let ground = stage.scene.zone_on_stage().expect("the run stands in the proving ground");
 
     let Stage { show, scene, content, .. } = &mut stage;
@@ -987,6 +991,8 @@ fn suspended_mid_trip_on(platform: &mut Platform, tier: TierId, after: u32) -> R
 /// Where the hub's porter stands (`east_post`), and which way they face.
 const PORTER: (Vec3, f32) = (Vec3::new(8.0, 0.0, 7.5), 227.0);
 
+const SHIPPED_HOLDS: &str = include_str!("../../../crates/sapphire_stage/default_holds.ron");
+
 /// The tick at which the player sets out for the porter, well after the trip to the hub.
 const SETS_OUT: u64 = 300;
 
@@ -1035,9 +1041,10 @@ impl Visit {
     }
 
     /// Goes to the hub, walks up to its porter, stands there for five seconds, walks off and strikes, with the hub's
-    /// `people` or without them.
-    fn pay(platform: &mut Platform, people: bool) -> Result<Self, AppInitError> {
-        let (mut stage, _) = stand_a_run(platform)?;
+    /// `people` or without them, who shake hands as `book` says.
+    fn pay(platform: &mut Platform, people: bool, book: HoldBook) -> Result<Self, AppInitError> {
+        let (least, most) = book.apart(HANDSHAKE).expect("the porter's greeting");
+        let (mut stage, _) = stand_a_run(platform, book)?;
         stage.scene.set_ambient_on(people);
         pad(&mut stage, GamepadEvent::Added { kind: GamepadType::Standard });
         let Stage { show, scene, content, .. } = &mut stage;
@@ -1054,7 +1061,7 @@ impl Visit {
         let (porter, yaw) = PORTER;
         let faces = Quat::from_rotation_y(yaw.to_radians()) * Vec3::Z;
         // To a place in front of them, then turned to them.
-        let place = porter + faces * 0.7;
+        let place = porter + faces * least.midpoint(most);
         let mut turns = false;
         loop {
             let player = player(&stage);
@@ -1092,18 +1099,31 @@ impl Visit {
 }
 
 /// The hub's porter shakes the hand of whoever stops in front of them, once, and lets go though they still stand there
-/// (M7 I6). The run knows nothing of it: to the tick it's the one of a hub without people.
+/// (M7 I6). The run knows nothing of it: to the tick it's the one of a hub without people. With another book they greet in
+/// another way.
 fn the_hubs_porter_shakes_hands(platform: &mut Platform) -> Result<(), AppInitError> {
-    let (with, without) = (Visit::pay(platform, true)?, Visit::pay(platform, false)?);
-    println!("zone_trip: the porter's hand: {:?}, the player there in {:?}", with.news, with.stood);
-    let [(begun, HoldNews::Begun), (ended, HoldNews::Ended(Ending::LetGo))] = with.news[..] else {
-        panic!("not a handshake from its begin to its end: {:?}", with.news)
+    let visit = |platform: &mut Platform, people, book| {
+        let visit = Visit::pay(platform, people, book)?;
+        println!("zone_trip: the porter's hand: {:?}, the player there in {:?}", visit.news, visit.stood);
+        Ok::<_, AppInitError>(visit)
     };
-    let took = begun - with.stood.start;
-    assert!((30..=90).contains(&took), "half a second, and as long as a hand takes: {took} ticks");
-    let held = ended - begun;
-    assert!((110..=130).contains(&held), "two seconds: {held} ticks");
-    assert!(ended + 100 < with.stood.end, "and they stood there long enough to be offered another");
+    let with = visit(platform, true, HoldBook::shipped())?;
+    // Where the handshake was, the book has the hand on the shoulder.
+    let renamed = SHIPPED_HOLDS.replacen("\"handshake\"", "\"was_handshake\"", 1);
+    let other = HoldBook::from_ron(&renamed.replacen("\"hand_on_shoulder\"", "\"handshake\"", 1));
+    let other = visit(platform, true, other.map_err(AppInitError::msg)?)?;
+    // One hand goes all of that way, so it lies there for less of the two seconds than hands that meet halfway.
+    for (greeted, lasts) in [(&with, 110..=130), (&other, 80..=110)] {
+        let [(begun, HoldNews::Begun), (ended, HoldNews::Ended(Ending::LetGo))] = greeted.news[..] else {
+            panic!("not a greeting from its begin to its end: {:?}", greeted.news)
+        };
+        let took = begun - greeted.stood.start;
+        assert!((30..=90).contains(&took), "half a second, and as long as a hand takes: {took} ticks");
+        let held = ended - begun;
+        assert!(lasts.contains(&held), "two seconds or a little less: {held} ticks");
+        assert!(ended + 100 < greeted.stood.end, "and they stood there long enough to be offered another");
+    }
+    let without = visit(platform, false, HoldBook::shipped())?;
     assert!(without.news.is_empty(), "{:?}", without.news);
     assert!(with.run == without.run, "the hub's checksums are the same with and without the handshake");
     Ok(())

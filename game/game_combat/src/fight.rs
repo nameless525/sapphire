@@ -3418,6 +3418,7 @@ impl Fight {
             StandPart::Place => {
                 content.set_character_motion(self.documents.motion.clone());
                 content.set_body_tuning(self.documents.body);
+                scene.set_holds(self.documents.holds.clone());
                 let show = &mut self.show;
                 let place = &stand.plan.place;
                 let kind = stand.plan.playable.kind;

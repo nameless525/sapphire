@@ -195,6 +195,15 @@ fn exclude((a, on): (&Contact, Grasp), (b, other): (&Contact, Grasp)) -> bool {
     on.effector == other.effector && (a.joins_the_same(b) || on.target != other.target && grips())
 }
 
+/// The same for two contacts of whoever `part_of` knows the parts of.
+fn exclude_by(
+    [one, other]: [&Contact; 2],
+    part_of: impl Fn(MemberKey, AnchorId) -> Option<EffectorId> + Copy,
+) -> bool {
+    let (on, on_other) = (Grasp::of(one, part_of), Grasp::of(other, part_of));
+    on.zip(on_other).is_some_and(|(on, on_other)| exclude((one, on), (other, on_other)))
+}
+
 /// A contact in force.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Row {
@@ -909,8 +918,13 @@ impl ContactSet {
     /// contact twice. False for one that nobody can act by, which is never had.
     #[must_use]
     pub fn exclude(&self, one: &Contact, other: &Contact) -> bool {
-        let grasp = |contact| Grasp::of(contact, |member, anchor| self.parts(member)?.part(anchor));
-        grasp(one).zip(grasp(other)).is_some_and(|(on, on_other)| exclude((one, on), (other, on_other)))
+        exclude_by([one, other], |member, anchor| self.parts(member)?.part(anchor))
+    }
+
+    /// The same for standard bodies, whoever they'll be.
+    #[must_use]
+    pub fn always_exclude(one: &Contact, other: &Contact) -> bool {
+        exclude_by([one, other], |_, anchor| EffectorId::standard(anchor))
     }
 
     fn parts(&self, member: MemberKey) -> Option<&EffectorMap> {

@@ -80,6 +80,7 @@ use sapphire_world::tod::TodTimeline;
 
 use crate::LOG_TARGET;
 use crate::combat::Combat;
+use crate::documents::FightDocuments;
 pub use crate::documents::error_chain;
 use crate::fight::{ENEMY_GRAPH, Fight, FightShow};
 use sapphire_stage::SceneShow;
@@ -87,6 +88,7 @@ use sapphire_stage::anim_graph::SHOW_MOVES_PATH;
 use sapphire_stage::bodies::GraphDriver;
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::scene::Scene;
+use sapphire_stage::scene::joined::HoldBook;
 
 /// A document the sandbox swaps in while it runs, from hot reload or live link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +140,9 @@ pub enum Document {
     CharacterMotion,
     /// Where the HUD's pieces go (`default_hud.ron`, M3 S3): it lays out again, if there's one.
     Hud,
+    /// How people hold each other (`default_holds.ron`, M7 I6): whoever takes hold from then on does as it says, and whoever
+    /// holds somebody already goes on as they began.
+    Holds,
     /// A fight's script (`.luau`, M3 L3): the fight running a script of that file's name binds it from the
     /// next step, if it cooks and loads, keeping its board, and a new fight starts on it. Not RON, so no
     /// envelope names it: live link brings it as a script of its own.
@@ -168,7 +173,7 @@ pub struct DocumentFrame<'a> {
 }
 
 impl Document {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Day,
         Self::LightRigs,
         Self::ScreenEffects,
@@ -183,6 +188,7 @@ impl Document {
         Self::Body,
         Self::CharacterMotion,
         Self::Hud,
+        Self::Holds,
     ];
 
     /// The document whose envelope names `type_name`, if the sandbox has one.
@@ -207,6 +213,7 @@ impl Document {
             Self::Body => stable_name::<BodyTuning>(),
             Self::CharacterMotion => stable_name::<CharacterMotion>(),
             Self::Hud => stable_name::<HudDesign>(),
+            Self::Holds => stable_name::<HoldBook>(),
             Self::Script => return None,
         })
     }
@@ -228,6 +235,7 @@ impl Document {
             Self::Body => "body's feet and look",
             Self::CharacterMotion => "character's motion",
             Self::Hud => "HUD's design",
+            Self::Holds => "holds",
             Self::Script => "script",
         }
     }
@@ -322,6 +330,7 @@ impl Document {
                 tuning.count_edit(document_file_name(HUD_PATH));
                 Ok(self.name().to_owned())
             }
+            Self::Holds => tuning.holds_document(text, &mut fight.documents, scene),
             Self::Script => Ok(match tuning.script(origin, text, fight.combat.as_mut())? {
                 Reloaded::Replaced => "script, from the next step".to_owned(),
                 Reloaded::Unchanged => "script, with no change".to_owned(),
@@ -371,6 +380,8 @@ const BODY_PATH: &str = "crates/sapphire_body_pose/default_body.ron";
 const MOTION_PATH: &str = "crates/sapphire_anim/default_character_motion.ron";
 /// The HUD's design's document.
 const HUD_PATH: &str = "crates/sapphire_ui/default_hud.ron";
+/// The holds' document.
+const HOLDS_PATH: &str = "crates/sapphire_stage/default_holds.ron";
 
 /// What a live edit of a move set reaches: the fight in the app, and the graph show on the scene.
 pub struct LiveFight<'a> {
@@ -501,6 +512,7 @@ impl LiveTuning {
         add(BINDINGS_PATH, Document::Bindings);
         add(BODY_PATH, Document::Body);
         add(MOTION_PATH, Document::CharacterMotion);
+        add(HOLDS_PATH, Document::Holds);
         if run.hud {
             add(HUD_PATH, Document::Hud);
         }
@@ -541,8 +553,8 @@ impl LiveTuning {
                     path = %path.display(),
                     "--watch-document takes `.moves.ron`, `.animgraph.ron`, `default_camera.ron`, \
                      `default_cues.ron`, `default_effects.ron`, `.effects.ron`, `.ui.ron`, `combat_bindings.ron`, \
-                     `default_targeting.ron`, `default_body.ron`, `default_character_motion.ron`, `default_hud.ron` or a \
-                     `.luau` script"
+                     `default_targeting.ron`, `default_body.ron`, `default_character_motion.ron`, `default_hud.ron`, \
+                     `default_holds.ron` or a `.luau` script"
                 );
                 None
             }
@@ -720,6 +732,20 @@ impl LiveTuning {
         show.set_camera_tuning(scene, tuning)?;
         self.count_edit(document_file_name(CAMERA_PATH));
         Ok("camera's tuning".to_owned())
+    }
+
+    /// Takes an edited book of holds, for whoever takes hold next, and for the fights that are stood later.
+    fn holds_document(
+        &mut self,
+        text: &str,
+        documents: &mut FightDocuments,
+        scene: &mut Scene,
+    ) -> Result<String, String> {
+        let book = HoldBook::from_ron(text).map_err(|error| error_chain(&error))?;
+        documents.holds = book.clone();
+        scene.set_holds(book);
+        self.count_edit(document_file_name(HOLDS_PATH));
+        Ok(format!("{}, for whoever takes hold next", Document::Holds.name()))
     }
 
     /// Takes the new versions of cooked sets among the asset server's `changes`, and returns what went
@@ -1102,6 +1128,8 @@ pub(crate) fn kind_of_file(path: &Path) -> Option<Document> {
         Some(Document::CharacterMotion)
     } else if name == document_file_name(HUD_PATH) {
         Some(Document::Hud)
+    } else if name == document_file_name(HOLDS_PATH) {
+        Some(Document::Holds)
     } else if name.ends_with(".luau") {
         Some(Document::Script)
     } else {
@@ -1125,6 +1153,7 @@ mod tests {
     use std::path::PathBuf;
 
     use sapphire_render::MeshHandle;
+    use sapphire_stage::scene::joined::{self, HANDSHAKE, Never};
 
     use super::*;
     use crate::combat::CombatOption;
@@ -1525,6 +1554,27 @@ mod tests {
         assert_eq!(*log.0.lock().unwrap(), [20]);
     }
 
+    /// A saved book is the scene's at once and the next fight's too, and one with a fault changes neither.
+    #[test]
+    fn a_saved_book_of_holds_is_for_whoever_takes_hold_next() {
+        const SHIPPED: &str = include_str!("../../../crates/sapphire_stage/default_holds.ron");
+        let (mut scene, mut tuning, mut documents) = (scene(), tuning(), FightDocuments::shipped());
+        let mut save = |text: &str| {
+            let reply = tuning.holds_document(text, &mut documents, &mut scene);
+            // Nobody has a body here: a hold that's in the book fails by that, and another by its name.
+            let refused = scene
+                .hold(HANDSHAKE, &[scene.character(); 2], joined::Source::Runtime)
+                .expect_err("nobody's there");
+            (reply, documents.holds.apart(HANDSHAKE).is_some(), refused != Never::NoSuchHold.into())
+        };
+        let (error, next_has_it, has_it) = save(&SHIPPED.replacen("palm_r", "paw_r", 1));
+        assert!(error.expect_err("a fault").contains("paw_r"));
+        assert!(next_has_it && has_it);
+        let (reply, next_has_it, has_it) = save(&SHIPPED.replacen("handshake", "wave", 1));
+        assert!(reply.expect("a good book").contains("holds"));
+        assert!(!next_has_it && !has_it);
+    }
+
     /// With no fight running, an edit waits for the next, whose file says what it ran on.
     #[test]
     fn an_edit_with_no_fight_running_is_what_the_next_one_starts_from() {
@@ -1609,6 +1659,7 @@ mod tests {
         assert_eq!(kind_of_file(Path::new("x/default_cues.ron")), Some(Document::Cues));
         assert_eq!(kind_of_file(Path::new("x/default_effects.ron")), Some(Document::Effects));
         assert_eq!(kind_of_file(Path::new("x/combat.effects.ron")), Some(Document::Effects));
+        assert_eq!(kind_of_file(Path::new("x/default_holds.ron")), Some(Document::Holds));
         assert_eq!(kind_of_file(Path::new("x/boss.luau")), Some(Document::Script));
         assert_eq!(kind_of_file(Path::new("x/default_day.ron")), None);
     }
@@ -1799,9 +1850,12 @@ mod tests {
             BODY_PATH,
             MOTION_PATH,
             HUD_PATH,
+            HOLDS_PATH,
         ] {
             assert!(sources::repository_file(path).is_file(), "{path}");
         }
+        let quiet = LiveTuning::sources_of(&QUIET);
+        assert!(quiet.iter().any(|source| source.path == HOLDS_PATH && source.document == Document::Holds));
         let camera = std::fs::read_to_string(sources::default_camera()).expect("the camera's document");
         assert_eq!(CameraTuning::from_ron(&camera).expect("reads"), CameraTuning::default_tuning());
         assert!(sources::repository_file(CAMERA_PATH).ends_with("default_camera.ron"));

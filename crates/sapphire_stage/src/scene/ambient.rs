@@ -63,7 +63,8 @@ use sapphire_time::{Stopwatch, TICK_HZ};
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient, ArchivedCookedPost};
 
-use super::{Figure, LOG_TARGET, Scene, joined};
+use super::book::HoldBook;
+use super::{Figure, LOG_TARGET, Scene};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
 use crate::bodies::{Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed, Posing, RenderPose};
@@ -159,8 +160,10 @@ pub struct AmbientPerson {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Greeter {
     pub who: Entity,
-    /// The hold they greet with ([`Scene::hold`]), which is for two.
+    /// The hold they greet with ([`Scene::hold`]), themselves first.
     pub hold: Name,
+    /// How far apart two stand for it, the least and the most, in metres between their feet.
+    pub apart: (f32, f32),
     /// Where the scene draws their feet.
     pub at: Vec3,
     /// Which way they face on the ground.
@@ -306,8 +309,8 @@ struct Cast {
     members: Vec<Member>,
     paths: Vec<Path>,
     gestures: Vec<Gestures>,
-    /// The hold each post greets with, if any.
-    greets: Vec<Option<Name>>,
+    /// The hold each post greets with, if any, and its name as text.
+    greets: Vec<Option<(Name, String)>>,
     /// How far the walk clip's stride carries a walker, in metres: 0 for a graph with none.
     stride: f32,
 }
@@ -611,16 +614,17 @@ impl Cast {
 }
 
 /// The hold each of the section's posts greets with, by its place among them.
-fn greetings(section: &ArchivedAmbient) -> Vec<Option<Name>> {
-    let greeting = |post: &ArchivedCookedPost| {
-        let named = post.greets.as_deref()?;
-        let hold = Some(Name::new(named)).filter(|&hold| joined::is_a_greeting(hold));
-        if hold.is_none() {
-            tracing::warn!(target: LOG_TARGET, post = %post.name, greets = named, "no hold for two has this name, so nobody's greeted");
-        }
-        hold
-    };
+fn greetings(section: &ArchivedAmbient) -> Vec<Option<(Name, String)>> {
+    let greeting =
+        |post: &ArchivedCookedPost| post.greets.as_deref().map(|hold| (Name::new(hold), hold.to_owned()));
     section.posts.iter().map(greeting).collect()
+}
+
+/// Says which of them nobody can greet with.
+fn warn_of(greets: &[Option<(Name, String)>], book: &HoldBook) {
+    for (_, greets) in greets.iter().flatten().filter(|(hold, _)| book.apart(*hold).is_none()) {
+        tracing::warn!(target: LOG_TARGET, greets, "no hold of this name has an `apart`, so nobody is greeted");
+    }
 }
 
 /// splitmix64: a person's picks, from the crowd's seed and what's picked.
@@ -1006,15 +1010,23 @@ impl Scene {
         let greeters = self.ambient.shown.iter().filter_map(|&(index, who)| {
             let person = &self.ambient.people[index as usize];
             let What::Post { post, .. } = person.what else { return None };
-            let hold = cast.greets[usize::from(post)]?;
+            let &(hold, _) = cast.greets[usize::from(post)].as_ref()?;
+            let apart = self.book.apart(hold)?;
             let place = place_of(person, cast, 0.0);
-            Some(Greeter { who, hold, at: place.at - zone.stand, faces: place.forward })
+            Some(Greeter { who, hold, apart, at: place.at - zone.stand, faces: place.forward })
         });
         greeters
             .map(|greeter| (greeter.at.distance(at), greeter))
             .filter(|&(apart, _)| apart <= within)
             .min_by(|(a, _), (b, _)| a.total_cmp(b))
             .map(|(_, greeter)| greeter)
+    }
+
+    /// Says which of the zone's people have a greeting that the book hasn't.
+    pub(super) fn warn_of_greetings(&self) {
+        if let Load::Ready(cast) = &self.ambient.load {
+            warn_of(&cast.greets, &self.book);
+        }
     }
 
     /// Loads the crowd of the zone on stage until it stands, and stands it: a capture's or a bench's, which
@@ -1105,6 +1117,7 @@ impl Scene {
         self.ambient.people = people_of(section, &cast, cell_size);
         self.ambient.stats.people = self.ambient.people.len() as u32;
         self.ambient.load = Load::Ready(Box::new(cast));
+        self.warn_of_greetings();
         self.extract_poses();
     }
 
@@ -1392,7 +1405,7 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
 mod tests {
     use super::*;
 
-    /// Whoever's post names no hold for two greets nobody, and a name that's wrong is said.
+    /// Whoever's post names no hold that people greet with greets nobody, and a name that's wrong is said.
     #[test]
     fn a_greeting_that_no_hold_has_is_a_warning() {
         use std::sync::Mutex;
@@ -1452,8 +1465,9 @@ mod tests {
         let bytes = section.to_cooked().expect("cooked");
         let section = Ambient::read(&bytes).expect("a good section");
         let said = Said::default();
-        let greets = tracing::subscriber::with_default(said.clone(), || greetings(section));
-        assert_eq!(greets, [Some(joined::HANDSHAKE), None, None]);
+        let greets = greetings(section);
+        assert_eq!(greets.iter().flatten().count(), 2);
+        tracing::subscriber::with_default(said.clone(), || warn_of(&greets, &HoldBook::shipped()));
         assert_eq!(*said.0.lock().unwrap(), ["handshak"]);
     }
 

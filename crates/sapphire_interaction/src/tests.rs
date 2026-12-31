@@ -239,8 +239,12 @@ fn any_hold(random: &mut Pcg32, people: &[usize]) -> Vec<HoldContact> {
         // As slowly as may be, now and then.
         let ticks = if random.below(8) == 0 { 300 } else { random.below(40) as u16 };
         let required = contacts.is_empty() || random.below(2) == 0;
-        if a != b || hand != part {
-            contacts.push(HoldContact { required, ..grip((a, hand), (b, part), ticks) });
+        let contact = HoldContact { required, ..grip((a, hand), (b, part), ticks) };
+        // A hand grips one thing in a hold.
+        let is_taken =
+            |one: &HoldContact| one.from == contact.from || (one.from, one.to) == (contact.to, contact.from);
+        if contact.from != contact.to && !contacts.iter().any(is_taken) {
+            contacts.push(contact);
         }
     }
     if contacts.iter().any(|contact| contact.required) { contacts } else { vec![handshake()] }

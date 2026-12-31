@@ -2,10 +2,12 @@
 
 use sapphire_body::{AnchorId, EffectorId};
 use sapphire_contact::{
-    Contact, ContactEnd, ContactError, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSpec,
-    Endpoint, GroupKey, MemberKey, SupportMode,
+    Contact, ContactEnd, ContactError, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSet,
+    ContactSpec, Endpoint, GroupKey, MemberKey, SupportMode,
 };
 use thiserror::Error;
+
+use crate::groups::GroupSize;
 
 /// The most ticks a hand may take, five seconds. One that goes that slowly already looks as if it stood still, and whoever
 /// waits for it to let go waits as long.
@@ -30,7 +32,7 @@ pub struct HoldContact {
     pub facing: bool,
     /// How far from its place it may lie, in metres. It lies where in that its clip has it.
     pub slide: f32,
-    /// Over how many ticks it comes, and lets go. It takes longer where its way is long.
+    /// Over how many ticks it comes, and lets go. It takes longer where its way is long, so 0 is as fast as it may.
     pub comes: u16,
     pub goes: u16,
     /// Whether there's no hold without it. Whatever is said here, it has no more right to a hand than another.
@@ -48,6 +50,10 @@ pub enum HoldFault {
     KeepOut,
     #[error("it would take over five seconds to come or to let go")]
     TooSlow,
+    #[error("one hand would hold two things, or the same one twice")]
+    Exclude,
+    #[error("it has more people, contacts, supports or grips than the largest group has room for")]
+    TooMany,
     #[error("it requires no contact, so it would be held with nobody's hand on anybody")]
     NothingRequired,
     #[error(transparent)]
@@ -56,6 +62,10 @@ pub enum HoldFault {
 
 impl Hold {
     pub fn new(people: usize, contacts: Vec<HoldContact>) -> Result<Self, HoldFault> {
+        if people > GroupSize::Six.members() || contacts.len() > ContactSet::MAX_ROWS {
+            return Err(HoldFault::TooMany);
+        }
+        let mut made = Vec::with_capacity(contacts.len());
         for contact in &contacts {
             if contact.from.0 >= people || contact.to.0 >= people {
                 return Err(HoldFault::NoSuchPerson);
@@ -71,7 +81,19 @@ impl Hold {
             }
             let person = |place: usize| MemberKey::new(place as u8, 1).ok_or(HoldFault::NoSuchPerson);
             let number = ContactId::new(1).expect("not 0");
-            Contact::new(contact.between(person(contact.from.0)?, person(contact.to.0)?, number))?;
+            made.push(Contact::new(contact.between(person(contact.from.0)?, person(contact.to.0)?, number))?);
+        }
+        if (1..made.len()).any(|at| made[..at].iter().any(|one| ContactSet::always_exclude(one, &made[at]))) {
+            return Err(HoldFault::Exclude);
+        }
+        let of = |person: usize| contacts.iter().filter(move |it| it.from.0 == person || it.to.0 == person);
+        let supports =
+            |person| of(person).filter(|it| it.from.0 == person && it.kind == ContactKind::Support).count();
+        if contacts.iter().filter(|it| it.kind == ContactKind::Grip).count() > ContactSet::MAX_GRIPS
+            || (0..people).any(|person| of(person).count() > ContactSet::MAX_MEMBER_ROWS)
+            || (0..people).any(|person| supports(person) > ContactSet::MAX_MEMBER_SUPPORTS)
+        {
+            return Err(HoldFault::TooMany);
         }
         if !contacts.iter().any(|contact| contact.required) {
             return Err(HoldFault::NothingRequired);

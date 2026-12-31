@@ -45,6 +45,11 @@ sapphire_timeline.workspace = true
 sapphire_dialogue.workspace = true
 sapphire_vfx.workspace = true
 sapphire_world.workspace = true
+# The book of holds is a document.
+bevy_reflect.workspace = true
+sapphire_reflect.workspace = true
+sapphire_serialize.workspace = true
+serde.workspace = true
 profiling.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -62,12 +67,8 @@ sapphire_pipeline.workspace = true
 # A zone with no art, for streaming's tests.
 sapphire_synthetic_zone.workspace = true
 # The player's languages through a real settings file, to show the voice's survives a save apart from
-# the text's. The test's settings type derives `TypePath`, which finds `bevy_reflect` by name.
-bevy_reflect.workspace = true
-sapphire_reflect.workspace = true
+# the text's.
 sapphire_save.workspace = true
-sapphire_serialize.workspace = true
-serde.workspace = true
 
 [features]
 # Development builds: the hooks hot reload and live link reach a stage by. An app's `dev` forwards it.

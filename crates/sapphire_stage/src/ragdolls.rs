@@ -401,8 +401,22 @@ impl MeshBody {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
+        Self::asked(mesh, content, |content, id| content.hold(id, renderer, gpu))
+    }
+
+    /// The same, asked for as `ask` does.
+    pub(crate) fn asked<E>(
+        mesh: AssetId,
+        content: &mut Content,
+        ask: impl FnOnce(&mut Content, AssetId) -> Result<Handle<Physique>, E>,
+    ) -> Result<Self, E> {
         let id = Physique::id(mesh);
-        content.contains(id).then(|| content.hold(id, renderer, gpu)).transpose().map(Self)
+        content.contains(id).then(|| ask(content, id)).transpose().map(Self)
+    }
+
+    /// What's loaded, if the cook made any.
+    pub(crate) fn handle(&self) -> Option<&Handle<Physique>> {
+        self.0.as_ref()
     }
 
     /// `body`, loaded already.

@@ -33,6 +33,7 @@
 //!   shifts, and plays its gestures, the graph's moves, on a schedule that's a function of the tick. No one
 //!   holds spring bones (`GraphDriver::new` without them), at any distance (M5 C11), and
 //!   each draws and skins at the level its error gives ([`CharacterLevels`](super::CharacterLevels), M5 D5).
+//!   Each has its mesh's body, so they may take hold of others and be held ([`Scene::hold`]).
 //! - **Making way.** A walker steps aside, to its right, from the character and from the other people ahead of
 //!   it within a couple of metres, by how close they are, without slowing, so its phase stays its distance. It
 //!   doesn't see walls, fighters or anyone the scene doesn't draw, and nobody turns to look: the graph has no
@@ -48,6 +49,7 @@ use sapphire_anim::{
 use sapphire_assets::graph::v2::program::{BlendAxes, PoseOp};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState, UntypedHandle};
+use sapphire_body::Body;
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_ground::Ground;
@@ -66,6 +68,7 @@ use crate::bodies::{Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed,
 use crate::content::{Content, MeshCopyRead, SourceRevision};
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::lookdev::FigureJoints;
+use crate::ragdolls::MeshBody;
 
 /// How many people a frame poses before it hands them to jobs, as a fight's frame does (M5 C1).
 const JOBS_FROM: usize = 12;
@@ -266,6 +269,7 @@ struct Member {
     joints: FigureJoints,
     render: RenderPose,
     figure: Figure,
+    body: Option<Arc<Body>>,
 }
 
 /// A post's gestures, as the graph knows them.
@@ -301,6 +305,7 @@ struct Loading {
     meshes: Vec<(AssetId, Handle<Mesh>)>,
     late_copy: Option<MeshCopyRead>,
     skeletons: Vec<Option<Handle<Skeleton>>>,
+    bodies: Vec<MeshBody>,
     graph: Option<Handle<GraphProgram>>,
     clips: Option<Vec<(AssetId, Handle<Clip>)>>,
 }
@@ -365,6 +370,7 @@ impl Loading {
             meshes: Vec::new(),
             late_copy: None,
             skeletons: Vec::new(),
+            bodies: Vec::new(),
             graph: None,
             clips: None,
         }
@@ -375,6 +381,7 @@ impl Loading {
         std::iter::once(self.ambient.untyped())
             .chain(self.meshes.iter().map(|(_, mesh)| mesh.untyped()))
             .chain(self.skeletons.iter().flatten().map(Handle::untyped))
+            .chain(self.bodies.iter().filter_map(MeshBody::handle).map(Handle::untyped))
             .chain(self.graph.iter().map(Handle::untyped))
             .chain(self.clips.iter().flatten().map(|(_, clip)| clip.untyped()))
     }
@@ -400,8 +407,11 @@ impl Loading {
             for mesh in meshes {
                 let handle =
                     ask(content, mesh, wait).map_err(|error| format!("cast mesh {mesh}: {error}"))?;
+                let body = MeshBody::asked(mesh, content, |content, id| ask(content, id, wait))
+                    .map_err(|error| format!("the body of cast mesh {mesh}: {error}"))?;
                 self.meshes.push((mesh, handle));
                 self.skeletons.push(None);
+                self.bodies.push(body);
             }
             self.graph = Some(ask(content, graph, wait).map_err(|error| format!("graph {graph}: {error}"))?);
         }
@@ -440,6 +450,9 @@ impl Loading {
             }
             all &= ready(content, skeleton.as_ref().expect("asked for above"))?;
         }
+        for body in self.bodies.iter().filter_map(MeshBody::handle) {
+            all &= ready(content, body)?;
+        }
         let Some(clips) = &self.clips else { return Ok(None) };
         for (_, clip) in clips {
             all &= ready(content, clip)?;
@@ -468,8 +481,10 @@ impl Cast {
             let (id, _) = &loading.meshes[at];
             let mesh = content.mesh_copy(*id).ok_or_else(|| failed(&"its mesh isn't kept"))?;
             let skin = mesh.skin.as_ref().ok_or_else(|| failed(&"its mesh isn't skinned"))?;
-            let skeleton = loading.skeletons[at].as_ref().and_then(|skeleton| content.read(skeleton));
-            let skeleton = skeleton.ok_or_else(|| failed(&"its skeleton isn't resident"))?;
+            let handle = loading.skeletons[at].as_ref();
+            let (handle, skeleton) = handle
+                .and_then(|handle| Some((handle, content.read(handle)?)))
+                .ok_or_else(|| failed(&"its skeleton isn't resident"))?;
             if skin.joint_count as usize != skeleton.len() {
                 return Err(failed(&format!(
                     "its mesh is for {} joints, its skeleton has {}",
@@ -484,6 +499,7 @@ impl Cast {
             let feet = [find(cooked.feet[0].as_str())?, find(cooked.feet[1].as_str())?];
             let binding = GraphBinding::from_program(&graph, skeleton, None, 0, &table)
                 .map_err(|error| failed(&error))?;
+            let body = loading.bodies[at].body(handle, content).map_err(|error| failed(&error))?;
             let pose = CharacterPose::new(skeleton, &skin.binds, &[], Vec::new());
             let joints = FigureJoints::of_joints(&pose, head, 0.0, feet);
             let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
@@ -499,6 +515,7 @@ impl Cast {
                 joints,
                 render: RenderPose::new(palette, Vec::new()),
                 figure,
+                body,
             });
         }
         let paths = section
@@ -892,7 +909,7 @@ fn spawn(world: &mut World, cast: &Cast, people: &[Person], index: u32, to_world
             member.render.clone(),
             member.figure,
             CharacterLightRig { rig: LightRigId::DEFAULT, head: member.figure.head },
-            GraphDriver::new(player, member.joints),
+            GraphDriver::new(player, member.joints).with_mesh_body(member.body.clone()),
             AmbientPerson { index, posed: false },
         ))
         .id();

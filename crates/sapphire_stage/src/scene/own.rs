@@ -5,15 +5,18 @@
 
 use sapphire_anim::{AnimStats, ArchivedClip, DeathFall, GraphInput, HitTaken, RagdollReactions};
 use sapphire_ecs::prelude::*;
-use sapphire_math::{Vec2, Vec3};
+use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_time::Stopwatch;
 
+use super::partner::Partner;
 use super::{Scene, look_dev_key};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::AnimPace;
+use crate::animate::{SpringKey, SpringRole};
 use crate::bodies::{
     ClipEvaluation, ClipPlayer, Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed, Posing,
 };
+use crate::extract::{RenderMesh, RenderTransform};
 use crate::ik::IkControls;
 use crate::ragdolls::{PoweredReaction, ragdoll_quality};
 
@@ -24,6 +27,9 @@ pub(super) struct OwnPass {
     /// What the graph's character plays this frame, if it's posed.
     graph: Option<GraphFrame>,
     clips: Vec<ClipFrame>,
+    /// Whom the graph's character shakes hands with, if its script has it so.
+    pub(super) partner: Option<Partner>,
+    partner_input: Option<GraphInput>,
 }
 
 /// What the script's simulation says of its character this frame.
@@ -60,7 +66,7 @@ impl Scene {
 
     /// [`Self::animate`], with its graph's clips, and nothing else on the stage.
     #[cfg(test)]
-    pub(super) fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
+    pub(crate) fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
         self.animate_own(None, Some(clips), alpha);
     }
 
@@ -136,17 +142,17 @@ impl Scene {
     pub(super) fn count_own(&mut self, frame: &Finished) {
         let stats = &mut self.own.stats;
         let world = self.ecs.world();
-        if self.own.graph.is_some()
-            && let Some(player) = frame.graph(world, self.character)
-        {
-            let did = frame.outcome(self.character);
+        let partner = self.own.partner.as_ref().filter(|_| self.own.partner_input.is_some());
+        let graph = self.own.graph.is_some().then_some(self.character);
+        for entity in graph.into_iter().chain(partner.map(|partner| partner.entity)) {
+            let Some(player) = frame.graph(world, entity) else { continue };
+            let did = frame.outcome(entity);
             did.count_in(stats);
             stats.teleports += player.teleports();
             if did.evaluated {
                 stats.evaluated += 1;
                 stats.joints += player.pose().joint_count() as u32;
-                stats.ik +=
-                    u32::from(world.get::<GraphDriver>(self.character).is_some_and(GraphDriver::has_ik));
+                stats.ik += u32::from(world.get::<GraphDriver>(entity).is_some_and(GraphDriver::has_ik));
             }
         }
         for clip in &self.own.clips {
@@ -169,6 +175,8 @@ impl Scene {
         let input = show.frame(alpha);
         let (hits, powered) = (show.hits(), show.powered());
         let (place, travel) = (show.transform(alpha), show.travel(alpha));
+        let shakes_hands = show.shakes_hands();
+        self.tell_partner(shakes_hands);
         let world = self.ecs.world_mut();
         let Ok((mut driver, render, _, _, mut transform)) = self.graph_players.get_mut(world, self.character)
         else {
@@ -185,6 +193,7 @@ impl Scene {
             }
             listed.pace = AnimPace::FULL;
             self.own.graph = Some(GraphFrame { input, travel });
+            (listed.ticks, listed.cut) = (Some(input.ticks), input.cut);
             // Its defeat falls, with `--ragdoll-drop` (M6 A11): thrown as a heavy blow from in front throws a
             // fighter, the script having no blow of its own.
             if let Some(fall) = &mut self.graph_fall
@@ -208,7 +217,31 @@ impl Scene {
                     self.own.stats.ragdolls_powered_refused = 1;
                 }
             }
+            listed.falls = self.graph_fall.as_ref().is_some_and(|fall| fall.is_active() || fall.waits());
         }
+        list.add(listed);
+        self.list_partner(list, listed.root, input);
+    }
+
+    /// Lists whom the graph's character shakes hands with, if it has somebody, beside it at `root` playing `input`.
+    fn list_partner(&mut self, list: &mut List, root: Mat4, input: GraphInput) {
+        self.own.partner_input = None;
+        let Some(partner) = &self.own.partner else { return };
+        let (root, input) = Partner::frame(root, input);
+        let world = self.ecs.world_mut();
+        // A new renderer has the character's mesh under another handle.
+        let mesh = world.get::<RenderMesh>(self.character).copied();
+        let mut entity = world.entity_mut(partner.entity);
+        if let (Some(mesh), Some(mut own)) = (mesh, entity.get_mut::<RenderMesh>()) {
+            own.set_if_neq(mesh);
+        }
+        let mut listed = Listed::standing(partner.entity, root);
+        (listed.pace, listed.ticks, listed.cut) = (AnimPace::FULL, Some(input.ticks), input.cut);
+        if let Some(mut transform) = entity.get_mut::<RenderTransform>() {
+            listed.draw_at_root(&mut transform);
+        }
+        self.own.stats.characters += 1;
+        self.own.partner_input = Some(input);
         list.add(listed);
     }
 
@@ -233,6 +266,20 @@ impl Scene {
             job.run(clips, everyone.ground());
             let outcome = job.outcome();
             everyone.note(self.character, outcome);
+        }
+        if let (Some(partner), Some(input)) = (&self.own.partner, self.own.partner_input)
+            && let Some(listed) = everyone.of(partner.entity).filter(|listed| listed.pace.updates())
+            && let Ok((mut driver, render, figure, rig, _)) =
+                self.graph_players.get_mut(world, partner.entity)
+        {
+            let key = SpringKey::new(SpringRole::Party, 1);
+            view.enter(key);
+            let springs = driver.spring_turn(&view, listed, &figure, key);
+            let mut job = GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, listed)
+                .with_springs(springs);
+            job.run(clips, everyone.ground());
+            let outcome = job.outcome();
+            everyone.note(partner.entity, outcome);
         }
         if let Some(fall) = &mut self.graph_fall {
             if fall.take_lost() {

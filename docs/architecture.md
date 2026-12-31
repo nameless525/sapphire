@@ -34,7 +34,7 @@ flowchart TB
         stage[sapphire_stage]
         controls[sapphire_controls]
         cues[sapphire_cues]
-        interaction["sapphire_interaction (nothing uses it yet)"]
+        interaction[sapphire_interaction]
     end
     subgraph L4["L4 framework"]
         gameplay[sapphire_gameplay]
@@ -81,6 +81,10 @@ flowchart TB
     stage --> world
     stage --> gameplay
     stage --> ragdoll
+    stage --> interaction
+    interaction --> solver
+    solver --> contact
+    contact --> body
     ragdoll --> body
     stage --> ground
     camera --> ground
@@ -146,13 +150,13 @@ flowchart LR
 
 ### Where M7 takes the frame
 
-Of this the rules `check-layers` holds are built, the contact solver, the first of the groups, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Three crates arrive with it. Two are begun: the solver, and the groups that call it, which nothing calls yet:
+Of this the rules `check-layers` holds are built, the contact solver, the groups and the stage's frame around them, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. M7 has characters that touch, so one module, `sapphire_stage::bodies`, holds the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group is one job from start to finish. A group is one job more, which solves it and finishes its members. So far a handshake in the look-dev scene is all that uses one (`--graph handshake`). Three crates arrive with it, and two are begun:
 
 | Crate | Layer | Will hold |
 |---|---|---|
 | `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, what keeps bodies out of each other and of obstacles, going on from the last tick's pose, and lanes |
 | `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
-| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far, ahead of the stage's use of it: members, clock, contacts, judging, events, and poses that never jump. No pushes |
+| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far: members, clock, contacts, judging, events, and poses that never jump. No pushes |
 
 ## The content pipeline
 

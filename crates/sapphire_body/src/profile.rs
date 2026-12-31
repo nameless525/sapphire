@@ -309,6 +309,134 @@ impl Physique {
         Ok(Self::read(bytes)?.to_native())
     }
 
+    /// The same body `size` times as large. **It weighs what it did,** as its skeleton's ragdoll does at any size: its
+    /// mass sits closer in or farther out, and what holds a limb up has a shorter or a longer one to hold. Every
+    /// length here has its place below, so that one more is asked about.
+    pub(crate) fn at_size(&self, size: f32) -> Self {
+        let long = |length: f32| length * size;
+        let at = |point: [f32; 3]| point.map(long);
+        let BodyMeasures {
+            stature,
+            hip_height,
+            chest_depth,
+            shoulder_width,
+            hip_width,
+            upper_arm,
+            forearm,
+            hand,
+            thigh,
+            shin,
+            foot,
+            mass,
+        } = self.measures;
+        let measures = BodyMeasures {
+            stature: long(stature),
+            hip_height: long(hip_height),
+            chest_depth: long(chest_depth),
+            shoulder_width: long(shoulder_width),
+            hip_width: long(hip_width),
+            upper_arm: long(upper_arm),
+            forearm: long(forearm),
+            hand: long(hand),
+            thigh: long(thigh),
+            shin: long(shin),
+            foot: long(foot),
+            mass,
+        };
+        let segment = |&Segment {
+                           id,
+                           parent,
+                           binding,
+                           has_solved_translation,
+                           strength: SegmentStrength { frequency_hz, damping_ratio, max_torque },
+                           mass,
+                           inertia,
+                           inertia_turn,
+                           com_offset,
+                           limit,
+                           pose_weight,
+                       }: &Segment| Segment {
+            id,
+            parent,
+            binding: match binding {
+                SegmentBinding::FixedParent { translation, rotation } => {
+                    SegmentBinding::FixedParent { translation: at(translation), rotation }
+                }
+                SegmentBinding::Joint { .. } => binding,
+            },
+            has_solved_translation,
+            strength: SegmentStrength { frequency_hz, damping_ratio, max_torque: long(max_torque) },
+            mass,
+            inertia: inertia.map(|about| about * size * size),
+            inertia_turn,
+            com_offset: at(com_offset),
+            limit,
+            pose_weight,
+        };
+        let proxy = |&BodyProxy { id, segment, a, b, radius_a, radius_b }: &BodyProxy| BodyProxy {
+            id,
+            segment,
+            a: at(a),
+            b: at(b),
+            radius_a: long(radius_a),
+            radius_b: long(radius_b),
+        };
+        let anchor = |&BodyAnchor {
+                          id,
+                          effector,
+                          segment,
+                          proxy,
+                          point,
+                          normal,
+                          tangent,
+                          offset,
+                          radius,
+                          region,
+                      }: &BodyAnchor| BodyAnchor {
+            id,
+            effector,
+            segment,
+            proxy,
+            point: at(point),
+            normal,
+            tangent,
+            offset: long(offset),
+            radius: long(radius),
+            region,
+        };
+        let soft = |&SoftRegion {
+                        proxy,
+                        center,
+                        extent,
+                        compression_m,
+                        rest_depth_m,
+                        falloff_m,
+                        bulge,
+                        bulge_width_m,
+                    }: &SoftRegion| SoftRegion {
+            proxy,
+            center: at(center),
+            extent: at(extent),
+            compression_m: long(compression_m),
+            rest_depth_m: long(rest_depth_m),
+            falloff_m: long(falloff_m),
+            bulge,
+            bulge_width_m: long(bulge_width_m),
+        };
+        Self {
+            rig: self.rig,
+            joint_count: self.joint_count,
+            fit: self.fit,
+            measures,
+            segments: self.segments.iter().map(segment).collect(),
+            joint_paths: self.joint_paths.clone(),
+            proxies: self.proxies.iter().map(proxy).collect(),
+            anchors: self.anchors.iter().map(anchor).collect(),
+            soft: self.soft.iter().map(soft).collect(),
+            self_pairs: self.self_pairs.clone(),
+        }
+    }
+
     /// Everything a profile says that needs nothing else to check.
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.is_none() {

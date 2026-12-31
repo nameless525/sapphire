@@ -32,9 +32,6 @@ use sapphire_stage::content::SKY;
 use sapphire_stage::lookdev::{self, Plant, Shot, TownMeshes};
 use sapphire_stage::scene::{LookDev, Scene};
 
-#[path = "../../../../crates/sapphire_body/tests/plain/mod.rs"]
-mod plain;
-
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIDE: u32 = 32;
 /// The test's pack.

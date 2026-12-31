@@ -5974,6 +5974,13 @@ impl Content {
         RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose)
     }
 
+    /// The body of the playable kind `kind`'s mesh, which [`Self::load_playable`] loaded, for a group that a
+    /// character of it joins ([`Scene::join`](crate::Scene::join)). `None` if the cook made none. Allocates.
+    pub fn body_of(&self, kind: AssetId) -> Result<Option<Arc<sapphire_body::Body>>, String> {
+        let Some(held) = self.held_playable(kind) else { return Ok(None) };
+        held.skeleton.as_ref().map_or(Ok(None), |skeleton| held.body.body(skeleton, self))
+    }
+
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
     /// ([`Self::load_playable`]).
     pub(crate) fn mesh_of(&self, kind: AssetId) -> Option<&Mesh> {

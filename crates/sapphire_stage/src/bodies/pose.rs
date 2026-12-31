@@ -2,7 +2,8 @@
 
 use sapphire_ecs::prelude::*;
 
-use super::list::{List, Posing};
+use super::joined::Joins;
+use super::list::Posing;
 use super::read::Finished;
 
 mod clip;
@@ -17,19 +18,23 @@ pub(crate) use stand::StandFrame;
 
 /// Everyone listed is posed. The one thing a frame can be finished from, so nobody's pose is read between the first
 /// pose and the last.
-#[derive(Debug)]
 #[must_use = "a posed frame is drawn once it's finished"]
-pub(crate) struct Posed(List);
+pub(crate) struct Posed(Posing);
 
 impl Posed {
     /// Every pass has posed whom it listed.
     pub(crate) fn everyone(everyone: Posing) -> Self {
-        Self(everyone.into_list())
+        Self(everyone)
     }
 
-    /// Finishes whoever's own pose didn't (the [module above](super) says who that will be), then hands the frame
-    /// to its readers.
-    pub(crate) fn finish(self, _world: &mut World) -> Finished {
-        Finished::new(self.0.into_lines())
+    /// Solves whoever is joined together and finishes them (the [module above](super) says why only then), on jobs if
+    /// they're on. Then it hands the frame to its readers, and the groups back.
+    pub(crate) fn finish(self, world: &mut World, jobs: bool) -> (Finished, Option<Box<Joins>>) {
+        let (mut list, mut joins) = self.0.into_parts();
+        if let Some(joins) = &mut joins {
+            let (lines, ground) = list.parts();
+            joins.finish(world, lines, ground, jobs);
+        }
+        (Finished::new(list.into_lines()), joins)
     }
 }

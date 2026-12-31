@@ -18,6 +18,9 @@ pub(super) enum PoseChange {
     None,
     /// Its joints moved. The rig's constraints and the model pose are still to follow them.
     Joints,
+    /// Its joints were moved by those it's joined with, and its source did nothing: its hair and cloth are still
+    /// where its springs drew them last.
+    Carried,
     /// It moved, and its constraints have run already: a body the simulation solved, which they must not turn
     /// again, or a pose that was finished early for a ragdoll to read.
     Whole,
@@ -77,7 +80,7 @@ pub(super) fn finish(
     ground: &Ground,
 ) -> FinishWork {
     let BodyParts { pose, joints, springs, ik, mut face } = body;
-    if input.pose == PoseChange::Joints {
+    if matches!(input.pose, PoseChange::Joints | PoseChange::Carried) {
         pose.finish();
     }
     let posed = input.pose != PoseChange::None;
@@ -121,12 +124,15 @@ fn run_springs(
     input: &FinishInput,
 ) -> (SpringWork, Duration) {
     let started = Stopwatch::start();
+    if input.pose == PoseChange::Carried {
+        springs.read_again();
+    }
     let mut world_from_model = Affine3A::from_mat4(*root);
     world_from_model.translation += Vec3A::from(input.travel);
     let frame = SpringFrame {
         world_from_model,
         ticks: input.springs_ticks,
-        pose_moved: input.pose != PoseChange::None,
+        pose_moved: matches!(input.pose, PoseChange::Joints | PoseChange::Whole),
         active: input.springs_run,
         wind: input.wind,
     };

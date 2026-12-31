@@ -293,6 +293,8 @@ edges = [
     ["sapphire_bytecode", "sapphire_serialize"],
     ["sapphire_bytecode", "sapphire_reflect"],
     ["sapphire_assets", "sapphire_bytecode"],
+    # The stage's frame settles and solves the groups of its characters (`bodies::joined`, M7 I5).
+    ["sapphire_stage", "sapphire_interaction"],
     # A runtime crate reaches a dev-only one only by an edge named here, through a direct optional
     # dependency. The stage's `dev` is off unless an app's `dev` turns it on.
     ["sapphire_stage", "sapphire_livelink"],
@@ -428,13 +430,14 @@ sapphire_cues = [
 # Few, but listed: with physics on it a camera could be stopped by something no foot stands on.
 sapphire_camera = ["sapphire_ground", "sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 # `sapphire_body` (M7 I2): the stage loads a mesh's body, for its own characters and for the game's, and gives its
-# limits to their ragdolls (`ragdolls::MeshBody`), so the game names neither.
+# limits to their ragdolls (`ragdolls::MeshBody`), so the game names neither. `sapphire_interaction` and
+# `sapphire_contact` (M7 I5): its characters' groups, and the keys they go by.
 sapphire_stage = [
-    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_body", "sapphire_camera", "sapphire_core",
-    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground", "sapphire_jobs", "sapphire_loc",
-    "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
-    "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",
-    "sapphire_zone",
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_body", "sapphire_camera", "sapphire_contact",
+    "sapphire_core", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground",
+    "sapphire_interaction", "sapphire_jobs", "sapphire_loc", "sapphire_look", "sapphire_math", "sapphire_moves",
+    "sapphire_physics", "sapphire_platform", "sapphire_ragdoll", "sapphire_render", "sapphire_rhi", "sapphire_time",
+    "sapphire_timeline", "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
 game_combat = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_colliders",

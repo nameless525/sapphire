@@ -280,6 +280,36 @@ fn a_felled_warrior_falls_on_its_steps_frame_from_the_blow_that_felled_it() {
     assert!(scene.show.falls.holds(warrior), "on the step's own frame");
 }
 
+/// The frame's list says who falls and who was just stood somewhere, before anyone is posed: whoever holds them has to
+/// let go by then.
+#[test]
+fn whoever_falls_or_was_stood_somewhere_is_listed_so() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, "crowd-15");
+    let listed = |scene: &mut Staged| {
+        let Staged { scene, show, .. } = scene;
+        let mut list = List::default();
+        show.list_fighters(scene, &mut list, (&table, std::slice::from_ref(&table)), 1.0, None);
+        let arena = show.arena.as_ref().expect("built");
+        let of = |index| list.of(arena.entity(index)).map(|listed| (listed.falls, listed.cut));
+        (1..arena.fighter_count()).map(|index| of(index).expect("listed")).collect::<Vec<_>>()
+    };
+    // How many fall, and how many were stood somewhere.
+    let count = |list: Vec<(bool, bool)>| {
+        (list.iter().filter(|line| line.0).count(), list.iter().filter(|line| line.1).count())
+    };
+    scene.scene.set_anim_levels_on(false);
+    assert_eq!(count(listed(&mut scene)), (0, 14), "they've all just come");
+    scene.animate_fighters(&table, &table, 1.0);
+    assert_eq!(count(listed(&mut scene)), (0, 0), "their graphs have heard of it");
+    scene.show.set_defeat_burst(&[sim.tick() + 1]);
+    sim.step(&TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    assert_eq!(count(listed(&mut scene)).0, ragdoll_cap(TierId::DesktopHigh) as usize);
+}
+
 /// Neither of the simulation's own pair falls, whatever asks: they show the body the fixed step solved.
 /// The same warrior falls once it is posed by its graph.
 #[test]

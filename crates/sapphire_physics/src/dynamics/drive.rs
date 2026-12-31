@@ -339,6 +339,8 @@ mod tests {
             // 2.9 cm and 3.2 cm on, from 2 cm.
             (PartState { velocity: Vec3::X * 1.7, ..at(0.02) }, still, true),
             (PartState { velocity: Vec3::X * 1.9, ..at(0.02) }, still, false),
+            // Near a tick from now, but not yet.
+            (PartState { velocity: Vec3::X * -1.2, ..at(0.06) }, still, false),
             (still, moving(3.1), false),
             (moving(3.1), moving(3.1), true),
             (turning(5.9), still, true),

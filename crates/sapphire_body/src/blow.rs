@@ -36,8 +36,7 @@ impl Blow {
 mod tests {
     use super::*;
 
-    /// Struck at rest or moving, a body turns about the blow's place as one rigid thing: every two parts of it keep their
-    /// distance.
+    /// Struck at rest or moving, a body turns about the blow's place as one rigid thing.
     #[test]
     fn a_blow_moves_a_body_as_one() {
         let blow = Blow { velocity: Vec3::new(0.5, 0.0, -2.0), spin: Vec3::new(1.0, 3.0, -0.5) };
@@ -47,7 +46,7 @@ mod tests {
         assert_eq!(struck[0], [Vec3::X + blow.velocity, Vec3::NEG_Y + blow.spin]);
         for (one, a) in struck.iter().zip(arms) {
             for (other, b) in struck.iter().zip(arms) {
-                assert!((one[0] - other[0]).dot(a - b).abs() < 1e-6);
+                assert!((one[0] - other[0] - blow.spin.cross(a - b)).length() < 1e-6);
                 assert_eq!(one[1], other[1]);
             }
         }

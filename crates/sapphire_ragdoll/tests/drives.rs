@@ -269,6 +269,21 @@ fn every_body_pulls_as_hard_as_its_segment() {
     }
 }
 
+/// A blow sets the upper body going, and leaves the pelvis, the arms and the legs to their joints.
+#[test]
+fn a_blow_moves_the_bodies_it_reaches_and_no_other() {
+    let (pose, mut ragdoll) = humanoid();
+    let rest = pose.rest().to_vec();
+    let place = Mat4::IDENTITY;
+    ragdoll.start_powered((&rest, &rest, 0.0), &place, &place);
+    ragdoll.strike(Vec3::Z * -2.0, Vec3::ZERO);
+    let going = ragdoll.off_targets(0.1).map(|(far, _)| far > 0.19).collect::<Vec<_>>();
+    let still = ragdoll.off_targets(0.1).map(|(far, _)| far < 1e-6).collect::<Vec<_>>();
+    let reached = |id: &SegmentId| matches!(id, SegmentId::Abdomen | SegmentId::Chest | SegmentId::Head);
+    assert_eq!(going, ragdoll.segments().iter().map(reached).collect::<Vec<_>>());
+    assert_eq!(still, ragdoll.segments().iter().map(|id| !reached(id)).collect::<Vec<_>>());
+}
+
 fn bits(transform: &Transform) -> [u32; 10] {
     let [tx, ty, tz] = transform.translation.to_array().map(f32::to_bits);
     let [rx, ry, rz, rw] = transform.rotation.to_array().map(f32::to_bits);

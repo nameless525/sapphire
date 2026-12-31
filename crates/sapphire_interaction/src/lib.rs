@@ -125,6 +125,7 @@ mod group;
 mod groups;
 mod judge;
 mod leave;
+mod walk;
 mod wishes;
 
 #[cfg(test)]

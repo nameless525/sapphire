@@ -268,6 +268,11 @@ impl Holds {
         self.0.iter().any(|note| note.open.is_counting())
     }
 
+    /// Whether a contact has closed since it's there, and nobody lets it go.
+    pub(crate) fn have_met(&self, key: ContactKey) -> bool {
+        self.0.iter().any(|note| note.key == key && note.met && note.because.is_none())
+    }
+
     /// Notes why the group lets a contact go. The first reason stands.
     pub(crate) fn let_go(&mut self, key: ContactKey, because: Why) {
         self.note(key).because.get_or_insert(because);

@@ -105,12 +105,13 @@ const TABLE: &[Row] = &[
             let characters = world.resource::<crate::CharacterWorld>();
             let casts = [characters.climb_casts, characters.swim_casts, characters.swims_started];
             format!(
-                "{casts:?}, refused {}, {:?}, {} bodies, {} props lost of {:?}",
+                "{casts:?}, refused {}, {:?}, {} bodies, {} props lost of {:?}, {:?}",
                 characters.refused,
                 characters.last_time,
                 characters.physics().body_count(),
                 characters.props_lost,
                 characters.props().there(),
+                characters.impacts,
             )
         },
     ),

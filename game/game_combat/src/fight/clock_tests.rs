@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use sapphire_cues::CueTable;
-use sapphire_gameplay::{ActorId, CueEvent, CueFrom, DialogueId, HitCue};
+use sapphire_gameplay::{ActorId, CueEvent, DialogueId, HitCue};
 use sapphire_math::Vec2;
 use sapphire_render::VfxFrame;
 use sapphire_time::SimDuration;
@@ -208,7 +208,7 @@ struct Watched {
 fn watch(replay: &str, cue: &str, steps: u32) -> Watched {
     let mut fight = Fight::new(replay, cue);
     let (event, hit) = fight.run_to_first_hit(cue);
-    let CueFrom::Actor(attacker) = event.from;
+    let attacker = event.from.actor().expect("an actor's");
     // Where the probes start: at the feet of whoever it lands on, since a blow on a character's face draws off it.
     let started = fight.simulation().actor(hit.target).expect("in the fight").position;
     let tick = fight.simulation().tick();
@@ -298,7 +298,7 @@ fn a_fight_held_by_a_conversation_draws_on_its_latest_step() {
     let option = CombatOption::Fight { script: Some("fight-back".to_owned()), party: false };
     let mut fight = Fight::of(&option, "hit_landed");
     let (event, hit) = fight.run_to_first_hit("hit_landed");
-    let CueFrom::Actor(attacker) = event.from;
+    let attacker = event.from.actor().expect("an actor's");
     let started = fight.simulation().actor(hit.target).expect("hit").position;
     // On past the hitstop, to a step that moved them.
     for _ in 0..60 {

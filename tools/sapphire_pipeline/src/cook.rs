@@ -58,12 +58,12 @@
 //!   the mesh's skin names by a derived ID, as a clip does. A mesh or an animation source may share
 //!   another source's instead (`skeleton:`, `rig:`).
 //! - **Ragdoll profiles** cook beside every skinned source's own skeleton that has a humanoid map → `.sragdoll`
-//!   (M6 A13, [`ragdoll`]): bodies, masses and joint limits from that map and the skeleton's rest, changed by
+//!   (M6 A13, [`ragdoll`]): bodies and joints from that map and the skeleton's rest, changed by
 //!   the source's `<name>.ragdoll.ron` if it has one. They read the skeleton and the rig as this cook made
 //!   them, so they cook with the meshes sharing a skeleton.
 //! - **Body profiles** cook beside every skinned mesh whose skeleton, its own or a shared one, has a humanoid map →
-//!   `.sphysique` (M7 I2, [`physique`]): the body's segments, thickness, skin anchors and limits, for contacts and
-//!   the solver, changed by the source's `<name>.body.ron` if it has one. They read the skeleton, its ragdoll and
+//!   `.sphysique` (M7 I2, [`physique`]): the body's segments, masses, thickness, skin anchors and limits, for
+//!   contacts and the solver, changed by the source's `<name>.body.ron` if it has one. They read the skeleton, its ragdoll and
 //!   its clips as this cook made them, so they cook after the clips. Each writes a report beside it.
 //! - **Clips** cook a glTF's or an FBX's animations and a VRMA's → `.sclip` when its sidecar asks
 //!   (M2 N1, [`clip`]), one per animation chosen (`run.glb` → `run.Walk.sclip`) and one more per rig
@@ -4086,11 +4086,6 @@ fn cook_physique(asset: &SourceAsset, assets: &Assets<'_>) -> Result<physique::C
         .cooked(CookedRagdoll::id(rig.skeleton_id))
         .expect("a skeleton with a map cooks a ragdoll, before any body profile");
     let ragdoll = read(ragdoll)?;
-    let owner_path = &assets.sources[&owner].path;
-    let ragdoll_document = ragdoll::read_document(owner_path, assets.files).map_err(|source| {
-        let path = ragdoll::document_path(owner_path);
-        ragdoll_error(owner_path, RagdollCookError::Read { path, source })
-    })?;
     let clips = assets
         .clips_on(rig.skeleton_id)
         .map(|clip| Ok((clip.name.as_str(), read(clip)?)))
@@ -4123,7 +4118,6 @@ fn cook_physique(asset: &SourceAsset, assets: &Assets<'_>) -> Result<physique::C
         skeleton: &skeleton_bytes,
         bones: &bones,
         ragdoll: &ragdoll,
-        ragdoll_document: ragdoll_document.as_deref(),
         mesh: &mesh,
         clips: &clips.iter().map(|(name, clip)| (*name, clip.as_slice())).collect::<Vec<_>>(),
         document: document.as_deref().map(|text| (document_path.as_path(), text)),
@@ -4151,7 +4145,12 @@ fn physique_warning(
     if !profile.is_none() {
         return Ok(None);
     }
-    Ok(cook_physique(asset, assets)?.warning.map(|why| format!("cooks no body profile: {why}")))
+    Ok(cook_physique(asset, assets)?.warning.map(|why| {
+        format!(
+            "cooks no body profile, so its kinds never fall as ragdolls and play their authored defeats and \
+             reactions: {why}"
+        )
+    }))
 }
 
 /// Brings the report beside the body profile `planned` up to date: `made`, if the profile cooked here, else the one

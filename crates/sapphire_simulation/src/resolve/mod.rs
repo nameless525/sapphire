@@ -418,6 +418,10 @@ pub(crate) fn knock_props(
         let Some(prop) = characters.physics().rigid_body(hit.prop.slot()) else { continue };
         let at = ActorTransform { position: prop.state.position.as_vec3(), yaw: 0.0 };
         let impulse = props::knock(attack.knockback, push_direction(*root, at), prop.desc.mass);
+        // A blow that sends nobody back does nothing to a prop, so there's nothing to tell.
+        if impulse != Vec3::ZERO {
+            characters.impacts.hit(hit.attacker, hit.prop, hit.point, impulse.length());
+        }
         let pushed = characters.physics_mut().push_rigid(hit.prop.slot(), impulse, hit.point);
         debug_assert!(pushed.is_ok(), "{pushed:?}");
     }

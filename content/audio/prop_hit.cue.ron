@@ -1,0 +1,43 @@
+// A crate, a barrel or a basket that's knocked, kicked or shoved off (M7 D3b). It switches on what the prop is made of,
+// which its zone's document says, and one that says nothing is wood. Wicker is a stand-in until there's a sound of it.
+// `momentum` is how hard, in kg m/s: a small crate kicked aside is about 60, a big one 300.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Switch((
+            on: "surface",
+            cases: [
+                (when: "wood", play: Random((of: [
+                    Sound("14397f32-3da5-472f-a446-030af74594d2"), // kenney_impact_sounds: impactPlank_medium_000
+                    Sound("4a9eed13-95f9-48c7-8eae-e53119b894d4"), // impactPlank_medium_001
+                    Sound("e43fec81-eb81-4c71-89de-10ba8d4a01e4"), // impactPlank_medium_002
+                    Sound("df59ad32-7293-4781-b87e-247d39870388"), // impactPlank_medium_003
+                    Sound("9d6f771e-d4d1-4360-9602-80d508ca875a"), // impactPlank_medium_004
+                ], avoid_repeat: 1))),
+                (when: "wicker", play: Random((of: [
+                    Sound("07fa8138-9579-4045-8a90-42f49cfad268"), // impactSoft_medium_000
+                    Sound("3083cd4b-c68c-4ec1-9af0-649ec1407834"), // impactSoft_medium_001
+                    Sound("3cd19ff2-fcc7-443a-a86e-ce99ce7ca406"), // impactSoft_medium_002
+                    Sound("fe1b458d-c089-4e96-9624-7de0295cf60c"), // impactSoft_medium_003
+                    Sound("0938bc59-6496-446e-92b6-7132bcbe2f84"), // impactSoft_medium_004
+                ], avoid_repeat: 1))),
+            ],
+            default: "wood",
+        )),
+        volume_db: (-7.0, -4.0),
+        pitch: (0.92, 1.06),
+        attenuation: Some((near: 1.0, far: 30.0, curve: Inverse)),
+        bus: Sfx,
+        hitstop: Ignore,
+        group: Some("props"),
+        curves: [
+            (
+                on: "momentum",
+                target: Volume,
+                points: [(at: 5.0, value: -14.0), (at: 60.0, value: -5.0), (at: 300.0, value: 0.0)],
+                default: 60.0,
+            ),
+        ],
+    ),
+)

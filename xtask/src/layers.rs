@@ -851,25 +851,27 @@ fn bans(text: &str) -> anyhow::Result<Bans> {
     })
 }
 
-/// Reads the workspace's clippy.toml, each simulation crate's and that of any other crate that has one, and checks
-/// them.
+/// Reads the workspace's clippy.toml, each simulation crate's and solver's and that of any other crate that has one, and
+/// checks them. A solver holds the simulation's bans whether or not the simulation links it: what it gives has to be the
+/// same bits for the same calls.
 fn check_simulation_clippy_files(config: &Config, root: &Path) -> anyhow::Result<Vec<Violation>> {
     let workspace_path = root.join("clippy.toml");
     let workspace = std::fs::read_to_string(&workspace_path)
         .with_context(|| format!("failed to read {}", workspace_path.display()))?;
-    let listed = &config.simulation.crates;
+    let solvers = config.solvers.crates.iter().filter(|name| !config.simulation.crates.contains(name));
+    let listed: Vec<&String> = config.simulation.crates.iter().chain(solvers).collect();
     let folder = root.join("crates");
     let mut others = Vec::new();
     for entry in std::fs::read_dir(&folder).with_context(|| format!("failed to read {}", folder.display()))? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !listed.contains(&name) && entry.path().join("clippy.toml").is_file() {
+        if !listed.contains(&&name) && entry.path().join("clippy.toml").is_file() {
             others.push(name);
         }
     }
     others.sort();
     let crates: Vec<(&str, Option<String>)> = listed
-        .iter()
+        .into_iter()
         .chain(&others)
         .map(|name| (name.as_str(), std::fs::read_to_string(folder.join(name).join("clippy.toml")).ok()))
         .collect();
@@ -877,8 +879,8 @@ fn check_simulation_clippy_files(config: &Config, root: &Path) -> anyhow::Result
 }
 
 /// Each crate must have a clippy.toml (`None` if not), holding every ban in the workspace's, and
-/// the same bytes as the first crate's, so a ban can't quietly go missing from one. A crate that
-/// `[simulation]` doesn't list needs none, but one it has is held to the same: it replaces the workspace's.
+/// the same bytes as the first crate's, so a ban can't quietly go missing from one. `crates` are those of
+/// `[simulation]` and `[solvers]`, which need one, and any other that has one: it replaces the workspace's.
 fn check_simulation_clippy(
     workspace: &str,
     crates: &[(&str, Option<String>)],
@@ -893,7 +895,9 @@ fn check_simulation_clippy(
             violations.push(Violation::SimulationClippy { krate: (*krate).to_owned(), problem });
         };
         let Some(text) = text else {
-            problem("is missing: a crate in [simulation] bans what breaks determinism".to_owned());
+            problem(
+                "is missing: a crate in [simulation] or [solvers] bans what breaks determinism".to_owned(),
+            );
             continue;
         };
         let found = bans(text).with_context(|| format!("`{krate}`'s clippy.toml"))?;
@@ -1844,6 +1848,34 @@ mod tests {
         );
     }
 
+    /// `wgpu-hal` is our copy, changed for one version (third_party/wgpu-hal/SOURCE.md). Cargo only warns that a
+    /// patch goes unused, so a `wgpu` moved without it would build crates.io's again.
+    #[test]
+    fn the_wgpu_hal_a_build_links_is_our_copy() {
+        let lock = std::fs::read_to_string(workspace::root().join("Cargo.lock")).unwrap();
+        let lock: toml::Table = lock.parse().unwrap();
+        let held: Vec<_> = lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|package| package["name"].as_str() == Some("wgpu-hal"))
+            .map(|package| (package["version"].as_str().unwrap(), package.get("source")))
+            .collect();
+        assert_eq!(held, [("30.0.2", None)], "third_party/wgpu-hal/SOURCE.md says how to take another");
+    }
+
+    /// Two threads that build pipelines share what Direct3D 12's shader cache holds, and FXC's own blob, which it held
+    /// before, loses references there. Only Windows compiles that code, so this reads it.
+    #[test]
+    fn direct3d_12s_shader_cache_holds_bytes_of_its_own() {
+        let source = workspace::root().join("third_party/wgpu-hal/src/dx12/mod.rs");
+        let source = std::fs::read_to_string(source).unwrap();
+        assert!(
+            source.contains("pub(super) struct CompiledShader(Arc<[u8]>);"),
+            "this copy lacks the change that third_party/wgpu-hal/SOURCE.md names: make it again"
+        );
+    }
+
     #[test]
     fn comparison_and_symbol_readers_are_tool_only() {
         let mut policy = config();
@@ -2345,6 +2377,19 @@ mod tests {
             assert_eq!(violations, [gone.clone(), reached.clone()]);
             assert!(reached.to_string().contains(&path.join(" -> ")), "{reached}");
         }
+    }
+
+    /// A solver that no replay links still carries the simulation's bans, and one that's in both lists is read once.
+    #[test]
+    fn a_solver_without_the_simulations_clippy_file_is_named() {
+        let mut config = Config::parse(include_str!("../layers.toml")).unwrap();
+        assert_eq!(check_simulation_clippy_files(&config, &workspace::root()).unwrap(), []);
+        let twice = config.simulation.crates[0].clone();
+        config.solvers.crates.extend([twice, "sapphire_anim".to_owned()]);
+        let violations = check_simulation_clippy_files(&config, &workspace::root()).unwrap();
+        let said: Vec<_> = violations.iter().map(ToString::to_string).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("`sapphire_anim`'s clippy.toml is missing"), "{said:?}");
     }
 
     /// What no solver may see is refused by any path too, and nobody else is kept from it.

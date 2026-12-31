@@ -46,7 +46,7 @@ use sapphire_audio::{
     SpeechRequest, UsedBy,
 };
 use sapphire_camera::{CameraDirector, CameraTuning};
-use sapphire_cues::{CueDispatcher, CueStep, CueTable, Stand, actor_emitter};
+use sapphire_cues::{CueDispatcher, CueStep, CueTable, HeardProp, PropRubs, Stand, actor_emitter};
 use sapphire_gameplay::Simulation;
 use sapphire_gameplay::replay::{
     ARCHITECTURE, ChecksumFile, Player, Replay, ReplayCommand, Scenario, Trail, checksums_file_name,
@@ -384,6 +384,7 @@ fn render_with(
     let mut audio = mixer(heard, mix);
     let mut random = CueRng::new(7);
     let mut emitters = Vec::with_capacity(16);
+    let mut rubs = PropRubs::default();
     let mut ear = Ear::new(listen);
     let score = shipped.score.0;
     let mut listener = Listener::default();
@@ -455,11 +456,13 @@ fn render_with(
             shakes: &mut camera,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| Some(HeardProp::default()),
         };
         cues.read_step(sim.tick(), sim.cues(), &mut step);
         cues.advance_effects(sim, &mut vfx);
         emitters.clear();
         emitters.extend(sim.actors().map(|actor| actor_emitter(&actor)));
+        rubs.step(sim.props().iter(), |_| None, &mut cues, &mut emitters);
         let lead = player.cast().first().copied();
         let stands =
             sim.actors().find(|actor| Some(actor.id) == lead).map_or(Vec3::ZERO, |actor| actor.position);

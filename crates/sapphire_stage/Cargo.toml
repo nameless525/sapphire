@@ -11,7 +11,7 @@ license.workspace = true
 sapphire_anim.workspace = true
 sapphire_assets.workspace = true
 sapphire_audio.workspace = true
-# The body a ragdoll holds its elbows and knees to.
+# The body a ragdoll's joints are held to.
 sapphire_body.workspace = true
 sapphire_camera.workspace = true
 # Whom a character's group knows it by.

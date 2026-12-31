@@ -29,12 +29,12 @@
 
 use std::sync::Arc;
 
-use sapphire_anim::ragdoll::ArchivedCookedRagdoll;
-use sapphire_anim::{ArchivedSkeleton, CharacterPose, GraphBinding, GraphPlayer, IkRig, RagdollProfile};
+use sapphire_anim::{ArchivedSkeleton, CharacterPose, GraphBinding, GraphPlayer, IkRig};
 use sapphire_anim::{BodyTuning, CharacterMotion};
 use sapphire_assets::AssetId;
 use sapphire_assets::CpuResident;
 use sapphire_assets::mesh::Skin;
+use sapphire_assets::ragdoll::{ArchivedCookedRagdoll, RagdollProfile};
 use sapphire_assets::rig::{CharacterRig, HumanBone, HumanoidJoint};
 use sapphire_gameplay::body::{BodyGraphAssets, BodyProfile, BodyProfileOptions};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
@@ -539,7 +539,6 @@ mod tests {
         let body = CookedBody {
             joint: u16::MAX,
             shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
-            mass: 1.0,
             offset: [0.0; 3],
             turn: [0.0, 0.0, 0.0, 1.0],
         };

@@ -63,8 +63,8 @@ pub struct Underfoot<'a> {
     pub layers: Option<&'a GroundLayers>,
 }
 
-/// The ground a ray down met: where, its normal out of it, and its kind (`None` for ground no row names, and for a
-/// prop).
+/// The ground a ray down met: where, its normal out of it, and its kind, which for a prop is what it's made of
+/// (`None` for ground no row names, and for a prop that doesn't say).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Footing {
     pub at: Vec3,
@@ -85,8 +85,10 @@ impl Underfoot<'_> {
         let layer = || self.layers.and_then(|layers| layers.layer_at(hit.point.x, hit.point.z));
         let ground = match hit.whose {
             Whose::Static(collider) => self.surfaces.ground_on(collider.0, layer),
-            // The zone's surfaces name none.
-            Whose::Prop(_) => None,
+            // Wood isn't soft enough to be printed, whatever the zone's ground of that name is.
+            Whose::Prop(prop) => (self.ground.prop(prop).and_then(|prop| prop.named))
+                .and_then(|named| self.surfaces.prop(named))
+                .map(|name| GroundKind { terrain: false, name, print: None }),
         };
         Some(Footing { at: hit.point, normal: hit.normal, ground })
     }

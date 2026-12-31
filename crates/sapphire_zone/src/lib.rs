@@ -182,7 +182,7 @@ pub use foliage::{
     ArchivedFoliage, ArchivedScatterSet, FOLIAGE_EXTENSION, Foliage, FoliageDocument, SCATTER_EXTENSION,
     ScatterInstance, ScatterSet,
 };
-pub use grid::{Bounds, CellCoord, Grid, Place};
+pub use grid::{Bounds, CellCoord, Grid, MAX_COORDINATE, Place};
 pub use ids::IdList;
 pub use layers::{LAYER_SUFFIX, ZoneLayer};
 pub use look::{

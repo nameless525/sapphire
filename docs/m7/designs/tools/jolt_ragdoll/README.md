@@ -16,7 +16,7 @@ The benchmark's code is not in this kit. The SHA-256 of [sources.sha256](sources
 
 ## Setup
 
-- **Control.** `xpbd-high`, `xpbd-low` and `xpbd-mobile` are the engine's own `Ragdoll` at Desktop-High, Desktop-Low and mobile quality. Every body matches `ragdoll_bench` to the bit. The ragdoll code is the same as at [`f8ab0a9e`](../../m7-architecture.md#m6-repairs).
+- **Control.** `xpbd-high`, `xpbd-low` and `xpbd-mobile` are the engine's own `Ragdoll` of that day, which has gone since, at Desktop-High, Desktop-Low and mobile quality. Every body matches `ragdoll_bench` to the bit. The ragdoll code is the same as at [`f8ab0a9e`](../../m7-architecture.md#m6-repairs).
 - **Jolt.** The same 14 bodies, masses, inertias, joint frames, limits and starts, in Jolt's own ragdoll classes, on one thread in the [D7](../../subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md) profile. `jolt` takes one collision step every 1/60 s and `jolt-2` two.
 - **Names.** `+all` sweeps limbs (`LinearCast`), allows 5 mm of overlap in place of 20 and adds the engine's rules for coming to rest. `jolt-self` has limbs that meet each other.
 - **Not equal.** Jolt has one friction number, reads twist another way at a large swing, and takes its steps by the frame's length where the engine takes more when a body is fast.

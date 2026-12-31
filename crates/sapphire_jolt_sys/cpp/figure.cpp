@@ -1,6 +1,10 @@
 // One figure in a world: its parts are bodies that stay in the world for good, and a start puts them back where the
-// caller says, so nothing is made or freed after the first. Its joints are made anew at each start, in place, and so
-// is one that's held to something else between steps.
+// caller says, so nothing is made or freed after the first. A part whose place is empty is a body that isn't in the
+// world. Its joints are made anew at each start, in place, and so is one that's held to something else between steps.
+//
+// The same calls give the same bits, however much room there is. That hangs on three things: the ground's body is made
+// first and the parts after it by number, joints are solved in the order of their places, and nothing overflows. The
+// rest of the room only says where things lie.
 //
 // Jolt solves contacts, joints and limits. What a figure does besides (damping, being driven to a pose, coming to rest)
 // is the caller's: it changes the velocities between steps.
@@ -9,6 +13,7 @@
 
 #include "ground.h"
 #include "solver.h"
+#include "visitor.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -35,8 +40,11 @@ static_assert(sizeof(SjJoint) == 108);
 static_assert(sizeof(SjFigure) == 48);
 static_assert(sizeof(SjPartState) == 52);
 static_assert(sizeof(SjPiece) == 44);
-static_assert(sizeof(SjFigureStep) == 56);
-static_assert(sizeof(SjFigureReport) == 32);
+static_assert(sizeof(SjLed) == 32);
+static_assert(sizeof(SjPush) == 36);
+static_assert(sizeof(SjFigureStep) == 40);
+static_assert(sizeof(SjFigureReport) == 48);
+static_assert(SJ_PART_WORDS * 32 == SJ_MAX_PARTS);
 
 namespace {
 
@@ -113,16 +121,29 @@ bool IsValid(const SjJoint &joint, uint parts)
     }
 }
 
+bool IsThere(const SjFigure &figure, uint part) { return part < figure.part_count && figure.parts[part].shape != SJ_NONE; }
+bool HasJoint(const SjFigure &figure, uint joint) { return joint < figure.joint_count && figure.joints[joint].kind != SJ_NONE; }
+
+// Whether a part's bit is set.
+bool IsIn(const uint32 *parts, uint part) { return (parts[part / 32] >> part % 32 & 1) != 0; }
+
+template <class T>
+bool IsSame(const T &a, const T &b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+
 bool IsValid(const SjFigure &figure)
 {
-    if (figure.part_count < 1 || figure.part_count > SJ_MAX_PARTS || figure.joint_count >= SJ_MAX_PARTS)
+    if (figure.part_count < 1 || figure.part_count > SJ_MAX_PARTS || figure.joint_count > SJ_MAX_JOINTS)
         return false;
     for (uint i = 0; i < figure.part_count; ++i)
-        if (!IsValid(figure.parts[i]))
+        if (IsThere(figure, i) && !IsValid(figure.parts[i]))
             return false;
     for (uint i = 0; i < figure.joint_count; ++i)
-        if (!IsValid(figure.joints[i], figure.part_count))
+    {
+        const SjJoint &joint = figure.joints[i];
+        if (HasJoint(figure, i)
+            && !(IsValid(joint, figure.part_count) && IsThere(figure, joint.parent) && IsThere(figure, joint.child)))
             return false;
+    }
     return figure.friction >= 0.0f && figure.friction <= 100.0f && figure.restitution >= 0.0f && figure.restitution <= 1.0f
         && figure.overlap >= 0.0f && figure.overlap <= 1.0f && figure.max_speed > 0.0f && figure.max_speed <= cMaxSpeed
         && figure.max_spin > 0.0f && figure.max_spin <= cMaxSpin;
@@ -137,39 +158,74 @@ bool IsValid(const SjPartState &state)
 bool IsValid(const SjFigureStep &step)
 {
     return step.seconds >= 1.0e-7f && step.seconds <= 0.1f && Within(step.gravity, 1000.0f) && step.velocity_passes >= 2
-        && step.velocity_passes <= 32 && step.position_passes <= 32 && step.hold <= 1
-        && (step.hold == 0 || (Within(step.place.position, cMaxAway) && IsTurn(step.place.rotation)));
+        && step.velocity_passes <= 32 && step.position_passes <= 32 && step.reach >= 0.02f && step.reach <= 0.2f;
 }
 
-template <class T>
-bool AllValid(const T *values, uint count)
+// One for each of the figure's places.
+bool AllValid(const SjFigure &figure, const SjPartState *states)
 {
-    for (uint i = 0; i < count; ++i)
-        if (!IsValid(values[i]))
+    for (uint i = 0; i < figure.part_count; ++i)
+        if (IsThere(figure, i) && !IsValid(states[i]))
             return false;
     return true;
 }
 
 // ---- The pieces of a figure
 
-// Which parts never meet.
-class Apart final : public GroupFilter
+// Some pairs of parts.
+class Pairs
 {
 public:
-    Apart() { SetEmbedded(); }
+    explicit Pairs(uint parts) : mWords((parts + 31) / 32), mMasks(parts * mWords) { Clear(); }
+
+    void Clear() { std::fill(mMasks.begin(), mMasks.end(), 0u); }
+    bool Has(uint a, uint b) const { return (mMasks[a * mWords + b / 32] >> b % 32 & 1) != 0; }
     void Set(uint a, uint b)
     {
-        mMasks[a] |= 1u << b;
-        mMasks[b] |= 1u << a;
+        mMasks[a * mWords + b / 32] |= 1u << b % 32;
+        mMasks[b * mWords + a / 32] |= 1u << a % 32;
     }
-    bool CanCollide(const CollisionGroup &a, const CollisionGroup &b) const override
+    void Unset(uint a, uint b)
     {
-        // The ground's body has no filter, and no part either.
-        return b.GetGroupFilter() == nullptr || (mMasks[a.GetSubGroupID()] >> b.GetSubGroupID() & 1) == 0;
+        mMasks[a * mWords + b / 32] &= ~(1u << b % 32);
+        mMasks[b * mWords + a / 32] &= ~(1u << a % 32);
+    }
+    // Takes out every pair with this part.
+    void Forget(uint part)
+    {
+        for (uint other = 0; other * mWords < mMasks.size(); ++other)
+            Unset(part, other);
+    }
+    void Add(const Pairs &others)
+    {
+        for (uint i = 0; i < mMasks.size(); ++i)
+            mMasks[i] |= others.mMasks[i];
+    }
+    // Whether it has none but those in `others`.
+    bool IsWithin(const Pairs &others) const
+    {
+        for (uint i = 0; i < mMasks.size(); ++i)
+            if ((mMasks[i] & ~others.mMasks[i]) != 0)
+                return false;
+        return true;
     }
 
 private:
-    uint32 mMasks[SJ_MAX_PARTS] = {};
+    uint mWords;
+    Row<uint32> mMasks; // a part's, a bit for each other
+};
+
+// Which parts don't meet now.
+class Apart final : public GroupFilter, public Pairs
+{
+public:
+    explicit Apart(uint parts) : Pairs(parts) { SetEmbedded(); }
+
+    bool CanCollide(const CollisionGroup &a, const CollisionGroup &b) const override
+    {
+        // The ground's body has no filter, and no part either.
+        return b.GetGroupFilter() == nullptr || !Has(a.GetSubGroupID(), b.GetSubGroupID());
+    }
 };
 
 struct Part
@@ -177,7 +233,8 @@ struct Part
     JPH_OVERRIDE_NEW_DELETE
 
     Body *body = nullptr;
-    Placed shape;
+    Placed shape; // empty for an empty place
+    SjPart from = {}; // what it was last made as
 };
 
 // One of Jolt's joints, put right by cJointCorrection a pass. Jolt has one share for a world's joints and contacts alike.
@@ -266,19 +323,21 @@ public:
     }
     TwoBodyConstraint *Get() { return mFirm ? &*mFirm : nullptr; }
 
-    void Make(const SjJoint &from, Body &parent, Body &child)
+    void Make(const SjJoint &from, Body &parent, Body &child, uint place)
     {
         Clear();
         MakeInside(from, parent, child);
         mFirm.emplace(*mMade);
+        // Jolt solves joints by priority and then by their order in its list, and fills a gap there with the last.
+        mFirm->SetConstraintPriority(place + 1);
         SetSwing(from);
-        mParent = from.parent;
-        mChild = from.child;
-        mKind = from.kind;
+        mFrom = from;
     }
 
     // Whether Remake can hold the same two parts to `from`.
-    bool CanBe(const SjJoint &from) const { return from.parent == mParent && from.child == mChild && from.kind == mKind; }
+    bool CanBe(const SjJoint &from) const { return from.parent == mFrom.parent && from.child == mFrom.child && from.kind == mFrom.kind; }
+    // What it was last made as.
+    const SjJoint &From() const { return mFrom; }
 
     // Makes the inside anew where the old one was. What the world holds stays, and so does its place among the others.
     void Remake(const SjJoint &from, Body &parent, Body &child)
@@ -286,6 +345,7 @@ public:
         Unmake();
         MakeInside(from, parent, child);
         SetSwing(from);
+        mFrom = from;
     }
 
 private:
@@ -371,19 +431,23 @@ private:
     static_assert(alignof(SwingTwistConstraint) <= 16 && alignof(HingeConstraint) <= 16);
     TwoBodyConstraint *mMade = nullptr;
     std::optional<FirmJoint> mFirm; // what the world holds
-    uint32 mParent = 0;
-    uint32 mChild = 0;
-    uint32 mKind = 0;
+    SjJoint mFrom = {};
 };
 
 class Figure final : public WorldPart, public ContactListener
 {
 public:
-    Figure(WorldView &world, const SjFigure &figure, const SjPartState *rest) :
+    Figure(WorldView &world, const SjFigureRoom &room, const SjFigure &figure, const SjPartState *rest) :
         WorldPart(EKind::Figure),
         mSystem(world.System()),
-        mParts(figure.part_count),
-        mJoints(figure.joint_count)
+        mApart(room.parts),
+        mAtRest(room.parts),
+        mListed(room.parts),
+        mHeld(room.parts),
+        mParts(room.parts),
+        mJoints(room.joints),
+        mPartPlaces(figure.part_count),
+        mJointPlaces(figure.joint_count)
     {
         mStandIn.SetEmbedded();
         mGround.SetEmbedded();
@@ -392,7 +456,7 @@ public:
         BodyCreationSettings still(&mGround, RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, cLayerStatic);
         mGroundBody = bodies.CreateBody(still);
         bodies.AddBody(mGroundBody->GetID(), EActivation::DontActivate);
-        for (uint i = 0; i < figure.part_count; ++i)
+        for (uint i = 0; i < mParts.size(); ++i)
         {
             BodyCreationSettings settings(&mStandIn, RVec3::sZero(), Quat::sIdentity(), EMotionType::Dynamic, cLayerMoving);
             settings.mMotionQuality = EMotionQuality::LinearCast;
@@ -406,11 +470,10 @@ public:
         mSystem.SetSimCollideBodyVsBody(&Deepest::sCollide);
 
         world.Reserve(StepMemory());
+        FillJoints();
         Build(figure);
-        for (uint i = 0; i < figure.joint_count; ++i)
-            mApart.Set(figure.joints[i].parent, figure.joints[i].child);
-        KeepApart(rest);
-        // Jolt's lists take their room as they're first used. This uses them all.
+        FindOverlaps(rest, nullptr);
+        // Jolt's lists take their room as they're first used. All the bodies and joints have been in, and this uses the rest.
         Start(figure, rest);
     }
 
@@ -424,79 +487,205 @@ public:
         Drop(bodies, mGroundBody);
     }
 
-    uint PartCount() const { return mParts.size(); }
-    uint JointCount() const { return mJoints.size(); }
+    uint PartPlaces() const { return mPartPlaces; }
+    bool IsThere(uint part) const { return part < mPartPlaces && mParts[part].shape.Get() != nullptr; }
+
+    // Whether it has the same places filled as `figure`.
+    bool IsFilledAs(const SjFigure &figure) const
+    {
+        if (figure.part_count != mPartPlaces || figure.joint_count != mJointPlaces)
+            return false;
+        for (uint i = 0; i < mPartPlaces; ++i)
+            if (IsThere(i) != ::IsThere(figure, i))
+                return false;
+        for (uint i = 0; i < mJointPlaces; ++i)
+            if ((mJoints[i].Get() != nullptr) != HasJoint(figure, i))
+                return false;
+        return true;
+    }
 
     void Start(const SjFigure &figure, const SjPartState *states)
     {
         Build(figure);
+        mApart.Clear();
+        mListed.Clear();
+        Separate();
         BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
         // Jolt meets pairs in the order of its tree, which it builds from the one before, and that says which contacts it
         // drops when there's no room for all. So the tree is emptied first, and filled in the parts' order.
         for (const Part &part : mParts)
-            bodies.RemoveBody(part.body->GetID());
+            if (part.body->IsInBroadPhase())
+                bodies.RemoveBody(part.body->GetID());
         mSystem.OptimizeBroadPhase();
-        for (uint i = 0; i < mParts.size(); ++i)
-        {
-            BodyID id = mParts[i].body->GetID();
-            bodies.SetPositionAndRotation(id, RVec3(Load(states[i].position)), Turn(states[i].rotation), EActivation::DontActivate);
-            bodies.AddBody(id, EActivation::Activate);
-        }
+        for (uint i = 0; i < mPartPlaces; ++i)
+            if (IsThere(i))
+                Put(i, states[i]);
         Nothing nothing(EStateRecorderState::Global | EStateRecorderState::Contacts);
         mSystem.RestoreState(nothing);
         // A tree built from where the parts now are, in room Jolt already has.
         mSystem.OptimizeBroadPhase();
     }
 
+    // Whether a change to `figure` leaves every part that isn't new the same.
+    bool CanBecome(const SjFigure &figure, const uint32 *is_new) const
+    {
+        for (uint i = 0; i < SJ_MAX_PARTS; ++i)
+        {
+            bool is_there = ::IsThere(figure, i);
+            if (IsIn(is_new, i) ? !is_there : is_there && !(IsThere(i) && IsSame(figure.parts[i], mParts[i].from)))
+                return false;
+        }
+        return figure.part_count <= mParts.size() && figure.joint_count <= mJoints.size();
+    }
+
+    void Change(const SjFigure &figure, const SjPartState *rest, const SjPartState *states, const uint32 *is_new)
+    {
+        for (uint i = mJoints.size(); i-- > 0;)
+        {
+            if (mJoints[i].Get() == nullptr)
+                continue;
+            const SjJoint &from = mJoints[i].From();
+            if (!HasJoint(figure, i) || !IsSame(figure.joints[i], from) || IsIn(is_new, from.parent) || IsIn(is_new, from.child))
+                ClearJoint(i);
+        }
+        BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
+        for (uint i = 0; i < mParts.size(); ++i)
+        {
+            if (::IsThere(figure, i) && !IsIn(is_new, i))
+                continue;
+            if (mParts[i].body->IsInBroadPhase())
+                bodies.RemoveBody(mParts[i].body->GetID());
+            mApart.Forget(i);
+            mAtRest.Forget(i);
+            mListed.Forget(i);
+            BuildPart(figure, i);
+        }
+        mPartPlaces = figure.part_count;
+        mJointPlaces = figure.joint_count;
+        BuildRest(figure);
+        for (uint i = 0; i < mPartPlaces; ++i)
+            if (IsIn(is_new, i))
+            {
+                Put(i, states[i]);
+                // Whoever had the number before may have touched the same things in the last step.
+                bodies.InvalidateContactCache(mParts[i].body->GetID());
+            }
+        FindOverlaps(rest, is_new);
+        Separate();
+        mSystem.OptimizeBroadPhase();
+    }
+
+    // Returns whether everybody stays within reach.
+    bool Shift(Vec3Arg by)
+    {
+        auto is_near = [&](const Part &part) {
+            DVec3 to = part.body->GetPosition() + by;
+            return part.shape.Get() == nullptr || max(max(std::abs(to.GetX()), std::abs(to.GetY())), std::abs(to.GetZ())) <= cMaxAway;
+        };
+        if (!std::all_of(mParts.begin(), mParts.end(), is_near))
+            return false;
+        BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
+        for (const Part &part : mParts)
+            if (part.shape.Get() != nullptr)
+                bodies.SetPositionAndRotation(part.body->GetID(), part.body->GetPosition() + by, part.body->GetRotation(), EActivation::DontActivate);
+        return true;
+    }
+
+    // Returns whether it took it.
+    bool SetApart(const uint32 *apart)
+    {
+        for (uint a = 0; a < mPartPlaces; ++a)
+            for (uint b = 0; b < SJ_MAX_PARTS; ++b)
+                if (IsIn(apart + a * SJ_PART_WORDS, b) && (a == b || !IsThere(a) || !IsThere(b)))
+                    return false;
+        mListed.Clear();
+        for (uint a = 0; a < mPartPlaces; ++a)
+            for (uint b = 0; b < mPartPlaces; ++b)
+                if (IsIn(apart + a * SJ_PART_WORDS, b))
+                    mListed.Set(a, b);
+        Separate();
+        return true;
+    }
+
     // Returns whether it took it.
     bool SetJoint(uint index, const SjJoint &from)
     {
-        if (index >= mJoints.size() || !mJoints[index].CanBe(from))
+        if (index >= mJointPlaces || mJoints[index].Get() == nullptr || !mJoints[index].CanBe(from))
             return false;
         mJoints[index].Remake(from, *mParts[from.parent].body, *mParts[from.child].body);
         return true;
     }
 
+    // Forgets the contacts with a piece that isn't the one of its number before, and no other. Jolt knows a contact by that
+    // number, and would begin the next step with the friction of whatever had it.
     void SetGround(const SjPiece *pieces, uint count)
     {
+        if (mGround.IsMadeOf(pieces, count))
+            return;
+        bool is_other[SJ_MAX_PIECES];
+        for (uint i = 0; i < SJ_MAX_PIECES; ++i)
+            is_other[i] = i >= count || !mGround.Has(i, pieces[i]);
         mGround.Set(pieces, count);
-        // Jolt knows a contact by its piece's number, and would begin the next step with the friction of whatever had
-        // that number before.
-        Nothing nothing(EStateRecorderState::Contacts);
-        mSystem.RestoreState(nothing);
+        SapphireStateVisitor::sForget(mSystem, mGroundBody->GetID(), [&](const SubShapeID &part) { return is_other[Ground::sPlace(part)]; });
     }
 
-    void Step(WorldView &world, const SjFigureStep &step, SjPartState *states, SjFigureReport &out)
+    void Step(WorldView &world, const SjFigureStep &step, SjPartState *states, SjTell tell, void *context, SjFigureReport &out)
     {
         PhysicsSettings settings = mSystem.GetPhysicsSettings();
         settings.mNumVelocitySteps = step.velocity_passes;
         settings.mNumPositionSteps = step.position_passes;
         settings.mPenetrationSlop = mOverlap;
+        // Jolt wouldn't look again at two that haven't moved, as what's about to be struck hasn't.
+        if (step.reach > settings.mSpeculativeContactDistance)
+            SapphireStateVisitor::sLookAgain(mSystem);
+        settings.mSpeculativeContactDistance = step.reach;
         settings.mBaumgarte = cContactCorrection;
         mSystem.SetPhysicsSettings(settings);
         mSystem.SetGravity(Load(step.gravity));
 
-        for (uint i = 0; i < mParts.size(); ++i)
+        LetMeet();
+        const SjLed *led = step.led, *last = led + step.led_count;
+        for (uint i = 0; i < mPartPlaces; ++i)
         {
+            if (!IsThere(i))
+                continue;
             Body &body = *mParts[i].body;
-            if (i == 0)
-                body.SetMotionType(step.hold != 0 ? EMotionType::Kinematic : EMotionType::Dynamic);
-            if (i == 0 && step.hold != 0)
-                body.MoveKinematic(RVec3(Load(step.place.position)), Turn(step.place.rotation), step.seconds);
+            bool is_led = led != last && led->part == i;
+            body.SetMotionType(is_led ? EMotionType::Kinematic : EMotionType::Dynamic);
+            if (is_led)
+            {
+                body.MoveKinematic(RVec3(Load(led->place.position)), Turn(led->place.rotation), step.seconds);
+                ++led;
+            }
             else
             {
                 body.SetLinearVelocityClamped(Load(states[i].linear));
                 body.SetAngularVelocityClamped(Load(states[i].angular));
             }
         }
-        mTouching = 0;
+        // Jolt keeps a point in the spaces of the two bodies, as they stood before the step.
+        Stood stood[SJ_MAX_PARTS];
+        if (tell != nullptr)
+            for (uint i = 0; i < mPartPlaces; ++i)
+                stood[i] = { mParts[i].body->GetPosition(), mParts[i].body->GetRotation() };
+        std::memset(mTouching, 0, sizeof(mTouching));
         mContacts = 0;
         SjStepReport stepped;
         world.Step(step.seconds, stepped);
-        out = { mTouching, mContacts, stepped.overflow, 0, stepped.temp_peak, stepped.temp_capacity };
+        // One with no room for a contact may have kept an old impulse of it.
+        if (stepped.overflow == 0 && tell != nullptr)
+            Tell(stood, tell, context);
+        std::memcpy(out.touching, mTouching, sizeof(mTouching));
+        out.contacts = mContacts;
+        out.overflow = stepped.overflow;
+        out.reserved = 0;
+        out.temp_peak = stepped.temp_peak;
+        out.temp_capacity = stepped.temp_capacity;
 
-        for (uint i = 0; i < mParts.size(); ++i)
+        for (uint i = 0; i < mPartPlaces; ++i)
         {
+            if (!IsThere(i))
+                continue;
             const Body &body = *mParts[i].body;
             Vec3(body.GetPosition()).StoreFloat3(reinterpret_cast<Float3 *>(states[i].position));
             body.GetRotation().GetXYZW().StoreFloat4(reinterpret_cast<Float4 *>(states[i].rotation));
@@ -509,6 +698,11 @@ public:
     {
         for (const Part &part : mParts)
         {
+            if (part.shape.Get() == nullptr)
+            {
+                out.Write(uint32(SJ_NONE));
+                continue;
+            }
             part.shape.Get()->SaveBinaryState(out);
             out.Write(part.body->GetMotionType());
         }
@@ -525,76 +719,197 @@ private:
         bodies.DestroyBody(body->GetID());
     }
 
+    struct Stood
+    {
+        RVec3 position;
+        Quat rotation;
+    };
+
+    void Tell(const Stood *stood, SjTell tell, void *context)
+    {
+        const BodyLockInterface &bodies = mSystem.GetBodyLockInterfaceNoLock();
+        SapphireStateVisitor::sPairs(mSystem, [&](BodyID id_a, BodyID id_b, auto points) {
+            const Body &a = *bodies.TryGetBody(id_a), &b = *bodies.TryGetBody(id_b);
+            bool on_ground = &a == mGroundBody;
+            uint number_a = a.GetCollisionGroup().GetSubGroupID(), number_b = b.GetCollisionGroup().GetSubGroupID();
+            const Stood ground { RVec3::sZero(), Quat::sIdentity() };
+            const Stood &stood_a = on_ground ? ground : stood[number_a], &stood_b = stood[number_b];
+            // Bodies are made by number, the ground's first. So `a` is the lower, but for the ground.
+            const Stood &own = on_ground ? stood_b : stood_a;
+            Vec3 to_a(stood_a.position - own.position), to_b(stood_b.position - own.position);
+            // In `f64`, in Jolt's own order: one thread solves, so that's always the same.
+            DVec3 push = DVec3::sZero(), at = DVec3::sZero();
+            double impulse = 0.0;
+            points([&](Vec3Arg normal, Vec3Arg on_a, Vec3Arg on_b, float each) {
+                push += DVec3(stood_b.rotation * normal) * double(each);
+                at += DVec3(0.5f * (to_a + stood_a.rotation * on_a + to_b + stood_b.rotation * on_b)) * double(each);
+                impulse += double(each);
+            });
+            // Jolt lists every surface within 2 cm.
+            if (!(impulse > 0.0))
+                return;
+            SjPush out { on_ground ? number_b : number_a, on_ground ? SJ_NONE : number_b, {}, float(impulse), {} };
+            Vec3(on_ground ? push : -push).StoreFloat3(reinterpret_cast<Float3 *>(out.push));
+            Vec3(own.position + at / impulse).StoreFloat3(reinterpret_cast<Float3 *>(out.at));
+            tell(context, &out);
+        });
+    }
+
     void Touch(const Body &a, const Body &b, const ContactManifold &manifold)
     {
         ++mContacts;
-        const Body &part = a.IsStatic() ? b : a;
+        uint part = (a.IsStatic() ? b : a).GetCollisionGroup().GetSubGroupID();
         // Jolt hands over surfaces up to 2 cm apart, for what the step may bring.
         if ((a.IsStatic() || b.IsStatic()) && manifold.mPenetrationDepth > -1.0e-3f)
-            mTouching |= 1u << part.GetCollisionGroup().GetSubGroupID();
+            mTouching[part / 32] |= 1u << part % 32;
+    }
+
+    // Fills every place with some joint.
+    void FillJoints()
+    {
+        if (mParts.size() < 2)
+            return;
+        SjJoint any {};
+        any.child = 1;
+        any.kind = SJ_HINGE;
+        any.axis[0][0] = any.axis[1][0] = any.reference[0][1] = any.reference[1][1] = 1.0f;
+        for (uint i = 0; i < mJoints.size(); ++i)
+        {
+            mJoints[i].Make(any, *mParts[0].body, *mParts[1].body, i);
+            mSystem.AddConstraint(mJoints[i].Get());
+        }
+    }
+
+    void ClearJoint(uint i)
+    {
+        mSystem.RemoveConstraint(mJoints[i].Get());
+        mJoints[i].Clear();
     }
 
     void ClearJoints()
     {
         for (uint i = mJoints.size(); i-- > 0;)
             if (mJoints[i].Get() != nullptr)
-            {
-                mSystem.RemoveConstraint(mJoints[i].Get());
-                mJoints[i].Clear();
-            }
+                ClearJoint(i);
     }
 
     // Gives every part its shape and mass, and makes the joints. Leaves the parts at rest.
     void Build(const SjFigure &figure)
     {
         ClearJoints();
-        BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
         for (uint i = 0; i < mParts.size(); ++i)
-        {
-            Part &part = mParts[i];
-            const SjPart &from = figure.parts[i];
-            Body &body = *part.body;
-            bodies.DeactivateBody(body.GetID());
-            body.SetMotionType(EMotionType::Dynamic);
-            body.SetShapeInternal(&mStandIn, false); // lets go of the shape about to go
-            const Shape *shape = from.shape == SJ_BOX ? part.shape.Make<BoxShape>(Load(from.size), Rounding(Load(from.size)))
+            BuildPart(figure, i);
+        BuildRest(figure);
+    }
+
+    // Gives a part its shape and mass, or nothing if its place is empty.
+    void BuildPart(const SjFigure &figure, uint i)
+    {
+        Part &part = mParts[i];
+        Body &body = *part.body;
+        mSystem.GetBodyInterfaceNoLock().DeactivateBody(body.GetID());
+        body.SetMotionType(EMotionType::Dynamic);
+        body.SetShapeInternal(&mStandIn, false); // lets go of the shape about to go
+        part.shape.Clear();
+        if (!::IsThere(figure, i))
+            return;
+        const SjPart &from = part.from = figure.parts[i];
+        const Shape *shape = from.shape == SJ_BOX ? part.shape.Make<BoxShape>(Load(from.size), Rounding(Load(from.size)))
                 : from.shape == SJ_SPHERE             ? part.shape.Make<SphereShape>(from.size[0])
                 : from.size[0] < cShortest            ? part.shape.Make<SphereShape>(from.size[1])
                                                       : part.shape.Make<CapsuleShape>(from.size[0], from.size[1]);
-            body.SetShapeInternal(shape, false);
-            body.SetFriction(figure.friction);
-            body.SetRestitution(figure.restitution);
-            MotionProperties &motion = *body.GetMotionProperties();
-            motion.SetInverseMass(1.0f / from.mass);
-            motion.SetInverseInertia(Vec3::sOne() / Load(from.inertia), Quat::sIdentity());
-            motion.SetMaxLinearVelocity(figure.max_speed);
-            motion.SetMaxAngularVelocity(figure.max_spin);
+        body.SetShapeInternal(shape, false);
+        MotionProperties &motion = *body.GetMotionProperties();
+        motion.SetInverseMass(1.0f / from.mass);
+        motion.SetInverseInertia(Vec3::sOne() / Load(from.inertia), Quat::sIdentity());
+    }
+
+    // What all parts share, and the joints that aren't there yet.
+    void BuildRest(const SjFigure &figure)
+    {
+        for (const Part &part : mParts)
+        {
+            part.body->SetFriction(figure.friction);
+            part.body->SetRestitution(figure.restitution);
+            part.body->GetMotionProperties()->SetMaxLinearVelocity(figure.max_speed);
+            part.body->GetMotionProperties()->SetMaxAngularVelocity(figure.max_spin);
         }
         mGroundBody->SetFriction(figure.friction);
         mGroundBody->SetRestitution(figure.restitution);
         mOverlap = figure.overlap;
-        for (uint i = 0; i < mJoints.size(); ++i)
+        for (uint i = 0; i < figure.joint_count; ++i)
         {
+            if (!HasJoint(figure, i) || mJoints[i].Get() != nullptr)
+                continue;
             const SjJoint &from = figure.joints[i];
-            mJoints[i].Make(from, *mParts[from.parent].body, *mParts[from.child].body);
+            mJoints[i].Make(from, *mParts[from.parent].body, *mParts[from.child].body, i);
             mSystem.AddConstraint(mJoints[i].Get());
         }
     }
 
-    void KeepApart(const SjPartState *rest)
+    // Puts a part in the world, awake.
+    void Put(uint i, const SjPartState &state)
+    {
+        BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
+        BodyID id = mParts[i].body->GetID();
+        bodies.SetPositionAndRotation(id, RVec3(Load(state.position)), Turn(state.rotation), EActivation::DontActivate);
+        bodies.AddBody(id, EActivation::Activate);
+    }
+
+    // How deep two parts are in each other, or less than nothing if they're apart.
+    float Depth(uint a, uint b, Mat44Arg at_a, Mat44Arg at_b) const
     {
         CollideShapeSettings settings;
-        for (uint a = 0; a < mParts.size(); ++a)
+        ClosestHitCollisionCollector<CollideShapeCollector> hit;
+        CollisionDispatch::sCollideShapeVsShape(mParts[a].shape.Get(), mParts[b].shape.Get(), Vec3::sOne(), Vec3::sOne(),
+            at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, hit);
+        return hit.HadHit() ? max(hit.mHit.mPenetrationDepth, 0.0f) : -1.0f;
+    }
+
+    // Finds which pairs overlap as they stand in `rest`: all, or those with one that's new.
+    void FindOverlaps(const SjPartState *rest, const uint32 *is_new)
+    {
+        for (uint a = 0; a < mPartPlaces; ++a)
             for (uint b = 0; b < a; ++b)
             {
+                if (!IsThere(a) || !IsThere(b) || (is_new != nullptr && !IsIn(is_new, a) && !IsIn(is_new, b)))
+                    continue;
                 Mat44 at_a = Mat44::sRotationTranslation(Turn(rest[a].rotation), Load(rest[a].position));
                 Mat44 at_b = Mat44::sRotationTranslation(Turn(rest[b].rotation), Load(rest[b].position));
-                AnyHitCollisionCollector<CollideShapeCollector> hit;
-                CollisionDispatch::sCollideShapeVsShape(mParts[a].shape.Get(), mParts[b].shape.Get(), Vec3::sOne(), Vec3::sOne(),
-                    at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, hit);
-                if (hit.HadHit())
-                    mApart.Set(a, b);
+                if (Depth(a, b, at_a, at_b) >= 0.0f)
+                    mAtRest.Set(a, b);
             }
+    }
+
+    // Keeps apart whoever is held so now. Who no longer is stays so until LetMeet.
+    void Separate()
+    {
+        mHeld.Clear();
+        mHeld.Add(mAtRest);
+        mHeld.Add(mListed);
+        for (Joint &joint : mJoints)
+            if (joint.Get() != nullptr)
+                mHeld.Set(joint.From().parent, joint.From().child);
+        mApart.Add(mHeld);
+        mIsWaiting = !mApart.IsWithin(mHeld);
+    }
+
+    // Lets those meet whom nothing holds apart any more, once they're clear of each other. At once they'd be thrown apart.
+    void LetMeet()
+    {
+        if (!mIsWaiting)
+            return;
+        for (uint a = 0; a < mPartPlaces; ++a)
+            for (uint b = 0; b < a; ++b)
+            {
+                if (!mApart.Has(a, b) || mHeld.Has(a, b))
+                    continue;
+                const Body &body_a = *mParts[a].body, &body_b = *mParts[b].body;
+                Mat44 at_a = Mat44::sRotationTranslation(body_a.GetRotation(), Vec3(body_a.GetPosition() - body_b.GetPosition()));
+                if (Depth(a, b, at_a, Mat44::sRotation(body_b.GetRotation())) <= mOverlap)
+                    mApart.Unset(a, b);
+            }
+        mIsWaiting = !mApart.IsWithin(mHeld);
     }
 
     // What a step takes besides StepMemory() in bridge.cpp: for the joints and for the parts that are swept.
@@ -614,13 +929,21 @@ private:
 
     PhysicsSystem &mSystem;
     Apart mApart;
+    // Why they don't meet: they overlap at rest, the caller listed them, or those two and a joint.
+    Pairs mAtRest;
+    Pairs mListed;
+    Pairs mHeld;
+    bool mIsWaiting = false; // whether some are apart that nothing holds so
     SphereShape mStandIn { 1.0f };
     Ground mGround;
     Body *mGroundBody = nullptr;
     Row<Part> mParts;
     Row<Joint> mJoints;
+    // How many of each the figure has now, filled or empty.
+    uint mPartPlaces;
+    uint mJointPlaces;
     float mOverlap = 0.0f;
-    uint32 mTouching = 0;
+    uint32 mTouching[SJ_PART_WORDS] = {};
     uint32 mContacts = 0;
 };
 
@@ -640,17 +963,18 @@ SjStatus WithFigure(uint64_t world, Visit visit)
 
 extern "C" {
 
-SjStatus sj_figure_create(uint64_t world, const SjFigure *figure, const SjPartState *rest) noexcept
+SjStatus sj_figure_create(uint64_t world, const SjFigureRoom *room, const SjFigure *figure, const SjPartState *rest) noexcept
 {
-    if (figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || rest == nullptr)
+    if (room == nullptr || figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || rest == nullptr)
         return SJ_NULL_POINTER;
-    if (!IsValid(*figure) || !AllValid(rest, figure->part_count))
+    if (room->parts > SJ_MAX_PARTS || room->joints > SJ_MAX_JOINTS || figure->part_count > room->parts
+        || figure->joint_count > room->joints || !IsValid(*figure) || !AllValid(*figure, rest))
         return SJ_INVALID_VALUE;
     return WithWorld(world, [&](WorldView &view) -> SjStatus {
         const PhysicsSystem &system = view.System();
-        if (view.Part() != nullptr || system.GetNumBodies() != 0 || figure->part_count + 1 > system.GetMaxBodies())
+        if (view.Part() != nullptr || system.GetNumBodies() != 0 || room->parts + 1 > system.GetMaxBodies())
             return SJ_WORLD_FULL;
-        view.SetPart(new Figure(view, *figure, rest));
+        view.SetPart(new Figure(view, *room, *figure, rest));
         return SJ_OK;
     });
 }
@@ -659,14 +983,48 @@ SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartSta
 {
     if (figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || states == nullptr)
         return SJ_NULL_POINTER;
-    if (!IsValid(*figure) || !AllValid(states, figure->part_count))
+    if (!IsValid(*figure) || !AllValid(*figure, states))
         return SJ_INVALID_VALUE;
     return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
-        if (figure->part_count != in.PartCount() || figure->joint_count != in.JointCount())
+        if (!in.IsFilledAs(*figure))
             return SJ_INVALID_VALUE;
         in.Start(*figure, states);
         return SJ_OK;
     });
+}
+
+SjStatus sj_figure_change(uint64_t world, const SjFigure *figure, const SjPartState *rest, const SjPartState *states, const uint32_t is_new[SJ_PART_WORDS]) noexcept
+{
+    if (figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || rest == nullptr || states == nullptr || is_new == nullptr)
+        return SJ_NULL_POINTER;
+    if (!IsValid(*figure) || !AllValid(*figure, rest))
+        return SJ_INVALID_VALUE;
+    for (uint i = 0; i < figure->part_count; ++i)
+        if (IsIn(is_new, i) && !IsValid(states[i]))
+            return SJ_INVALID_VALUE;
+    return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
+        if (!in.CanBecome(*figure, is_new))
+            return SJ_INVALID_VALUE;
+        in.Change(*figure, rest, states, is_new);
+        return SJ_OK;
+    });
+}
+
+SjStatus sj_figure_shift(uint64_t world, const float by[3]) noexcept
+{
+    if (by == nullptr)
+        return SJ_NULL_POINTER;
+    const float way[3] = { by[0], by[1], by[2] };
+    if (!Within(way, 2.0f * cMaxAway))
+        return SJ_INVALID_VALUE;
+    return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus { return in.Shift(Load(way)) ? SJ_OK : SJ_INVALID_VALUE; });
+}
+
+SjStatus sj_figure_apart(uint64_t world, const uint32_t *apart) noexcept
+{
+    if (apart == nullptr)
+        return SJ_NULL_POINTER;
+    return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus { return in.SetApart(apart) ? SJ_OK : SJ_INVALID_VALUE; });
 }
 
 SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) noexcept
@@ -674,7 +1032,7 @@ SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) n
     if (joint == nullptr)
         return SJ_NULL_POINTER;
     return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
-        return IsValid(*joint, in.PartCount()) && in.SetJoint(index, *joint) ? SJ_OK : SJ_INVALID_VALUE;
+        return IsValid(*joint, in.PartPlaces()) && in.SetJoint(index, *joint) ? SJ_OK : SJ_INVALID_VALUE;
     });
 }
 
@@ -693,17 +1051,29 @@ SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count)
     });
 }
 
-SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *states, SjFigureReport *out) noexcept
+SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *states, SjTell tell, void *context, SjFigureReport *out) noexcept
 {
-    if (step == nullptr || states == nullptr || out == nullptr)
+    if (step == nullptr || (step->led == nullptr && step->led_count != 0) || states == nullptr || out == nullptr)
         return SJ_NULL_POINTER;
     if (!IsValid(*step))
         return SJ_INVALID_VALUE;
     return WithFigure(world, [&](WorldView &view, Figure &in) -> SjStatus {
-        for (uint i = step->hold; i < in.PartCount(); ++i) // a held part's isn't read
-            if (!Within(states[i].linear, cFastest) || !Within(states[i].angular, cFastest))
+        uint next = 0;
+        for (uint i = 0; i < in.PartPlaces(); ++i)
+        {
+            if (next < step->led_count && step->led[next].part == i)
+            {
+                // Its state isn't read.
+                const SjPlace &place = step->led[next++].place;
+                if (!in.IsThere(i) || !Within(place.position, cMaxAway) || !IsTurn(place.rotation))
+                    return SJ_INVALID_VALUE;
+            }
+            else if (in.IsThere(i) && !(Within(states[i].linear, cFastest) && Within(states[i].angular, cFastest)))
                 return SJ_INVALID_VALUE;
-        in.Step(view, *step, states, *out);
+        }
+        if (next != step->led_count) // twice, out of order or past the last
+            return SJ_INVALID_VALUE;
+        in.Step(view, *step, states, tell, context, *out);
         return out->overflow == 0 ? SJ_OK : SJ_STEP_OVERFLOW;
     });
 }

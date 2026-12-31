@@ -112,7 +112,9 @@ impl DisplayText {
 }
 
 impl SceneShow for DisplayText {
-    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+    fn place_props(&mut self, _: f32, _: Option<AssetId>, _: &mut Placing<'_>) -> bool {
+        false
+    }
 
     fn declare_pipelines(&self, inventory: &mut PipelineInventory) {
         inventory.ui = true;

@@ -156,7 +156,7 @@ use crate::hits::remove_hurtboxes;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner};
 use crate::party::Party;
-use crate::props::{self, Props, Push};
+use crate::props::{self, Impacts, Props, Push};
 use crate::resolve::Fighter;
 
 pub(crate) const STANDING_JUMP_PREPARATION: SimDuration = SimDuration::from_ticks(5);
@@ -639,6 +639,8 @@ pub struct CharacterWorld {
     props: Props,
     /// Props that fell out of the world so far: see [`crate::SimStats::props_lost`].
     pub(crate) props_lost: u64,
+    /// What this step's props felt, until it's published.
+    pub(crate) impacts: Impacts,
 }
 
 impl CharacterWorld {
@@ -647,6 +649,7 @@ impl CharacterWorld {
             physics,
             props: Props::default(),
             props_lost: 0,
+            impacts: Impacts::NONE,
             profiles: Vec::new(),
             refused: 0,
             climb_casts: 0,
@@ -676,10 +679,12 @@ impl CharacterWorld {
             before_edits: _,
             props,
             props_lost,
+            impacts,
         } = self;
         debug_assert_eq!(physics.body_count(), 0);
         props.restart(physics);
         *props_lost = 0;
+        *impacts = Impacts::NONE;
         let _ = physics.take_stats();
         *refused = 0;
         *climb_casts = 0;
@@ -704,6 +709,11 @@ impl CharacterWorld {
     /// The world's props, whose each is and where the last steps left them.
     pub(crate) const fn props(&self) -> &Props {
         &self.props
+    }
+
+    /// The same, with what the props have felt this step.
+    pub(crate) const fn felt_props(&mut self) -> (&PhysicsWorld, &mut Props, &mut Impacts) {
+        (&self.physics, &mut self.props, &mut self.impacts)
     }
 
     pub(crate) const fn physics_and_props(&mut self) -> (&mut PhysicsWorld, &mut Props) {

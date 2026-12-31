@@ -294,10 +294,7 @@ fn perfect(sim: &Simulation) -> u64 {
 
 /// Who a perfect dodge fired for in the latest step.
 fn perfect_dodgers(sim: &Simulation) -> Vec<ActorId> {
-    let by = |cue: CueEvent| {
-        let CueFrom::Actor(by) = cue.from;
-        by
-    };
+    let by = |cue: CueEvent| cue.from.actor().expect("an actor's");
     cue_of(sim, PERFECT_DODGE).into_iter().map(by).collect()
 }
 
@@ -1711,7 +1708,7 @@ fn every_authored_window_of_the_test_content_is_covered_by_a_replay() {
         while player.step() {
             let sim = player.simulation();
             for cue in sim.cues().filter(|cue| cue.cue == PERFECT_DODGE) {
-                let CueFrom::Actor(by) = cue.from;
+                let by = cue.from.actor().expect("an actor's");
                 let dodge = sim.actor(by).expect("alive").moves.current.expect("its dodge");
                 let (_, mv) = set.find(dodge.name).expect("in the set");
                 for window in &mv.perfect_dodge {

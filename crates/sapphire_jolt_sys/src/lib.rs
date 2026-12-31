@@ -18,7 +18,7 @@
 //!
 //! # What's in the library
 //!
-//! - **Jolt**, from `third_party/jolt`: upstream's source with seven patches applied at build time.
+//! - **Jolt**, from `third_party/jolt`: upstream's source with eight patches applied at build time.
 //! - **The bridge**, `cpp`: the functions below. It's compiled in one build with Jolt, so both see one set of
 //!   definitions and flags (`build/flags.rs`).
 //!
@@ -122,7 +122,7 @@ statuses! {
 }
 
 /// The version of the functions and types here.
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 /// How the library says it was built. Every flag is 0 or 1.
 #[repr(C)]

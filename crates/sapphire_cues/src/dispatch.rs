@@ -8,7 +8,8 @@ use sapphire_camera::{CameraDirector, CameraTuning, ShakeId};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::{EntityClock, WorldClock};
 use sapphire_gameplay::{
-    ActorId, ActorTable, ActorView, CueEvent, CueFrom, EncounterPhase, HitCue, Simulation,
+    About, ActorId, ActorTable, ActorView, CueEvent, CueFrom, EncounterPhase, HitCue, PropHitCue, PropId,
+    PropLandedCue, Simulation,
 };
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{EnemyPhase, Weight};
@@ -22,6 +23,7 @@ use sapphire_world::screen_effects::{
 
 use crate::contacts::Contact;
 use crate::marks::{CROWN_CLEARANCE, Stand};
+use crate::props::{HeardProp, Knocks, MOMENTUM};
 use crate::rumble::{RumbleMixer, RumbleSink};
 use crate::{
     CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, FlashRank,
@@ -132,20 +134,39 @@ pub struct CueStep<'a> {
     /// Where an actor stands ([`Stand::of`], for the simulation's). `None` for one that's gone, whose
     /// effects but a hit's don't play.
     pub stand_of: &'a dyn Fn(ActorId) -> Option<Stand>,
+    /// A prop of the zone on stage, one that has just fallen out of the world too. `None` for one that's elsewhere, whose
+    /// cues play nothing.
+    pub prop_of: &'a dyn Fn(PropId) -> Option<HeardProp>,
 }
 
 /// Who or where a cue happens.
 #[derive(Clone, Copy)]
 enum Site {
-    Actor { actor: ActorId, hit: Option<HitCue> },
+    Actor {
+        actor: ActorId,
+        hit: Option<HitCue>,
+    },
     Place(Vec3),
+    /// Where something happened to a prop, and how hard, in kg·m/s.
+    Prop {
+        at: Vec3,
+        momentum: f32,
+        surface: Option<Name>,
+    },
 }
 
 impl Site {
     fn hit(self) -> Option<HitCue> {
         match self {
             Self::Actor { hit, .. } => hit,
-            Self::Place(_) => None,
+            Self::Place(_) | Self::Prop { .. } => None,
+        }
+    }
+
+    fn actor(self) -> Option<ActorId> {
+        match self {
+            Self::Actor { actor, .. } => Some(actor),
+            Self::Place(_) | Self::Prop { .. } => None,
         }
     }
 }
@@ -180,6 +201,8 @@ pub struct CueStats {
     pub clip_events: u64,
     pub clip_events_unmatched: u64,
     pub contacts_dropped: u64,
+    /// Props' knocks and landings that weren't let through, among so many (M7 D3b).
+    pub knocks_held: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -366,6 +389,7 @@ pub struct CueDispatcher {
     read_tick: Option<u64>,
     /// Each actor's step, for [`Self::advance_effects`].
     owners: Vec<(OwnerId, f32)>,
+    knocks: Knocks,
     /// The full-screen flashes let through of late (M4 A3).
     flashes: FlashRate,
     /// When the last tint at the frame's edge started, in real seconds (M6 W27): tints come once a second at most. One
@@ -399,6 +423,7 @@ impl CueDispatcher {
             mixer: RumbleMixer::new(),
             read_tick: None,
             owners: Vec::new(),
+            knocks: Knocks::default(),
             flashes: FlashRate::default(),
             last_tint: None,
             seconds: 0.0,
@@ -419,6 +444,7 @@ impl CueDispatcher {
     /// starts over too: the restart clears the screen's effects, the last flash's with them.
     pub fn start_over(&mut self) {
         self.read_tick = None;
+        self.knocks = Knocks::default();
         self.flashes = FlashRate::default();
         self.last_tint = None;
         self.owners.clear();
@@ -496,9 +522,38 @@ impl CueDispatcher {
     }
 
     pub(crate) fn fire(&mut self, event: &CueEvent, step: &mut CueStep<'_>) {
-        let CueFrom::Actor(actor) = event.from;
-        // An outcome's row plays where its hit landed, as the hit's own does.
-        self.fire_on(event.cue, Site::Actor { actor, hit: event.about.hit_behind() }, step);
+        let site = match event.from {
+            // An outcome's row plays where its hit landed, as the hit's own does.
+            CueFrom::Actor(actor) => Site::Actor { actor, hit: event.about.hit_behind() },
+            CueFrom::Prop(prop) => {
+                let Some(HeardProp { surface }) = (step.prop_of)(prop) else { return };
+                let (at, momentum) = match event.about {
+                    About::PropHit(PropHitCue { point, impulse, .. })
+                    | About::PropLanded(PropLandedCue { point, impulse }) => (point, impulse),
+                    // Nothing else is told of a prop, and this doesn't say where it is.
+                    About::Nothing | About::Hit(_) | About::Outcome(_) => return,
+                };
+                if !self.knocks.lets(prop, event.tick, momentum) {
+                    self.stats.knocks_held += 1;
+                    return;
+                }
+                Site::Prop { at, momentum, surface }
+            }
+        };
+        self.fire_on(event.cue, site, step);
+    }
+
+    /// Asks for the sounds of `cue`'s row on `emitter`, which the frame has to have: loops that go on for as long as the
+    /// emitter is there and it's asked each step, by what it's made of. A frame of several steps asks once. Allocates
+    /// nothing.
+    pub(crate) fn fire_on_emitter(&mut self, cue: Name, emitter: EmitterId, surface: Option<Name>) {
+        let sounds = self.rows.iter().find(|row| row.cue == cue).map(|row| row.sounds);
+        for sound in sounds.into_iter().flatten().flatten() {
+            let target = CueTarget::On(emitter);
+            if !self.sounds.iter().any(|asked| asked.cue == sound && asked.target == target) {
+                self.push_sound(CueRequest::new(sound, target).going(), surface);
+            }
+        }
     }
 
     fn fire_on(&mut self, cue: Name, site: Site, step: &mut CueStep<'_>) {
@@ -510,7 +565,7 @@ impl CueDispatcher {
         let rows = &candidates[..candidates.partition_point(|row| row.cue == cue)];
         let subject = std::cell::LazyCell::new(|| match site {
             Site::Actor { actor, hit } => (step.stand_of)(hit.map_or(actor, |hit| hit.target)),
-            Site::Place(_) => None,
+            Site::Place(_) | Site::Prop { .. } => None,
         });
         let side = if rows.last().is_some_and(|row| row.on.is_some()) {
             subject.and_then(|stand| stand.side)
@@ -535,17 +590,10 @@ impl CueDispatcher {
             self.queue_sound(*sound, site);
         }
         if let Some(line) = row.line {
-            let actor = match site {
-                Site::Actor { actor, .. } => Some(actor),
-                Site::Place(_) => None,
-            };
-            self.queue_line(line, actor);
+            self.queue_line(line, site.actor());
         }
         if let Some(name) = row.cutin {
-            let actor = match site {
-                Site::Actor { actor, .. } => Some(actor),
-                Site::Place(_) => None,
-            };
+            let actor = site.actor();
             if self.cutins.len() == MAX_FRAME_CUTINS {
                 self.stats.cutins_dropped += 1;
             } else {
@@ -650,7 +698,9 @@ impl CueDispatcher {
                 let floor = if effect.at == EffectPlace::Striker { striker } else { stand };
                 (placement, owner, strike, floor.and_then(|stand| stand.floor), tint)
             }
-            Site::Place(place) => (Some(Placement::at(place)), OwnerId::WORLD, None, None, Vec3::ONE),
+            Site::Place(place) | Site::Prop { at: place, .. } => {
+                (Some(Placement::at(place)), OwnerId::WORLD, None, None, Vec3::ONE)
+            }
         };
         let spawned = placement.and_then(|placement| step.vfx.spawn(effect.effect, owner, placement));
         // A ground effect on its subject's own clock learns when the subject next strikes, on that clock.
@@ -674,18 +724,34 @@ impl CueDispatcher {
     }
 
     fn queue_sound(&mut self, cue: AssetId, site: Site) {
+        // No parameters but a prop's: a move's cue (a `step` a move publishes) doesn't know the ground under the foot, so
+        // a cue switching on `sapphire_audio::SURFACE` plays its default. A clip event's does ([`Self::fire_contact`]).
+        match site {
+            Site::Actor { hit: Some(hit), .. } => {
+                self.push_sound(CueRequest::new(cue, CueTarget::At(hit.point)), None);
+            }
+            Site::Actor { actor, hit: None } => {
+                self.push_sound(CueRequest::new(cue, CueTarget::On(emitter_of(actor))), None);
+            }
+            Site::Place(place) => self.push_sound(CueRequest::new(cue, CueTarget::At(place)), None),
+            Site::Prop { at, momentum, surface } => {
+                let request = CueRequest::new(cue, CueTarget::At(at));
+                self.push_sound(request.with(MOMENTUM, ParameterValue::Number(momentum)), surface);
+            }
+        }
+    }
+
+    /// Asks for a sound of a thing made of `surface`, if that's known: with none, a cue that switches on it plays its
+    /// default.
+    fn push_sound(&mut self, request: CueRequest, surface: Option<Name>) {
         if self.sounds.len() == MAX_FRAME_SOUNDS {
             self.stats.sounds_dropped += 1;
             return;
         }
-        let target = match site {
-            Site::Actor { hit: Some(hit), .. } => CueTarget::At(hit.point),
-            Site::Actor { actor, hit: None } => CueTarget::On(emitter_of(actor)),
-            Site::Place(place) => CueTarget::At(place),
-        };
-        // No parameters: a move's cue (a `step` a move publishes) doesn't know the ground under the foot, so a cue
-        // switching on `sapphire_audio::SURFACE` plays its default. A clip event's does ([`Self::fire_contact`]).
-        self.sounds.push(CueRequest::new(cue, target));
+        self.sounds.push(match surface {
+            Some(surface) => request.with(SURFACE, ParameterValue::Case(surface)),
+            None => request,
+        });
         self.stats.sounds += 1;
     }
 
@@ -724,17 +790,7 @@ impl CueDispatcher {
             None => CueTarget::At(contact.at),
         };
         for cue in fire.sounds.iter().flatten() {
-            if self.sounds.len() == MAX_FRAME_SOUNDS {
-                self.stats.sounds_dropped += 1;
-                continue;
-            }
-            let request = CueRequest::new(*cue, target);
-            let request = match contact.ground {
-                Some(ground) => request.with(SURFACE, ParameterValue::Case(ground.name)),
-                None => request,
-            };
-            self.sounds.push(request);
-            self.stats.sounds += 1;
+            self.push_sound(CueRequest::new(*cue, target), contact.ground.map(|ground| ground.name));
         }
         let owner = contact.actor.map_or(OwnerId::WORLD, owner_of);
         for effect in fire.effects.iter().flatten() {
@@ -1100,6 +1156,7 @@ mod tests {
                 shakes: &mut self.shakes,
                 view_projection: Mat4::IDENTITY,
                 stand_of: &stand_of,
+                prop_of: &|_| None,
             };
             dispatcher.read_step(tick, cues.iter().copied(), &mut step);
         }
@@ -1184,6 +1241,7 @@ mod tests {
             shakes: &mut sinks.shakes,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| None,
         };
         dispatcher.fire_at(Name::new("bell"), place, &mut step);
         dispatcher.fire_at(Name::new("nothing"), place, &mut step);
@@ -1245,6 +1303,7 @@ mod tests {
                 shakes: &mut sinks.shakes,
                 view_projection: Mat4::IDENTITY,
                 stand_of: &stand_of,
+                prop_of: &|_| None,
             };
             let cue = event("hit", hits.then(|| hit(weight)));
             dispatcher.read_step(1, [cue], &mut step);
@@ -1731,6 +1790,7 @@ mod tests {
                 shakes: &mut sinks.shakes,
                 view_projection: Mat4::IDENTITY,
                 stand_of: &stand_of,
+                prop_of: &|_| None,
             };
             dispatcher.read_step(1, [cue], &mut step);
             sinks.vfx.advance(&OwnerSteps { world: TICK, owners: &[] });
@@ -1780,6 +1840,7 @@ mod tests {
                 shakes: &mut sinks.shakes,
                 view_projection: Mat4::IDENTITY,
                 stand_of: &stand_of,
+                prop_of: &|_| None,
             };
             dispatcher.read_step(1, [event("telegraph", None)], &mut step);
             let mut frame = VfxFrame::default();
@@ -1828,6 +1889,7 @@ mod tests {
             shakes: &mut sinks.shakes,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| None,
         };
         match place {
             Some(place) => dispatcher.fire_at(Name::new("spark"), place, &mut step),
@@ -1873,6 +1935,7 @@ mod tests {
             shakes: &mut sinks.shakes,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| None,
         };
         dispatcher.fire_on_actor(Name::new("dodge_window"), ATTACKER, &mut step);
         dispatcher.fire_on_actor(Name::new("nothing"), ATTACKER, &mut step);
@@ -2456,6 +2519,7 @@ mod tests {
             shakes: &mut sinks.shakes,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| None,
         };
         dispatcher.read_step(1, [event("cut", Some(hit(Weight::Heavy)))], &mut step);
         assert_eq!(asked.get(), [1, 1]);

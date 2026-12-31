@@ -88,7 +88,7 @@ class FirstWriterListTests(unittest.TestCase):
         self.assertEqual(wrong, [("Foliage", 10)])
         self.assertEqual(first_writer_lists("BI1 writes `WaterMesh v7`."), ([], [(1, [("WaterMesh", 7)])]))
         # Zone is the one format with a second and a third version, and a fourth is still wrong.
-        self.assertEqual((LATER, THIRD), ({"Zone": 35}, {"Zone": 36}))
+        self.assertEqual((LATER, THIRD), ({"Zone": 35, "Ragdoll": 3}, {"Zone": 36}))
         self.assertEqual(first_writer_lists("`D3` writes `Zone v35` and I9 `Zone v36`."), ([], []))
         self.assertEqual(first_writer_lists("I9 writes `Zone v37`."), ([], [(1, [("Zone", 37)])]))
         self.assertEqual(first_writer_lists("Line 77 has `Mesh v19`, `Zone v33` and `Script = 21`."), ([], []))
@@ -470,7 +470,7 @@ class ReleaseReviewTests(unittest.TestCase):
         result = self.report("--candidate", "HEAD", "--check", status=1)
         self.assertCountEqual(result["review_writer_versions"], ["Mesh", "Material", "Zone"])
         writers = {r["name"]: r["reserved_writer"] for r in result["observations"] if "reserved_writer" in r}
-        self.assertEqual(len(writers), 24)
+        self.assertEqual(len(writers), 25)
         self.assertEqual(writers["Zone"], 34)
 
     def test_line_77_reservations_follow_the_line_46_formats(self):

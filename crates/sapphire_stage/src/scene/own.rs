@@ -3,7 +3,7 @@
 //! No one thins them, so each is posed at full whenever it has anything to do. Few scenes have more than one, so
 //! they're posed on the frame's thread, with no jobs to make.
 
-use sapphire_anim::{AnimStats, ArchivedClip, DeathFall, GraphInput, HitTaken, RagdollReactions};
+use sapphire_anim::{AnimStats, ArchivedClip, GraphInput, HitTaken};
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_time::Stopwatch;
@@ -18,7 +18,7 @@ use crate::bodies::{
 };
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::ik::IkControls;
-use crate::ragdolls::{PoweredReaction, ragdoll_quality};
+use crate::ragdolls::{DeathFall, PoweredReaction, RagdollReactions, ragdoll_quality};
 
 /// What this pass keeps from a frame's list to its poses, and the room its lists take from one frame to the next.
 #[derive(Debug, Default)]
@@ -82,7 +82,7 @@ impl Scene {
         }
         self.pose_frame(
             &mut (),
-            |(), _| {},
+            |(), _, _| false,
             |scene, (), list| scene.list_own(list, clip, graphs.is_some(), alpha),
             |scene, (), listed| scene.pose_own(listed, clip.map(|(clip, _)| clip), graphs),
             |scene, (), frame| scene.count_own(frame),

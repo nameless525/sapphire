@@ -2,15 +2,18 @@
 //! The table's document is `sapphire_assets::cue_table`'s.
 
 use sapphire_core::Name;
-use sapphire_gameplay::{DEFEATED, PARTY_DEFEATED, PARTY_SWAP, PERFECT_DODGE, POISE_BROKEN};
+use sapphire_gameplay::{
+    DEFEATED, PARTY_DEFEATED, PARTY_SWAP, PERFECT_DODGE, POISE_BROKEN, PROP_HIT, PROP_LANDED,
+};
 use sapphire_moves::HIT_LANDED;
 
-use crate::{CueTable, DODGE_WINDOW, NAMED_PHASE, ULTIMATE_LAND};
+use crate::{CueTable, DODGE_WINDOW, NAMED_PHASE, PROP_ROLL, PROP_SCRAPE, ULTIMATE_LAND};
 
 /// Every cue that code publishes or fires, which no document has to name: what a hit says by default and what it leads
-/// to, a perfect dodge, a party's swap and fall, and what [`CueMarks`](crate::CueMarks) fires. Beside each its text,
+/// to, a perfect dodge, a party's swap and fall, a prop's knocks and landings, and what [`CueMarks`](crate::CueMarks) and
+/// [`PropRubs`](crate::PropRubs) fire. Beside each its text,
 /// which a [`Name`] doesn't keep. A new one gets a row here and one in the cue table, if only to say it plays nothing.
-pub const CODE_CUES: [(&str, Name); 9] = [
+pub const CODE_CUES: [(&str, Name); 13] = [
     ("hit_landed", HIT_LANDED),
     ("poise_broken", POISE_BROKEN),
     ("defeated", DEFEATED),
@@ -20,6 +23,10 @@ pub const CODE_CUES: [(&str, Name); 9] = [
     (DODGE_WINDOW, Name::new(DODGE_WINDOW)),
     (NAMED_PHASE, Name::new(NAMED_PHASE)),
     (ULTIMATE_LAND, Name::new(ULTIMATE_LAND)),
+    ("prop_hit", PROP_HIT),
+    ("prop_landed", PROP_LANDED),
+    (PROP_SCRAPE, Name::new(PROP_SCRAPE)),
+    (PROP_ROLL, Name::new(PROP_ROLL)),
 ];
 
 /// The shipped table (`default_cues.ron` beside this crate's manifest), compiled in like the presets it names.

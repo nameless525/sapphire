@@ -88,7 +88,7 @@ The repository holds 52 replays and 742 golden scenes.
 - **`bench/`** ([bench/README.md](../bench/README.md)) holds the generated district, the nature zone, the cast and the probes ([probes.ron](../bench/probes.ron)). `cargo xtask bench-content` cooks it, and `cargo xtask bench-scale` runs and judges the timed batch.
 - **The reference machine is one Mac Studio (Apple M5 Max),** since 2026-12-09. M6's lines were set on a MacBook (Apple M5), so each is judged through its factor in [bench/reference.ron](../bench/reference.ron) (spec §3.11). Neither is one of §3.1's reference devices.
 - **A round can be void:** the display's 60 Hz beat locks onto the GPU's clock. "Before anything" in [m6-exit-run.md](m6-exit-run.md#before-anything) has the rule and how to prepare the machine.
-- **`cargo xtask counts`** holds 24 walks' counts row by row, and moves when a draw, a cull, a level or a texture's size does.
+- **`cargo xtask counts`** holds 26 walks' counts row by row, and moves when a draw, a cull, a level or a texture's size does.
 
 ### The draw path
 

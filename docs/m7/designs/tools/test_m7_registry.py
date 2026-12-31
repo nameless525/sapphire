@@ -81,7 +81,7 @@ class RegistryTests(unittest.TestCase):
                 migrations.append((name, ext, version, writer))
                 targets.append((str(tag), name, ext, writer, ""))
         self.assertEqual(len(base), 42)
-        self.assertEqual(len(migrations), 24)
+        self.assertEqual(len(migrations), 25)
         arch_found = DESCRIPTOR.findall(self.arch["A"])
         self.assertIn(("14", "Strings", ".sloc", "1", "3.1"), arch_found)
         self.assertIn(("21", "Script", ".sscript", "1", "5"), arch_found)

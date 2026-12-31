@@ -13,6 +13,9 @@
 //!         // Her skirt hangs off her hips and thighs, and region 3 is its frill.
 //!         skin: (within: {Pelvis: 0.15, LeftThigh: 0.09}, regions: [3]),
 //!         soft: {Abdomen: 0.02},
+//!         // A light person, with heavy boots.
+//!         weight: 52.0,
+//!         masses: {LeftFoot: 1.6},
 //!         limits: {Head: SwingTwist(swing: (-30.0, 40.0, -30.0, 30.0), twist: (-60.0, 60.0))},
 //!     ),
 //! )
@@ -128,13 +131,19 @@ pub struct PhysiqueOverride {
     /// How far a proxy's flesh can be pressed in: 0 for not at all.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub soft: BTreeMap<ProxyId, f32>,
+    /// What the whole body weighs, in kilograms, by a person's shares. The cook's own where it's left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f32>,
+    /// What a segment weighs, in kilograms, whatever `weight` is: the whole weighs so much more or less.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub masses: BTreeMap<SegmentId, f32>,
     /// Joint limits, which no clip then widens.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub limits: BTreeMap<SegmentId, LimitOverride>,
 }
 
 impl Versioned for PhysiqueOverride {
-    /// 1: M7 I2.
+    /// 1: M7 I2, with `weight` and `masses` since the ragdoll's document lost its own.
     const VERSION: u32 = 1;
 }
 
@@ -269,6 +278,13 @@ impl PhysiqueOverride {
                 return Err(invalid(format!("soft.{id:?}"), problem));
             }
         }
+        let masses = self.masses.iter().map(|(id, mass)| (format!("masses.{id:?}"), *mass));
+        for (field, mass) in self.weight.map(|weight| ("weight".to_owned(), weight)).into_iter().chain(masses)
+        {
+            if !positive(mass) {
+                return Err(invalid(field, format!("{mass} isn't a weight above zero")));
+            }
+        }
         for (id, limit) in &self.limits {
             let field = format!("limits.{id:?}");
             if *id == SegmentId::Pelvis {
@@ -365,6 +381,8 @@ mod tests {
             proxies: {Head: (a: (0.0, 1.5, 0.0), b: (0.0, 1.6, 0.0), radius_a: 0.1, radius_b: 0.09)},
             anchors: {"palm_l": (normal: (0.0, -2.0, 0.0), radius: 0.03)},
             soft: {Abdomen: 0.02, UpperChest: 0.0},
+            weight: 52.0,
+            masses: {LeftFoot: 1.6},
             limits: {
                 Head: SwingTwist(swing: (-30.0, 40.0, -30.0, 30.0), twist: (-60.0, 60.0)),
                 LeftShin: Hinge(range: (0.0, 140.0)),
@@ -383,6 +401,7 @@ mod tests {
         let forearm = LimitOverride::Hinge { range: [0.0, 150.0], turn: Some([-80.0, 70.0]) };
         assert_eq!(document.limits[&SegmentId::LeftForearm], forearm);
         assert_eq!(document.anchors["palm_l"].point, None);
+        assert_eq!((document.weight, document.masses[&SegmentId::LeftFoot]), (Some(52.0), 1.6));
         let text = sapphire_serialize::to_ron(&document).expect("writes");
         assert_eq!(PhysiqueOverride::parse(&text).expect("reads what it wrote"), document);
         let empty = sapphire_serialize::to_ron(&PhysiqueOverride::default()).expect("writes");

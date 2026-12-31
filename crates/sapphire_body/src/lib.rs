@@ -33,7 +33,7 @@
 //! | | Where a contact's end is, and the hand it occupies | [`Body::anchor`], [`Body::effectors`] |
 //! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests, at the size drawn | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
 //! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
-//! | The ragdoll (ADR 0006, step 6) | The same, and the limit to fall with | The same, widened to the pose it falls from |
+//! | The ragdoll | How far each of its joints goes, and what each of its parts weighs | [`Body::segment`], [`Body::rest`] |
 //! | A group's settle (M7 I5) | The body of whoever is drawn larger or smaller than they were made, and where their root has them | [`Body::at_size`], [`Body::placed`] |
 //! | | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |

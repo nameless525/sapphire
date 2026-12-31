@@ -1964,6 +1964,25 @@ fn whoever_joins_comes_from_their_clip() {
     assert!(came_in > 6, "only {came_in} were moved at all");
 }
 
+/// The same with no new clip after the first frame: the group doesn't rest before what's drawn is where the answer is.
+#[test]
+fn whoever_joins_arrives_without_a_new_clip() {
+    for turn in 0..12_u8 {
+        let run = |is_still: bool| {
+            let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.15, f32::from(turn) * PI / 6.0)]);
+            stage.together(&[0, 1]);
+            stage.frame(TICK);
+            stage.actors.iter_mut().for_each(|actor| actor.is_still = is_still);
+            stage.frames(60);
+            [stage.actors[0].drawn, stage.actors[1].drawn]
+        };
+        let (still, anew) = (run(true), run(false));
+        for (one, other) in still.iter().zip(&anew) {
+            assert!(apart(one, other) < 2e-3, "{turn}: {} m from there", apart(one, other));
+        }
+    }
+}
+
 /// A hand is on its way round somebody as a third joins, metres away: that's no matter of theirs, to the bit.
 #[test]
 fn whoever_joins_far_away_moves_nobody() {

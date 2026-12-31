@@ -4,10 +4,10 @@
 //! | What | Ticks | Then |
 //! |---|---|---|
 //! | Bad ([`Answer`]) with somebody new in the solve | Five in a row, then 6, 6, 12, 24, and 48 between tries | They wait, and the others go on ([`Tries`]) |
-//! | Bad with nobody new in it | 15 | Every hold is let go |
+//! | Bad for somebody who's in | 15 | Every hold on them is let go. If it's bad still once the last has ended, they're new again |
 //! | A member's pose can't be read | 15 for which it was new | The last that could be stands, then they're torn out |
 //! | A member is over 256 m from most others | 15 | As above |
-//! | A contact at full weight, over 20 mm open | 15 | It's let go ([`Holds`]) |
+//! | A contact at full weight, over 20 mm open | 15 | It's let go ([`Holds`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
 //! | A contact at full weight, within 5 mm | | It's met |
 //!
 //! Everything is counted from the group's tick at which it was first seen. A frame is judged as a whole, so at 15 frames a
@@ -26,8 +26,8 @@ const PATIENCE: u64 = 15;
 /// How far past its limit a joint may be, in radians. The limits reach to wherever the clip has a joint, so a good pose
 /// has none past them.
 const FAR_PAST: f32 = 10.0 * PI / 180.0;
-/// How deep two may be in each other, in metres, where the solver had no room for all that keeps them apart. Where it had,
-/// it did what it could, and goes on doing so.
+/// How deep somebody may be in anybody or anything, in metres. A hold that's good is over it for two ticks at most, as a clip
+/// goes on.
 const DEEP: f32 = 0.010;
 /// A contact this far open looks like none, and one this near like one, in metres.
 const OPEN: f32 = 0.020;
@@ -43,8 +43,8 @@ const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
     Good,
-    /// A pose, but one that a body can't have: far past a joint's limit, or in somebody for want of room. It's drawn, for
-    /// want of a better.
+    /// A pose, but one that a body can't have: far past a joint's limit, or deep in somebody. It's drawn, for want of a
+    /// better.
     Poor,
     /// No pose, or none that's worth drawing: it gave up, a limb would have gone through somebody, or the
     /// [`Work`](crate::Work) was made for a smaller group. A target that can't be read never gets as far.
@@ -52,12 +52,14 @@ pub(crate) enum Answer {
 }
 
 impl Answer {
-    pub(crate) fn of(solved: &Result<Report, Unsolved>) -> Self {
+    /// What it came to for one of its members. A heap that gives up is no matter of whoever
+    /// has nothing to do with it.
+    pub(crate) fn of(solved: &Result<Report, Unsolved>, member: usize) -> Self {
         match solved {
             Err(_) => Self::NoPose,
-            Ok(report) if report.gave_up | report.crossing != 0 => Self::NoPose,
+            Ok(report) if (report.gave_up | report.crossing) >> member & 1 != 0 => Self::NoPose,
             Ok(report) if report.past_limit > FAR_PAST => Self::Poor,
-            Ok(report) if report.left_out > 0 && report.deepest > DEEP => Self::Poor,
+            Ok(report) if report.depths[member] > DEEP => Self::Poor,
             Ok(_) => Self::Good,
         }
     }
@@ -188,7 +190,8 @@ impl Holds {
 
     fn note(&mut self, key: ContactKey) -> &mut Note {
         let place = self.0.iter().position(|note| note.key == key).unwrap_or_else(|| {
-            self.0.push(Note { key, met: false, open: Patience::default(), because: None });
+            let open = Patience::default();
+            self.0.push(Note { key, met: false, open, because: None });
             self.0.len() - 1
         });
         &mut self.0[place]
@@ -208,13 +211,21 @@ impl Holds {
         if note.because.is_some() {
             return Finding::Nothing;
         }
-        if note.open.is_over(tick, gap > OPEN.max(tolerance)) {
+        let is_open = gap > OPEN.max(tolerance);
+        if note.open.is_over(tick, is_open) {
             return Finding::Open;
         }
         if gap <= MET.max(tolerance) && !std::mem::replace(&mut note.met, true) {
             return Finding::Met;
         }
         Finding::Nothing
+    }
+
+    /// Another that it hangs together with was let go, so what it was open for is over: it's counted anew.
+    pub(crate) fn begin_afresh(&mut self, key: ContactKey) {
+        if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
+            note.open = Patience::default();
+        }
     }
 
     /// Whether any is open and may have to be let go.
@@ -354,6 +365,21 @@ mod tests {
     }
 
     #[test]
+    fn what_begins_afresh_has_all_its_ticks_again() {
+        let mut holds = Holds::with_room(4);
+        let mut found = None;
+        for tick in 0..100 {
+            if tick == 14 {
+                holds.begin_afresh(key(1));
+            }
+            if holds.judge(key(1), tick, Some(0.2), 0.0) == Finding::Open {
+                found = found.or(Some(tick));
+            }
+        }
+        assert_eq!(found, Some(14 + 15));
+    }
+
+    #[test]
     fn a_hold_is_met_once_and_by_its_own_tolerance_if_that_is_wider() {
         let mut holds = Holds::with_room(4);
         let mut judge = |number, gap, tolerance| holds.judge(key(number), 0, Some(gap), tolerance);
@@ -388,7 +414,7 @@ mod tests {
         depths: [0.0; 8],
         past_limit: 0.17,
         root_stopped: 1,
-        held_back: 0,
+        held_back: 0b10,
         crossing: 0,
         left_out: 3,
         gave_up: 0,
@@ -396,22 +422,30 @@ mod tests {
 
     #[test]
     fn an_answer_is_good_or_says_what_is_wrong() {
-        assert_eq!(Answer::of(&Ok(REPORT)), Answer::Good);
-        assert_eq!(Answer::of(&Ok(Report { past_limit: 0.18, ..REPORT })), Answer::Poor);
+        let of = |report| Answer::of(&report, 1);
+        assert_eq!(of(Ok(REPORT)), Answer::Good);
+        assert_eq!(of(Ok(Report { past_limit: 0.18, ..REPORT })), Answer::Poor);
         let drawn = [Answer::Good, Answer::Poor, Answer::NoPose].map(Answer::has_a_pose);
         assert_eq!(drawn, [true, true, false], "a bad pose is drawn, for want of a better");
-        assert_eq!(Answer::of(&Ok(Report { gave_up: 1, past_limit: 0.18, ..REPORT })), Answer::NoPose);
-        assert_eq!(Answer::of(&Ok(Report { crossing: 1, ..REPORT })), Answer::NoPose);
-        assert_eq!(Answer::of(&Err(Unsolved::NoRoom)), Answer::NoPose);
+        assert_eq!(of(Ok(Report { gave_up: 0b10, past_limit: 0.18, ..REPORT })), Answer::NoPose);
+        assert_eq!(of(Ok(Report { crossing: 0b10, ..REPORT })), Answer::NoPose);
+        assert_eq!(of(Ok(Report { gave_up: 0b101, crossing: 0b101, ..REPORT })), Answer::Good, "others did");
+        assert_eq!(of(Err(Unsolved::NoRoom)), Answer::NoPose);
         for unread in [Unsolved::NotFinite, Unsolved::Malformed, Unsolved::Mismatched] {
-            assert_eq!(Answer::of(&Err(unread)), Answer::NoPose);
+            assert_eq!(of(Err(unread)), Answer::NoPose);
         }
     }
 
     #[test]
-    fn what_was_left_out_is_bad_only_if_somebody_is_in_somebody() {
-        let of = |left_out, deepest| Answer::of(&Ok(Report { left_out, deepest, ..REPORT }));
+    fn somebody_over_ten_millimetres_deep_is_bad_with_room_or_without() {
+        let of = |left_out, deepest| {
+            let mut depths = [0.0; 8];
+            depths[1] = deepest;
+            Answer::of(&Ok(Report { left_out, depths, ..REPORT }), 1)
+        };
         assert_eq!([of(1, 0.0), of(1, 0.009), of(1, 0.011)], [Answer::Good, Answer::Good, Answer::Poor]);
-        assert_eq!(of(0, 0.011), Answer::Good);
+        assert_eq!([of(0, 0.009), of(0, 0.011)], [Answer::Good, Answer::Poor]);
+        let deep = Report { deepest: 0.02, depths: [0.02, 0.0, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0], ..REPORT };
+        assert_eq!(Answer::of(&Ok(deep), 1), Answer::Good, "two others are in each other");
     }
 }

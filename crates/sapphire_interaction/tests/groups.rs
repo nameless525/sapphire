@@ -631,11 +631,15 @@ fn a_newcomer_starts_the_same_in_frames_of_one_and_of_four_ticks() {
     };
     let one = run(1);
     for other in [run(2), run(4)] {
-        // The arm swings over to the thigh within a few ticks, and in frames of four it's a frame behind in that.
-        let is_other = |(one, other): &(&[Pose; 2], &[Pose; 2])| differ(&[**one], &[**other]) > 0.002;
-        let differ = one.iter().zip(&other).filter(is_other).count();
-        assert!(differ <= 2, "{differ} of {} frames", one.len());
-        assert!(!is_other(&(&one[29], &other[29])));
+        // The arm swings over to the thigh as fast as it may, and in frames of four it's a frame behind in that.
+        let apart: Vec<_> = one.iter().zip(&other).map(|(one, other)| differ(&[*one], &[*other])).collect();
+        let differ = apart.iter().filter(|&&apart| apart > 0.002).count();
+        assert!(
+            differ <= 4 && apart.iter().all(|&apart| apart < 0.06),
+            "{differ} of {} frames: {apart:?}",
+            one.len()
+        );
+        assert!(apart[29] < 0.002);
     }
 }
 
@@ -677,12 +681,8 @@ fn what_finds_no_room_gave_way_and_comes_back() {
     let (mut stage, group, members) = Stage::pair(0.75);
     // Twelve supports may hold somebody up.
     let rests = |number: u16| {
-        let on = AnchorId::new(number as u8).expect("a standard anchor");
         let rest = grip(number, (members[0], "palm_r"), (members[1], "chin"), 0);
-        but(rest, |spec| {
-            (spec.kind, spec.priority) = (ContactKind::Support, u8::from(number > 1));
-            spec.b = ContactEnd::Anchor { member: members[1], anchor: on };
-        })
+        but(rest, |spec| (spec.kind, spec.priority) = (ContactKind::Support, u8::from(number > 1)))
     };
     let all: Vec<_> = (1..=13).map(rests).collect();
     let first = key(group, &all[0]);
@@ -839,6 +839,7 @@ fn an_open_hold_is_let_go_after_15_ticks_at_15_30_60_and_144() {
         let hands = hold(members);
         stage.want(group, &[hands]);
         let ended = What::Ended(key(group, &hands), Why::Open);
+        let mut home = 0.0_f32;
         for _ in 0..1000 {
             if stage.happened(ended) {
                 // It's still wanted, and stays gone.
@@ -847,8 +848,16 @@ fn an_open_hold_is_let_go_after_15_ticks_at_15_30_60_and_144() {
                 }
                 assert!(apart(&stage.actors[0].drawn, &stage.actors[0].clip) < SAME);
                 assert!(!stage.happened(What::Met(key(group, &hands))));
-                return stage.when(ended)[0];
+                return (stage.when(ended)[0], home);
             }
+            // It lies as it does for all of the time that it's open.
+            let off = [0, 1].map(|one| {
+                let Actor { root, clip, .. } = &stage.actors[one];
+                let palm = stage.actors[one].body.anchor(named("palm_r")).expect("a palm");
+                let at_rest = root.then(Body::in_model(clip)[palm.segment.index()]).point(palm.point.into());
+                stage.at(one, "palm_r").point.distance(at_rest)
+            });
+            home = off[0].max(off[1]).max(home);
             stage.frame(span);
         }
         panic!("never let go");
@@ -859,14 +868,63 @@ fn an_open_hold_is_let_go_after_15_ticks_at_15_30_60_and_144() {
     for (hold, way) in [(handshake as fn([MemberKey; 2]) -> Request, half), (shoulder, 2.0)] {
         // In from tick 1. The first frame that shows it full is after the tick that follows its last.
         let ramp = (1.4 * way / 0.025_f32).ceil() as u64;
-        let sixty = ended_at(TICK, hold);
-        assert_eq!(sixty, 1 + ramp + 1 + 15 + ramp - 1);
+        let (sixty, home) = ended_at(TICK, hold);
+        // Back it goes from where it was drawn, which isn't as far.
+        let back = (1.4 * home.min(way) / 0.025).ceil() as u64;
+        assert!(back < ramp && sixty.abs_diff(1 + ramp + 1 + 15 + back - 1) <= 1, "{sixty}, {ramp}, {back}");
         for span in [4 * TICK, 2 * TICK, (TICK * 60).div_ceil(144)] {
-            let at = ended_at(span, hold);
+            let (at, _) = ended_at(span, hold);
             // A frame of four ticks can see it three late, and its end as well.
             assert!((sixty..=sixty + 6).contains(&at), "tick {at} against {sixty}");
         }
     }
+}
+
+/// Two who hold hands come to stand in each other and in two more, which no solve can put right.
+#[test]
+fn fifteen_ticks_deep_let_go() {
+    let places = [(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.0, 0.0, 0.0), (1.0, 0.75, PI)];
+    let mut stage = Stage::new(&places);
+    let (group, members) = stage.together(&[0, 1, 2, 3]);
+    stage.frame(TICK);
+    let hands = handshake([members[0], members[1]]);
+    stage.want(group, &[hands]);
+    stage.until("met", |stage| stage.happened(What::Met(key(group, &hands))));
+    stage.frames(20);
+    let from = stage.frames_so_far();
+    for (number, actor) in stage.actors.iter_mut().enumerate() {
+        actor.root = root(0.0, 0.01 * number as f32, 0.0);
+    }
+    let ended = What::Ended(key(group, &hands), Why::Deep);
+    stage.until("over", |stage| stage.happened(ended));
+    let ticks = stage.when(ended)[0] - from;
+    assert!((15..15 + 112).contains(&ticks), "after {ticks}");
+    // Whoever is worst off is new again and waits. The two are out of each other then, and hold hands if somebody asks.
+    let again = but(hands, |spec| spec.generation = 1);
+    stage.want(group, &[again]);
+    stage.frames(60);
+    assert!(stage.events.iter().any(|event| matches!(event.what, What::Waits(_))), "{:?}", stage.events);
+    // They step apart, and it's as if it were the first time.
+    for (actor, (x, z, yaw)) in stage.actors.iter_mut().zip(places) {
+        actor.root = root(x, z, yaw);
+    }
+    stage.frames(120);
+    assert!(stage.happened(What::Met(key(group, &again))) && stage.hands() < 0.005, "{} m", stage.hands());
+}
+
+/// A hand that can't get to its place pulls on all that its body holds. It's let go, and the others stay.
+#[test]
+fn of_holds_that_are_open_together_the_worst_goes_and_the_others_have_time() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (0.0, -2.6, 0.0)]);
+    let (group, members) = stage.together(&[0, 1, 2]);
+    stage.frame(TICK);
+    let hands = grip(1, (members[0], "palm_r"), (members[1], "palm_r"), 0);
+    let too_far = grip(2, (members[0], "palm_l"), (members[2], "upper_back"), 0);
+    stage.want(group, &[hands, too_far]);
+    stage.frames(240);
+    assert_eq!(stage.when(What::Ended(key(group, &too_far), Why::Open)).len(), 1, "{:?}", stage.events);
+    assert!(!stage.happened(What::Ended(key(group, &hands), Why::Open)), "{:?}", stage.events);
+    assert!(stage.hands() < 0.005, "{} m", stage.hands());
 }
 
 #[test]

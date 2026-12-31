@@ -318,7 +318,8 @@ fn rests(seed: u64, restless: bool) -> (Vec<GroupEvent>, usize, f32) {
                 group.members().filter_map(|(member, _)| Some((member, *group.drawn(member)?))).collect()
             };
             resting = if is_at_rest { resting.or_else(|| Some(drawn(group))) } else { None };
-            if is_at_rest && restless {
+            // While no time goes by, nobody goes on to where they were going either.
+            if is_at_rest && restless && !group.is_stale {
                 let told = group.events.len();
                 (group.has_news, group.is_stale) = (true, true);
                 group.solve(work);
@@ -457,16 +458,20 @@ fn a_cut_and_a_crossing_make_the_next_solve_begin_at_the_clips() {
     stage.frame(TICK);
     let group = &mut stage.groups.groups()[0];
     assert_eq!(goes_on(group), [true; 3]);
-    // Nobody knows who went through whom.
     let mut lanes = [None; MemberKey::SLOTS];
     (lanes[0], lanes[1], lanes[2]) = (Some(0), Some(1), Some(2));
-    group.keep_starts(&stage.work.scratch, &lanes, true, false);
-    assert_eq!(goes_on(group), [false; 3]);
-    // A bad try moves nobody but those who were tried, and all are in.
-    group.keep_starts(&stage.work.scratch, &lanes, false, true);
-    assert_eq!(goes_on(group), [false; 3]);
-    group.keep_starts(&stage.work.scratch, &lanes, false, false);
-    assert_eq!(goes_on(group), [true; 3]);
+    // Whoever is in and whose limb went through somebody goes on from before that: here from their clip. The others go on.
+    group.seats.iter_mut().flatten().for_each(|seat| seat.start = None);
+    group.keep_starts(&stage.work.scratch, &lanes, [0b011, 0], false);
+    assert_eq!(goes_on(group), [false, false, true]);
+    // Of somebody new that's their clip as well, and a try that was bad moves nobody else.
+    group.seats[1].as_mut().expect("the second").standing = Standing::New { told: true, tried_at: None };
+    group.keep_starts(&stage.work.scratch, &lanes, [0, 0], true);
+    assert_eq!(goes_on(group), [false, true, true]);
+    group.keep_starts(&stage.work.scratch, &lanes, [0b010, 0], true);
+    assert_eq!(goes_on(group), [false, false, true]);
+    group.keep_starts(&stage.work.scratch, &lanes, [0b010, 0b010], true);
+    assert_eq!(goes_on(group), [false, true, true]);
 }
 
 /// A step to the side for everybody but one.

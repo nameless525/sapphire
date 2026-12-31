@@ -47,7 +47,7 @@
 //!
 //! **A solve goes on from the last answer,** which is kept a member, against their clip. So it stays with the pose that it
 //! had, and a hold has all the ticks of its ramp to get round somebody. It begins at the clips for whoever has just come
-//! in, and for all after a solve in which a limb went through somebody. **The stage has to say when a clip was cut**
+//! in. If a limb went through somebody in it, whose limb it was goes on from before that. **The stage has to say when a clip was cut**
 //! ([`Group::cut`]): nothing in the poses tells a cut from a fast move, and what the last answer added to the old clip would
 //! be laid on the new one.
 //!
@@ -105,9 +105,9 @@
 //! [`Work`] is made once a job, for the same [`GroupSize`] as the groups. After that, and once a group is made and
 //! its members are in, a frame allocates nothing.
 //!
-//! # Not built yet (M7 I5's third part)
+//! # Not built yet
 //!
-//! A solve is drawn as it comes out, so a hold with two answers can jump from one to the other. A touch doesn't slide, and nothing in the world is in anybody's way. The page of `group` says where each of these goes.
+//! A solve is drawn as it comes out, so a hold with two answers can jump from one to the other. A touch doesn't slide, and nothing in the world is in anybody's way. The pages of `goals` and `group` say where that goes.
 
 #![forbid(unsafe_code)]
 

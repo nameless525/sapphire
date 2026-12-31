@@ -5296,7 +5296,7 @@
           "side": 1.5,
           "extra": 0.0,
           "tail": 1.0,
-          "lead_work": "Pin the I2 binding, Springs fixture, D2's group world and its pushes. Build 19-segment drives, body modes, recoil and impact routing.",
+          "lead_work": "Pin the I2 binding, Springs fixture, D2's group world and its pushes. Build 19-segment drives, what holds, recoil and impact routing.",
           "side_work": "Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room.",
           "extra_work": "-",
           "merge_check": "Join both steps. Force a full group, one contact more than there is room for, and a seat that somebody new takes. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11."
@@ -22783,7 +22783,7 @@
         "ED14"
       ],
       "record": "m7-plan.md#pkg-d5",
-      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and waits for that one. It needs nothing of `D3`, though the graph still requires it. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, 4 `BodyMode`s (`±30 mm` `SpringAnchored`), `StrengthProfile`, once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
+      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and waits for that one. It needs nothing of `D3`, though the graph still requires it. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, [what holds led and every other segment pulled by its own strength](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#segment-drives), once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
       "done_when": "`G6` holds, whoever is hit while their clip plays is under 5 mm and 1° off it after 24, 30 and 36 ticks (light, medium, heavy), supine recoil avoids bed slide, and sim digests match. `1/N` joins them with the solver's [second thread](#physics-now). **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives.",
       "verification_and_fallback": "Test pose order, masked drives, limp, hitstop, and 0–4 tick catch-up against single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else (`<=30 mm` pelvis). Its ticks go between the last two quiet poses. Fallback: serial step or `R3.mobile` Springs. **Recovery** Refuse the group before stepping if any bound exceeds its reservation. [S1](m7-integration.md#work-d5)",
       "original_days": 3.0,
@@ -24599,7 +24599,7 @@
         "R3.mobile"
       ],
       "record": "m7-plan.md#pkg-r3",
-      "specification": "**12-bone response spring chain.** Ship `R3.mobile` before I11 with D5 (A8 adaptation, tick-stamped kicks, cap-loss handoff, basic ML/ungated-MH recoil); finish per-joint delay, scene impact calibration, `apply_impulse`, contact kicks, and `StrengthProfile`/`ResponseLevel` in M7-B1. [Active 10.5 owner-days](m7-delivery.md#job-r3). **Integration** Precompute deterministic fixed-goal spring limits and compose bounded kicks once at step six. Screen up to 32 authorized ferry variants in order against released input and current revisions. On prescribed level turns cancel the growing solution, transfer three quarters over six ticks and verify continuous friction, swing clearance and opposite deck reactions.",
+      "specification": "**12-bone response spring chain.** Ship `R3.mobile` before I11 with D5 (A8 adaptation, tick-stamped kicks, cap-loss handoff, basic ML/ungated-MH recoil); finish per-joint delay, scene impact calibration, `apply_impulse`, contact kicks and `ResponseLevel` in M7-B1. [Active 10.5 owner-days](m7-delivery.md#job-r3). **Integration** Precompute deterministic fixed-goal spring limits and compose bounded kicks once at step six. Screen up to 32 authorized ferry variants in order against released input and current revisions. On prescribed level turns cancel the growing solution, transfer three quarters over six ticks and verify continuous friction, swing clearance and opposite deck reactions.",
       "done_when": "A8 goldens hold, hitstop freezes, recovery <1° in 30 ticks, phone ≤0.02 ms. **Regression** Test zero and near-critical damping at 15–120 Hz, including a 12 Hz profile at 30 Hz. Mirror the ferry, distinguish the failed 170 mm plant from the valid (240, 40) mm plant, reject the .185 inter-join slip and unresolved friction, and check both pins below 149 µm through k+21 after six increments.",
       "verification_and_fallback": "Switch modes mid-kick over 4 owed ticks: single kick routing, exact hitstop freeze, <1° recovery in 30 ticks. **Recovery** Skip invalid variants without inventing a kick, fall or steering decision. [S12, S121](m7-integration.md#work-r3)",
       "original_days": 3.0,
@@ -38775,7 +38775,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L374"
+        "L382"
       ],
       "scenarios": {
         "S1": [
@@ -38848,7 +38848,7 @@
       ],
       "groups": [],
       "passages": [
-        "L374"
+        "L382"
       ],
       "scenarios": {
         "S1": [
@@ -38872,8 +38872,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L374",
-        "L379"
+        "L382",
+        "L387"
       ],
       "scenarios": {
         "S1": [
@@ -38900,8 +38900,8 @@
       ],
       "groups": [],
       "passages": [
-        "L379",
-        "L395"
+        "L387",
+        "L403"
       ],
       "scenarios": {
         "S12": [
@@ -39566,8 +39566,8 @@
       "groups": [],
       "passages": [
         "L10",
-        "L74",
-        "L207"
+        "L67",
+        "L200"
       ],
       "scenarios": {
         "S7": [
@@ -39593,8 +39593,8 @@
       ],
       "groups": [],
       "passages": [
-        "L178",
-        "L197-L198"
+        "L171",
+        "L190-L191"
       ],
       "scenarios": {
         "S12": [
@@ -39628,8 +39628,8 @@
       "groups": [],
       "passages": [
         "L10",
-        "L72",
-        "L329-L348"
+        "L65",
+        "L321-L340"
       ],
       "scenarios": {
         "S12": [
@@ -39657,10 +39657,10 @@
       "groups": [],
       "passages": [
         "L10",
-        "L194-L195",
-        "L197-L205",
-        "L207",
-        "L478"
+        "L187-L188",
+        "L190-L198",
+        "L200",
+        "L470"
       ],
       "scenarios": {
         "S12": [
@@ -39684,10 +39684,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L200-L201",
-        "L204",
-        "L207",
-        "L229"
+        "L193-L194",
+        "L197",
+        "L200",
+        "L222"
       ],
       "scenarios": {
         "S12": [
@@ -39713,13 +39713,13 @@
       "groups": [],
       "passages": [
         "L10",
-        "L194-L195",
-        "L197-L205",
+        "L187-L188",
+        "L190-L198",
+        "L200",
+        "L205",
         "L207",
-        "L212",
-        "L214",
-        "L229",
-        "L478"
+        "L222",
+        "L470"
       ],
       "scenarios": {
         "S12": [
@@ -39739,10 +39739,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L205",
-        "L207",
-        "L229",
-        "L478"
+        "L198",
+        "L200",
+        "L222",
+        "L470"
       ],
       "scenarios": {
         "S12": [
@@ -39764,11 +39764,11 @@
       "timings": [],
       "groups": [],
       "passages": [
+        "L198",
+        "L200",
         "L205",
-        "L207",
-        "L212",
-        "L229",
-        "L478"
+        "L222",
+        "L470"
       ],
       "scenarios": {
         "S3": [

@@ -197,6 +197,8 @@ struct Person {
     cut: bool,
     /// Since which tick they're beaten: a move plays its clip once, and then they lie still while their clock goes on.
     down: Option<f64>,
+    /// Whether they lie as their fall left them, and nothing poses them.
+    lies: bool,
     fall: Option<RagdollDriver>,
 }
 
@@ -235,8 +237,8 @@ impl Stage {
         let rig = CharacterLightRig { rig: LightRigId(0), head: figure.head };
         let entity = self.scene.world_mut().spawn((driver, pose, figure, rig)).id();
         let (walks, runs, pace, cut) = (Vec3::ZERO, true, AnimPace::FULL, false);
-        let (down, fall) = (None, None);
-        self.people.push(Person { entity, root, walks, ticks, runs, pace, cut, down, fall });
+        let (down, lies, fall) = (None, false, None);
+        self.people.push(Person { entity, root, walks, ticks, runs, pace, cut, down, lies, fall });
     }
 
     /// Two who shake hands, and have for a second.
@@ -276,7 +278,7 @@ impl Stage {
                 for person in people {
                     let mut listed = Listed::standing(person.entity, person.root);
                     (listed.pace, listed.ticks) = (person.pace, Some(person.ticks));
-                    listed.cut = person.cut;
+                    (listed.cut, listed.lies) = (person.cut, person.lies);
                     listed.falls = person.fall.as_ref().is_some_and(|fall| fall.is_active() || fall.waits());
                     list.add(listed);
                 }
@@ -286,7 +288,7 @@ impl Stage {
                     let listed = *everyone.of(person.entity).expect("listed");
                     let since = person.down.map(|began| person.ticks - began);
                     let blow = |position| CombatInput { name: DOWN, serial: 1, position };
-                    if !listed.pace.updates() {
+                    if !listed.pace.updates() || person.lies {
                         continue;
                     }
                     let input = GraphInput {
@@ -751,16 +753,36 @@ fn a_group_is_paced_as_one() {
             assert_eq!(frame.paced(person.entity), wanted.updates(), "{paces:?}");
         }
     }
-    assert_eq!(
-        super::rank(waits, 1).cmp(&super::rank(full, 2)),
-        std::cmp::Ordering::Less,
-        "the nearer band's turns"
-    );
-    assert_eq!(
-        super::rank(waits, 0).cmp(&super::rank(full, 1)),
-        std::cmp::Ordering::Greater,
-        "it can't be posed"
-    );
+    let rank = |pace, lies, band| {
+        super::rank(&Listed { pace, lies, ..Listed::standing(Entity::PLACEHOLDER, Mat4::IDENTITY) }, band)
+    };
+    assert!(rank(waits, false, 1) < rank(full, false, 2), "the nearer band's turns");
+    assert!(rank(waits, false, 0) > rank(full, false, 1), "it can't be posed");
+    assert!(rank(waits, true, 1) > rank(waits, false, 2), "nor can whoever lies there");
+}
+
+/// Whoever holds somebody that lies still goes on moving, and their hands stay together.
+#[test]
+fn whoever_lies_still_leads_nobody() {
+    use crate::anim_levels::{AnimLevels, LevelClock, LevelView};
+    let mut stage = Stage::shaking(SWAYS);
+    let camera = sapphire_render::CameraData::look_at(Vec3::ZERO, Vec3::Z, Vec3::Y, 1.0, 1.0, 0.1);
+    let view = LevelView::new(&camera, Vec3::NEG_Y, AnimLevels::DESKTOP_HIGH, true);
+    let clock = LevelClock { tick: 0, place: 0, cut: true };
+    for who in [0, 1] {
+        let entity = stage.people[who].entity;
+        let mut driver = stage.scene.world_mut().get_mut::<GraphDriver>(entity).expect("spawned");
+        let figure = driver.render_figure();
+        let there = Mat4::from_translation(Vec3::Z * 30.0);
+        assert!(view.pace(driver.level_mut(), there, &figure, clock).updates());
+        assert_eq!(driver.level_mut().band(), 1);
+    }
+    stage.people[0].lies = true;
+    stage.people[0].pace = AnimPace::Hold { off_screen: false };
+    for _ in 0..60 {
+        assert!(stage.moves(1), "somebody stands still");
+        assert!(stage.hands(0, 1) < 0.005, "{} m", stage.hands(0, 1));
+    }
 }
 
 /// A group's time goes on while nobody looks, so whoever is told to part has left by the time somebody does.

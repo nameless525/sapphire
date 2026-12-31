@@ -11,7 +11,7 @@
 //! - **[`Joins::finish`]**, once everyone's posed: a job a group solves it, then writes and finishes its members. So
 //!   they wait for their own group alone, and nobody else waits for any.
 //!
-//! **A group's pace is one member's:** whoever shows and is in the nearest band, of equals the first. If each kept
+//! **A group's pace is one member's:** whoever shows, moves and is in the nearest band, of equals the first. If each kept
 //! their own, two of one band would be posed in turns, and the group solved twice as often as either is seen to move.
 //!
 //! **Its time goes on where nobody looks,** or whoever has let go there would never be out. That takes no pose, and a
@@ -237,8 +237,8 @@ impl Joins {
         for group in self.seats.chunk_by(|a, b| a.group == b.group) {
             let ranked = group.iter().filter_map(|seat| {
                 let band = world.get::<GraphDriver>(seat.entity)?.level.band();
-                let pace = list.of(seat.entity)?.pace;
-                Some((rank(pace, band), pace))
+                let listed = list.of(seat.entity)?;
+                Some((rank(listed, band), listed.pace))
             });
             // The first of equals.
             let Some((_, pace)) = ranked.min_by_key(|&(rank, _)| rank) else { continue };
@@ -362,9 +362,9 @@ fn is_here(world: &World, seat: &Seat) -> bool {
     is_who && driver.zip(render).is_some_and(|(driver, render)| driver.fits(render))
 }
 
-/// Whose pace a group takes: the lowest. Whoever holds in the nearest band isn't between two poses, as that band has
-/// none: nothing can pose them, and the others needn't stop for it.
-fn rank(pace: AnimPace, band: u8) -> (bool, bool, u8) {
+/// Whose pace a group takes: the lowest. Whoever lies still, or holds in the nearest band, isn't between two poses, as
+/// that band has none: nothing can pose them, and the others needn't stop for it.
+fn rank(&Listed { pace, lies, .. }: &Listed, band: u8) -> (bool, bool, u8) {
     let is_off_screen = pace == AnimPace::Hold { off_screen: true };
-    (is_off_screen, band == 0 && !pace.updates(), band)
+    (is_off_screen, lies || band == 0 && !pace.updates(), band)
 }

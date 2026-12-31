@@ -33,9 +33,9 @@
                 LeftLowerArm: (x: 18.2, y: -85.8, z: -19.6),
                 LeftHand: (x: 4.4, y: 1, z: -0.5),
                 RightShoulder: (x: 0.7, y: 1.8, z: -1.2),
-                RightUpperArm: (x: -14.2, y: 4.7, z: 57.2),
-                RightLowerArm: (x: 6, y: 84.2, z: 14.1),
-                RightHand: (x: -153.2, y: -49.5, z: -13.5),
+                RightUpperArm: (x: -80.7, y: 41.3, z: 61.5),
+                RightLowerArm: (x: -55.8, y: 24.9, z: 0.7),
+                RightHand: (x: -38.3, y: -1.8, z: -14),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),
@@ -86,9 +86,9 @@
                 LeftLowerArm: (x: 9.3, y: -82.5, z: -10.6),
                 LeftHand: (x: 3, y: 1.5),
                 RightShoulder: (x: 0.7, y: 1.8, z: -0.8),
-                RightUpperArm: (x: -13.8, y: 4.3, z: 57.1),
-                RightLowerArm: (x: 8.9, y: 84.9, z: 15.9),
-                RightHand: (x: -156.6, y: -49.3, z: -13.5),
+                RightUpperArm: (x: -79.4, y: 41, z: 62.9),
+                RightLowerArm: (x: -58.4, y: 26.9, z: 0.8),
+                RightHand: (x: -38.3, y: -1.5, z: -14),
             }, morphs: {"__hem_fold_left": 0.223721, "__hem_fold_right": 0.421636, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 2, ease: Linear, hips: (0.013, -0.081, -0.018), pose: {
@@ -111,9 +111,9 @@
                 LeftLowerArm: (x: 11.8, y: -83.9, z: -13.2),
                 LeftHand: (x: 3.6, y: 1.3, z: -0.2),
                 RightShoulder: (x: 0.7, y: 2),
-                RightUpperArm: (x: -13.9, y: 5.1, z: 55.7),
-                RightLowerArm: (x: 9.1, y: 84, z: 13.4),
-                RightHand: (x: -165.9, y: -51.3, z: -10.4),
+                RightUpperArm: (x: -80.8, y: 41.6, z: 60),
+                RightLowerArm: (x: -63.4, y: 24.2, z: 0.7),
+                RightHand: (x: -38.7, y: 1.4, z: -14.1),
             }, morphs: {"__hem_fold_left": 0.197698, "__hem_fold_right": 0.75046, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0.116535}),
 
             (tick: 3, ease: Linear, hips: (0.022, -0.079, -0.009), pose: {
@@ -136,9 +136,9 @@
                 LeftLowerArm: (x: 24.6, y: -86.8, z: -25.9),
                 LeftHand: (x: 4.8, y: 0.8, z: -0.6),
                 RightShoulder: (x: 0.8, y: 1.9, z: 1.5),
-                RightUpperArm: (x: -14.6, y: 5, z: 54.3),
-                RightLowerArm: (x: 8.2, y: 83.9, z: 13.4),
-                RightHand: (x: -165.2, y: -49.9, z: -6.9),
+                RightUpperArm: (x: -81.3, y: 41.4, z: 58),
+                RightLowerArm: (x: -61.4, y: 24, z: 0.7),
+                RightHand: (x: -38.3, y: -2, z: -14.8),
             }, morphs: {"__hem_fold_left": 0.050284, "__hem_fold_right": 0.92, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0.19}),
 
             (tick: 4, ease: Linear, hips: (0.028, -0.074, 0.004), pose: {
@@ -161,9 +161,9 @@
                 LeftLowerArm: (x: 146.1, y: -87.4, z: -147.6),
                 LeftHand: (x: 6.8, y: -0.3, z: -1.6),
                 RightShoulder: (x: 0.8, y: 1.7, z: 2.8),
-                RightUpperArm: (x: -15, y: 4.2, z: 53),
-                RightLowerArm: (x: 6.1, y: 83.8, z: 13),
-                RightHand: (x: -160.9, y: -47.9, z: -5),
+                RightUpperArm: (x: -81.9, y: 40.9, z: 55.9),
+                RightLowerArm: (x: -57.3, y: 23.1, z: 0.7),
+                RightHand: (x: -37.8, y: -5.7, z: -14.3),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.92, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0.19}),
 
             (tick: 5, ease: Linear, hips: (0.032, -0.062, 0.011), pose: {
@@ -186,9 +186,9 @@
                 LeftLowerArm: (x: 167, y: -83, z: -168.5),
                 LeftHand: (x: 8.6, y: -1.8, z: -3),
                 RightShoulder: (x: 0.7, y: 1.3, z: 3.2),
-                RightUpperArm: (x: -14.1, y: 2.5, z: 52.5),
-                RightLowerArm: (x: 4.6, y: 83.7, z: 13),
-                RightHand: (x: -156.1, y: -47.1, z: -6.2),
+                RightUpperArm: (x: -82.1, y: 39.8, z: 55.6),
+                RightLowerArm: (x: -53.4, y: 22.5, z: 0.7),
+                RightHand: (x: -37.8, y: -6.5, z: -13.4),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.92, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0.19}),
 
             (tick: 6, ease: Linear, hips: (0.034, -0.047, 0.016), pose: {
@@ -210,9 +210,9 @@
                 LeftLowerArm: (x: 168, y: -82.4, z: -169.5),
                 LeftHand: (x: 9, y: -3.3, z: -4.3),
                 RightShoulder: (x: 0.6, y: 0.6, z: 3.2),
-                RightUpperArm: (x: -12.2, y: -0.2, z: 52.6),
-                RightLowerArm: (x: 4.3, y: 84.2, z: 14),
-                RightHand: (x: -151.4, y: -45.5, z: -8.3),
+                RightUpperArm: (x: -81.2, y: 38.1, z: 57.5),
+                RightLowerArm: (x: -49.3, y: 23.5, z: 0.7),
+                RightHand: (x: -37.7, y: -7.5, z: -12.2),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.840668, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0.170543}),
 
             (tick: 7, ease: Linear, hips: (0.03, -0.036, 0.018), pose: {
@@ -234,9 +234,9 @@
                 LeftLowerArm: (x: 158.4, y: -86, z: -159.9),
                 LeftHand: (x: 9.4, y: -4.6, z: -5.4),
                 RightShoulder: (x: 0.3, y: -0.1, z: 2.5),
-                RightUpperArm: (x: -9.1, y: -2.9, z: 52.3),
-                RightLowerArm: (x: 3.7, y: 83.5, z: 12.4),
-                RightHand: (x: -154.6, y: -42.5, z: -7.7),
+                RightUpperArm: (x: -81.7, y: 36.3, z: 57.8),
+                RightLowerArm: (x: -48.5, y: 20.7, z: 0.6),
+                RightHand: (x: -37.9, y: -7.4, z: -9),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.638384, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0.040077}),
 
             (tick: 8, ease: Linear, hips: (0.024, -0.028, 0.019), pose: {
@@ -258,9 +258,9 @@
                 LeftLowerArm: (x: 44, y: -88, z: -45.4),
                 LeftHand: (x: 10.1, y: -5.8, z: -6.4),
                 RightShoulder: (y: -0.6, z: 1.6),
-                RightUpperArm: (x: -5.3, y: -5, z: 52),
-                RightLowerArm: (x: 4, y: 82.5, z: 10.8),
-                RightHand: (x: -160.8, y: -39.8, z: -7.3),
+                RightUpperArm: (x: -82.4, y: 34.8, z: 57.8),
+                RightLowerArm: (x: -49.5, y: 16.8, z: 0.5),
+                RightHand: (x: -38.2, y: -6.1, z: -5.5),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.44714, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 9, ease: Linear, hips: (0.017, -0.024, 0.021), pose: {
@@ -282,9 +282,9 @@
                 LeftLowerArm: (x: 11.9, y: -83.9, z: -13.2),
                 LeftHand: (x: 10.9, y: -6.6, z: -7.2),
                 RightShoulder: (x: -0.2, y: -1.2, z: 1.1),
-                RightUpperArm: (x: -3.9, y: -6.9, z: 52.7),
-                RightLowerArm: (x: 5.3, y: 82.8, z: 11.3),
-                RightHand: (x: -163.4, y: -39, z: -7.1),
+                RightUpperArm: (x: -81.4, y: 33.4, z: 60.2),
+                RightLowerArm: (x: -50.4, y: 18.5, z: 0.5),
+                RightHand: (x: -38.2, y: -6.7, z: -5.7),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.293688, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 10, ease: Linear, hips: (0.01, -0.022, 0.023), pose: {
@@ -306,9 +306,9 @@
                 LeftLowerArm: (x: 7.5, y: -80.9, z: -8.8),
                 LeftHand: (x: 11.4, y: -7, z: -7.6),
                 RightShoulder: (x: -0.4, y: -1.6, z: 0.7),
-                RightUpperArm: (x: -3.1, y: -8.3, z: 53.3),
-                RightLowerArm: (x: 7.1, y: 83.2, z: 11.8),
-                RightHand: (x: -167.4, y: -38.8, z: -6.3),
+                RightUpperArm: (x: -80.6, y: 32.3, z: 62.2),
+                RightLowerArm: (x: -52.6, y: 20.1, z: 0.6),
+                RightHand: (x: -38.1, y: -7.1, z: -6.5),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.23127, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 11, ease: Linear, hips: (0.001, -0.027, 0.019), pose: {
@@ -330,9 +330,9 @@
                 LeftLowerArm: (x: 6.2, y: -79.4, z: -7.5),
                 LeftHand: (x: 11.7, y: -7.2, z: -7.8),
                 RightShoulder: (x: -0.6, y: -1.8, z: 0.5),
-                RightUpperArm: (x: -2.6, y: -9.1, z: 53.7),
-                RightLowerArm: (x: 9.1, y: 83.4, z: 12.1),
-                RightHand: (x: -173.1, y: -38, z: -5.5),
+                RightUpperArm: (x: -80.1, y: 31.6, z: 63.3),
+                RightLowerArm: (x: -56.3, y: 20.9, z: 0.6),
+                RightHand: (x: -38.1, y: -7.2, z: -6.3),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.229797, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 12, ease: Linear, hips: (-0.005, -0.041, 0.01), pose: {
@@ -354,9 +354,9 @@
                 LeftLowerArm: (x: 7, y: -80.4, z: -8.3),
                 LeftHand: (x: 11.5, y: -7.1, z: -7.6),
                 RightShoulder: (x: -0.7, y: -1.9, z: 0.4),
-                RightUpperArm: (x: -2.4, y: -9.5, z: 53.9),
-                RightLowerArm: (x: 10.7, y: 83.4, z: 12.1),
-                RightHand: (x: -178.1, y: -37.4, z: -4.7),
+                RightUpperArm: (x: -80, y: 31.3, z: 63.6),
+                RightLowerArm: (x: -59.5, y: 21, z: 0.6),
+                RightHand: (x: -38.1, y: -7.1, z: -6.1),
             }, morphs: {"__hem_fold_left": 0, "__hem_fold_right": 0.186297, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             // Right heel receives the stride.
@@ -379,9 +379,9 @@
                 LeftLowerArm: (x: 7.9, y: -81.3, z: -9.2),
                 LeftHand: (x: 11.3, y: -7, z: -7.5),
                 RightShoulder: (x: -0.7, y: -1.8, z: 0.4),
-                RightUpperArm: (x: -2.4, y: -9.4, z: 53.8),
-                RightLowerArm: (x: 12.2, y: 83.3, z: 12),
-                RightHand: (x: 176.5, y: -39.2, z: -3.7),
+                RightUpperArm: (x: -80.1, y: 31.4, z: 63.4),
+                RightLowerArm: (x: -62.8, y: 20.8, z: 0.6),
+                RightHand: (x: -38.2, y: -5.2, z: -7.1),
             }, morphs: {"__hem_fold_left": 0.129501, "__hem_fold_right": 0.154467, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 14, ease: Linear, hips: (0.001, -0.072, -0.012), pose: {
@@ -403,9 +403,9 @@
                 LeftLowerArm: (x: 5, y: -77.4, z: -6.3),
                 LeftHand: (x: 12, y: -7.5, z: -8),
                 RightShoulder: (x: -0.7, y: -1.8),
-                RightUpperArm: (x: -2.4, y: -9.3, z: 54.3),
-                RightLowerArm: (x: 12.1, y: 83.5, z: 12.3),
-                RightHand: (x: 178.1, y: -37, z: -4.9),
+                RightUpperArm: (x: -79.9, y: 31.5, z: 64.1),
+                RightLowerArm: (x: -62.6, y: 21.3, z: 0.6),
+                RightHand: (x: -38.2, y: -6.8, z: -5.4),
             }, morphs: {"__hem_fold_left": 0.421636, "__hem_fold_right": 0.223721, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 15, ease: Linear, hips: (-0.013, -0.081, -0.018), pose: {
@@ -428,9 +428,9 @@
                 LeftLowerArm: (x: 6, y: -79.1, z: -7.2),
                 LeftHand: (x: 11.7, y: -7.3, z: -7.8),
                 RightShoulder: (x: -0.7, y: -2, z: -0.9),
-                RightUpperArm: (x: -2.1, y: -10, z: 55.2),
-                RightLowerArm: (x: 10.4, y: 83.5, z: 12.3),
-                RightHand: (x: -176.1, y: -32, z: -7.5),
+                RightUpperArm: (x: -79.8, y: 30.9, z: 65.3),
+                RightLowerArm: (x: -59.8, y: 21.5, z: 0.6),
+                RightHand: (x: -38.4, y: -9.9, z: -1.3),
             }, morphs: {"__hem_fold_left": 0.75046, "__hem_fold_right": 0.197698, "__hem_fold_deep_left": 0.116535, "__hem_fold_deep_right": 0}),
 
             (tick: 16, ease: Linear, hips: (-0.022, -0.079, -0.009), pose: {
@@ -453,9 +453,9 @@
                 LeftLowerArm: (x: 9.4, y: -82.5, z: -10.7),
                 LeftHand: (x: 11.1, y: -6.8, z: -7.4),
                 RightShoulder: (x: -0.8, y: -1.9, z: -2.3),
-                RightUpperArm: (x: -2.3, y: -9.8, z: 56.5),
-                RightLowerArm: (x: 10.7, y: 83.3, z: 12),
-                RightHand: (x: -177.1, y: -34.6, z: -9.3),
+                RightUpperArm: (x: -80.1, y: 31, z: 66.1),
+                RightLowerArm: (x: -61.3, y: 20.8, z: 0.6),
+                RightHand: (x: -38.4, y: -6.6, z: -1.5),
             }, morphs: {"__hem_fold_left": 0.92, "__hem_fold_right": 0.050284, "__hem_fold_deep_left": 0.19, "__hem_fold_deep_right": 0}),
 
             (tick: 17, ease: Linear, hips: (-0.028, -0.074, 0.004), pose: {
@@ -478,9 +478,9 @@
                 LeftLowerArm: (x: 46.3, y: -88.1, z: -47.7),
                 LeftHand: (x: 10.1, y: -5.7, z: -6.4),
                 RightShoulder: (x: -0.8, y: -1.7, z: -3.5),
-                RightUpperArm: (x: -2.7, y: -9.2, z: 57.6),
-                RightLowerArm: (x: 11.5, y: 83.1, z: 11.6),
-                RightHand: (x: 179.5, y: -39.5, z: -9),
+                RightUpperArm: (x: -80.5, y: 31.5, z: 66.5),
+                RightLowerArm: (x: -63.6, y: 19.8, z: 0.6),
+                RightHand: (x: -38.4, y: -2.3, z: -3.8),
             }, morphs: {"__hem_fold_left": 0.92, "__hem_fold_right": 0, "__hem_fold_deep_left": 0.19, "__hem_fold_deep_right": 0}),
 
             (tick: 18, ease: Linear, hips: (-0.032, -0.062, 0.011), pose: {
@@ -503,9 +503,9 @@
                 LeftLowerArm: (x: 163.7, y: -84.6, z: -165.1),
                 LeftHand: (x: 9.2, y: -4.2, z: -5),
                 RightShoulder: (x: -0.7, y: -1.3, z: -4),
-                RightUpperArm: (x: -3.3, y: -7.8, z: 58),
-                RightLowerArm: (x: 12.2, y: 83.2, z: 11.7),
-                RightHand: (x: 177.2, y: -44.7, z: -6.1),
+                RightUpperArm: (x: -80.5, y: 32.5, z: 66.7),
+                RightLowerArm: (x: -63.9, y: 19.9, z: 0.6),
+                RightHand: (x: -38.5, y: 0.5, z: -8.1),
             }, morphs: {"__hem_fold_left": 0.92, "__hem_fold_right": 0, "__hem_fold_deep_left": 0.19, "__hem_fold_deep_right": 0}),
 
             (tick: 19, ease: Linear, hips: (-0.034, -0.047, 0.016), pose: {
@@ -527,9 +527,9 @@
                 LeftLowerArm: (x: 168.6, y: -82, z: -170.1),
                 LeftHand: (x: 9, y: -2.7, z: -3.7),
                 RightShoulder: (x: -0.6, y: -0.6, z: -4.2),
-                RightUpperArm: (x: -4.1, y: -5.6, z: 58),
-                RightLowerArm: (x: 12.9, y: 83.2, z: 11.8),
-                RightHand: (x: 173.8, y: -50.8, z: -2),
+                RightUpperArm: (x: -80.6, y: 34.2, z: 66.2),
+                RightLowerArm: (x: -64.2, y: 19.9, z: 0.6),
+                RightHand: (x: -38.9, y: 3.7, z: -13.1),
             }, morphs: {"__hem_fold_left": 0.840668, "__hem_fold_right": 0, "__hem_fold_deep_left": 0.170543, "__hem_fold_deep_right": 0}),
 
             (tick: 20, ease: Linear, hips: (-0.03, -0.036, 0.018), pose: {
@@ -551,9 +551,9 @@
                 LeftLowerArm: (x: 165.3, y: -83.9, z: -166.8),
                 LeftHand: (x: 8.3, y: -1.4, z: -2.6),
                 RightShoulder: (x: -0.3, y: 0.1, z: -4),
-                RightUpperArm: (x: -5.2, y: -3.1, z: 57.3),
-                RightLowerArm: (x: 12, y: 82.7, z: 10.9),
-                RightHand: (x: 172.8, y: -53.8),
+                RightUpperArm: (x: -81.7, y: 36.1, z: 63.8),
+                RightLowerArm: (x: -64.3, y: 17.8, z: 0.5),
+                RightHand: (x: -39.3, y: 5.8, z: -14.5),
             }, morphs: {"__hem_fold_left": 0.638384, "__hem_fold_right": 0, "__hem_fold_deep_left": 0.040077, "__hem_fold_deep_right": 0}),
 
             (tick: 21, ease: Linear, hips: (-0.024, -0.028, 0.019), pose: {
@@ -575,9 +575,9 @@
                 LeftLowerArm: (x: 145.1, y: -87.5, z: -146.5),
                 LeftHand: (x: 6.8, y: -0.2, z: -1.6),
                 RightShoulder: (y: 0.6, z: -3.5),
-                RightUpperArm: (x: -5.9, y: -1, z: 56.7),
-                RightLowerArm: (x: 11.2, y: 82.4, z: 10.6),
-                RightHand: (x: 174.2, y: -54.9, z: -0.2),
+                RightUpperArm: (x: -82.3, y: 37.6, z: 62.3),
+                RightLowerArm: (x: -63.7, y: 16.9, z: 0.5),
+                RightHand: (x: -39.3, y: 6.2, z: -14.8),
             }, morphs: {"__hem_fold_left": 0.44714, "__hem_fold_right": 0, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 22, ease: Linear, hips: (-0.017, -0.024, 0.021), pose: {
@@ -599,9 +599,9 @@
                 LeftLowerArm: (x: 39.2, y: -87.9, z: -40.6),
                 LeftHand: (x: 5.3, y: 0.6, z: -0.8),
                 RightShoulder: (x: 0.2, y: 1.2, z: -2.8),
-                RightUpperArm: (x: -8.3, y: 1.2, z: 56.7),
-                RightLowerArm: (x: 10.1, y: 82.9, z: 11.4),
-                RightHand: (x: -178.3, y: -57, z: -3.5),
+                RightUpperArm: (x: -81.7, y: 39.1, z: 62.1),
+                RightLowerArm: (x: -62.2, y: 19.5, z: 0.6),
+                RightHand: (x: -39.5, y: 6.3, z: -17.2),
             }, morphs: {"__hem_fold_left": 0.293688, "__hem_fold_right": 0, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 23, ease: Linear, hips: (-0.01, -0.022, 0.023), pose: {
@@ -623,9 +623,9 @@
                 LeftLowerArm: (x: 16.7, y: -85.5, z: -18),
                 LeftHand: (x: 4.2, y: 1, z: -0.4),
                 RightShoulder: (x: 0.4, y: 1.6, z: -2.1),
-                RightUpperArm: (x: -10.8, y: 2.9, z: 56.8),
-                RightLowerArm: (x: 8.8, y: 83.5, z: 12.5),
-                RightHand: (x: -168.4, y: -57.4, z: -8.6),
+                RightUpperArm: (x: -81, y: 40.2, z: 62.1),
+                RightLowerArm: (x: -60.3, y: 22.1, z: 0.7),
+                RightHand: (x: -39.4, y: 5.2, z: -18.4),
             }, morphs: {"__hem_fold_left": 0.23127, "__hem_fold_right": 0, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 24, ease: Linear, hips: (-0.001, -0.027, 0.019), pose: {
@@ -647,9 +647,9 @@
                 LeftLowerArm: (x: 12.6, y: -84.2, z: -14),
                 LeftHand: (x: 3.7, y: 1.2, z: -0.2),
                 RightShoulder: (x: 0.6, y: 1.8, z: -1.5),
-                RightUpperArm: (x: -12.6, y: 4, z: 57),
-                RightLowerArm: (x: 8, y: 84, z: 13.4),
-                RightHand: (x: -161.3, y: -55, z: -12.1),
+                RightUpperArm: (x: -80.6, y: 40.9, z: 62),
+                RightLowerArm: (x: -59.1, y: 23.9, z: 0.7),
+                RightHand: (x: -39, y: 3, z: -17.3),
             }, morphs: {"__hem_fold_left": 0.229797, "__hem_fold_right": 0, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             (tick: 25, ease: Linear, hips: (0.005, -0.041, 0.01), pose: {
@@ -671,9 +671,9 @@
                 LeftLowerArm: (x: 15, y: -85.1, z: -16.4),
                 LeftHand: (x: 4, y: 1.1, z: -0.4),
                 RightShoulder: (x: 0.7, y: 1.9, z: -1.3),
-                RightUpperArm: (x: -13.7, y: 4.7, z: 57),
-                RightLowerArm: (x: 6.9, y: 84, z: 13.5),
-                RightHand: (x: -157.5, y: -52.3, z: -13.3),
+                RightUpperArm: (x: -80.9, y: 41.3, z: 61.3),
+                RightLowerArm: (x: -58.2, y: 24.1, z: 0.7),
+                RightHand: (x: -38.7, y: 1.1, z: -15.5),
             }, morphs: {"__hem_fold_left": 0.186297, "__hem_fold_right": 0, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
 
             // Left heel receives the next loop.
@@ -696,9 +696,9 @@
                 LeftLowerArm: (x: 18.2, y: -85.8, z: -19.6),
                 LeftHand: (x: 4.4, y: 1, z: -0.5),
                 RightShoulder: (x: 0.7, y: 1.8, z: -1.2),
-                RightUpperArm: (x: -14.2, y: 4.7, z: 57.2),
-                RightLowerArm: (x: 6, y: 84.2, z: 14.1),
-                RightHand: (x: -153.2, y: -49.5, z: -13.5),
+                RightUpperArm: (x: -80.7, y: 41.3, z: 61.5),
+                RightLowerArm: (x: -55.8, y: 24.9, z: 0.7),
+                RightHand: (x: -38.3, y: -1.8, z: -14),
             }, morphs: {"__hem_fold_left": 0.154467, "__hem_fold_right": 0.129501, "__hem_fold_deep_left": 0, "__hem_fold_deep_right": 0}),
         ],
     ),

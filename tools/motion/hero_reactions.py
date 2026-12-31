@@ -6,15 +6,17 @@ Hips are model-space offsets. Shoe contacts are in each clip's start space.
 import argparse
 from pathlib import Path
 
+from elbow import forearms_part, settle
 from frames import write_changed
 from hem_fold import apply_hem_folds
 from locomotion import (
-    RUN_HANDS, RUN_LANDING_TICK, RUN_SPEED, RUN_TICKS, arm_aim, curve, gait, leg_ceiling, running_shoe, soften_limit,
-    trunk_in_model_space,
+    RUN_ELBOW, RUN_HANDS, RUN_LANDING_TICK, RUN_SPEED, RUN_TICKS, arm_aim, curve, gait, leg_ceiling,
+    running_shoe, soften_limit, trailing, trunk_in_model_space,
 )
 from moves import HANDS, LEFT_FLAT, LEFT_OPEN, finish, idle_feet, create_sidecar, sidecar, start
 from pose import (
     EDGE_R, Foot, Move, lerp, norm, polar, qinv, qrot, set_rot, slerp, solve_left_arm, sub, to_euler, turn,
+    weight,
 )
 from rig import REPO
 
@@ -308,7 +310,7 @@ def defeat():
     m.key(30, 'The pelvis and left heel take the rebound. The other heel is still coming down.',
           hips=(.016, -.788, -.319),
           body=body((-84, -4, 1), (-4, 2, -2), (-2, 3, 0), (-1, 1, 0)),
-          look=(8, 81, -2), rh=(-76, 4, .34), blade=(-97, 12), lh=(68, -5, .36),
+          look=(8, 81, -2), rh=(-76, 4, .40), blade=(-97, 12), lh=(68, -5, .36),
           L=Foot(.153, .303, 14, pitch=-19, pivot="heel"),
           R=Foot(-.127, .321, -14, pitch=-26, lift=.045, pivot="heel"),
           knee_L=(.19, .98, .06), knee_R=(-.21, .98, .07),
@@ -316,21 +318,21 @@ def defeat():
     m.key(36, 'The left knee opens as its heel slips forward and the right heel makes contact.',
           hips=(.010, -.793, -.321),
           body=body((-85, -4, 1), (-4, 2, -2), (-2, 2, 0), (-1, 1, 0)),
-          look=(10, 83, 2), rh=(-82, -3, .36), blade=(-102, 10), lh=(73, -6, .37),
+          look=(10, 83, 2), rh=(-82, -3, .425), blade=(-102, 10), lh=(73, -6, .37),
           L=Foot(.166, .421, 17, pitch=-39, pivot="heel"),
           R=Foot(-.137, .355, -17, pitch=-30, pivot="heel"),
           elbow_r=(-.44, .08, -.85), elbow_l=(.54, -.05, -.77))
     m.key(44, 'The left leg comes to rest first. The right knee follows as the sword arm lowers.',
           hips=(.006, -.798, -.325),
           body=body((-86, -4, 1), (-3, 1, -1), (-2, 2, 0), (-1, 1, 0)),
-          look=(12, 80, -7), rh=(-89, -4, .376), blade=(-108, 5), lh=(77, -5, .38),
+          look=(12, 80, -7), rh=(-89, -4, .43), blade=(-108, 5), lh=(77, -5, .38),
           L=Foot(.176, .527, 20, pitch=-59, pivot="heel"),
           R=Foot(-.153, .463, -19, pitch=-47, pivot="heel"),
           elbow_r=(-.43, .15, -.87), elbow_l=(.54, .03, -.77))
     m.key(51, 'Both legs are supported and the weight of the hilt comes down beside the torso.',
           hips=(.005, -.799, -.327),
           body=body((-86, -4, 1), (-3, 1, -1), (-2, 2, 0), (-1, 1, 0)),
-          look=(16, 80, -16), rh=(-92, -4, .38), blade=(-112, 2), lh=(79, -5, .38),
+          look=(16, 80, -16), rh=(-92, -4, .43), blade=(-112, 2), lh=(79, -5, .38),
           L=Foot(.180, .540, 20, pitch=-63, pivot="heel"),
           R=Foot(-.160, .513, -22, pitch=-58, pivot="heel"),
           elbow_r=(-.43, .17, -.88), elbow_l=(.54, .05, -.77))
@@ -477,7 +479,8 @@ def moving_arrival(m, tick, lift):
     m.key(tick, 'Left ball reaches to receive the body. Keep the blade outside the right leg.',
           ease='Linear', hips=(.014, -.091, .021),
           body=trunk_in_model_space((4, -5, 1), (10, 0, 0), (16, 7, -1), (19, 8, -1)),
-          look=(0, -8), rh=(-31, -53, .319), elbow_r=(-.33, -.63, -.74), blade=(-122, -14),
+          look=(0, -8), blade=(-122, -14),
+          **trailing(polar(-31, -53, .319), (-.33, -.63, -.74), chest=turn(19, 8, -1)),
           lh=(24, -24, .31), elbow_l=(.40, -.43, -.91), shoulder_l=(0, 0, 0),
           L=left, R=Foot(-.10, -.28, -6, pitch=32, lift=.138, toe=-10, pivot='ball'),
           knee_L=(.10, 0, 1), knee_R=(-.12, 0, 1), fingers=RUN_HANDS)
@@ -488,7 +491,7 @@ def air_run():
 
     def beat(tick, note, hips, trunk, look, sword, blade, free, left, right, shoulder_l):
         m.key(tick, note, ease='Linear', hips=hips, body=trunk_in_model_space(*trunk),
-              look=look, rh=sword, elbow_r=(-.61, -.60, -.63), blade=blade, arms_in_chest=True,
+              look=look, blade=blade, arms_in_chest=True, **trailing(polar(*sword), (-.61, -.60, -.63)),
               lh=free, elbow_l=(.52, -.45, -.81), shoulder_l=shoulder_l,
               fingers=RUN_HANDS if tick == 0 else None,
               L=Foot(*left[:2], 5, pitch=left[2], lift=left[3], toe=left[4], pivot='ball'),
@@ -591,9 +594,11 @@ def land_run():
         z += .016 * load
         right_x = lerp((-.10,), (resume['R'].x,), progress)[0]
         targets = {name: lerp(arrived[name], resumed[name], carry) for name in arrived}
-        arms = dict(rh=arm_aim(*lerp(targets['rh'], polar(-54, -46, .340), lag)),
+        # The hilt sinks behind the ribs from where the run carries it.
+        sunk = polar(*trailing(polar(-54, -46, .340), RUN_ELBOW)['rh'])
+        arms = dict(rh=arm_aim(*lerp(targets['rh'], sunk, lag)),
                     lh=arm_aim(*lerp(targets['lh'], polar(54, -26, .323), load)),
-                    elbow_r=lerp(targets['elbow_r'], (-.58, -.66, -.63), lag),
+                    elbow_r=lerp(targets['elbow_r'], (.45, -.78, 0), lag), forearms=forearms_part,
                     elbow_l=lerp(targets['elbow_l'], (.56, -.48, -.80), load),
                     blade=arm_aim(*lerp(targets['blade'], polar(-112, -39), lag))[:2],
                     edge=targets['edge'])
@@ -634,7 +639,8 @@ def land_move():
     def beat(tick, distance, hips, torso, sword, blade, free, left_shoe, right_shoe, look=-8):
         m.key(tick, 'Carry the catch through the hips before the hilt comes forward.',
               ease='Linear', root=(0, 0, distance), hips=hips, body=trunk_in_model_space(*torso),
-              look=(0, look), rh=sword, blade=blade, elbow_r=(-.22, -.82, -.53),
+              look=(0, look), blade=blade,
+              **trailing(polar(*sword), (-.22, -.82, -.53), weight('Smooth', 1 - tick / 10)),
               lh=free, elbow_l=(.51, -.63, -.73), arms_in_chest=True, L=left_shoe, R=right_shoe,
               knee_L=(.10, 0, 1), knee_R=(-.12, 0, 1))
 
@@ -732,7 +738,7 @@ def land_accel():
             side = 'Left' if tick < 5 else 'Right'
             y = soften_limit(y, leg_ceiling(side, support, x, z, turn(*trunk['Hips']), 14))
 
-        arms = {}
+        arms = dict(forearms=forearms_part)
         for side, hand in (('Right', 'r'), ('Left', 'l')):
             upper, lower, wrist = (side + b for b in ('UpperArm', 'LowerArm', 'Hand'))
             arms['rh' if hand == 'r' else 'lh'] = arm_aim(*lerp(
@@ -759,17 +765,20 @@ def land_accel():
     return m
 
 
+BUILDERS = {build.__name__: build for build in (
+    flinch, stagger, flinch_behind, stagger_behind, dazed, knockdown, defeat, jump_prepare, air, air_run, land,
+    land_move, land_run, land_accel)}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--write', action='store_true')
     parser.add_argument('clips', nargs='*', metavar='clip')
     args = parser.parse_args()
-    builders = {build.__name__: build for build in (flinch, stagger, flinch_behind, stagger_behind, dazed, knockdown, defeat, jump_prepare, air, air_run, land, land_move, land_run, land_accel)}
-    for name in args.clips or builders:
-        if name not in builders:
+    for name in args.clips or BUILDERS:
+        if name not in BUILDERS:
             parser.error(f'unknown clip: {name}')
-        move = builders[name]()
+        move = BUILDERS[name]()
         apply_hem_folds(move)
         if args.write:
             path = OUT / f'reaction_{name}.keypose.ron'
@@ -777,7 +786,7 @@ def main():
             row = ROWS.get(name)
             inherit = (OUT / f'reaction_{row}.keypose.ron.meta', SOURCES[row]) if row else None
             create_sidecar(meta, sidecar(meta, SOURCES[name], inherit))
-            write_changed(path, move.ron())
+            write_changed(path, settle(move).ron())
         else:
             move.check()
 

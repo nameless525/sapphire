@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. The rules `cargo xtask check-layers` holds are built. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits from it, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, the simulation's [props](#6-props) and the ground that presentation asks, with none of them in it yet, the first two parts of the contact solver, and groups with posing and no response, which nothing calls yet. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -46,7 +46,7 @@ M7's packages, by the names used here. Each links to its row in the plan, and be
  game          game_combat                         (who does what)
 ```
 
-- **A solver takes plain data and gives plain data.** It names no other solver, no entity, no asset server and no scene. Springs are a module of `sapphire_anim` and stay one. The ragdoll's profile, ground and rules move from there into `sapphire_ragdoll`, so that it no longer reaches the springs.
+- **A solver takes plain data and gives plain data.** It names no other solver, no entity, no asset server and no scene. Springs are a module of `sapphire_anim` and stay one. The ragdoll's profile, ground, reactions (`RagdollReactions`, `ComingBack`) and rules move from there into `sapphire_ragdoll`, so that it no longer reaches the springs.
 - **Two places give order:** the simulation's step and the frame's `bodies`. `sapphire_interaction` is one line of the second, and orders only what happens inside a group.
 - **One way.** The simulation reads nothing of presentation. A simulated prop that a group touches is an input to the group, which never pushes it.
 
@@ -57,10 +57,11 @@ The new crates, and what each takes away:
 | `sapphire_body` | 2 | `SegmentId`, `AnchorId`, `EffectorId`, `ProxyId`, `Physique`, and the way from joints to segments and back | Solvers read a body without linking the asset server and the 15 crates it names. It ends the second copy of the ids, and the test that holds the copies together |
 | `sapphire_contact` | 2 | I3: contacts and their weights (`ContactSet`, its `propose` and the proposal's `rows()`), a group's clock with each tick's `Crossing`, and the buffer poses are solved in | Physics, posing and the stage share it, and it's plain data and rules, in whole numbers where they decide |
 | `sapphire_contact_solver` | 3 | I4, I8, I10 and I18: from targets and contact rows to segments | It builds and tests with the two data crates and the maths alone |
+| `sapphire_ground` | 4 | `Ground`: the scenery round a scene and the props that lie in it, and what each purpose meets of them | `check-layers` can say who may not ask. The simulation and the solvers may not reach it, and the camera and the cues name it instead of physics, so neither can ask a world of its own |
 | `sapphire_response` | 4 | D5 and D6, over `sapphire_physics`' general bodies and joints | Physics stays ignorant of characters |
 | `sapphire_interaction` | 5 | Groups: members, clock, order, events. The only crate that knows both solvers | Groups run in tests with no renderer, and the stage gains two dependencies (this and `sapphire_body`) rather than five |
 
-None arrives empty. `sapphire_contact` comes before its first user, because I2, I4 and I5 are written against it; the others come with theirs. The new edges within a layer, each named in `[allow]`: `sapphire_body` to `sapphire_serialize` and `sapphire_reflect`, `sapphire_contact` and `sapphire_assets` to `sapphire_body`, and `sapphire_stage` to `sapphire_interaction`.
+None arrives empty. `sapphire_contact` comes before its first user, because I2, I4 and I5 are written against it; the others come with theirs. The new edges within a layer, each named in `[allow]`: `sapphire_body` to `sapphire_serialize` and `sapphire_reflect`, `sapphire_contact` and `sapphire_assets` to `sapphire_body`, `sapphire_camera` to `sapphire_ground`, and `sapphire_stage` to `sapphire_interaction`.
 
 ### 2. The frame: list, pose, solve, finish
 
@@ -76,11 +77,19 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
 | **Read** | Footsteps, strokes, blades, trails, sounds | The frame's thread |
 
 - **Three passes, two calls each.** The stage's own characters, the game's and the crowd keep their own levels and turns for springs. Each first **lists** who it has, where, how detailed, and who leaves. After settling, each **poses** its own. All are posed before the one `solve`, so any two characters can share a group.
-- **The types hold the order.** Submitting gives `Posed`, `solve` takes that and gives `Solved`, and `finish` gives `Finished`. What needs the final pose takes `&Finished`, which the game gets in one callback, `SceneShow::posed`. For that to be true, `GraphDriver::player` and the writes to `RenderPose` become private to `bodies`.
-- **One `finish`, and each source says what differs** in a small record: whether the pose moved, the springs' root and ticks, whether they run, wind, floor, contact with the torso, and who writes the morphs. `RenderPose` is touched only when something moved. The cut-in's stand (`ClipPlayer::pose_at`) is a fourth source.
+- **The types hold the order.** Passes list into a `List`. While they pose it's a `Posing`, which can't be added to and whose roots only `bodies` moves. Once all have posed it's `Posed`, `solve` takes that and gives `Solved`, and `finish` gives `Finished`. What needs the final pose takes `&Finished`, which the game gets in one callback, `SceneShow::posed`. For that to be true, `GraphDriver::player` and the writes to `RenderPose` become private to `bodies`.
+- **One `finish`, and each source says what differs** in a small record: whether the pose moved, how far it ran on a treadmill, its springs' ticks, whether they run, wind, whether it's on the ground, and contact with the torso. Where it stands is read off the list. `RenderPose` is touched only when something moved. The cut-in's stand (`ClipPlayer::pose_at`) is a fourth source.
 - **A frame with no group does what it does now:** the same jobs and the same allocations. A test holds both.
 - **A group is paced as one,** at the level of its most detailed member.
 - **Roots:** a solver may move a member's, and `bodies` alone writes `RenderTransform`. The camera follows a point of its own, without bobbing or staging, as today. The crowd steps aside for where the player stood last frame, which it's handed by name instead of reading whatever was written last.
+- **What the frame leaves to I5.** The step that made `bodies` (step 3 [below](#how-we-get-there)) left room for groups: everyone's pace is on the list and read from there alone, a graph's and a clip's finish can run later than their pose, a finish takes the root as it's listed by then, and it says whether the pose moved. I5 adds the rest:
+  - on a member's line, its own clock and the ticks its group is owed;
+  - who leaves this frame and why, known at settle, before anyone is posed;
+  - the target each member was last drawn with, since a tick's targets lie between the last frame's and this one's;
+  - somewhere to keep each member's `FinishInput` between its pose and its finish, and the jobs that run them, kept from one frame to the next so that they allocate nothing;
+  - a word to a fighter's level when settle poses it at another's, or its own next turn is counted from the wrong tick;
+  - the body of an impact's pair, which the simulation solves, posed and finished in two calls as well, once such bodies may join (CB2);
+  - the pose a member that leaves and falls was last drawn with, and the one before that, handed to `RagdollDriver::keep_motion`: a clip's own fall moves as its clip did a key before. It starts still if either is over a quarter of a second old.
 - **Bodies the simulation poses** join no group in M7-A (`JoinError::Fixed`). Only the scenario `arena-fight` has any. CB2 lifts this.
 
 ### 3. A group
@@ -150,28 +159,36 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 | **Authored, checked** | Hurtbox, controller capsule, drawn height, eyes | The cook, which compares each with the body and refuses one that misses it, unless the document says why |
 | **An artist's** | Hair and cloth colliders | Nothing: they're left alone |
 
-- The seeds of mass and limits move from the ragdoll's cook into the body's, and profiles go into packs.
+- The seeds of mass and limits move from the ragdoll's cook into the body's. Profiles are in packs, and a ragdoll's joints are held to them already: its own profile's limits are only for a character with no body.
 - A fall that begins past a limit widens that limit to where it began, since a solver would yank the joint back.
 - A total weight is authored per kind in `.body.ron`. `PERSON`, which props are knocked by, stays: it isn't a character's weight but that of whoever knockbacks were written for.
-- One function maps bones to segments.
+- One function maps bones to segments: `sapphire_assets::physique::segment_of`, since a bone is the skeleton's format's and `sapphire_body` doesn't name that. The ragdoll's own map goes with step 6.
+- A reader has a `Body`, never a bare `Physique`: making one checks the profile against its skeleton, and gives none for a mesh the cook could make no body for.
+- One function reads a limit, in `f64`, for the cook that widens it and the solver that keeps it.
+- An arm's roll has one bound, held by the hand's limit: how far the forearm is turned about its length and the hand's twist, added. A skeleton may put that roll on either joint. So no joint's limit is read alone: `Body::read_limits` reads a whole body's, a forearm's before its hand's, and that turn is the one number that passes between two rows.
 
 ### 5. What a step tells presentation
 
 `CueQueue` stays the one way out: fixed size, counted, ordered, hashed.
 
-- `actor: ActorId` becomes `from: CueFrom::{Actor, Prop}`, so that props can be heard.
-- `hit: Option<HitCue>` becomes `about: About::{Nothing, Hit, Outcome}`, with `PropHit` when props are heard and `PropLanded` once the physics crate reports landings. Who counts hits matches `Hit`, and the list of cues to skip goes. A new fact is a new variant.
-- **The bytes hashed for today's cues don't change.** `Hit` and `Outcome` keep today's tag, and every cue of a prop has a tag of its own.
+- `CueEvent::from` says who a cue is from. It's a `CueFrom::Actor` today. `CueFrom::Prop` comes with the first cue of a prop's, by the simulation's name for it, and each reader that takes it apart (`let CueFrom::Actor(actor) = cue.from`) stops compiling until it says what it does with one. One that only compares (`cue.from == CueFrom::Actor(player)`) goes on compiling and passes a prop's by, so whoever adds the variant looks for those.
+- `CueEvent::about` is an `About::{Nothing, Hit, Outcome}`, with `PropHit` when props are heard and `PropLanded` once the physics crate reports landings. `About::landed` gives each hit once, for whoever counts them, and there's no list of cues to skip. A new fact is a new variant.
+- **The bytes hashed for a cue are the ones recordings have always held,** and a test pins them. `Hit` and `Outcome` share a tag, and the order tells them apart: a hit's cue comes first and says what it did, and what it broke or ended follows at once. A name wouldn't, since an attack's own cue may be called `defeated`. A full queue can drop the outcome but never the hit alone, and the hashed length shows it. A new variant takes the next one. No actor is numbered 0, so a cue from something else begins with that.
+- **What happens in a group isn't here.** A group's clock runs on drawn time, and this queue is hashed. Its events are `GroupEvent`s, in the group's own list ([section 3](#3-a-group)).
 - **Script hooks stay apart.** They decide, in an order recordings depend on. Cues report. Both name the same moments, for two jobs.
-- One table lists the cues that code publishes, and the test that wants a row for every cue reads it.
-- `Simulation::run() -> RunKey` replaces the two places that work out that a new run began.
+- `sapphire_cues::CODE_CUES` lists the cues that code publishes, and the test that wants a row for every cue reads it. Another reads the two files that name such cues, and wants each of them in the list.
+- `Simulation::run()` gives a `RunKey`, the world and which run of it this is. The eight places that worked out that a new run began compare that. It holds no tick: within a run the tick only goes up, so a step is a key and a tick.
 
 ### 6. Props
 
-- **`PropId`** is a slot, a generation and the zone it belongs to, made by the simulation. Until then a caller picks the number, and two zones share it.
+- **`PropId`** is a slot, a serial number and the zone it belongs to, made by the simulation. The serial is counted over the whole simulation and never goes back, not in a restart either, since the next zone takes a removed one's row on the shelf. So `PropId::serial()` alone is a key for a prop, for who shouldn't know what a `PropId` is.
 - **`Simulation::props()`** gives the last two states, and `bodies` places props with the same `alpha` as characters.
-- **`Ground`** is the one thing presentation asks about surfaces: the statics, and a small world of props moved once a frame, before anyone is posed. IK, ragdolls, the camera, footsteps, floaters, springs and sound take a `&Ground`, not an `Arc` and a filter. The scene owns it, and the arena hands it statics.
-- `Ground` has a revision and each prop's velocity. A ragdoll gathers again and wakes when something in its box moved. A pinned foot is held to the prop it stands on. A trip resets feet by a call, not by comparing `Arc`s.
+- **`Ground`** (`sapphire_ground`) is the one thing presentation asks about surfaces: the scenery, and the props lying in it where they're drawn. IK, ragdolls, the camera, footsteps, floaters, water, springs and sound take a `&Ground`, not an `Arc` and a filter. A question names its `Purpose`, and that says in one place which groups and which props it meets.
+- **The scene owns it, always.** A fight hands its scenery over as its fighters are stood, and a zone trip and a terrain push each change it by one call, which reaches everyone. A frame lends out the same one, so whoever asks the scene midway hears what the frame says. It changes between frames only. Midway a debug build panics. In a release build whoever is listed or posed stays on the one the frame began with, and whoever asks the scene (footsteps, the camera, floaters, water) gets the new one, with no props in it until the next frame places them.
+- **One world, not two.** Props are bodies in the physics world that has the scenery, up to 128 of them, so one question answers for both. Each question first tests its box against the props' own, which lie in one flat array: 128 such tests at the most, and only the scenery is asked if none meets. A grid can come when a count asks for one.
+- **Props are placed first,** before anyone is listed, by `SceneShow::place_props`. Whoever isn't placed has gone. Sound alone asks earlier, between the steps and that, so it hears round the props where the last frame drew them, and round none in the first frame after a trip. One drawn within 0.1 mm, or a few of an `f32`'s steps where those are coarser, and 1e-4 radians of where it's held stays there and hasn't moved, since a blend of two equal steps isn't either of them to the bit. A placed prop has a number that's never given twice (the simulation's give their `PropId::serial()`), its speed and spin, and whether it's heavy: feet, steps, the camera and sound take heavy ones, a fall takes all, and hands and floaters none.
+- **Whoever keeps an answer keeps a `Seen`,** a box as it was, and asks whether anything in it moved. A ragdoll gathers again then, and one asleep wakes when what it lies on or against has changed. A clip's held pose is solved again when a prop comes under a foot or leaves it. A graph's is solved every frame its clock runs, but for the defeated who lie still. Feet start over on other scenery by its revision, and nobody has to tell them. What's missed is a prop that came into the box and left it between two looks: whoever asks every frame misses only one that crosses the box whole in one.
+- **Still to come:** a pinned foot rides on the prop it stands on (I8): it keeps its point in the prop's own space, and asks the ground where that is drawn now. A ragdoll meets a prop where it stands this frame, as if it didn't move, until D4 gives it the prop's speed. A step on a prop plays the default sound until props name what they're made of.
 - **A zone's props are in its simulation half,** beside its water, terrain and grapple anchors, and written the same way: the digest has a section for them only in a zone that has any. So that half's version stays 5, every zone without props keeps its digest, and so does every recording. They load with the zone, and a zone with more than the world has room for is refused.
 - In a group, a prop is `Simulated(PropId)` or `Placed(Entity)`. The first moves only by the simulation.
 
@@ -179,16 +196,20 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 
 | Adding | What stops you |
 |---|---|
-| A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included. A crate that's placed nowhere is refused, and told about the list. The ragdoll is in it now, and the others join as they arrive |
+| A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included, nor the ground, which whoever runs a solver asks for it. A crate that's placed nowhere is refused, and told about the list. The ragdoll and the contact solver are in it now, and the others join as they arrive |
+| A second copy of a body's ids, its profile or its hands and feet | `check-layers`: `[types]`, which names the one crate that may define each |
+| Something that asks about surfaces | A question needs a `Purpose`, and a new one doesn't compile until it says what it meets. A test finds any other `Ground` or `PhysicsWorld` kept in the stage, the camera, the cues, the game or the apps, and lists the few that may have one, with why |
+| A show with props | `SceneShow::place_props` is the one method with no default, so a show says that it has none or passes on another's |
 | A dependency to a crate with many | `check-layers`: `[names]`, which lists them for each crate that names 12 or more of the workspace's. It counts normal dependencies that aren't optional |
-| A stage that reads or changes the pose | It takes `Posed`, `Solved` or `&Finished` |
+| A stage that reads or changes the pose | It takes `Posing`, `Posed`, `Solved` or `&Finished` ([section 2](#2-the-frame-list-pose-solve-finish)) |
 | A field in the frame packet | `Scene::frame_packet` and `Renderer::prepare` destructure it with no `..` |
-| A resource of the simulation | A test with everything switched on: each is on the list of what a restart resets or the list of what it keeps, and the checksum's list agrees |
-| A fact in a cue | Exhaustive matches, and the table of cues |
+| A resource of the simulation | Three tests on a fight with everything switched on (`crates/sapphire_simulation/src/fight/restart_tests.rs`). Each resource has a row that says whether a restart resets it or keeps it, and why. The reset has to touch the first kind and none of the second. It has to leave a fight that was played as it leaves one that wasn't, actors and all, before the new cast hides what's left. And once that's in, the fight has to match one that never started over. The checksum is held by tests of its own, which change each thing it should notice |
+| A field of something a restart resets in place | Its `restart` or `reset` takes it apart with no `..`, so a field that's kept is named there, with why |
+| A fact in a cue | Exhaustive matches, a cue's pinned bytes, and the table of the cues that code publishes |
 | A character | The cook's checks of [section 4](#4-one-description-of-a-body), and a warning when a mesh has no humanoid map |
 | Lines in `scene.rs`, `content.rs`, `renderer.rs` and, once it's there, `bodies` | `check-layers`: `[lines]`, a ceiling each, without their tests, in steps of 250 lines, so that parallel work seldom touches it. One is set at the next step that leaves 125 lines free |
 
-The three tables of `check-layers` are in [xtask/layers.toml](../../xtask/layers.toml). `[names]` holds the names and not how many there are. With a count, two branches that each add a dependency both write 24, merge without a conflict and leave the main branch failing at 25. With names, two different ones both stay, or conflict where they can be seen. A name that's gone is refused too, so it can't come back unseen.
+The four tables of `check-layers` are in [xtask/layers.toml](../../xtask/layers.toml). `[names]` holds the names and not how many there are. With a count, two branches that each add a dependency both write 24, merge without a conflict and leave the main branch failing at 25. With names, two different ones both stay, or conflict where they can be seen. A name that's gone is refused too, so it can't come back unseen.
 
 A list is required from 12 names and never refused for being short, because two changes can cross 12 together. Say a crate names 13 and each change takes one away: the merge has 11 and a list nobody was asked to remove. Upwards it's the list that helps: two changes that each add a name to a crate at 10 leave 11 apiece, which needs none, and 12 once merged, which does. So give a crate its list at 10. Nothing makes you, and `sapphire_debug`, the only one there today, has its own. A first list has a gap of its own: if another change adds or takes away a name meanwhile, it has no list to touch, and once both are in the list is out of date. `check-layers` then says which name.
 
@@ -205,22 +226,22 @@ A list is required from 12 names and never refused for being short, because two 
 
 - **An event bus, or a registry of stages.** Order would come from who registers first, and nobody could read it in one place.
 - **ECS systems for the frame.** They allocate and wake a worker each frame (`Scene::animate`'s docs), and hide the order in constraints.
-- **Everything in the stage.** It names 23 workspace crates and has over 40,000 lines without its tests, and the tests of a group would need the renderer.
+- **Everything in the stage.** It names 25 workspace crates and has over 40,000 lines without its tests, and the tests of a group would need the renderer.
 - **One queue for cues and hooks.** Their orders differ and hooks feed the simulation, so every recording with a script would move.
 
 ## How we get there
 
 Each step is a pull request of its own. The first four move no picture and no checksum.
 
-1. **Rules:** this document, `[solvers]`, `[names]`, `[lines]`, and the plan's text.
-2. **Body:** `sapphire_body`, one set of ids, one bone map. After I2.
-3. **Frame:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
-4. **Cues:** `from`, `about`, `RunKey`, the tables and tests.
-5. **Props** (D3b's part C): `PropId`, two states, `Ground`, drawn and heard.
-6. **The ragdoll from the body** (D4), and the cook's checks. Falls look different, so their pictures are judged by eye. First comes a fault of today's: a fight's fall takes its joints' speed from the last drawn pose but the time since the step began, so limbs start about twice too fast at 60 frames a second. `keep_before` is to note that frame's time and place too. Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
+1. **Rules** (built)**:** this document, `[solvers]`, `[names]`, `[lines]`, and the plan's text.
+2. **Body** (built)**:** `sapphire_body`, one set of ids, one bone map. After I2.
+3. **Frame** (built)**:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
+4. **Cues** (built)**:** `from`, `about`, `RunKey`, the tables and tests.
+5. **Props** (D3b's part C): `PropId`, two states, drawn and heard. The simulation has the first two, and `Ground` waits for them. Until a show places them they stop a body and nobody sees them.
+6. **The ragdoll from the body** (D4), and the cook's checks. Its limits are (built). Its shapes and its masses aren't yet. The masses have one fault to mend: as a body lands on a light foot, the foot goes past its ankle's limit, by 11° for one frame on the warrior and 19° for 14 on the lancer. At three times the mass it's 7° and 9°. At ten more passes, 10° and 2°. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
 7. **The group's three crates,** in the order the plan's edges give:
-   1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone.
-   2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`.
+   1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone. Its first two parts are built.
+   2. I5 makes `sapphire_interaction` on that, with posing and no response (built), and brings `settle` and `solve` to `bodies`.
    3. D5 makes `sapphire_response` and gives the group its second solver. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
    4. D6 comes last, on D5, I6, I8 and I9.
 
@@ -232,7 +253,7 @@ The [plan](../m7/designs/m7-plan.md)'s rows say the same.
 - **D4** is step 6. One world a ragdoll, on its owner's clock, driven body by body, stays. Falling on props comes with `Ground`, and so do two ragdolls that meet: each falls on the others as they lay last frame, so the order of the jobs doesn't matter and no two share a world or a clock. The plan's higher caps (16/8/4/2) wait for a measurement.
 - **I5** is `sapphire_interaction`, not a module of the stage. What reads co-op's confirmed receipts leaves M7-A, and belongs to the first package that needs it for co-op.
 - **I6** makes groups, and Q4 calls it.
-- **D3b's part C** writes zone document 3 and Zone 34. I9 moves to Zone 35. The simulation half stays 5.
+- **D3b's part C** writes zone document 3 and Zone 34. Zone 35 is `D3`'s too, for props of several parts, and I9 moves to Zone 36. The simulation half stays 5.
 - **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Until that tick the two differ by design: targets lie on the line between two drawn poses, and a line cuts an arc short.
 - **D8 and M11** hand a body to its owner's ragdoll, since there is no shared presentation world. Step 6 gives the ragdoll a start from each body's velocity, which D8 needs.
 - **Q2:** a scene is started with a tempo or without one (`SceneStart::tempo`). Without, the members' own clocks move it.

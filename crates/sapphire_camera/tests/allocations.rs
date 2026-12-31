@@ -18,7 +18,7 @@ static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
 
 /// A minute of everything a frame can do: rigs changing, shakes firing past the stack's size, a target
 /// coming and going, collisions, a pause, a cut and a takeover.
-fn busy_minute(camera: &mut CameraDirector, world: &sapphire_physics::PhysicsWorld) {
+fn busy_minute(camera: &mut CameraDirector, world: &sapphire_ground::Ground) {
     let shake = camera.tuning().shake_id("hit_heavy").expect("a shipped preset");
     let dt = 1.0 / 60.0;
     for frame in 1..=3600_u32 {

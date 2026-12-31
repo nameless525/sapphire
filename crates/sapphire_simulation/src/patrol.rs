@@ -242,7 +242,7 @@ mod tests {
         let nowhere = [[0.0; 3], [f32::NAN, 0.0, 0.0]];
         assert!(matches!(patrols.add(yard, &nowhere, true), Err(PatrolError::Nowhere { index: 1, .. })));
         let error = patrols.add(yard, &nowhere, true).expect_err("it's a bad one").to_string();
-        assert!(error.contains("yard") && error.contains("point 1"), "{error}");
+        assert!(error.contains(&yard.to_string()) && error.contains("point 1"), "{error}");
         patrols.add(yard, &square(), true).expect("a good one");
         assert_eq!(patrols.add(yard, &square(), true), Err(PatrolError::Taken { name: yard }));
     }

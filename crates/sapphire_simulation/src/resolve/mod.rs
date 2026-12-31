@@ -159,10 +159,11 @@ pub(crate) use self::time::{apply_time, counter_scale};
 use crate::actors::ActorTable;
 use crate::brain::Brain;
 use crate::controller::CharacterWorld;
-use crate::cues::{CueEvent, CueQueue, DEFEATED, HitCue, POISE_BROKEN};
+use crate::cues::{About, CueEvent, CueFrom, CueQueue, DEFEATED, HitCue, POISE_BROKEN};
 use crate::hits::{HitEvent, HitQuery};
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, MoveSetId};
+use crate::props;
 
 /// Under this many metres apart across the ground, two roots give no direction to push along, and a
 /// push goes the way the attacker faces.
@@ -218,8 +219,7 @@ pub const fn reaction_strength(outcome: HitOutcome, weight: Weight) -> u8 {
     }
 }
 
-/// The cue `outcome` publishes after its hit's own, if any: one of [`crate::OUTCOME_CUES`], which is how a listener
-/// hears the hit once (M6 A8).
+/// The cue `outcome` publishes after its hit's own, if any.
 const fn outcome_cue(outcome: HitOutcome) -> Option<Name> {
     match outcome {
         HitOutcome::PoiseBroken => Some(POISE_BROKEN),
@@ -389,9 +389,38 @@ fn attack_of(
         let [original] = &library.get(source.movement)?.hitboxes[..] else { return None };
         return Some((original.attack?, source.started_at, *root));
     }
-    let volume = output.volumes.get(usize::from(event.volume))?;
+    let (attack, started_at) = published_attack(output, library, event.volume)?;
+    Some((attack, started_at, *root))
+}
+
+/// What a volume an actor published this step authored, and when its move began.
+fn published_attack(output: &MoveOutput, library: &MoveLibrary, volume: u16) -> Option<(Attack, SimTime)> {
+    let volume = output.volumes.get(usize::from(volume))?;
     let attack = library.get(volume.at)?.hitboxes.get(volume.hitbox as usize)?.attack?;
-    Some((attack, volume.started_at, *root))
+    Some((attack, volume.started_at))
+}
+
+/// [`crate::CombatSet::Resolve`]: knocks each prop this step's volumes met, as the `props` module's docs say, for the
+/// next step's solver to move.
+pub(crate) fn knock_props(
+    table: Res<'_, ActorTable>,
+    hits: Res<'_, HitQuery>,
+    library: Res<'_, MoveLibrary>,
+    attackers: Query<'_, '_, (&MoveOutput, &ActorTransform)>,
+    mut characters: ResMut<'_, CharacterWorld>,
+) {
+    for hit in hits.prop_hits() {
+        let Some((output, root)) = table.entity(hit.attacker).and_then(|entity| attackers.get(entity).ok())
+        else {
+            continue;
+        };
+        let Some((attack, _)) = published_attack(output, &library, hit.volume) else { continue };
+        let Some(prop) = characters.physics().rigid_body(hit.prop.slot()) else { continue };
+        let at = ActorTransform { position: prop.state.position.as_vec3(), yaw: 0.0 };
+        let impulse = props::knock(attack.knockback, push_direction(*root, at), prop.desc.mass);
+        let pushed = characters.physics_mut().push_rigid(hit.prop.slot(), impulse, hit.point);
+        debug_assert!(pushed.is_ok(), "{pushed:?}");
+    }
 }
 
 /// [`crate::CombatSet::Cues`]: each applied hit's cue, in the order they applied, and another for what it
@@ -408,28 +437,29 @@ pub(crate) fn publish_hit_cues(
     let tick = world_clock.0.ticks();
     for hit in &applied.0 {
         let event = &hit.event;
-        let cue = |name: Name| CueEvent {
-            actor: event.attacker,
+        let landed = HitCue {
+            target: event.target,
+            hurtbox: event.hurtbox,
+            point: event.point,
+            normal: event.normal,
+            weight: hit.attack.weight,
+            damage: hit.attack.damage,
+            poise: hit.attack.poise,
+            hitstop: hit.attack.hitstop,
+            outcome: hit.outcome,
+        };
+        let cue = |name: Name, about: About| CueEvent {
+            from: CueFrom::Actor(event.attacker),
             cue: name,
             tick,
             local_time: hit.move_started_at + event.at,
             move_time: event.at,
-            hit: Some(HitCue {
-                target: event.target,
-                hurtbox: event.hurtbox,
-                point: event.point,
-                normal: event.normal,
-                weight: hit.attack.weight,
-                damage: hit.attack.damage,
-                poise: hit.attack.poise,
-                hitstop: hit.attack.hitstop,
-                outcome: hit.outcome,
-            }),
+            about,
         };
         let impact = cues.len();
-        cues.push(cue(hit.attack.cue()));
+        cues.push(cue(hit.attack.cue(), About::Hit(landed)));
         if let Some(name) = outcome_cue(hit.outcome) {
-            cues.push(cue(name));
+            cues.push(cue(name, About::Outcome(landed)));
         }
         // Each named phase it crossed, as the target's own cue: what a boss's music and screen hang on.
         let (from, to) = hit.phases;
@@ -448,24 +478,16 @@ pub(crate) fn publish_hit_cues(
             runner.running.map_or(SimDuration::ZERO, |running| local_time.since(running.started_at));
         for name in crossed.unwrap_or_default().iter().filter_map(|phase| phase.name()) {
             cues.push_from(
-                CueEvent { actor: event.target, cue: name, tick, local_time, move_time, hit: None },
+                CueEvent {
+                    from: CueFrom::Actor(event.target),
+                    cue: name,
+                    tick,
+                    local_time,
+                    move_time,
+                    about: About::Nothing,
+                },
                 impact,
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod outcome_cue_tests {
-    use super::*;
-
-    /// Every cue an outcome publishes after its hit's own is one `OUTCOME_CUES` lists, so a listener skipping
-    /// them hears each hit once (M6 A8).
-    #[test]
-    fn every_outcome_cue_is_listed() {
-        let outcomes =
-            [HitOutcome::Absorbed, HitOutcome::Flinched, HitOutcome::PoiseBroken, HitOutcome::Defeated];
-        let published: Vec<Name> = outcomes.into_iter().filter_map(outcome_cue).collect();
-        assert_eq!(published, crate::OUTCOME_CUES);
     }
 }

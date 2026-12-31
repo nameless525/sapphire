@@ -229,6 +229,15 @@ impl BodyAuthority {
         }
     }
 
+    /// As if `actor` had just left the ground, which its body remembers while it's in the air: for a test of
+    /// [`Self::restart`].
+    #[cfg(test)]
+    pub(crate) fn leave_the_ground(&mut self, actor: &ActorView) {
+        let index = self.index(actor.id).unwrap();
+        let sample = MotionObservation { grounded: false, left_ground: true, ..observe_motion(actor) };
+        self.owners[index].cursor.observe(sample);
+    }
+
     pub(crate) fn cut(&mut self, actor: ActorId) {
         if let Ok(index) = self.index(actor) {
             self.owners[index].cut();
@@ -320,10 +329,21 @@ impl BodyOwner {
     }
 
     pub(crate) fn restart(&mut self) {
-        self.generation = 0;
-        self.cursor.clear();
-        self.pending_cut = true;
-        self.readable = false;
+        let Self {
+            // Whose body it is.
+            actor: _,
+            target: _,
+            // The body itself. The pose in it isn't read until a step has made another.
+            profile: _,
+            cursor,
+            generation,
+            pending_cut,
+            readable,
+        } = self;
+        *generation = 0;
+        cursor.clear();
+        *pending_cut = true;
+        *readable = false;
     }
 
     fn cut(&mut self) {
@@ -483,4 +503,4 @@ pub(crate) fn advance(world: &mut World, cache: &mut SystemState<AdvanceParams<'
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

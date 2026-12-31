@@ -1578,6 +1578,7 @@ dependencies = [
  "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_body",
  "sapphire_camera",
  "sapphire_colliders",
  "sapphire_core",
@@ -1585,6 +1586,7 @@ dependencies = [
  "sapphire_dialogue",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_ground",
  "sapphire_hot_reload",
  "sapphire_input",
  "sapphire_jobs",
@@ -4218,6 +4220,7 @@ dependencies = [
  "rend",
  "rkyv",
  "ron",
+ "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
  "sapphire_core",
@@ -4257,6 +4260,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sapphire_body"
+version = "0.3.0"
+dependencies = [
+ "bevy_reflect",
+ "libm",
+ "rkyv",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_reflect",
+ "sapphire_serialize",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sapphire_body_pose"
 version = "0.3.0"
 dependencies = [
@@ -4293,6 +4311,7 @@ dependencies = [
  "profiling",
  "sapphire_colliders",
  "sapphire_core",
+ "sapphire_ground",
  "sapphire_math",
  "sapphire_physics",
  "sapphire_reflect",
@@ -4320,9 +4339,21 @@ dependencies = [
 name = "sapphire_contact"
 version = "0.3.0"
 dependencies = [
+ "sapphire_body",
  "sapphire_core",
  "sapphire_math",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sapphire_contact_solver"
+version = "0.3.0"
+dependencies = [
+ "sapphire_body",
+ "sapphire_contact",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_serialize",
 ]
 
 [[package]]
@@ -4384,6 +4415,7 @@ dependencies = [
  "sapphire_core",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_ground",
  "sapphire_look",
  "sapphire_math",
  "sapphire_moves",
@@ -4570,6 +4602,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sapphire_ground"
+version = "0.3.0"
+dependencies = [
+ "sapphire_colliders",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_physics",
+ "sapphire_serialize",
+]
+
+[[package]]
 name = "sapphire_hot_reload"
 version = "0.3.0"
 dependencies = [
@@ -4592,6 +4635,19 @@ dependencies = [
  "sapphire_reflect",
  "sapphire_serialize",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sapphire_interaction"
+version = "0.3.0"
+dependencies = [
+ "sapphire_body",
+ "sapphire_contact",
+ "sapphire_contact_solver",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_serialize",
  "thiserror 2.0.21",
 ]
 
@@ -4742,6 +4798,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "profiling",
+ "sapphire_body",
  "sapphire_colliders",
  "sapphire_core",
  "sapphire_jolt_sys",
@@ -4780,8 +4837,11 @@ dependencies = [
  "rerecast",
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
+ "sapphire_contact",
+ "sapphire_contact_solver",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_document",
@@ -4879,9 +4939,11 @@ version = "0.3.0"
 dependencies = [
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_body",
  "sapphire_core",
  "sapphire_math",
  "sapphire_physics",
+ "sapphire_serialize",
  "thiserror 2.0.21",
 ]
 
@@ -5077,6 +5139,7 @@ dependencies = [
  "postcard",
  "rkyv",
  "ron",
+ "sapphire_math",
  "sapphire_reflect",
  "serde",
  "thiserror 2.0.21",
@@ -5136,11 +5199,13 @@ dependencies = [
  "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
+ "sapphire_body",
  "sapphire_camera",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_ground",
  "sapphire_jobs",
  "sapphire_livelink",
  "sapphire_loc",
@@ -5155,6 +5220,7 @@ dependencies = [
  "sapphire_render",
  "sapphire_rhi",
  "sapphire_save",
+ "sapphire_serialize",
  "sapphire_synthetic_zone",
  "sapphire_time",
  "sapphire_timeline",
@@ -6873,6 +6939,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "cc",
  "memchr",
  "sapphire_time",
  "sapphire_watch",

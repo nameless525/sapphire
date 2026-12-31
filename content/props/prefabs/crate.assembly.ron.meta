@@ -1,0 +1,10 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "7a19696e-0c78-41aa-bfad-7d140a612cf6",
+        importer: Assembly((
+            materials: {"wood": "246fa7f8-624a-4e65-bcd5-5d2a7afeb117", "wood_dark": "4877c2cb-8151-4e8f-a18e-393b1e80259c"},
+        )),
+    ),
+)

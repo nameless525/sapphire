@@ -8,7 +8,7 @@
 //!   the ground and each other, but not a part they're jointed to, nor one they overlap in the pose they're made in.
 //! - **It doesn't** damp, drive or put anything to sleep. The caller has every part's velocity between steps, and
 //!   changes it as it likes.
-//! - **Nothing allocates** after [`Figure::new`] (rule R6): not a start, new ground or a step.
+//! - **Nothing allocates** after [`Figure::new`] (rule R6): not a start, new ground, new limits or a step.
 //! - **The same calls give the same bits**, per architecture, whatever the figure did before its last start.
 //! - A figure may move between threads. Making one starts Jolt, as a world does.
 
@@ -21,6 +21,10 @@ use crate::shape::Shape;
 pub const MAX_PARTS: usize = 32;
 /// The most pieces of ground under one.
 pub const MAX_GROUND_PIECES: usize = 128;
+/// The most slack a [`JointLimit::LooseHinge`] is sure to hold with, in radians, which is twice what any shipped clip asks
+/// of an elbow. The solver's mix grows with it: at 45° a child may go round past the most it bends, and rest there. A
+/// figure takes more, so whoever opens a limit keeps to this.
+pub const MOST_SLACK: f32 = 0.5;
 
 /// How many blocks the solver has asked the heap for since the process began, for every world and figure there has been:
 /// for a test or a counter to see that stepping asks for none.
@@ -43,10 +47,22 @@ pub struct Part {
 /// How far a joint lets its child turn against its parent, in radians within ±π.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JointLimit {
-    /// The child's axis within `swing` of the parent's, and its turn about it from `twist_min` to `twist_max`.
-    Cone { swing: f32, twist_min: f32, twist_max: f32 },
+    /// A shoulder: the child turns about its axis by `twist`, least and most, and then swings. The swing's rotation vector
+    /// has a part about the reference and one about axis × reference, and `swing` has the least and the most of the first,
+    /// then of the second, each pair either side of 0. Between two axes it stops at the ellipse through their bounds, so
+    /// four equal ones are a cone. A swing bound under 0.6° is taken for that much.
+    Ball { swing: [f32; 4], twist: [f32; 2] },
     /// A turn about the axis from `min` to `max`, by the right hand.
     Hinge { min: f32, max: f32 },
+    /// An elbow: a hinge that gives a little and lets its child turn about its own length. The child lies along its
+    /// reference, turns about that from `turn[0]` to `turn[1]`, then strays off the plane it bends in by up to `slack`
+    /// either way, toward the axis or away, and then turns about the parent's axis from `min` to `max`. `slack` is above
+    /// 0 and under a quarter turn, and holds up to [`MOST_SLACK`].
+    ///
+    /// The solver holds the three apart but for a small mix of them: with a slack of 5° and turned 80°, a child in the
+    /// corner of all three rests up to 2.5° past `min` or `max` and strays 3° of the 5°, and less nearer the middle. At
+    /// rest it's never past `slack` or `turn`.
+    LooseHinge { min: f32, max: f32, slack: f32, turn: [f32; 2] },
 }
 
 /// Holds two parts together at a point. Each pair is the parent's and then the child's, in the part's own space.
@@ -179,6 +195,14 @@ impl Figure {
     /// Starts it afresh from `states`. `desc` is what it was made with, though perhaps of other sizes.
     pub fn start(&mut self, desc: &FigureDesc<'_>, states: &[PartState]) -> Result<(), FigureError> {
         self.native.start(desc, states)
+    }
+
+    /// Holds it to `joints`, those it was made with but for their limits, axes, references and anchors, from the next step
+    /// on. No part moves for it. Only a joint that differs from what it holds is made anew, and only that one forgets what
+    /// the solver kept for it. Returns how many did. One that isn't right leaves every joint as it was: other parts, another
+    /// number of them, or another kind of limit.
+    pub fn set_joints(&mut self, joints: &[Joint]) -> Result<u32, FigureError> {
+        self.native.set_joints(joints)
     }
 
     /// The ground, in place of what it was: at most [`MAX_GROUND_PIECES`].

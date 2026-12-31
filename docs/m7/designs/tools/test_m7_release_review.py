@@ -34,7 +34,8 @@ TAG = "v0.3.0"
 
 
 TARGETS = {ref.FORMATS[tag - 1][0]: version for tag, version in review.WRITERS.items()}
-LATER = {ref.FORMATS[tag - 1][0]: version for tag, version in review.LATER_WRITERS.items()}
+LATER, THIRD = ({ref.FORMATS[tag - 1][0]: version for tag, version in writers.items()}
+                for writers in (review.LATER_WRITERS, review.THIRD_WRITERS))
 # The formats that M6 changed up to line 77 and M7 writes again. Every list of first writers names all of them.
 LISTED = DEVELOPMENT.keys() & TARGETS.keys()
 # "Zone v34", "Zone 34" or "Zone v33 -> v34". "Zone = 13" is a wire tag.
@@ -49,7 +50,8 @@ def first_writer_lists(text):
     for number, line in enumerate(text.split("\n"), 1):
         found = {(name, int(after or version)) for name, version, after in MENTION.findall(line)}
         new = {(name, version) for name, version in found if version > occupied[name]}
-        wrong = sorted((name, version) for name, version in new if version not in (TARGETS[name], LATER.get(name)))
+        wrong = sorted((name, version) for name, version in new
+                       if version not in (TARGETS[name], LATER.get(name), THIRD.get(name)))
         names = {name for name, _ in new} & LISTED
         if len(names) >= 4 or len(names) >= 2 and re.search(r"first[- ](?:M7 )?writer", line, re.I):
             lists.append((number, names, wrong))
@@ -85,10 +87,10 @@ class FirstWriterListTests(unittest.TestCase):
         (_, _, wrong), = first_writer_lists(good.replace("Foliage v9", "Foliage v10"))[0]
         self.assertEqual(wrong, [("Foliage", 10)])
         self.assertEqual(first_writer_lists("BI1 writes `WaterMesh v7`."), ([], [(1, [("WaterMesh", 7)])]))
-        # Zone is the one format with a second writer, and a third is still wrong.
-        self.assertEqual(LATER, {"Zone": 35})
-        self.assertEqual(first_writer_lists("I9 writes `Zone v35`."), ([], []))
-        self.assertEqual(first_writer_lists("I9 writes `Zone v36`."), ([], [(1, [("Zone", 36)])]))
+        # Zone is the one format with a second and a third version, and a fourth is still wrong.
+        self.assertEqual((LATER, THIRD), ({"Zone": 35}, {"Zone": 36}))
+        self.assertEqual(first_writer_lists("`D3` writes `Zone v35` and I9 `Zone v36`."), ([], []))
+        self.assertEqual(first_writer_lists("I9 writes `Zone v37`."), ([], [(1, [("Zone", 37)])]))
         self.assertEqual(first_writer_lists("Line 77 has `Mesh v19`, `Zone v33` and `Script = 21`."), ([], []))
 
 

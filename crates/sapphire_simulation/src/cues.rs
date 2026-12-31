@@ -4,6 +4,9 @@
 //! effects, sound, shake, rumble and P3's post presets, which is how the simulation stays headless. It
 //! holds one step's events: read it after each [`crate::Simulation::step`], as an app running two
 //! steps a frame does twice.
+//!
+//! Most cues are named by a move's document or an enemy's. The ones that code names are listed in one place, with
+//! what presentation fires itself: `sapphire_cues::CODE_CUES`.
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
@@ -28,10 +31,6 @@ pub const POISE_BROKEN: Name = Name::new("poise_broken");
 /// Published after a hit's own cue, when it took the last of its target's health.
 pub const DEFEATED: Name = Name::new("defeated");
 
-/// Every cue a hit's outcome publishes after the hit's own, each carrying the same [`HitCue`] (M6 A8). Who
-/// hears hits from the cues hears each once by skipping these; resolve publishes no outcome cue not listed.
-pub const OUTCOME_CUES: [Name; 2] = [POISE_BROKEN, DEFEATED];
-
 /// Published when a perfect dodge fires, with the dodger for its actor. It's what E3 hangs a perfect
 /// dodge's flash and sound on, in the step the world starts to slow.
 pub const PERFECT_DODGE: Name = Name::new("perfect_dodge");
@@ -42,10 +41,54 @@ pub const PARTY_SWAP: Name = Name::new("party_swap");
 /// Published once, with the last to fall for its actor, when a party has nobody left standing.
 pub const PARTY_DEFEATED: Name = Name::new("party_defeated");
 
+/// Who published a cue.
+///
+/// Only actors do so far. Read it with `let CueFrom::Actor(actor) = cue.from;`, which stops compiling when something
+/// else gets a cue of its own, so that reader has to say what it does with one. A reader that only compares, as in
+/// `cue.from == CueFrom::Actor(player)`, goes on compiling and passes the others by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CueFrom {
+    /// The mover, attacker, dodger, or target whose phase changed at the end of this step.
+    Actor(ActorId),
+}
+
+/// What a cue is about, beside its name. A new kind of fact is a new variant, with a tag of its own in the
+/// checksum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum About {
+    /// Its name says it all: a move's timed cue, a dodge, a swap, a named phase a hit crossed.
+    Nothing,
+    /// A hit landed. Each hit has one of these, so who counts hits counts these.
+    Hit(HitCue),
+    /// What that hit broke or ended ([`POISE_BROKEN`], [`DEFEATED`]), after its own cue and with the same hit.
+    Outcome(HitCue),
+}
+
+impl About {
+    /// The hit that landed, once for each: `None` for what one led to.
+    #[must_use]
+    pub const fn landed(self) -> Option<HitCue> {
+        match self {
+            Self::Hit(hit) => Some(hit),
+            Self::Nothing | Self::Outcome(_) => None,
+        }
+    }
+
+    /// The hit behind it, its own or the one it's an outcome of: where the cue happened and how hard. Counting these
+    /// counts some hits twice.
+    #[must_use]
+    pub const fn hit_behind(self) -> Option<HitCue> {
+        match self {
+            Self::Hit(hit) | Self::Outcome(hit) => Some(hit),
+            Self::Nothing => None,
+        }
+    }
+}
+
 /// What a hit's cues carry: everything it landed with, for what presentation hangs on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HitCue {
-    /// Who it landed on. The cue's [`CueEvent::actor`] is who landed it.
+    /// Who it landed on. The cue's [`CueEvent::from`] is who landed it.
     pub target: ActorId,
     /// Which of the target's hurtboxes.
     pub hurtbox: u8,
@@ -64,19 +107,17 @@ pub struct HitCue {
 /// A presentation event, with exactly when it happened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CueEvent {
-    /// The mover, attacker, dodger, or target whose phase changed at the end of this step.
-    pub actor: ActorId,
+    pub from: CueFrom,
     /// What it is: E3's table says what that means.
     pub cue: Name,
     /// The world's tick on the step that published it.
     pub tick: u64,
-    /// When on the actor's own clock, in exact sub-ticks: under a time scale, this can lie anywhere
+    /// When on its actor's own clock, in exact sub-ticks: under a time scale, this can lie anywhere
     /// in the step, and a big step can publish several, in the order they happened.
     pub local_time: SimTime,
     /// How far into its move.
     pub move_time: SimDuration,
-    /// What a hit landed with, on the cues a hit publishes.
-    pub hit: Option<HitCue>,
+    pub about: About,
 }
 
 /// One step's cues: a swap's first, then its moves' in the order they fired, each actor's in time order, then

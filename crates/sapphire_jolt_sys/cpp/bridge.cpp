@@ -196,7 +196,7 @@ size_t StepMemory(const SjWorldConfig &config, const PhysicsSettings &settings)
 
 struct Layers final : public BroadPhaseLayerInterface, public ObjectVsBroadPhaseLayerFilter, public ObjectLayerPairFilter
 {
-    bool IsStatic(ObjectLayer layer) const { return groups == nullptr ? layer == cLayerStatic : layer >= groups->first_static; }
+    bool IsStatic(ObjectLayer layer) const { return groups == nullptr ? layer == cLayerStatic : layer >= groups->first_static && layer < groups->past_statics; }
 
     uint GetNumBroadPhaseLayers() const override { return cTreeCount; }
     BroadPhaseLayer GetBroadPhaseLayer(ObjectLayer layer) const override
@@ -264,6 +264,8 @@ struct World final : public WorldView
     void Step(float seconds, SjStepReport &out) override
     {
         temp.ResetPeak();
+        if (part != nullptr)
+            part->OnStep(seconds);
         out.overflow = uint32(system.Update(seconds, 1, &temp, &jobs));
         out.active_bodies = system.GetNumActiveBodies(EBodyType::RigidBody);
         out.temp_peak = temp.GetPeak();

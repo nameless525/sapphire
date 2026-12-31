@@ -146,6 +146,9 @@ fn solids() {
                 *is_there = false;
             } else if !*is_there {
                 let solid = match number % 5 {
+                    0 if step % 2 == 0 => {
+                        Solid { shape: SHAPE_CYLINDER, size: [0.9, 0.35, 0.0], ..character(pose) }
+                    }
                     0 => character(pose),
                     1 => falling(SHAPE_BOX, [2.5, 0.2, 2.5], pose),
                     2 => falling(SHAPE_BOX, [0.3; 3], pose),
@@ -243,6 +246,15 @@ fn figures() {
         }
     });
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in new grounds");
+    let joints = common::figure::joints();
+    let ((), counts) = counted(|| {
+        for wide in [1.5, 0.5, 1.0] {
+            let limit = [-wide, wide, -wide, 1.0, -0.5, 0.5];
+            assert_eq!(world.hold(0, &Joint { limit, ..joints[0] }), Status::OK);
+            assert_eq!(world.hold(1, &joints[1]), Status::OK);
+        }
+    });
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in new limits");
     for ground in &grounds {
         let (_, counts) = counted(|| assert_eq!(world.ground(ground), Status::OK));
         assert_eq!(counts, [0; 3]);

@@ -442,7 +442,7 @@ fn print_of(print: &ArchivedPrint) -> Print {
 
 /// A kind of ground as a footstep reads it: its name, what the step cue's `surface` is, and its print.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ground {
+pub struct GroundKind {
     /// Whether the contact is on terrain, which feathers snow more broadly than mesh ground.
     pub terrain: bool,
     pub name: Name,
@@ -456,7 +456,7 @@ pub struct Ground {
 /// footstep looks the ground under a foot up in, allocating nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceMap {
-    kinds: Vec<Ground>,
+    kinds: Vec<GroundKind>,
     /// A kind's place in `kinds`, by collider ID.
     by_collider: Vec<Option<u8>>,
     terrain: Option<u8>,
@@ -476,7 +476,7 @@ impl SurfaceMap {
         let kinds = surfaces
             .kinds
             .iter()
-            .map(|kind| Ground {
+            .map(|kind| GroundKind {
                 terrain: false,
                 name: Name::intern(kind.name.as_str()),
                 print: kind.print.as_ref().map(print_of),
@@ -519,7 +519,7 @@ impl SurfaceMap {
     /// The kind of ground collider `id` is: a collider of the set by its row, an ID past the set the terrain's.
     /// `None` for ground no row names, which plays the step cue's default.
     #[must_use]
-    pub fn ground(&self, id: u32) -> Option<Ground> {
+    pub fn ground(&self, id: u32) -> Option<GroundKind> {
         self.ground_on(id, || None)
     }
 
@@ -527,7 +527,7 @@ impl SurfaceMap {
     /// under the foot (M6 W13b), if the zone names any layer's kind, and `layer` is asked only then. A layer no
     /// row names, or none (`None`: off the tiles, or no tiles read), takes the terrain's kind.
     #[must_use]
-    pub fn ground_on(&self, id: u32, layer: impl FnOnce() -> Option<u8>) -> Option<Ground> {
+    pub fn ground_on(&self, id: u32, layer: impl FnOnce() -> Option<u8>) -> Option<GroundKind> {
         if self.past_terrain.is_some_and(|past| id as usize >= past) {
             return None;
         }
@@ -539,7 +539,7 @@ impl SurfaceMap {
             None => self.terrain,
         }?;
         let kind = *self.kinds.get(usize::from(place))?;
-        Some(Ground { terrain: id as usize >= self.by_collider.len(), ..kind })
+        Some(GroundKind { terrain: id as usize >= self.by_collider.len(), ..kind })
     }
 
     /// Whether it names a kind for any terrain layer (M6 W13b): only then does a footstep read the layers.

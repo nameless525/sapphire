@@ -7,7 +7,7 @@
 //! `model`: everything else hanging from them is stale until the next [`SolvePose::refresh`] or
 //! `finish`, which is what makes a solve cost a few joints rather than a skeleton.
 
-use sapphire_math::{Affine3A, Mat3A, Quat, Transform, Vec3};
+use sapphire_math::{Affine3A, Mat3A, Quat, Transform, Vec3, det};
 use sapphire_pose_formats::skeleton::NO_PARENT;
 
 use crate::model::model_of;
@@ -141,8 +141,11 @@ impl<'a> SolvePose<'a> {
     /// is kept up to date.
     pub fn translate(&mut self, joint: usize, by: Vec3) {
         let parent = self.parents[joint];
-        let local =
-            if parent == NO_PARENT { by } else { self.model[usize::from(parent)].matrix3.inverse() * by };
+        let local = if parent == NO_PARENT {
+            by
+        } else {
+            det::mat3a_inverse(&self.model[usize::from(parent)].matrix3) * by
+        };
         self.locals[joint].translation += local;
         self.model[joint] = model_of(self.parents[joint], &self.locals[joint], self.model);
     }

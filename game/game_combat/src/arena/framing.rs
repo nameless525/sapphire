@@ -1016,8 +1016,9 @@ fn run_fight(
     let grip = enemy::Grip { hand: 0, at: Mat4::IDENTITY };
     let sizes = enemy::Sizes::of(&enemy::Look::warrior());
     let parts = ArenaEnemy { warrior, blade: Some((blade, grip)), kind: 0, sizes };
-    let ground = ArenaGround::of_zone(colliders.ground.share(), spawns());
-    let mut actors = ArenaActors::new(player, parts, ArenaShot::Director, ground);
+    world.insert_resource(AloneOn(Ground::on(&colliders.ground.world)));
+    let place = ArenaPlace::at(spawns());
+    let mut actors = ArenaActors::new(player, parts, ArenaShot::Director, place);
     world.insert_resource(ArenaShot::Director.camera(spawns().player.position()));
     let director = actors.director().expect("this shot has one");
     director.set_tuning(tuning.clone()).expect("the tuning under test is valid");
@@ -1032,7 +1033,7 @@ fn run_fight(
 
     // Its first frame, as the app's: before anything's stepped.
     actors.drive_camera(dt, Vec2::ZERO, 0.0);
-    actors.present(&mut world, 1.0, Some(condition.aspect));
+    actors.present_alone(&mut world, 1.0, Some(condition.aspect));
     actors.director().expect("this shot has one").take_stats();
 
     'fight: loop {
@@ -1051,7 +1052,7 @@ fn run_fight(
         let tick = stepper.simulation().tick();
         let look = if looks { thumb(played, dt) } else { Vec2::ZERO };
         actors.drive_camera(dt, look, 0.0);
-        actors.present(&mut world, 1.0, Some(condition.aspect));
+        actors.present_alone(&mut world, 1.0, Some(condition.aspect));
 
         let framed = actors.framed().is_some();
         let (player_feet, enemy_feet) =

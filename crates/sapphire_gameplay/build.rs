@@ -10,7 +10,8 @@
 //! sidecar goes in: `sapphire_script` holds what it compiled to, and no game its source. Every `.timeline.ron`
 //! beside a set of moves' document goes in too (M3 Z5a), since a move names its cinematic by that file's
 //! name. So does every `.playable.ron` under `content/combat/` (M5 C8), since a cast member names its playable
-//! kind by its file's name. `replay::document` and `replay::cinematics` read them. Every
+//! kind by its file's name, and every `.prop.ron` in `content/props/` (M7 D3b), since a zone's props name their kinds.
+//! `replay::document` and `replay::cinematics` read them. Every
 //! `content/inputs/*.inputs.ron` goes in too (M4 R2), the scripted input a recording plays, which
 //! `replay::inputs` reads.
 //!
@@ -139,6 +140,15 @@ fn main() {
         );
         named.insert(kind.clone());
     }
+    // Every kind of prop (M7 D3b), which a zone names by its path: this reads no zone.
+    let props = root.join("content/props");
+    println!("cargo:rerun-if-changed={}", props.display());
+    let of_props = fs::read_dir(&props)
+        .expect("content/props")
+        .map(|entry| entry.expect("a directory entry").file_name().into_string().expect("a UTF-8 name"));
+    named.extend(
+        of_props.filter(|file| file.ends_with(".prop.ron")).map(|file| format!("content/props/{file}")),
+    );
     let mut kinds = BTreeSet::new();
     for (_, kind) in found.iter().filter(|(_, relative)| relative.ends_with(".enemy.ron")) {
         let file = kind.rsplit('/').next().expect("a file");

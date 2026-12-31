@@ -6,7 +6,8 @@
 use sapphire_core::Name;
 use sapphire_gameplay::replay::{self, Player, Replay, SCENARIOS};
 use sapphire_gameplay::{
-    ActorId, ActorSpawn, ControllerProfile, Faction, MoveSetId, ProfileId, SimConfig, Simulation, TickActions,
+    ActorId, ActorSpawn, ControllerProfile, CueFrom, Faction, MoveSetId, ProfileId, SimConfig, Simulation,
+    TickActions,
 };
 use sapphire_math::Vec3;
 use sapphire_moves::{EnemyDocument, EnemyPhaseDocument, MoveSetDocument};
@@ -85,7 +86,7 @@ impl Floor {
 
     /// A warrior facing `boss` from a step in front swipes until the boss's health moves, and the cues of
     /// the step it moved on.
-    fn hit(&mut self, boss: ActorId) -> Vec<(ActorId, Name)> {
+    fn hit(&mut self, boss: ActorId) -> Vec<(CueFrom, Name)> {
         let swinger = self.spawn(self.warrior, -1.0, SIDE_B);
         let was = self.health_of(boss);
         for _ in 0..200 {
@@ -94,7 +95,7 @@ impl Floor {
             }
             self.sim.step(&TickActions::NEUTRAL);
             if self.health_of(boss) != was {
-                let cues = self.sim.cues().map(|cue| (cue.actor, cue.cue)).collect();
+                let cues = self.sim.cues().map(|cue| (cue.from, cue.cue)).collect();
                 self.sim.despawn(swinger);
                 return cues;
             }
@@ -114,7 +115,8 @@ fn the_hit_that_crosses_a_phase_changes_the_brain_it_names_and_says_its_name() {
     let cues = floor.hit(boss);
     assert_eq!(floor.health_of(boss), 20, "half its health: past 750 and 500 at once");
     assert_eq!(Some(floor.mind_of(boss)), fierce, "the brain the second phase names");
-    let named: Vec<_> = cues.iter().filter(|(actor, _)| *actor == boss).map(|(_, cue)| *cue).collect();
+    let named: Vec<_> =
+        cues.iter().filter(|(from, _)| *from == CueFrom::Actor(boss)).map(|(_, cue)| *cue).collect();
     assert_eq!(named, [Name::new("enraged")], "the named phase it crossed, as the boss's own cue");
     let phases = floor.sim.move_library().phases(Some(floor.boss));
     assert_eq!(phases.phase_of(20, 40), Some(2), "what a script's on_phase is told");
@@ -152,7 +154,7 @@ fn a_phase_cue_uses_the_idle_targets_clock_at_resolution() {
     }
     floor.hit(boss);
     let cue = floor.sim.cues().find(|cue| cue.cue == Name::new("enraged")).unwrap();
-    assert_eq!(cue.actor, boss);
+    assert_eq!(cue.from, CueFrom::Actor(boss));
     assert_eq!(cue.local_time, floor.sim.actor(boss).unwrap().clock_now);
     assert_eq!(cue.move_time, sapphire_time::SimDuration::ZERO);
 }
@@ -201,7 +203,9 @@ fn the_recorded_boss_fight_enrages_its_boss_once() {
         let sim = player.simulation();
         let tick = sim.tick();
         enraged.extend(
-            sim.cues().filter(|cue| cue.actor == boss && cue.cue == Name::new("enraged")).map(|_| tick),
+            sim.cues()
+                .filter(|cue| cue.from == CueFrom::Actor(boss) && cue.cue == Name::new("enraged"))
+                .map(|_| tick),
         );
         let view = sim.actor(boss).expect("there");
         if fierce_at.is_none() && view.brain.mind() == fierce {

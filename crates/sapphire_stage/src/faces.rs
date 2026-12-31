@@ -68,7 +68,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_math::{Mat3, Mat4, Quat, Vec3};
 use sapphire_render::{CharacterFace, CharacterLighting, FaceExpression, HeadBasis};
 
-use crate::extract::RenderPose;
+use crate::bodies::RenderPose;
 use crate::orbit::OrbitCamera;
 
 /// What the sandbox's face flags change in the materials it uploads, which the stage applies to every
@@ -134,7 +134,7 @@ impl FaceRig {
 
     /// The head's pose for the renderer: no joints, its morph weights.
     pub(crate) fn render_pose(&self) -> RenderPose {
-        RenderPose { palette: Vec::new(), morph_weights: self.morph_weights().to_vec() }
+        RenderPose::new(Vec::new(), self.morph_weights().to_vec())
     }
 }
 
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(weights(0.0, (1.0, -0.5)), [0.0, 0.0, 1.0, 0.0, 0.0, 0.5], "toward the head's left, down");
         assert_eq!(weights(0.0, (-1.0, 1.0)), [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
         let pose = rig(0.0, 0.0, 0.0, 0.0).render_pose();
-        assert!(pose.palette.is_empty(), "the head has no joints");
+        assert!(pose.palette().is_empty(), "the head has no joints");
         // Only the eyes' layouts move the eyes.
         for layout in FaceLayout::ALL {
             let moved =

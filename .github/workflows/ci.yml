@@ -1411,8 +1411,8 @@ jobs:
       - name: A voice language fetched and deleted
         if: matrix.lane == 'the-rest'
         run: python3 .github/scripts/app_tests_bundle.py run voice_packs -- --ignored
-      # A zone trip under the game's wipe: every frame it covers is the same picture, and the zone changes
-      # only under it (M3 W4).
+      # A zone trip under the game's wipe: every frame it covers is the same picture, but for how far the load has
+      # got once it takes long, and the zone changes only under it (M3 W4).
       - name: A zone trip in the game
         if: matrix.lane == 'the-rest'
         run: python3 .github/scripts/app_tests_bundle.py run zone_trip -- --ignored

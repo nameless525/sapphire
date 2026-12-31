@@ -22,7 +22,7 @@ use support::{another_value, value_of};
 const YARD: &str = r##"// A yard.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [
@@ -331,7 +331,7 @@ fn an_id_both_sides_take_is_a_conflict_never_renumbered() {
 #[test]
 fn what_has_no_model_merges_by_lines_and_says_so() {
     let ours = YARD.replace("cell_size: 16.0", "cell_size: 32.0");
-    let older = YARD.replace("version: 2", "version: 1").replace("intensity: 6.0", "intensity: 5.0");
+    let older = YARD.replace("version: 3", "version: 1").replace("intensity: 6.0", "intensity: 5.0");
     let merged = merge(Path::new(ZONE), YARD, &ours, &older);
     let How::ByLines { why } = &merged.how else { panic!("{merged:?}") };
     assert!(why.contains("different versions") && why.contains("theirs 1"), "{why}");
@@ -969,7 +969,7 @@ fn a_file_both_sides_add_merges_by_lines_and_says_so() {
 /// result: a clean one isn't turned into a conflict.
 #[test]
 fn sides_this_build_cant_read_keep_the_line_merge() {
-    let newer = YARD.replace("version: 2", "version: 99");
+    let newer = YARD.replace("version: 3", "version: 99");
     let ours = newer.replace("// A yard.", "// The yard.");
     let theirs = newer.replace("intensity: 6.0", "intensity: 7.0");
     let merged = merge(Path::new(ZONE), &newer, &ours, &theirs);

@@ -7,7 +7,9 @@ use sapphire_audio::{
 use sapphire_camera::{CameraDirector, CameraTuning, ShakeId};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::{EntityClock, WorldClock};
-use sapphire_gameplay::{ActorId, ActorTable, ActorView, CueEvent, EncounterPhase, HitCue, Simulation};
+use sapphire_gameplay::{
+    ActorId, ActorTable, ActorView, CueEvent, CueFrom, EncounterPhase, HitCue, Simulation,
+};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{EnemyPhase, Weight};
 use sapphire_render::PostVariants;
@@ -494,7 +496,9 @@ impl CueDispatcher {
     }
 
     pub(crate) fn fire(&mut self, event: &CueEvent, step: &mut CueStep<'_>) {
-        self.fire_on(event.cue, Site::Actor { actor: event.actor, hit: event.hit }, step);
+        let CueFrom::Actor(actor) = event.from;
+        // An outcome's row plays where its hit landed, as the hit's own does.
+        self.fire_on(event.cue, Site::Actor { actor, hit: event.about.hit_behind() }, step);
     }
 
     fn fire_on(&mut self, cue: Name, site: Site, step: &mut CueStep<'_>) {
@@ -1032,6 +1036,7 @@ fn screen_point(view_projection: Mat4, point: Vec3) -> Option<Vec2> {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_gameplay::About;
     use sapphire_gameplay::HitOutcome;
     use sapphire_look::VfxFrame;
     use sapphire_math::Vec4;
@@ -1131,12 +1136,12 @@ mod tests {
 
     fn event(cue: &str, hit: Option<HitCue>) -> CueEvent {
         CueEvent {
-            actor: ATTACKER,
+            from: CueFrom::Actor(ATTACKER),
             cue: Name::new(cue),
             tick: 0,
             local_time: SimTime::ZERO,
             move_time: SimDuration::ZERO,
-            hit,
+            about: hit.map_or(About::Nothing, About::Hit),
         }
     }
 
@@ -1736,9 +1741,8 @@ mod tests {
         let by_attacker = event("hit", Some(hit(Weight::Light)));
         // The same blow struck back: the target's, landing on the attacker.
         let struck = HitCue { target: ATTACKER, ..hit(Weight::Light) };
-        let by_target =
-            CueEvent { actor: by_attacker.hit.expect("a hit").target, hit: Some(struck), ..by_attacker };
-        for (cue, whose) in [(by_attacker, ATTACKER), (by_target, by_target.actor)] {
+        let by_target = CueEvent { from: CueFrom::Actor(TARGET), about: About::Hit(struck), ..by_attacker };
+        for (cue, whose) in [(by_attacker, ATTACKER), (by_target, TARGET)] {
             let (plain, tinted) = (colors("cut_spark", cue, false), colors("cut_spark", cue, true));
             let told = plain.iter().zip(&tinted).filter(|(a, b)| **b == **a * tint_of(whose)).count();
             let kept = plain.iter().zip(&tinted).filter(|(a, b)| a == b).count();
@@ -1881,7 +1885,7 @@ mod tests {
         let mut dispatcher = dispatcher(vec![with_effect("gone", EffectPlace::Feet, EffectOwner::World)]);
         let mut sinks = Sinks::new();
         let stranger = ActorId::from_raw(9).expect("not zero");
-        sinks.read(&mut dispatcher, 1, &[CueEvent { actor: stranger, ..event("gone", None) }]);
+        sinks.read(&mut dispatcher, 1, &[CueEvent { from: CueFrom::Actor(stranger), ..event("gone", None) }]);
         assert_eq!(dispatcher.stats().effects_dropped, 1);
         assert_eq!(dispatcher.stats().effects, 0);
     }

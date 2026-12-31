@@ -33,9 +33,9 @@
                 LeftLowerArm: (x: 0.3, y: -34.3, z: -1),
                 LeftHand: (x: 4.5, y: 0.9, z: -0.5),
                 RightShoulder: (x: 0.6, y: 1.7, z: -1.2),
-                RightUpperArm: (x: -2, y: -13.7, z: 66.1),
-                RightLowerArm: (x: -25.6, y: 63.4, z: 2.9),
-                RightHand: (x: -84.3, y: -11.5, z: 48.6),
+                RightUpperArm: (x: -8.00042, y: -13.49978, z: 69.37005),
+                RightLowerArm: (x: -61.25467, y: 63.44226, z: 2.99689),
+                RightHand: (x: -52.52431, y: -41.66645, z: 35.88393),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),
@@ -86,9 +86,9 @@
                 LeftLowerArm: (x: 0.3, y: -33.3, z: -0.9),
                 LeftHand: (x: 4.3, y: 1, z: -0.5),
                 RightShoulder: (x: 0.6, y: 1.7, z: -1),
-                RightUpperArm: (x: -2.4, y: -13.8, z: 66.1),
-                RightLowerArm: (x: -25.6, y: 63.8, z: 3),
-                RightHand: (x: -84.2, y: -12.1, z: 48.8),
+                RightUpperArm: (x: -7.88582, y: -13.60838, z: 69.12115),
+                RightLowerArm: (x: -61.31216, y: 63.84355, z: 3.04964),
+                RightHand: (x: -52.54208, y: -41.84806, z: 35.76631),
             }),
 
             (tick: 2, ease: Linear, hips: (-0.011, -0.058, -0.009), pose: {
@@ -110,9 +110,9 @@
                 LeftLowerArm: (x: 0.3, y: -32.2, z: -0.9),
                 LeftHand: (x: 4.1, y: 1, z: -0.4),
                 RightShoulder: (x: 0.6, y: 1.7, z: -0.9),
-                RightUpperArm: (x: -2.8, y: -13.9, z: 66.2),
-                RightLowerArm: (x: -25.6, y: 64.2, z: 3),
-                RightHand: (x: -84.2, y: -12.5, z: 49),
+                RightUpperArm: (x: -8.06544, y: -13.70098, z: 69.10321),
+                RightLowerArm: (x: -61.24692, y: 64.24217, z: 3.10335),
+                RightHand: (x: -52.62446, y: -42.07225, z: 35.7673),
             }),
 
             (tick: 3, ease: Linear, hips: (-0.007, -0.06, -0.011), pose: {
@@ -134,9 +134,9 @@
                 LeftLowerArm: (x: 0.2, y: -31, z: -0.8),
                 LeftHand: (x: 3.9, y: 1.1, z: -0.3),
                 RightShoulder: (x: 0.6, y: 1.8, z: -0.7),
-                RightUpperArm: (x: -3.1, y: -14, z: 66.1),
-                RightLowerArm: (x: -25.6, y: 64.6, z: 3.1),
-                RightHand: (x: -84.4, y: -12.7, z: 49.1),
+                RightUpperArm: (x: -8.34247, y: -13.78613, z: 69.01951),
+                RightLowerArm: (x: -61.3994, y: 64.64353, z: 3.15942),
+                RightHand: (x: -52.69356, y: -42.36212, z: 35.67907),
             }),
 
             (tick: 4, ease: Linear, hips: (-0.003, -0.063, -0.012), pose: {
@@ -158,9 +158,9 @@
                 LeftLowerArm: (x: 0.2, y: -30, z: -0.8),
                 LeftHand: (x: 3.8, y: 1.2, z: -0.3),
                 RightShoulder: (x: 0.7, y: 1.8, z: -0.5),
-                RightUpperArm: (x: -3.3, y: -14, z: 66.1),
-                RightLowerArm: (x: -25.5, y: 65, z: 3.1),
-                RightHand: (x: -84.6, y: -12.9, z: 49.3),
+                RightUpperArm: (x: -8.44004, y: -13.78209, z: 68.96667),
+                RightLowerArm: (x: -61.42272, y: 65.04229, z: 3.21658),
+                RightHand: (x: -52.78767, y: -42.63649, z: 35.66422),
             }),
 
             (tick: 5, ease: Linear, hips: (0.002, -0.065, -0.014), pose: {
@@ -181,9 +181,9 @@
                 LeftLowerArm: (x: 0.2, y: -29.2, z: -0.8),
                 LeftHand: (x: 3.6, y: 1.3, z: -0.2),
                 RightShoulder: (x: 0.7, y: 1.8, z: -0.3),
-                RightUpperArm: (x: -3.5, y: -14.1, z: 65.9),
-                RightLowerArm: (x: -25.4, y: 65.3, z: 3.1),
-                RightHand: (x: -84.8, y: -13, z: 49.5),
+                RightUpperArm: (x: -8.65972, y: -13.87049, z: 68.77869),
+                RightLowerArm: (x: -61.40596, y: 65.34131, z: 3.26052),
+                RightHand: (x: -52.91725, y: -42.90361, z: 35.73876),
             }),
 
             (tick: 6, ease: Linear, hips: (0.007, -0.066, -0.014), pose: {
@@ -203,9 +203,9 @@
                 LeftUpperArm: (x: 22.4, y: 30.4, z: -62.3),
                 LeftLowerArm: (x: 0.2, y: -29, z: -0.8),
                 RightShoulder: (x: 0.7, y: 1.9, z: -0.1),
-                RightUpperArm: (x: -3.8, y: -14.1, z: 65.8),
-                RightLowerArm: (x: -25.4, y: 65.5, z: 3.2),
-                RightHand: (x: -85.1, y: -13, z: 49.8),
+                RightUpperArm: (x: -8.92383, y: -13.85686, z: 68.68537),
+                RightLowerArm: (x: -61.75233, y: 65.54356, z: 3.29146),
+                RightHand: (x: -53.09459, y: -43.22106, z: 35.87993),
             }),
 
             (tick: 7, ease: Linear, hips: (0.011, -0.068, -0.015), pose: {
@@ -226,9 +226,9 @@
                 LeftUpperArm: (x: 22.5, y: 30.5, z: -62.3),
                 LeftLowerArm: (x: 0.2, y: -29.2, z: -0.8),
                 RightShoulder: (x: 0.7, y: 1.9, z: 0.2),
-                RightUpperArm: (x: -4, y: -14.1, z: 65.6),
-                RightLowerArm: (x: -25.4, y: 65.7, z: 3.2),
-                RightHand: (x: -85.2, y: -13.2, z: 50.2),
+                RightUpperArm: (x: -8.89001, y: -13.86363, z: 68.35512),
+                RightLowerArm: (x: -61.87326, y: 65.74303, z: 3.32205),
+                RightHand: (x: -53.287, y: -43.4666, z: 36.11497),
             }),
 
             (tick: 8, ease: Linear, hips: (0.015, -0.068, -0.015), pose: {
@@ -250,9 +250,9 @@
                 LeftLowerArm: (x: 0.2, y: -29.8, z: -0.8),
                 LeftHand: (x: 3.7, y: 1.2, z: -0.3),
                 RightShoulder: (x: 0.7, y: 1.9, z: 0.4),
-                RightUpperArm: (x: -4.2, y: -14.2, z: 65.5),
-                RightLowerArm: (x: -25.4, y: 65.8, z: 3.2),
-                RightHand: (x: -85.2, y: -13.4, z: 50.6),
+                RightUpperArm: (x: -8.73387, y: -13.97997, z: 68.0531),
+                RightLowerArm: (x: -62.00541, y: 65.84287, z: 3.33766),
+                RightHand: (x: -53.44359, y: -43.5946, z: 36.3658),
             }),
 
             (tick: 9, ease: Linear, hips: (0.018, -0.067, -0.015), pose: {
@@ -274,9 +274,9 @@
                 LeftLowerArm: (x: 0.2, y: -30.8, z: -0.8),
                 LeftHand: (x: 3.9, y: 1.1, z: -0.3),
                 RightShoulder: (x: 0.7, y: 1.9, z: 0.7),
-                RightUpperArm: (x: -4.4, y: -14.2, z: 65.2),
-                RightLowerArm: (x: -25.4, y: 65.9, z: 3.2),
-                RightHand: (x: -85.1, y: -13.7, z: 51.2),
+                RightUpperArm: (x: -8.32894, y: -14.01316, z: 67.41165),
+                RightLowerArm: (x: -62.15579, y: 65.94274, z: 3.35344),
+                RightHand: (x: -53.66641, y: -43.69368, z: 36.79165),
             }),
 
             (tick: 10, ease: Linear, hips: (0.022, -0.066, -0.014), pose: {
@@ -298,9 +298,9 @@
                 LeftLowerArm: (x: 0.2, y: -32.1, z: -0.9),
                 LeftHand: (x: 4.1, y: 1.1, z: -0.4),
                 RightShoulder: (x: 0.7, y: 1.9, z: 1.1),
-                RightUpperArm: (x: -4.6, y: -14.2, z: 64.9),
-                RightLowerArm: (x: -25.4, y: 65.8, z: 3.2),
-                RightHand: (x: -85, y: -13.9, z: 51.9),
+                RightUpperArm: (x: -7.91276, y: -14.04608, z: 66.7641),
+                RightLowerArm: (x: -62.36717, y: 65.84343, z: 3.33839),
+                RightHand: (x: -53.95091, y: -43.76846, z: 37.37668),
             }),
 
             (tick: 11, ease: Linear, hips: (0.025, -0.063, -0.013), pose: {
@@ -321,9 +321,9 @@
                 LeftLowerArm: (x: 0.3, y: -33.4, z: -0.9),
                 LeftHand: (x: 4.4, y: 1, z: -0.5),
                 RightShoulder: (x: 0.7, y: 1.8, z: 1.5),
-                RightUpperArm: (x: -4.8, y: -14.2, z: 64.5),
-                RightLowerArm: (x: -25.5, y: 65.8, z: 3.2),
-                RightHand: (x: -84.9, y: -14, z: 52.7),
+                RightUpperArm: (x: -7.37992, y: -14.08436, z: 65.95039),
+                RightLowerArm: (x: -62.79492, y: 65.84401, z: 3.33921),
+                RightHand: (x: -54.25452, y: -43.77226, z: 38.06484),
             }),
 
             (tick: 12, ease: Linear, hips: (0.029, -0.06, -0.012), pose: {
@@ -345,9 +345,9 @@
                 LeftLowerArm: (x: 0.3, y: -34.9, z: -1),
                 LeftHand: (x: 4.6, y: 0.8, z: -0.6),
                 RightShoulder: (x: 0.8, y: 1.8, z: 1.9),
-                RightUpperArm: (x: -4.9, y: -14.2, z: 64.1),
-                RightLowerArm: (x: -25.5, y: 65.6, z: 3.2),
-                RightHand: (x: -84.7, y: -14.2, z: 53.4),
+                RightUpperArm: (x: -6.73436, y: -14.12251, z: 65.13373),
+                RightLowerArm: (x: -63.00959, y: 65.64506, z: 3.30903),
+                RightHand: (x: -54.50063, y: -43.7146, z: 38.676),
             }),
 
             (tick: 13, ease: Linear, hips: (0.032, -0.056, -0.01), pose: {
@@ -369,9 +369,9 @@
                 LeftLowerArm: (x: 0.3, y: -36.4, z: -1),
                 LeftHand: (x: 4.9, y: 0.7, z: -0.7),
                 RightShoulder: (x: 0.8, y: 1.8, z: 2.2),
-                RightUpperArm: (x: -5, y: -14.2, z: 63.8),
-                RightLowerArm: (x: -25.6, y: 65.4, z: 3.2),
-                RightHand: (x: -84.5, y: -14.4, z: 53.9),
+                RightUpperArm: (x: -6.21017, y: -14.15103, z: 64.48754),
+                RightLowerArm: (x: -63.25233, y: 65.44608, z: 3.27935),
+                RightHand: (x: -54.6501, y: -43.62579, z: 39.0965),
             }),
 
             (tick: 14, ease: Linear, hips: (0.035, -0.052, -0.009), pose: {
@@ -392,9 +392,9 @@
                 LeftLowerArm: (x: 0.4, y: -37.9, z: -1.1),
                 LeftHand: (x: 5.2, y: 0.6, z: -0.8),
                 RightShoulder: (x: 0.8, y: 1.7, z: 2.4),
-                RightUpperArm: (x: -4.9, y: -14.2, z: 63.5),
-                RightLowerArm: (x: -25.7, y: 65.1, z: 3.1),
-                RightHand: (x: -84.2, y: -14.6, z: 54.2),
+                RightUpperArm: (x: -5.64719, y: -14.17295, z: 63.91102),
+                RightLowerArm: (x: -63.23128, y: 65.14457, z: 3.23459),
+                RightHand: (x: -54.70998, y: -43.44506, z: 39.39959),
             }),
 
             (tick: 15, ease: Linear, hips: (0.037, -0.048, -0.007), pose: {
@@ -416,9 +416,9 @@
                 LeftLowerArm: (x: 0.4, y: -39.5, z: -1.1),
                 LeftHand: (x: 5.5, y: 0.4, z: -0.9),
                 RightShoulder: (x: 0.7, y: 1.7, z: 2.4),
-                RightUpperArm: (x: -4.8, y: -14.1, z: 63.4),
-                RightLowerArm: (x: -25.8, y: 64.7, z: 3.1),
-                RightHand: (x: -83.9, y: -15, z: 54.2),
+                RightUpperArm: (x: -5.15351, y: -14.08762, z: 63.60438),
+                RightLowerArm: (x: -63.18034, y: 64.74577, z: 3.1769),
+                RightHand: (x: -54.62187, y: -43.31274, z: 39.32153),
             }),
 
             (tick: 16, ease: Linear, hips: (0.039, -0.044, -0.005), pose: {
@@ -439,9 +439,9 @@
                 LeftLowerArm: (x: 0.5, y: -41.4, z: -1.2),
                 LeftHand: (x: 5.9, y: 0.2, z: -1.1),
                 RightShoulder: (x: 0.7, y: 1.6, z: 2.5),
-                RightUpperArm: (x: -4.6, y: -14, z: 63.2),
-                RightLowerArm: (x: -25.9, y: 64.3, z: 3),
-                RightHand: (x: -83.6, y: -15.6, z: 54.1),
+                RightUpperArm: (x: -4.48468, y: -14.00362, z: 63.13225),
+                RightLowerArm: (x: -63.032, y: 64.34435, z: 3.12039),
+                RightHand: (x: -54.43872, y: -43.20476, z: 39.0022),
             }),
 
             (tick: 17, ease: Linear, hips: (0.041, -0.04, -0.003), pose: {
@@ -463,9 +463,9 @@
                 LeftLowerArm: (x: 0.5, y: -43.6, z: -1.3),
                 LeftHand: (x: 6.3, z: -1.3),
                 RightShoulder: (x: 0.7, y: 1.5, z: 2.5),
-                RightUpperArm: (x: -4.4, y: -13.9, z: 63.1),
-                RightLowerArm: (x: -26.1, y: 63.8, z: 2.9),
-                RightHand: (x: -83.3, y: -16.4, z: 54),
+                RightUpperArm: (x: -3.81094, y: -13.91552, z: 62.76361),
+                RightLowerArm: (x: -62.89908, y: 63.84315, z: 3.05221),
+                RightHand: (x: -54.28086, y: -43.21492, z: 38.63028),
             }),
 
             (tick: 18, ease: Linear, hips: (0.041, -0.037, -0.002), pose: {
@@ -486,9 +486,9 @@
                 LeftUpperArm: (x: 19.6, y: 31.6, z: -58.3),
                 LeftLowerArm: (x: 0.6, y: -45.8, z: -1.4),
                 LeftHand: (x: 6.8, y: -0.3, z: -1.6),
-                RightUpperArm: (x: -4.2, y: -13.8, z: 62.9),
-                RightLowerArm: (x: -26.2, y: 63.1, z: 2.9),
-                RightHand: (x: -82.9, y: -17.2, z: 53.8),
+                RightUpperArm: (x: -3.0753, y: -13.82269, z: 62.30045),
+                RightLowerArm: (x: -62.73048, y: 63.14495, z: 2.96123),
+                RightHand: (x: -54.06927, y: -43.13979, z: 38.21158),
             }),
 
             (tick: 19, ease: Linear, hips: (0.041, -0.034, 0), pose: {
@@ -510,9 +510,9 @@
                 LeftLowerArm: (x: 0.7, y: -48.1, z: -1.6),
                 LeftHand: (x: 7.2, y: -0.6, z: -1.8),
                 RightShoulder: (x: 0.7, y: 1.4, z: 2.5),
-                RightUpperArm: (x: -3.9, y: -13.7, z: 62.7),
-                RightLowerArm: (x: -26.3, y: 62.4, z: 2.8),
-                RightHand: (x: -82.6, y: -17.9, z: 53.7),
+                RightUpperArm: (x: -2.2902, y: -13.72462, z: 61.84272),
+                RightLowerArm: (x: -62.58708, y: 62.44425, z: 2.87431),
+                RightHand: (x: -53.91801, y: -43.11744, z: 37.88237),
             }),
 
             (tick: 20, ease: Linear, hips: (0.041, -0.031, 0.002), pose: {
@@ -534,9 +534,9 @@
                 LeftLowerArm: (x: 0.8, y: -50.3, z: -1.7),
                 LeftHand: (x: 7.6, y: -0.9, z: -2.1),
                 RightShoulder: (x: 0.7, y: 1.2, z: 2.5),
-                RightUpperArm: (x: -3.5, y: -13.6, z: 62.6),
-                RightLowerArm: (x: -26.5, y: 61.6, z: 2.7),
-                RightHand: (x: -82.2, y: -18.4, z: 53.7),
+                RightUpperArm: (x: -1.40043, y: -13.61975, z: 61.49208),
+                RightLowerArm: (x: -62.53978, y: 61.64379, z: 2.78009),
+                RightHand: (x: -53.83169, y: -42.9626, z: 37.82232),
             }),
 
             (tick: 21, ease: Linear, hips: (0.041, -0.027, 0.004), pose: {
@@ -558,9 +558,9 @@
                 LeftLowerArm: (x: 0.9, y: -52.4, z: -1.8),
                 LeftHand: (x: 8, y: -1.2, z: -2.4),
                 RightShoulder: (x: 0.6, y: 1.1, z: 2.5),
-                RightUpperArm: (x: -3.1, y: -13.5, z: 62.4),
-                RightLowerArm: (x: -26.6, y: 60.8, z: 2.6),
-                RightHand: (x: -81.9, y: -18.5, z: 53.9),
+                RightUpperArm: (x: -0.5124, y: -13.50942, z: 61.04788),
+                RightLowerArm: (x: -62.6526, y: 60.84356, z: 2.69094),
+                RightHand: (x: -53.83641, y: -42.71192, z: 38.06129),
             }),
 
             (tick: 22, ease: Linear, hips: (0.041, -0.024, 0.006), pose: {
@@ -582,9 +582,9 @@
                 LeftLowerArm: (x: 1, y: -54.4, z: -1.9),
                 LeftHand: (x: 8.4, y: -1.5, z: -2.7),
                 RightShoulder: (x: 0.6, y: 1, z: 2.5),
-                RightUpperArm: (x: -2.6, y: -13.3, z: 62.3),
-                RightLowerArm: (x: -26.7, y: 59.9, z: 2.5),
-                RightHand: (x: -81.4, y: -18.2, z: 54),
+                RightUpperArm: (x: 0.23071, y: -13.29482, z: 60.84021),
+                RightLowerArm: (x: -62.5949, y: 59.94321, z: 2.59561),
+                RightHand: (x: -53.82908, y: -42.17847, z: 38.53687),
             }),
 
             (tick: 23, ease: Linear, hips: (0.041, -0.021, 0.008), pose: {
@@ -607,9 +607,9 @@
                 LeftLowerArm: (x: 1.1, y: -56.2, z: -2.1),
                 LeftHand: (x: 8.6, y: -1.9, z: -3),
                 RightShoulder: (x: 0.6, y: 0.8, z: 2.4),
-                RightUpperArm: (x: -1.9, y: -13.1, z: 62.2),
-                RightLowerArm: (x: -26.8, y: 59, z: 2.4),
-                RightHand: (x: -80.7, y: -17.5, z: 53.9),
+                RightUpperArm: (x: 1.04728, y: -13.07541, z: 60.69904),
+                RightLowerArm: (x: -62.47218, y: 59.04263, z: 2.50527),
+                RightHand: (x: -53.68356, y: -41.27488, z: 39.04559),
             }),
 
             (tick: 24, ease: Linear, hips: (0.041, -0.02, 0.009), pose: {
@@ -632,9 +632,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.8, z: -2.2),
                 LeftHand: (x: 8.8, y: -2.2, z: -3.3),
                 RightShoulder: (x: 0.5, y: 0.7, z: 2.2),
-                RightUpperArm: (x: -1.1, y: -12.9, z: 62.1),
-                RightLowerArm: (x: -26.9, y: 57.9, z: 2.3),
-                RightHand: (x: -80, y: -16.7, z: 53.8),
+                RightUpperArm: (x: 1.97297, y: -12.85228, z: 60.56494),
+                RightLowerArm: (x: -62.41669, y: 57.94249, z: 2.40133),
+                RightHand: (x: -53.51177, y: -40.31251, z: 39.56601),
             }),
 
             (tick: 25, ease: Linear, hips: (0.041, -0.018, 0.01), pose: {
@@ -657,9 +657,9 @@
                 LeftLowerArm: (x: 1.3, y: -59.4, z: -2.4),
                 LeftHand: (x: 8.9, y: -2.6, z: -3.6),
                 RightShoulder: (x: 0.5, y: 0.5, z: 2.1),
-                RightUpperArm: (x: -0.3, y: -12.7, z: 62),
-                RightLowerArm: (x: -27, y: 56.8, z: 2.2),
-                RightHand: (x: -79.2, y: -15.7, z: 53.5),
+                RightUpperArm: (x: 2.64794, y: -12.63687, z: 60.55385),
+                RightLowerArm: (x: -62.18237, y: 56.84192, z: 2.30337),
+                RightHand: (x: -53.24965, y: -39.19681, z: 40.03552),
             }),
 
             (tick: 26, ease: Linear, hips: (0.041, -0.018, 0.011), pose: {
@@ -682,9 +682,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.1, z: -2.5),
                 LeftHand: (x: 9, y: -3, z: -4),
                 RightShoulder: (x: 0.4, y: 0.4, z: 1.8),
-                RightUpperArm: (x: 0.7, y: -12.4, z: 62),
-                RightLowerArm: (x: -27.1, y: 55.6, z: 2.1),
-                RightHand: (x: -78.4, y: -14.5, z: 53.2),
+                RightUpperArm: (x: 3.52205, y: -12.31902, z: 60.64377),
+                RightLowerArm: (x: -62.04326, y: 55.64156, z: 2.20313),
+                RightHand: (x: -52.93993, y: -37.95669, z: 40.53381),
             }),
 
             (tick: 27, ease: Linear, hips: (0.04, -0.018, 0.011), pose: {
@@ -706,9 +706,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.7, z: -2.6),
                 LeftHand: (x: 9, y: -3.4, z: -4.4),
                 RightShoulder: (x: 0.4, y: 0.2, z: 1.6),
-                RightUpperArm: (x: 1.5, y: -12, z: 61.9),
-                RightLowerArm: (x: -27.2, y: 54.1, z: 2),
-                RightHand: (x: -77.6, y: -13.4, z: 53.2),
+                RightUpperArm: (x: 4.33057, y: -11.90281, z: 60.5808),
+                RightLowerArm: (x: -61.92831, y: 54.14162, z: 2.08636),
+                RightHand: (x: -52.76207, y: -36.81806, z: 41.29928),
             }),
 
             (tick: 28, ease: Linear, hips: (0.039, -0.019, 0.011), pose: {
@@ -731,9 +731,9 @@
                 LeftLowerArm: (x: 1.6, y: -62, z: -2.6),
                 LeftHand: (x: 9.1, y: -3.9, z: -4.8),
                 RightShoulder: (x: 0.3, y: 0.1, z: 1.4),
-                RightUpperArm: (x: 2.5, y: -11.5, z: 61.9),
-                RightLowerArm: (x: -27.3, y: 52.4, z: 1.9),
-                RightHand: (x: -76.7, y: -12.1, z: 53.1),
+                RightUpperArm: (x: 5.21994, y: -11.38985, z: 60.67882),
+                RightLowerArm: (x: -61.73231, y: 52.4417, z: 1.9639),
+                RightHand: (x: -52.49729, y: -35.50394, z: 42.06787),
             }),
 
             (tick: 29, ease: Linear, hips: (0.037, -0.019, 0.011), pose: {
@@ -756,9 +756,9 @@
                 LeftLowerArm: (x: 1.6, y: -62.1, z: -2.6),
                 LeftHand: (x: 9.3, y: -4.3, z: -5.2),
                 RightShoulder: (x: 0.3, y: -0.1, z: 1.2),
-                RightUpperArm: (x: 3.5, y: -11.1, z: 61.8),
-                RightLowerArm: (x: -27.4, y: 50.6, z: 1.8),
-                RightHand: (x: -76, y: -10.7, z: 53),
+                RightUpperArm: (x: 5.98837, y: -10.98669, z: 60.72849),
+                RightLowerArm: (x: -61.67571, y: 50.64193, z: 1.84448),
+                RightHand: (x: -52.23824, y: -34.29898, z: 42.76799),
             }),
 
             (tick: 30, ease: Linear, hips: (0.034, -0.021, 0.011), pose: {
@@ -781,9 +781,9 @@
                 LeftLowerArm: (x: 1.6, y: -62, z: -2.6),
                 LeftHand: (x: 9.5, y: -4.8, z: -5.6),
                 RightShoulder: (x: 0.2, y: -0.4, z: 1),
-                RightUpperArm: (x: 4.6, y: -10.5, z: 61.8),
-                RightLowerArm: (x: -27.5, y: 48.8, z: 1.7),
-                RightHand: (x: -75.3, y: -9, z: 52.9),
+                RightUpperArm: (x: 6.60063, y: -10.40017, z: 60.97437),
+                RightLowerArm: (x: -61.54158, y: 48.84183, z: 1.73391),
+                RightHand: (x: -51.96287, y: -32.99058, z: 43.59278),
             }),
 
             (tick: 31, ease: Linear, hips: (0.031, -0.023, 0.012), pose: {
@@ -806,9 +806,9 @@
                 LeftLowerArm: (x: 1.6, y: -61.8, z: -2.6),
                 LeftHand: (x: 9.7, y: -5.1, z: -5.9),
                 RightShoulder: (x: 0.1, y: -0.6, z: 0.8),
-                RightUpperArm: (x: 5.7, y: -10, z: 61.9),
-                RightLowerArm: (x: -27.5, y: 46.9, z: 1.6),
-                RightHand: (x: -74.8, y: -7.1, z: 52.8),
+                RightUpperArm: (x: 6.96762, y: -9.93361, z: 61.40444),
+                RightLowerArm: (x: -61.38728, y: 46.94174, z: 1.62565),
+                RightHand: (x: -51.70904, y: -31.77191, z: 44.41937),
             }),
 
             (tick: 32, ease: Linear, hips: (0.028, -0.025, 0.012), pose: {
@@ -830,9 +830,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.5, z: -2.6),
                 LeftHand: (x: 9.9, y: -5.4, z: -6.2),
                 RightShoulder: (x: 0.1, y: -0.7, z: 0.6),
-                RightUpperArm: (x: 7, y: -9.4, z: 61.9),
-                RightLowerArm: (x: -27.6, y: 45, z: 1.5),
-                RightHand: (x: -74.5, y: -5, z: 52.6),
+                RightUpperArm: (x: 7.28034, y: -9.38591, z: 61.80504),
+                RightLowerArm: (x: -61.40502, y: 45.04164, z: 1.52515),
+                RightHand: (x: -51.42982, y: -30.6049, z: 45.14745),
             }),
 
             (tick: 33, ease: Linear, hips: (0.024, -0.028, 0.012), pose: {
@@ -854,9 +854,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.2, z: -2.5),
                 LeftHand: (x: 10.1, y: -5.7, z: -6.4),
                 RightShoulder: (y: -0.9, z: 0.5),
-                RightUpperArm: (x: 8.2, y: -8.8, z: 62),
-                RightLowerArm: (x: -27.6, y: 43.2, z: 1.4),
-                RightHand: (x: -74.2, y: -3, z: 52.5),
+                RightUpperArm: (x: 7.60538, y: -8.83686, z: 62.22755),
+                RightLowerArm: (x: -61.34319, y: 43.24123, z: 1.43595),
+                RightHand: (x: -51.16268, y: -29.4769, z: 45.90554),
             }),
 
             (tick: 34, ease: Linear, hips: (0.021, -0.03, 0.012), pose: {
@@ -878,9 +878,9 @@
                 LeftLowerArm: (x: 1.5, y: -60.8, z: -2.5),
                 LeftHand: (x: 10.2, y: -5.9, z: -6.6),
                 RightShoulder: (x: -0.1, y: -1.1, z: 0.4),
-                RightUpperArm: (x: 8.5, y: -8.7, z: 62.2),
-                RightLowerArm: (x: -27.6, y: 42.4, z: 1.3),
-                RightHand: (x: -74.1, y: -2, z: 52.4),
+                RightUpperArm: (x: 7.34286, y: -8.76507, z: 62.60229),
+                RightLowerArm: (x: -61.22187, y: 42.43952, z: 1.39786),
+                RightHand: (x: -51.01915, y: -28.94318, z: 46.22431),
             }),
 
             (tick: 35, ease: Linear, hips: (0.017, -0.033, 0.011), pose: {
@@ -902,9 +902,9 @@
                 LeftLowerArm: (x: 1.4, y: -60.5, z: -2.5),
                 LeftHand: (x: 10.4, y: -6.1, z: -6.7),
                 RightShoulder: (x: -0.2, y: -1.2, z: 0.3),
-                RightUpperArm: (x: 8.7, y: -8.6, z: 62.3),
-                RightLowerArm: (x: -27.5, y: 41.8, z: 1.3),
-                RightHand: (x: -74.1, y: -1.1, z: 52.4),
+                RightUpperArm: (x: 7.07755, y: -8.69255, z: 62.87314),
+                RightLowerArm: (x: -61.18015, y: 41.84019, z: 1.37008),
+                RightHand: (x: -50.95996, y: -28.57482, z: 46.58452),
             }),
 
             (tick: 36, ease: Linear, hips: (0.011, -0.037, 0.009), pose: {
@@ -926,9 +926,9 @@
                 LeftLowerArm: (x: 1.4, y: -60.1, z: -2.4),
                 LeftHand: (x: 10.6, y: -6.3, z: -6.9),
                 RightShoulder: (x: -0.3, y: -1.3, z: 0.3),
-                RightUpperArm: (x: 8.9, y: -8.5, z: 62.4),
-                RightLowerArm: (x: -27.5, y: 41.2, z: 1.3),
-                RightHand: (x: -74.2, y: -0.4, z: 52.3),
+                RightUpperArm: (x: 6.81215, y: -8.61915, z: 63.1391),
+                RightLowerArm: (x: -61.23789, y: 41.24093, z: 1.34294),
+                RightHand: (x: -50.90662, y: -28.35077, z: 46.74864),
             }),
 
             (tick: 37, ease: Linear, hips: (0.007, -0.041, 0.006), pose: {
@@ -949,9 +949,9 @@
                 LeftLowerArm: (x: 1.4, y: -59.7, z: -2.4),
                 LeftHand: (x: 10.7, y: -6.4, z: -7),
                 RightShoulder: (x: -0.3, y: -1.4, z: 0.2),
-                RightUpperArm: (x: 9.1, y: -8.5, z: 62.5),
-                RightLowerArm: (x: -27.5, y: 40.7, z: 1.3),
-                RightHand: (x: -74.2, y: 0.2, z: 52.2),
+                RightUpperArm: (x: 6.66446, y: -8.63913, z: 63.35937),
+                RightLowerArm: (x: -61.24454, y: 40.74148, z: 1.32067),
+                RightHand: (x: -50.82257, y: -28.07389, z: 46.89246),
             }),
 
             (tick: 38, ease: Linear, hips: (0.005, -0.044, 0.004), pose: {
@@ -973,9 +973,9 @@
                 LeftLowerArm: (x: 1.3, y: -59.4, z: -2.4),
                 LeftHand: (x: 10.9, y: -6.5, z: -7.1),
                 RightShoulder: (x: -0.4, y: -1.4, z: 0.2),
-                RightUpperArm: (x: 9.3, y: -8.4, z: 62.7),
-                RightLowerArm: (x: -27.5, y: 40.2, z: 1.2),
-                RightHand: (x: -74.3, y: 0.6, z: 52.1),
+                RightUpperArm: (x: 6.40045, y: -8.55679, z: 63.67658),
+                RightLowerArm: (x: -61.09376, y: 40.23935, z: 1.29845),
+                RightHand: (x: -50.79447, y: -27.97674, z: 46.94823),
             }),
 
             (tick: 39, ease: Linear, hips: (0.006, -0.047, 0.001), pose: {
@@ -996,9 +996,9 @@
                 LeftLowerArm: (x: 1.3, y: -59.1, z: -2.3),
                 LeftHand: (x: 11, y: -6.6, z: -7.2),
                 RightShoulder: (x: -0.4, y: -1.5, z: 0.1),
-                RightUpperArm: (x: 9.5, y: -8.3, z: 62.7),
-                RightLowerArm: (x: -27.5, y: 39.8, z: 1.2),
-                RightHand: (x: -74.5, y: 1, z: 52),
+                RightUpperArm: (x: 6.24815, y: -8.47619, z: 63.79307),
+                RightLowerArm: (x: -61.18963, y: 39.8399, z: 1.28125),
+                RightHand: (x: -50.78944, y: -27.9538, z: 46.96696),
             }),
 
             (tick: 40, ease: Linear, hips: (0.009, -0.049, -0.002), pose: {
@@ -1020,9 +1020,9 @@
                 LeftLowerArm: (x: 1.3, y: -58.9, z: -2.3),
                 LeftHand: (x: 11.1, y: -6.7, z: -7.3),
                 RightShoulder: (x: -0.5, y: -1.6, z: 0.1),
-                RightUpperArm: (x: 9.6, y: -8.3, z: 62.8),
-                RightLowerArm: (x: -27.4, y: 39.5, z: 1.2),
-                RightHand: (x: -74.8, y: 1.3, z: 51.9),
+                RightUpperArm: (x: 5.98975, y: -8.4936, z: 64.01064),
+                RightLowerArm: (x: -61.22826, y: 39.54034, z: 1.26844),
+                RightHand: (x: -50.82502, y: -28.05799, z: 46.92564),
             }),
 
             (tick: 41, ease: Linear, hips: (0.013, -0.051, -0.004), pose: {
@@ -1041,9 +1041,9 @@
                 LeftUpperArm: (x: 13.2, y: 4.5, z: -64.9),
                 LeftLowerArm: (x: 1.3, y: -58.7, z: -2.3),
                 LeftHand: (x: 11.2, y: -6.8, z: -7.4),
-                RightUpperArm: (x: 9.7, y: -8.3, z: 62.9),
-                RightLowerArm: (x: -27.4, y: 39.2, z: 1.2),
-                RightHand: (x: -75.1, y: 1.5, z: 51.7),
+                RightUpperArm: (x: 5.60682, y: -8.51553, z: 64.2681),
+                RightLowerArm: (x: -61.20579, y: 39.24061, z: 1.25568),
+                RightHand: (x: -50.85076, y: -28.20653, z: 46.78196),
             }),
 
             // Right heel receives the stride.
@@ -1066,9 +1066,9 @@
                 LeftLowerArm: (x: 1.3, y: -58.5, z: -2.3),
                 LeftHand: (x: 11.2, y: -6.9, z: -7.5),
                 RightShoulder: (x: -0.6, y: -1.7, z: 0.1),
-                RightUpperArm: (x: 9.8, y: -8.2, z: 63),
-                RightLowerArm: (x: -27.4, y: 39, z: 1.2),
-                RightHand: (x: -75.3, y: 1.7, z: 51.6),
+                RightUpperArm: (x: 5.34593, y: -8.43204, z: 64.48508),
+                RightLowerArm: (x: -61.1875, y: 39.04078, z: 1.24723),
+                RightHand: (x: -50.8801, y: -28.29232, z: 46.7488),
             }),
 
             (tick: 43, ease: Linear, hips: (0.013, -0.055, -0.008), pose: {
@@ -1090,9 +1090,9 @@
                 LeftLowerArm: (x: 1.3, y: -58.2, z: -2.2),
                 LeftHand: (x: 11.3, y: -7, z: -7.5),
                 RightShoulder: (x: -0.6, y: -1.7),
-                RightUpperArm: (x: 9.9, y: -8.2, z: 63.1),
-                RightLowerArm: (x: -27.3, y: 38.8, z: 1.2),
-                RightHand: (x: -75.5, y: 1.7, z: 51.5),
+                RightUpperArm: (x: 5.33088, y: -8.43856, z: 64.61863),
+                RightLowerArm: (x: -61.18426, y: 38.84107, z: 1.23885),
+                RightHand: (x: -50.89389, y: -28.41931, z: 46.59961),
             }),
 
             (tick: 44, ease: Linear, hips: (0.011, -0.058, -0.009), pose: {
@@ -1114,9 +1114,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.9, z: -2.2),
                 LeftHand: (x: 11.4, y: -7, z: -7.6),
                 RightShoulder: (x: -0.6, y: -1.7, z: -0.1),
-                RightUpperArm: (x: 10, y: -8.2, z: 63.2),
-                RightLowerArm: (x: -27.3, y: 38.6, z: 1.2),
-                RightHand: (x: -75.5, y: 1.8, z: 51.3),
+                RightUpperArm: (x: 5.31561, y: -8.44507, z: 64.75176),
+                RightLowerArm: (x: -61.12875, y: 38.64118, z: 1.23046),
+                RightHand: (x: -50.797, y: -28.30339, z: 46.44886),
             }),
 
             (tick: 45, ease: Linear, hips: (0.007, -0.06, -0.011), pose: {
@@ -1138,9 +1138,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.7, z: -2.2),
                 LeftHand: (x: 11.5, y: -7.1, z: -7.7),
                 RightShoulder: (x: -0.6, y: -1.8, z: -0.3),
-                RightUpperArm: (x: 10.1, y: -8.2, z: 63.4),
-                RightLowerArm: (x: -27.4, y: 38.4, z: 1.2),
-                RightHand: (x: -75.4, y: 1.9, z: 51.2),
+                RightUpperArm: (x: 5.30011, y: -8.45156, z: 64.98446),
+                RightLowerArm: (x: -61.07667, y: 38.44122, z: 1.22212),
+                RightHand: (x: -50.72806, y: -28.15991, z: 46.43488),
             }),
 
             (tick: 46, ease: Linear, hips: (0.003, -0.063, -0.012), pose: {
@@ -1162,9 +1162,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.4, z: -2.2),
                 LeftHand: (x: 11.6, y: -7.2, z: -7.7),
                 RightShoulder: (x: -0.7, y: -1.8, z: -0.4),
-                RightUpperArm: (x: 10.2, y: -8.1, z: 63.6),
-                RightLowerArm: (x: -27.4, y: 38.2, z: 1.2),
-                RightHand: (x: -75.1, y: 1.9, z: 51),
+                RightUpperArm: (x: 5.16356, y: -8.36276, z: 65.257),
+                RightLowerArm: (x: -60.56235, y: 38.24064, z: 1.21333),
+                RightHand: (x: -50.60522, y: -27.91291, z: 46.39584),
             }),
 
             (tick: 47, ease: Linear, hips: (-0.002, -0.065, -0.014), pose: {
@@ -1185,9 +1185,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.2, z: -2.2),
                 LeftHand: (x: 11.7, y: -7.3, z: -7.8),
                 RightShoulder: (x: -0.7, y: -1.8, z: -0.6),
-                RightUpperArm: (x: 10.3, y: -8.1, z: 63.8),
-                RightLowerArm: (x: -27.4, y: 38, z: 1.2),
-                RightHand: (x: -74.9, y: 2, z: 50.8),
+                RightUpperArm: (x: 4.65147, y: -8.38689, z: 65.65068),
+                RightLowerArm: (x: -59.86924, y: 38.03979, z: 1.20438),
+                RightHand: (x: -50.55619, y: -27.77706, z: 46.43824),
             }),
 
             (tick: 48, ease: Linear, hips: (-0.007, -0.066, -0.014), pose: {
@@ -1206,9 +1206,9 @@
                 RightFoot: (x: -1.7, y: 2.1, z: -1.2),
                 LeftUpperArm: (x: 13.5, y: 1.5, z: -66.3),
                 RightShoulder: (x: -0.7, y: -1.9, z: -0.8),
-                RightUpperArm: (x: 10.3, y: -8.1, z: 64),
-                RightLowerArm: (x: -27.4, y: 37.8, z: 1.1),
-                RightHand: (x: -74.7, y: 2.1, z: 50.6),
+                RightUpperArm: (x: 3.66195, y: -8.40853, z: 66.1243),
+                RightLowerArm: (x: -58.78968, y: 37.83593, z: 1.19492),
+                RightHand: (x: -50.55083, y: -27.69606, z: 46.54683),
             }),
 
             (tick: 49, ease: Linear, hips: (-0.011, -0.068, -0.015), pose: {
@@ -1228,9 +1228,9 @@
                 LeftShoulder: (y: 3.4, z: 2.7),
                 LeftUpperArm: (x: 13.4, y: 1.6, z: -66.3),
                 RightShoulder: (x: -0.7, y: -1.9, z: -1),
-                RightUpperArm: (x: 10.4, y: -8, z: 64.3),
-                RightLowerArm: (x: -27.5, y: 37.6, z: 1.1),
-                RightHand: (x: -74.6, y: 2.2, z: 50.4),
+                RightUpperArm: (x: 2.90332, y: -8.33405, z: 66.69373),
+                RightLowerArm: (x: -58.07198, y: 37.63496, z: 1.186),
+                RightHand: (x: -50.56604, y: -27.68851, z: 46.61165),
             }),
 
             (tick: 50, ease: Linear, hips: (-0.015, -0.068, -0.015), pose: {
@@ -1252,9 +1252,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.4, z: -2.2),
                 LeftHand: (x: 11.6, y: -7.2, z: -7.7),
                 RightShoulder: (x: -0.7, y: -1.9, z: -1.2),
-                RightUpperArm: (x: 10.4, y: -8, z: 64.5),
-                RightLowerArm: (x: -27.4, y: 37.5, z: 1.1),
-                RightHand: (x: -74.7, y: 2.3, z: 50.1),
+                RightUpperArm: (x: 2.03716, y: -8.35218, z: 67.16856),
+                RightLowerArm: (x: -57.34092, y: 37.53406, z: 1.18111),
+                RightHand: (x: -50.57883, y: -27.77767, z: 46.51587),
             }),
 
             (tick: 51, ease: Linear, hips: (-0.018, -0.067, -0.015), pose: {
@@ -1276,8 +1276,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.6, z: -2.2),
                 LeftHand: (x: 11.5, y: -7.1, z: -7.7),
                 RightShoulder: (x: -0.7, y: -1.9, z: -1.5),
-                RightUpperArm: (x: 10.4, y: -8, z: 64.8),
-                RightHand: (x: -75, y: 2.5, z: 49.7),
+                RightUpperArm: (x: 1.16682, y: -8.36676, z: 67.7498),
+                RightLowerArm: (x: -56.95078, y: 37.53349, z: 1.18065),
+                RightHand: (x: -50.57245, y: -27.91612, z: 46.27747),
             }),
 
             (tick: 52, ease: Linear, hips: (-0.022, -0.066, -0.014), pose: {
@@ -1299,9 +1300,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.9, z: -2.2),
                 LeftHand: (x: 11.4, y: -7.1, z: -7.6),
                 RightShoulder: (x: -0.7, y: -1.9, z: -1.9),
-                RightUpperArm: (x: 10.3, y: -8.1, z: 65.1),
-                RightLowerArm: (x: -27.4, y: 37.6, z: 1.1),
-                RightHand: (x: -75.2, y: 2.6, z: 49.2),
+                RightUpperArm: (x: 0.06292, y: -8.47313, z: 68.38136),
+                RightLowerArm: (x: -56.29162, y: 37.63243, z: 1.18387),
+                RightHand: (x: -50.53682, y: -28.02419, z: 45.98695),
             }),
 
             (tick: 53, ease: Linear, hips: (-0.025, -0.063, -0.013), pose: {
@@ -1322,9 +1323,9 @@
                 LeftLowerArm: (x: 1.3, y: -58.2, z: -2.3),
                 LeftHand: (x: 11.3, y: -7, z: -7.5),
                 RightShoulder: (x: -0.7, y: -1.8, z: -2.3),
-                RightUpperArm: (x: 10.3, y: -8.1, z: 65.5),
-                RightLowerArm: (x: -27.3, y: 37.7, z: 1.1),
-                RightHand: (x: -75.6, y: 2.7, z: 48.6),
+                RightUpperArm: (x: -0.81091, y: -8.47885, z: 69.07289),
+                RightLowerArm: (x: -55.83315, y: 37.73176, z: 1.18735),
+                RightHand: (x: -50.46949, y: -28.19157, z: 45.49846),
             }),
 
             (tick: 54, ease: Linear, hips: (-0.029, -0.06, -0.012), pose: {
@@ -1346,9 +1347,9 @@
                 LeftLowerArm: (x: 1.3, y: -58.6, z: -2.3),
                 LeftHand: (x: 11.2, y: -6.8, z: -7.4),
                 RightShoulder: (x: -0.8, y: -1.8, z: -2.7),
-                RightUpperArm: (x: 10.2, y: -8.2, z: 65.8),
-                RightLowerArm: (x: -27.3, y: 37.9, z: 1.1),
-                RightHand: (x: -76, y: 2.8, z: 48.1),
+                RightUpperArm: (x: -1.54564, y: -8.57445, z: 69.59606),
+                RightLowerArm: (x: -55.70003, y: 37.93138, z: 1.19529),
+                RightHand: (x: -50.40896, y: -28.35052, z: 45.0501),
             }),
 
             (tick: 55, ease: Linear, hips: (-0.032, -0.056, -0.01), pose: {
@@ -1370,9 +1371,9 @@
                 LeftLowerArm: (x: 1.3, y: -59, z: -2.3),
                 LeftHand: (x: 11, y: -6.7, z: -7.3),
                 RightShoulder: (x: -0.8, y: -1.8, z: -3),
-                RightUpperArm: (x: 10.1, y: -8.3, z: 66.1),
-                RightLowerArm: (x: -27.2, y: 38.1, z: 1.2),
-                RightHand: (x: -76.5, y: 2.8, z: 47.7),
+                RightUpperArm: (x: -1.90458, y: -8.67674, z: 70.03909),
+                RightLowerArm: (x: -55.90836, y: 38.134, z: 1.2038),
+                RightHand: (x: -50.38501, y: -28.62169, z: 44.56443),
             }),
 
             (tick: 56, ease: Linear, hips: (-0.035, -0.052, -0.009), pose: {
@@ -1393,9 +1394,9 @@
                 LeftLowerArm: (x: 1.3, y: -59.3, z: -2.3),
                 LeftHand: (x: 10.9, y: -6.6, z: -7.2),
                 RightShoulder: (x: -0.8, y: -1.7, z: -3.2),
-                RightUpperArm: (x: 10, y: -8.4, z: 66.2),
-                RightLowerArm: (x: -27.1, y: 38.4, z: 1.2),
-                RightHand: (x: -77, y: 2.8, z: 47.6),
+                RightUpperArm: (x: -2.14587, y: -8.77114, z: 70.21185),
+                RightLowerArm: (x: -56.18564, y: 38.43418, z: 1.21646),
+                RightHand: (x: -50.46712, y: -28.97294, z: 44.32848),
             }),
 
             (tick: 57, ease: Linear, hips: (-0.037, -0.048, -0.007), pose: {
@@ -1417,9 +1418,9 @@
                 LeftLowerArm: (x: 1.4, y: -59.7, z: -2.4),
                 LeftHand: (x: 10.7, y: -6.4, z: -7.1),
                 RightShoulder: (x: -0.7, y: -1.7, z: -3.2),
-                RightUpperArm: (x: 9.9, y: -8.4, z: 66.2),
-                RightLowerArm: (x: -27, y: 38.8, z: 1.2),
-                RightHand: (x: -77.8, y: 2.5, z: 47.6),
+                RightUpperArm: (x: -2.13426, y: -8.76726, z: 70.21105),
+                RightLowerArm: (x: -56.84413, y: 38.83482, z: 1.23386),
+                RightHand: (x: -50.65099, y: -29.69356, z: 43.91009),
             }),
 
             (tick: 58, ease: Linear, hips: (-0.039, -0.044, -0.005), pose: {
@@ -1440,9 +1441,9 @@
                 LeftLowerArm: (x: 1.4, y: -60.2, z: -2.4),
                 LeftHand: (x: 10.6, y: -6.2, z: -6.9),
                 RightShoulder: (x: -0.7, y: -1.6, z: -3.3),
-                RightUpperArm: (x: 9.7, y: -8.5, z: 66.2),
-                RightLowerArm: (x: -26.9, y: 39.1, z: 1.2),
-                RightHand: (x: -78.8, y: 2.1, z: 47.7),
+                RightUpperArm: (x: -1.8529, y: -8.85698, z: 70.07543),
+                RightLowerArm: (x: -57.99196, y: 39.13629, z: 1.24782),
+                RightHand: (x: -50.84331, y: -30.5494, z: 43.35087),
             }),
 
             (tick: 59, ease: Linear, hips: (-0.041, -0.04, -0.003), pose: {
@@ -1464,9 +1465,9 @@
                 LeftLowerArm: (x: 1.4, y: -60.6, z: -2.5),
                 LeftHand: (x: 10.3, y: -6, z: -6.7),
                 RightShoulder: (x: -0.7, y: -1.5, z: -3.3),
-                RightUpperArm: (x: 9.6, y: -8.6, z: 66.2),
-                RightLowerArm: (x: -26.8, y: 39.5, z: 1.2),
-                RightHand: (x: -80, y: 1.5, z: 47.8),
+                RightUpperArm: (x: -1.22591, y: -8.95329, z: 69.86103),
+                RightLowerArm: (x: -59.46195, y: 39.53817, z: 1.26649),
+                RightHand: (x: -51.02378, y: -31.58281, z: 42.54818),
             }),
 
             (tick: 60, ease: Linear, hips: (-0.041, -0.037, -0.002), pose: {
@@ -1488,9 +1489,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.1, z: -2.5),
                 LeftHand: (x: 10.1, y: -5.7, z: -6.4),
                 RightShoulder: (x: -0.7, y: -1.5, z: -3.4),
-                RightUpperArm: (x: 9.5, y: -8.7, z: 66.2),
-                RightLowerArm: (x: -26.6, y: 40, z: 1.2),
-                RightHand: (x: -81.3, y: 0.9, z: 47.9),
+                RightUpperArm: (x: -0.97478, y: -9.04918, z: 69.77848),
+                RightLowerArm: (x: -60.59379, y: 40.03954, z: 1.28925),
+                RightHand: (x: -51.25943, y: -32.765, z: 41.77095),
             }),
 
             (tick: 61, ease: Linear, hips: (-0.041, -0.034, 0), pose: {
@@ -1512,9 +1513,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.5, z: -2.6),
                 LeftHand: (x: 9.9, y: -5.4, z: -6.2),
                 RightShoulder: (x: -0.7, y: -1.4, z: -3.4),
-                RightUpperArm: (x: 9.3, y: -8.9, z: 66.2),
-                RightLowerArm: (x: -26.5, y: 40.7, z: 1.3),
-                RightHand: (x: -82.7, y: 0.3, z: 47.9),
+                RightUpperArm: (x: -1.59064, y: -9.24779, z: 70.01574),
+                RightLowerArm: (x: -61.30357, y: 40.74242, z: 1.32077),
+                RightHand: (x: -51.59448, y: -34.20224, z: 41.02777),
             }),
 
             (tick: 62, ease: Linear, hips: (-0.041, -0.031, 0.002), pose: {
@@ -1536,9 +1537,9 @@
                 LeftLowerArm: (x: 1.6, y: -61.8, z: -2.6),
                 LeftHand: (x: 9.7, y: -5.1, z: -5.9),
                 RightShoulder: (x: -0.7, y: -1.2, z: -3.5),
-                RightUpperArm: (x: 9.1, y: -9, z: 66.1),
-                RightLowerArm: (x: -26.3, y: 41.4, z: 1.3),
-                RightHand: (x: -84, y: -0.3, z: 47.7),
+                RightUpperArm: (x: -2.56533, y: -9.33432, z: 70.24687),
+                RightLowerArm: (x: -61.42672, y: 41.44201, z: 1.35221),
+                RightHand: (x: -51.82129, y: -35.51259, z: 40.17239),
             }),
 
             (tick: 63, ease: Linear, hips: (-0.041, -0.027, 0.004), pose: {
@@ -1560,9 +1561,9 @@
                 LeftLowerArm: (x: 1.6, y: -62, z: -2.6),
                 LeftHand: (x: 9.5, y: -4.8, z: -5.6),
                 RightShoulder: (x: -0.6, y: -1.1, z: -3.5),
-                RightUpperArm: (x: 8.9, y: -9.2, z: 66.1),
-                RightLowerArm: (x: -26.1, y: 42.3, z: 1.3),
-                RightHand: (x: -85.1, y: -0.9, z: 47.3),
+                RightUpperArm: (x: -3.42708, y: -9.51686, z: 70.56284),
+                RightLowerArm: (x: -61.45739, y: 42.34125, z: 1.39353),
+                RightHand: (x: -51.86688, y: -36.55275, z: 39.16248),
             }),
 
             (tick: 64, ease: Linear, hips: (-0.041, -0.024, 0.006), pose: {
@@ -1584,9 +1585,9 @@
                 LeftLowerArm: (x: 1.6, y: -62.1, z: -2.6),
                 LeftHand: (x: 9.3, y: -4.5, z: -5.3),
                 RightShoulder: (x: -0.6, y: -1, z: -3.5),
-                RightUpperArm: (x: 8.7, y: -9.4, z: 66),
-                RightLowerArm: (x: -26, y: 43.2, z: 1.4),
-                RightHand: (x: -85.8, y: -1.2, z: 47),
+                RightUpperArm: (x: -4.18111, y: -9.70286, z: 70.78765),
+                RightLowerArm: (x: -61.49207, y: 43.2428, z: 1.43619),
+                RightHand: (x: -51.91392, y: -37.23976, z: 38.56739),
             }),
 
             (tick: 65, ease: Linear, hips: (-0.041, -0.021, 0.008), pose: {
@@ -1608,9 +1609,9 @@
                 LeftUpperArm: (x: 13.1, y: 20.4, z: -59.1),
                 LeftHand: (x: 9.2, y: -4.1, z: -5),
                 RightShoulder: (x: -0.6, y: -0.8, z: -3.5),
-                RightUpperArm: (x: 8.5, y: -9.7, z: 65.9),
-                RightLowerArm: (x: -25.9, y: 44.1, z: 1.4),
-                RightHand: (x: -86.4, y: -1.3, z: 46.8),
+                RightUpperArm: (x: -5.05132, y: -9.97453, z: 71.02334),
+                RightLowerArm: (x: -61.37465, y: 44.14165, z: 1.47987),
+                RightHand: (x: -52.00455, y: -37.80808, z: 38.22631),
             }),
 
             (tick: 66, ease: Linear, hips: (-0.041, -0.02, 0.009), pose: {
@@ -1633,9 +1634,9 @@
                 LeftLowerArm: (x: 1.6, y: -62, z: -2.6),
                 LeftHand: (x: 9.1, y: -3.8, z: -4.7),
                 RightShoulder: (x: -0.5, y: -0.7, z: -3.4),
-                RightUpperArm: (x: 8.3, y: -9.9, z: 65.8),
-                RightLowerArm: (x: -25.8, y: 45.1, z: 1.5),
-                RightHand: (x: -86.9, y: -1.3, z: 46.5),
+                RightUpperArm: (x: -5.69001, y: -10.15394, z: 71.2298),
+                RightLowerArm: (x: -61.46475, y: 45.14312, z: 1.53041),
+                RightHand: (x: -52.00289, y: -38.18716, z: 37.84016),
             }),
 
             (tick: 67, ease: Linear, hips: (-0.041, -0.018, 0.01), pose: {
@@ -1658,9 +1659,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.7, z: -2.6),
                 LeftHand: (x: 9, y: -3.4, z: -4.4),
                 RightShoulder: (x: -0.5, y: -0.5, z: -3.3),
-                RightUpperArm: (x: 8.1, y: -10.1, z: 65.7),
-                RightLowerArm: (x: -25.7, y: 46.2, z: 1.5),
-                RightHand: (x: -87.3, y: -1.3, z: 46.3),
+                RightUpperArm: (x: -6.30669, y: -10.32393, z: 71.40676),
+                RightLowerArm: (x: -61.42033, y: 46.24176, z: 1.58783),
+                RightHand: (x: -52.04232, y: -38.52945, z: 37.60389),
             }),
 
             (tick: 68, ease: Linear, hips: (-0.041, -0.018, 0.011), pose: {
@@ -1683,9 +1684,9 @@
                 LeftLowerArm: (x: 1.5, y: -61.2, z: -2.5),
                 LeftHand: (x: 9, y: -3, z: -4),
                 RightShoulder: (x: -0.4, y: -0.4, z: -3.2),
-                RightUpperArm: (x: 8, y: -10.3, z: 65.6),
-                RightLowerArm: (x: -25.5, y: 47.3, z: 1.6),
-                RightHand: (x: -87.8, y: -1.1, z: 46),
+                RightUpperArm: (x: -6.85292, y: -10.50535, z: 71.64002),
+                RightLowerArm: (x: -61.50285, y: 47.34305, z: 1.64795),
+                RightHand: (x: -52.04306, y: -38.81358, z: 37.3275),
             }),
 
             (tick: 69, ease: Linear, hips: (-0.04, -0.018, 0.011), pose: {
@@ -1707,9 +1708,9 @@
                 LeftLowerArm: (x: 1.4, y: -59.5, z: -2.4),
                 LeftHand: (x: 8.9, y: -2.6, z: -3.6),
                 RightShoulder: (x: -0.4, y: -0.2, z: -3),
-                RightUpperArm: (x: 7.7, y: -10.5, z: 65.4),
-                RightLowerArm: (x: -25.4, y: 48.1, z: 1.6),
-                RightHand: (x: -88.1, y: -1.1, z: 46),
+                RightUpperArm: (x: -7.43698, y: -10.66257, z: 71.64285),
+                RightLowerArm: (x: -61.47588, y: 48.14202, z: 1.69308),
+                RightHand: (x: -52.15826, y: -39.14945, z: 37.2992),
             }),
 
             (tick: 70, ease: Linear, hips: (-0.039, -0.019, 0.011), pose: {
@@ -1732,9 +1733,9 @@
                 LeftLowerArm: (x: 1.2, y: -57.5, z: -2.2),
                 LeftHand: (x: 8.8, y: -2.1, z: -3.2),
                 RightShoulder: (x: -0.3, y: -0.1, z: -2.9),
-                RightUpperArm: (x: 7.4, y: -10.6, z: 65.2),
-                RightLowerArm: (x: -25.3, y: 49.1, z: 1.7),
-                RightHand: (x: -88.5, y: -1.1, z: 45.9),
+                RightUpperArm: (x: -8.04938, y: -10.72084, z: 71.72325),
+                RightLowerArm: (x: -61.57777, y: 49.1433, z: 1.75187),
+                RightHand: (x: -52.2522, y: -39.55743, z: 37.14777),
             }),
 
             (tick: 71, ease: Linear, hips: (-0.037, -0.019, 0.011), pose: {
@@ -1757,9 +1758,9 @@
                 LeftLowerArm: (x: 1, y: -55.1, z: -2),
                 LeftHand: (x: 8.5, y: -1.7, z: -2.8),
                 RightShoulder: (x: -0.3, y: 0.1, z: -2.8),
-                RightUpperArm: (x: 7.1, y: -10.7, z: 65),
-                RightLowerArm: (x: -25.2, y: 50.1, z: 1.7),
-                RightHand: (x: -88.9, y: -1.3, z: 45.8),
+                RightUpperArm: (x: -8.62367, y: -10.77152, z: 71.75565),
+                RightLowerArm: (x: -61.55268, y: 50.1419, z: 1.81282),
+                RightHand: (x: -52.31929, y: -40.02073, z: 36.87898),
             }),
 
             (tick: 72, ease: Linear, hips: (-0.034, -0.021, 0.011), pose: {
@@ -1782,9 +1783,9 @@
                 LeftLowerArm: (x: 0.9, y: -52.7, z: -1.8),
                 LeftHand: (x: 8.1, y: -1.2, z: -2.4),
                 RightShoulder: (x: -0.2, y: 0.4, z: -2.7),
-                RightUpperArm: (x: 6.8, y: -10.9, z: 64.9),
-                RightLowerArm: (x: -25.2, y: 51.3, z: 1.8),
-                RightHand: (x: -89.1, y: -1.6, z: 45.7),
+                RightUpperArm: (x: -9.00753, y: -10.93411, z: 71.86526),
+                RightLowerArm: (x: -61.62652, y: 51.34262, z: 1.88975),
+                RightHand: (x: -52.36955, y: -40.41069, z: 36.6412),
             }),
 
             (tick: 73, ease: Linear, hips: (-0.031, -0.023, 0.012), pose: {
@@ -1807,9 +1808,9 @@
                 LeftLowerArm: (x: 0.8, y: -50.3, z: -1.7),
                 LeftHand: (x: 7.6, y: -0.9, z: -2.1),
                 RightShoulder: (x: -0.1, y: 0.6, z: -2.6),
-                RightUpperArm: (x: 6.5, y: -11.1, z: 64.7),
-                RightLowerArm: (x: -25.2, y: 52.3, z: 1.9),
-                RightHand: (x: -89, y: -1.9, z: 45.6),
+                RightUpperArm: (x: -9.14571, y: -11.10964, z: 71.74108),
+                RightLowerArm: (x: -61.61347, y: 52.34344, z: 1.95699),
+                RightHand: (x: -52.35062, y: -40.51607, z: 36.49675),
             }),
 
             (tick: 74, ease: Linear, hips: (-0.028, -0.025, 0.012), pose: {
@@ -1831,9 +1832,9 @@
                 LeftLowerArm: (x: 0.7, y: -48.2, z: -1.6),
                 LeftHand: (x: 7.2, y: -0.6, z: -1.8),
                 RightShoulder: (x: -0.1, y: 0.7, z: -2.5),
-                RightUpperArm: (x: 6.2, y: -11.2, z: 64.6),
-                RightLowerArm: (x: -25.2, y: 53.3, z: 2),
-                RightHand: (x: -88.7, y: -2.2, z: 45.6),
+                RightUpperArm: (x: -9.02949, y: -11.19992, z: 71.59986),
+                RightLowerArm: (x: -61.61014, y: 53.34421, z: 2.0274),
+                RightHand: (x: -52.33584, y: -40.47407, z: 36.49874),
             }),
 
             (tick: 75, ease: Linear, hips: (-0.024, -0.028, 0.012), pose: {
@@ -1855,9 +1856,9 @@
                 LeftLowerArm: (x: 0.6, y: -46.3, z: -1.5),
                 LeftHand: (x: 6.9, y: -0.3, z: -1.6),
                 RightShoulder: (y: 0.9, z: -2.4),
-                RightUpperArm: (x: 5.8, y: -11.3, z: 64.6),
-                RightLowerArm: (x: -25.2, y: 54.3, z: 2),
-                RightHand: (x: -88.2, y: -2.5, z: 45.7),
+                RightUpperArm: (x: -8.72001, y: -11.2916, z: 71.38027),
+                RightLowerArm: (x: -61.58905, y: 54.34242, z: 2.10103),
+                RightHand: (x: -52.28862, y: -40.22537, z: 36.61107),
             }),
 
             (tick: 76, ease: Linear, hips: (-0.021, -0.03, 0.012), pose: {
@@ -1879,9 +1880,9 @@
                 LeftLowerArm: (x: 0.6, y: -44.5, z: -1.4),
                 LeftHand: (x: 6.5, y: -0.1, z: -1.4),
                 RightShoulder: (x: 0.1, y: 1.1, z: -2.2),
-                RightUpperArm: (x: 4.6, y: -11.7, z: 64.7),
-                RightLowerArm: (x: -25.3, y: 55.9, z: 2.1),
-                RightHand: (x: -87.5, y: -3.8, z: 46),
+                RightUpperArm: (x: -8.81635, y: -11.61976, z: 71.14275),
+                RightLowerArm: (x: -61.40091, y: 55.94151, z: 2.22667),
+                RightHand: (x: -52.3199, y: -40.41704, z: 36.51181),
             }),
 
             (tick: 77, ease: Linear, hips: (-0.017, -0.033, 0.011), pose: {
@@ -1903,9 +1904,9 @@
                 LeftLowerArm: (x: 0.5, y: -42.8, z: -1.3),
                 LeftHand: (x: 6.2, y: 0.1, z: -1.3),
                 RightShoulder: (x: 0.2, y: 1.2, z: -2),
-                RightUpperArm: (x: 3.4, y: -12.2, z: 64.9),
-                RightLowerArm: (x: -25.4, y: 57.3, z: 2.3),
-                RightHand: (x: -86.7, y: -5, z: 46.4),
+                RightUpperArm: (x: -8.73981, y: -12.07071, z: 70.89751),
+                RightLowerArm: (x: -61.36305, y: 57.34341, z: 2.34598),
+                RightHand: (x: -52.36129, y: -40.47602, z: 36.56059),
             }),
 
             (tick: 78, ease: Linear, hips: (-0.011, -0.037, 0.009), pose: {
@@ -1927,9 +1928,9 @@
                 LeftLowerArm: (x: 0.5, y: -41.2, z: -1.2),
                 LeftHand: (x: 5.8, y: 0.3, z: -1.1),
                 RightShoulder: (x: 0.3, y: 1.3, z: -1.9),
-                RightUpperArm: (x: 2.2, y: -12.5, z: 65.1),
-                RightLowerArm: (x: -25.5, y: 58.6, z: 2.4),
-                RightHand: (x: -86, y: -6.1, z: 46.8),
+                RightUpperArm: (x: -8.71192, y: -12.32574, z: 70.60902),
+                RightLowerArm: (x: -61.31988, y: 58.64286, z: 2.46511),
+                RightHand: (x: -52.38497, y: -40.50236, z: 36.59529),
             }),
 
             (tick: 79, ease: Linear, hips: (-0.007, -0.041, 0.006), pose: {
@@ -1950,9 +1951,9 @@
                 LeftLowerArm: (x: 0.4, y: -39.7, z: -1.2),
                 LeftHand: (x: 5.5, y: 0.4, z: -1),
                 RightShoulder: (x: 0.3, y: 1.4, z: -1.7),
-                RightUpperArm: (x: 1.2, y: -12.8, z: 65.3),
-                RightLowerArm: (x: -25.6, y: 59.8, z: 2.5),
-                RightHand: (x: -85.5, y: -7.2, z: 47.1),
+                RightUpperArm: (x: -8.61086, y: -12.60135, z: 70.34931),
+                RightLowerArm: (x: -61.35339, y: 59.84246, z: 2.58345),
+                RightHand: (x: -52.36104, y: -40.6165, z: 36.43079),
             }),
 
             (tick: 80, ease: Linear, hips: (-0.005, -0.044, 0.004), pose: {
@@ -1974,9 +1975,9 @@
                 LeftLowerArm: (x: 0.4, y: -38.3, z: -1.1),
                 LeftHand: (x: 5.3, y: 0.5, z: -0.9),
                 RightShoulder: (x: 0.4, y: 1.4, z: -1.5),
-                RightUpperArm: (x: 0.3, y: -13.1, z: 65.5),
-                RightLowerArm: (x: -25.6, y: 60.8, z: 2.6),
-                RightHand: (x: -85.1, y: -8.2, z: 47.5),
+                RightUpperArm: (x: -8.53082, y: -12.88622, z: 70.11787),
+                RightLowerArm: (x: -61.31214, y: 60.84234, z: 2.68877),
+                RightHand: (x: -52.41874, y: -40.802, z: 36.40387),
             }),
 
             (tick: 81, ease: Linear, hips: (-0.006, -0.047, 0.001), pose: {
@@ -1997,9 +1998,9 @@
                 LeftLowerArm: (x: 0.4, y: -37.2, z: -1.1),
                 LeftHand: (x: 5.1, y: 0.6, z: -0.8),
                 RightShoulder: (x: 0.4, y: 1.5, z: -1.4),
-                RightUpperArm: (x: -0.4, y: -13.3, z: 65.7),
-                RightLowerArm: (x: -25.6, y: 61.6, z: 2.7),
-                RightHand: (x: -84.8, y: -9.1, z: 47.8),
+                RightUpperArm: (x: -8.48478, y: -13.07812, z: 69.98601),
+                RightLowerArm: (x: -61.21792, y: 61.64252, z: 2.77789),
+                RightHand: (x: -52.46977, y: -41.01843, z: 36.33247),
             }),
 
             (tick: 82, ease: Linear, hips: (-0.009, -0.049, -0.002), pose: {
@@ -2021,9 +2022,9 @@
                 LeftLowerArm: (x: 0.3, y: -36.1, z: -1),
                 LeftHand: (x: 4.9, y: 0.7, z: -0.7),
                 RightShoulder: (x: 0.5, y: 1.6, z: -1.3),
-                RightUpperArm: (x: -1, y: -13.4, z: 65.8),
-                RightLowerArm: (x: -25.6, y: 62.3, z: 2.8),
-                RightHand: (x: -84.6, y: -10, z: 48.1),
+                RightUpperArm: (x: -8.3314, y: -13.18162, z: 69.73747),
+                RightLowerArm: (x: -61.21814, y: 62.34302, z: 2.85995),
+                RightHand: (x: -52.50887, y: -41.28138, z: 36.1905),
             }),
 
             (tick: 83, ease: Linear, hips: (-0.013, -0.051, -0.004), pose: {
@@ -2043,9 +2044,9 @@
                 LeftLowerArm: (x: 0.3, y: -35.2, z: -1),
                 LeftHand: (x: 4.7, y: 0.8, z: -0.6),
                 RightShoulder: (x: 0.5, y: 1.6, z: -1.2),
-                RightUpperArm: (x: -1.6, y: -13.6, z: 66),
-                RightLowerArm: (x: -25.6, y: 62.9, z: 2.8),
-                RightHand: (x: -84.4, y: -10.8, z: 48.3),
+                RightUpperArm: (x: -8.23475, y: -13.38536, z: 69.57661),
+                RightLowerArm: (x: -61.1593, y: 62.94119, z: 2.93305),
+                RightHand: (x: -52.47301, y: -41.42646, z: 35.97291),
             }),
 
             // Left heel receives the next loop.
@@ -2068,9 +2069,9 @@
                 LeftLowerArm: (x: 0.3, y: -34.3, z: -1),
                 LeftHand: (x: 4.5, y: 0.9, z: -0.5),
                 RightShoulder: (x: 0.6, y: 1.7, z: -1.2),
-                RightUpperArm: (x: -2, y: -13.7, z: 66.1),
-                RightLowerArm: (x: -25.6, y: 63.4, z: 2.9),
-                RightHand: (x: -84.3, y: -11.5, z: 48.6),
+                RightUpperArm: (x: -8.00042, y: -13.49978, z: 69.37005),
+                RightLowerArm: (x: -61.25467, y: 63.44226, z: 2.99689),
+                RightHand: (x: -52.52431, y: -41.66645, z: 35.88393),
             }),
         ],
     ),

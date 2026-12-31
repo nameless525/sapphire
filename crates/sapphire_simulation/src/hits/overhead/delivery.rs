@@ -195,6 +195,23 @@ pub(in crate::hits) struct Delivery {
     pub recorded: Option<Candidate>,
 }
 
+#[cfg(test)]
+impl Delivery {
+    /// One no fight would bind, for a test that only needs one to be there: a fight with a party has none.
+    pub(in crate::hits) fn unbound([attacker, target]: [ActorId; 2], set: MoveSetId) -> Self {
+        let route = Route {
+            attacker,
+            target: HurtboxId::new(target, 0).unwrap(),
+            movement: MoveRef { set, revision: 0, index: 0 },
+            target_set: set,
+            target_revision: 0,
+            body: sapphire_moves::Shape::Sphere { radius: 1.0 },
+            fingerprint: 0,
+        };
+        Self { route, candidate: None, recorded: None }
+    }
+}
+
 fn event_time(source: f64) -> Option<SimDuration> {
     if !(FIRST as f64..END as f64).contains(&source) {
         return None;

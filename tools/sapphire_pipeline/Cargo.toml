@@ -17,6 +17,8 @@ path = "src/main.rs"
 # no cook (`tests/character_springs.rs`), and a move's tables against the pose on screen, use it too.
 sapphire_anim.workspace = true
 sapphire_assets.workspace = true
+# Body profiles (M7 I2), as the solvers read them.
+sapphire_body.workspace = true
 # Effects libraries (M6 N1): their checks are `EffectLibrary`'s, and the cook keeps the library as that crate
 # writes it back. No GPU: the effects crate only simulates.
 sapphire_vfx.workspace = true
@@ -115,6 +117,9 @@ sapphire_gameplay.workspace = true
 # The same, on a zone's own colliders (`tests/zone_ward.rs`), and a walker on a zone's cooked navmesh
 # and colliders (`tests/nav_patrols.rs`).
 sapphire_physics.workspace = true
+# Shipped people in contact, solved as the drawn bodies will be (`tests/contact_poses.rs`).
+sapphire_contact.workspace = true
+sapphire_contact_solver.workspace = true
 # Every shipped kind's profile, dropped and driven (`tests/ragdoll_profiles.rs`).
 sapphire_ragdoll.workspace = true
 # A lock-on's held facing on the controller the heroine's feet are measured against (`tests/feet_fit.rs`).

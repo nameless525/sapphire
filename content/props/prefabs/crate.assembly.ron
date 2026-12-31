@@ -1,0 +1,25 @@
+// A crate 0.8 m a side: boards in a frame, about its middle, as a prop's mesh is.
+(
+    type: "sapphire::pipeline::Assembly",
+    version: 1,
+    data: (
+        kits: {},
+        slots: [(name: "wood", tile: (1.0, 1.0)), (name: "wood_dark", tile: (1.0, 1.0))],
+        surfaces: [],
+        place: [
+            (piece: "#box", scale: 0.74, slot: Some("wood")),
+            (piece: "#box", at: (-0.35, 0.0, -0.35), scale: (0.1, 0.8, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (-0.35, 0.0, 0.35), scale: (0.1, 0.8, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.35, 0.0, -0.35), scale: (0.1, 0.8, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.35, 0.0, 0.35), scale: (0.1, 0.8, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.0, -0.35, -0.35), scale: (0.6, 0.1, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.0, -0.35, 0.35), scale: (0.6, 0.1, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (-0.35, -0.35, 0.0), scale: (0.1, 0.1, 0.6), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.35, -0.35, 0.0), scale: (0.1, 0.1, 0.6), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.0, 0.35, -0.35), scale: (0.6, 0.1, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.0, 0.35, 0.35), scale: (0.6, 0.1, 0.1), slot: Some("wood_dark")),
+            (piece: "#box", at: (-0.35, 0.35, 0.0), scale: (0.1, 0.1, 0.6), slot: Some("wood_dark")),
+            (piece: "#box", at: (0.35, 0.35, 0.0), scale: (0.1, 0.1, 0.6), slot: Some("wood_dark")),
+        ],
+    ),
+)

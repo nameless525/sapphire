@@ -12,7 +12,7 @@ Two opt-in presentation effects share existing Sapphire passes with zero inactiv
 
 - **Layer boundaries (`check-layers` clean; [Architecture](../../m7-architecture.md#crate-crossings)):**
   - `sapphire_look::fluid` (L2): `FluidStyle` and `FluidStyleId(u16)`.
-  - `sapphire_assets` (L2): Optional `Physique::fluid_emitters` (`≤8` refs, default empty) on the `I2` schema.
+  - `sapphire_assets` (L2): Optional `Physique::fluid_emitters` (`≤8` refs, default empty), which `O16` adds to the `I2` schema with a version bump.
   - `sapphire_anim::fluid` (L3): `FluidStrandPool`, `FluidDripRing`, and `FallingDroplet` reading `ProxySet` and `GroupColliderSet` only (zero edges to `sapphire_physics` or `sapphire_render`).
   - `sapphire_stage` (L5): Enforces the Step 12b join, runs read-only ballistic queries (`f64` origin rebase), and packs quantized `FluidCenterlineStrand` (`112 B` DH / `96 B` DL-MH), `DripCapsule`, and `32 B` instanced `WorldPuddle` slices at Step 15 (`L37.packet`).
   - `sapphire_render` (L3): Replays dirty tiles in host staging and uploads `ContactMarks.G/B/A` for `O7`/`O17` and shades decals inside unified `anime_character` alongside the Step `17C` analytic curve-ribbon fluid path.

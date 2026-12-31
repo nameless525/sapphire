@@ -34,8 +34,8 @@
 //! where it was to where the shot or the blend wants it, a place in a wall meaning the nearest one out of it,
 //! and hops there as the arm's eye does if sliding can't get it there. Nothing in the way, and it's exactly there.
 
+use sapphire_ground::{Ground, Purpose};
 use sapphire_math::Vec3;
-use sapphire_physics::{Group, PhysicsWorld, Pose, QueryFilter, Shape};
 
 use crate::director::CameraStats;
 use crate::spring::Follow;
@@ -72,8 +72,8 @@ enum Line {
 /// The eye's state from frame to frame.
 #[derive(Clone, Debug)]
 pub(crate) struct Arm {
-    sphere: Shape,
-    filter: QueryFilter,
+    /// The eye's sphere's.
+    radius: f32,
     /// Metres the eye sits nearer the player than the rig asked for.
     pull: Follow<f32>,
     /// Where the eye was left: free of every collider.
@@ -95,8 +95,7 @@ pub(crate) struct Arm {
 impl Arm {
     pub(crate) fn new(radius: f32) -> Self {
         Self {
-            sphere: Shape::Sphere { radius },
-            filter: QueryFilter::new(Group::World.mask() | Group::CameraBlocker.mask()),
+            radius,
             pull: Follow::new(0.0),
             eye: Vec3::ZERO,
             gap: Follow::new(Vec3::ZERO),
@@ -111,7 +110,7 @@ impl Arm {
 
     /// A reload's new radius. The next frame's sweep starts from an overlap at worst, and leaves it.
     pub(crate) fn set_radius(&mut self, radius: f32) {
-        self.sphere = Shape::Sphere { radius };
+        self.radius = radius;
     }
 
     /// Where the eye goes this frame, given the rig's `goal` and the `anchor` it must keep in sight.
@@ -119,7 +118,7 @@ impl Arm {
     #[allow(clippy::too_many_arguments, reason = "one frame's inputs, at its one call")]
     pub(crate) fn resolve(
         &mut self,
-        world: &PhysicsWorld,
+        ground: &Ground,
         anchor: Vec3,
         goal: Vec3,
         tuning: &CollisionTuning,
@@ -129,24 +128,24 @@ impl Arm {
     ) -> Vec3 {
         let thin = tuning.thin_occluder;
         let mut start = anchor;
-        let mut line = classify(world, &self.sphere, &self.filter, start, goal, thin, stats);
+        let mut line = classify(ground, self.radius, start, goal, thin, stats);
         if line == Line::StartsInside {
             // A character up against a wall can have a chest closer to it than the sphere's radius.
-            start = self.pushed_out(world, anchor, stats);
-            line = classify(world, &self.sphere, &self.filter, start, goal, thin, stats);
+            start = self.pushed_out(ground, anchor, stats);
+            line = classify(ground, self.radius, start, goal, thin, stats);
         }
         if line == Line::StartsInside {
             // The anchor may be wedged in a gap narrower than the camera. Try a sweep from
             // the last clear eye. On the first cut even that origin may be inside, so check
             // the destination directly before accepting it.
-            if let Some(previous) = self.clear_of_everything(world, self.eye, stats) {
+            if let Some(previous) = self.clear_of_everything(ground, self.eye, stats) {
                 start = previous;
-                line = classify(world, &self.sphere, &self.filter, start, goal, thin, stats);
+                line = classify(ground, self.radius, start, goal, thin, stats);
             }
             if line == Line::StartsInside {
                 let eye = self
-                    .clear_of_everything(world, goal, stats)
-                    .unwrap_or_else(|| self.slide(world, self.eye, goal, stats));
+                    .clear_of_everything(ground, goal, stats)
+                    .unwrap_or_else(|| self.slide(ground, self.eye, goal, stats));
                 self.reset(eye, start, goal, 0.0);
                 return eye;
             }
@@ -155,8 +154,8 @@ impl Arm {
         let length = offset.length();
         if length < NO_MOVE {
             let eye = self
-                .clear_of_everything(world, start, stats)
-                .or_else(|| self.clear_of_everything(world, self.eye, stats))
+                .clear_of_everything(ground, start, stats)
+                .or_else(|| self.clear_of_everything(ground, self.eye, stats))
                 .unwrap_or(start);
             self.reset(eye, start, goal, 0.0);
             return eye;
@@ -185,8 +184,7 @@ impl Arm {
                 let worth = start_soon.distance_squared(start) > WORTH_LEADING * WORTH_LEADING
                     || goal_soon.distance_squared(goal) > WORTH_LEADING * WORTH_LEADING;
                 if worth {
-                    let soon =
-                        classify(world, &self.sphere, &self.filter, start_soon, goal_soon, thin, stats);
+                    let soon = classify(ground, self.radius, start_soon, goal_soon, thin, stats);
                     // How far that line gets, as a pull on this one: only what's in the way counts, not
                     // that the line's about to be longer.
                     wanted = wanted.max(pull_for(soon, length, patient));
@@ -199,11 +197,11 @@ impl Arm {
             // Slid as far as it goes, with its place round a corner: it comes round by the player's chest,
             // which sees its place, rather than wait to hop there.
             if self.walking_in(tuning)
-                && self.reach(world, self.eye, aim, stats) + NO_MOVE < self.eye.distance(aim)
+                && self.reach(ground, self.eye, aim, stats) + NO_MOVE < self.eye.distance(aim)
             {
                 aim = self.eye + (start - self.eye).clamp_length_max(tuning.max_pull_speed * dt);
             }
-            let eye = self.slide(world, self.eye, aim, stats);
+            let eye = self.slide(ground, self.eye, aim, stats);
             self.last_proposed = proposed;
             self.stuck_for = if eye.distance_squared(proposed) > tuning.stuck_gap * tuning.stuck_gap {
                 self.stuck_for + dt
@@ -259,7 +257,7 @@ impl Arm {
 
     /// How far along the line from `start` to `end` the eye's sphere can stand, in metres. A start in
     /// something counts from outside it, as [`Self::resolve`] takes it.
-    pub(crate) fn reach(&self, world: &PhysicsWorld, start: Vec3, end: Vec3, stats: &mut CameraStats) -> f32 {
+    pub(crate) fn reach(&self, ground: &Ground, start: Vec3, end: Vec3, stats: &mut CameraStats) -> f32 {
         let offset = end - start;
         let length = offset.length();
         if length < NO_MOVE {
@@ -267,22 +265,22 @@ impl Arm {
         }
         stats.casts += 1;
         let direction = offset / length;
-        let front = world.cast_shape(&self.sphere, Pose::at(start), direction, length, &self.filter);
+        let front = ground.sweep(Purpose::Camera, self.radius, start, direction, length);
         let Some(hit) = front else { return length };
-        if !hit.started_overlapping {
+        if !hit.starts_inside {
             return (hit.distance - SKIN).max(0.0);
         }
-        let clear = self.pushed_out(world, start, stats);
+        let clear = self.pushed_out(ground, start, stats);
         let corrected = end - clear;
         let span = corrected.length();
         if span < NO_MOVE {
             return length;
         }
         stats.casts += 1;
-        let hit = world.cast_shape(&self.sphere, Pose::at(clear), corrected / span, span, &self.filter);
+        let hit = ground.sweep(Purpose::Camera, self.radius, clear, corrected / span, span);
         match hit {
             None => length,
-            Some(hit) if hit.started_overlapping => 0.0,
+            Some(hit) if hit.starts_inside => 0.0,
             Some(hit) => length * ((hit.distance - SKIN) / span).clamp(0.0, 1.0),
         }
     }
@@ -291,7 +289,7 @@ impl Arm {
     /// kept: next frame's eye moves from where the arm left it.
     pub(crate) fn offset_by(
         &self,
-        world: &PhysicsWorld,
+        ground: &Ground,
         eye: Vec3,
         offset: Vec3,
         stats: &mut CameraStats,
@@ -302,8 +300,8 @@ impl Arm {
         }
         let direction = offset / length;
         stats.casts += 1;
-        let reach = world
-            .cast_shape(&self.sphere, Pose::at(eye), direction, length, &self.filter)
+        let reach = ground
+            .sweep(Purpose::Camera, self.radius, eye, direction, length)
             .map_or(length, |hit| (hit.distance - SKIN).max(0.0));
         eye + direction * reach
     }
@@ -347,7 +345,7 @@ impl Arm {
 
     /// Sweeps the eye from `from` to `to`, sliding along what it meets. Starting and ending free of
     /// every collider, whatever `to` is: this is what holds the no-clip promise.
-    fn slide(&self, world: &PhysicsWorld, from: Vec3, to: Vec3, stats: &mut CameraStats) -> Vec3 {
+    fn slide(&self, ground: &Ground, from: Vec3, to: Vec3, stats: &mut CameraStats) -> Vec3 {
         let mut at = from;
         let mut goal = to;
         for _ in 0..SLIDE_BOUNCES {
@@ -358,15 +356,14 @@ impl Arm {
             }
             let direction = along / length;
             stats.casts += 1;
-            let Some(hit) = world.cast_shape(&self.sphere, Pose::at(at), direction, length, &self.filter)
-            else {
+            let Some(hit) = ground.sweep(Purpose::Camera, self.radius, at, direction, length) else {
                 at = goal;
                 break;
             };
             stats.contacts += 1;
-            if hit.started_overlapping {
+            if hit.starts_inside {
                 at += hit.normal * SKIN;
-                at = self.pushed_out(world, at, stats);
+                at = self.pushed_out(ground, at, stats);
                 continue;
             }
             at += direction * hit.distance + hit.normal * SKIN;
@@ -374,14 +371,14 @@ impl Arm {
             goal = at + rest - hit.normal * rest.dot(hit.normal);
         }
         // A sweep lets a grazing path go, so a path grazing a surface can end a whisker into it.
-        self.pushed_out(world, at, stats)
+        self.pushed_out(ground, at, stats)
     }
 
     /// Pushes out of simultaneous overlaps, with bounded work even where the sphere cannot fit.
-    fn pushed_out(&self, world: &PhysicsWorld, mut at: Vec3, stats: &mut CameraStats) -> Vec3 {
+    fn pushed_out(&self, ground: &Ground, mut at: Vec3, stats: &mut CameraStats) -> Vec3 {
         for _ in 0..PUSHES_OUT {
             stats.casts += 1;
-            match world.penetration(&self.sphere, Pose::at(at), &self.filter) {
+            match ground.push_out(Purpose::Camera, self.radius, at) {
                 Some(deepest) => at += deepest.normal * (deepest.depth + SKIN),
                 None => break,
             }
@@ -393,14 +390,14 @@ impl Arm {
     /// too close together for the eye's sphere to fit between them.
     pub(super) fn clear_of_everything(
         &self,
-        world: &PhysicsWorld,
+        ground: &Ground,
         at: Vec3,
         stats: &mut CameraStats,
     ) -> Option<Vec3> {
         let mut at = at;
         for _ in 0..PUSHES_OUT {
             stats.casts += 1;
-            match world.penetration(&self.sphere, Pose::at(at), &self.filter) {
+            match ground.push_out(Purpose::Camera, self.radius, at) {
                 Some(deepest) => at += deepest.normal * (deepest.depth + SKIN),
                 None => return Some(at),
             }
@@ -441,17 +438,17 @@ impl TakeoverEye {
     pub(crate) fn step(
         &mut self,
         arm: &Arm,
-        world: &PhysicsWorld,
+        ground: &Ground,
         goal: Vec3,
         tuning: &CollisionTuning,
         dt: f32,
         snap: bool,
         stats: &mut CameraStats,
     ) -> Vec3 {
-        let clear = arm.clear_of_everything(world, goal, stats);
+        let clear = arm.clear_of_everything(ground, goal, stats);
         if snap {
             // With nowhere near there to stand, as far along the way from what's known to be clear.
-            self.eye = clear.unwrap_or_else(|| arm.slide(world, arm.eye(), goal, stats));
+            self.eye = clear.unwrap_or_else(|| arm.slide(ground, arm.eye(), goal, stats));
             self.gap.reset(Vec3::ZERO);
             self.last_place = self.eye;
             self.stuck_for = 0.0;
@@ -459,7 +456,7 @@ impl TakeoverEye {
         }
         let place = clear.unwrap_or(goal);
         let aim = place + closed_gap(&mut self.gap, self.eye - self.last_place, tuning, dt);
-        self.eye = arm.slide(world, self.eye, aim, stats);
+        self.eye = arm.slide(ground, self.eye, aim, stats);
         self.last_place = place;
         self.stuck_for = if self.eye.distance_squared(place) > tuning.stuck_gap * tuning.stuck_gap {
             self.stuck_for + dt
@@ -513,9 +510,8 @@ fn pull_for(line: Line, length: f32, patient: bool) -> f32 {
 
 /// What's on the line from `start` to `end`, for the sphere.
 fn classify(
-    world: &PhysicsWorld,
-    sphere: &Shape,
-    filter: &QueryFilter,
+    ground: &Ground,
+    radius: f32,
     start: Vec3,
     end: Vec3,
     thin_occluder: f32,
@@ -528,17 +524,17 @@ fn classify(
     }
     let direction = offset / length;
     stats.casts += 1;
-    let Some(front) = world.cast_shape(sphere, Pose::at(start), direction, length, filter) else {
+    let Some(front) = ground.sweep(Purpose::Camera, radius, start, direction, length) else {
         return Line::Clear;
     };
-    if front.started_overlapping {
+    if front.starts_inside {
         return Line::StartsInside;
     }
     let hit = (front.distance - SKIN).max(0.0);
     stats.casts += 1;
     let reach = length - front.distance;
-    match world.cast_shape(sphere, Pose::at(end), -direction, reach, filter) {
-        Some(back) if back.started_overlapping => Line::Blocked { hit },
+    match ground.sweep(Purpose::Camera, radius, end, -direction, reach) {
+        Some(back) if back.starts_inside => Line::Blocked { hit },
         Some(back) if reach - back.distance > thin_occluder => Line::Blocked { hit },
         _ => Line::Thin { hit },
     }
@@ -548,11 +544,11 @@ fn classify(
 mod tests {
     use super::*;
     use crate::CameraTuning;
-    use sapphire_physics::{ColliderId, StaticCollider, StaticShape};
+    use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 
     const DT: f32 = 1.0 / 60.0;
 
-    fn boxes(parts: &[(Vec3, Vec3)]) -> PhysicsWorld {
+    fn boxes(parts: &[(Vec3, Vec3)]) -> Ground {
         let colliders = parts
             .iter()
             .enumerate()
@@ -563,7 +559,7 @@ mod tests {
                 memberships: Group::World.mask(),
             })
             .collect();
-        PhysicsWorld::new(colliders, 0).unwrap()
+        Ground::on(&PhysicsWorld::new(colliders, 0).unwrap())
     }
 
     #[test]
@@ -599,7 +595,7 @@ mod tests {
                 arm.resolve(&world, Vec3::Z * 2.0, Vec3::Z * 3.0, &tuning, DT, true, &mut stats);
             }
             let eye = arm.resolve(&world, Vec3::ZERO, goal, &tuning, DT, cut, &mut stats);
-            assert!(world.penetration(&arm.sphere, Pose::at(eye), &arm.filter).is_none(), "{eye}");
+            assert!(world.push_out(Purpose::Camera, arm.radius, eye).is_none(), "{eye}");
         }
     }
 
@@ -631,9 +627,8 @@ mod tests {
         let arm = Arm::new(0.2);
         let wall = (Vec3::new(-1.02, 0.0, -1.0), Vec3::ONE);
         let blocker = (Vec3::new(-0.1, 0.0, 4.8), Vec3::splat(0.04));
-        let reach = |world: &PhysicsWorld, stats: &mut CameraStats| {
-            arm.reach(world, Vec3::ZERO, Vec3::Z * 5.0, stats)
-        };
+        let reach =
+            |world: &Ground, stats: &mut CameraStats| arm.reach(world, Vec3::ZERO, Vec3::Z * 5.0, stats);
         assert_eq!(reach(&boxes(&[wall]), &mut stats), 5.0);
         assert!(reach(&boxes(&[wall, blocker]), &mut stats) < 4.7);
     }

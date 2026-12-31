@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use common::{Script, world};
 use glam::Vec3;
+use sapphire_math::float_state::FloatState;
 use sapphire_physics::{ColliderId, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticShape};
 use xxhash_rust::xxh3::Xxh3;
 
@@ -141,6 +142,32 @@ fn canonical_state_sees_each_body_and_collider() {
     }
     assert_ne!(base, bytes(&smaller));
     assert_ne!(world().statics_digest(), smaller.statics_digest());
+}
+
+/// A zone's statics are built on whichever thread loads it, and building them computes (M7 D1).
+#[test]
+fn statics_built_on_a_spoiled_thread_are_the_same_statics() {
+    let field = StaticCollider {
+        id: ColliderId(10_000),
+        shape: StaticShape::HeightField(common::field_cell([-16.0, -16.0], &[(4, 4)])),
+        pose: Pose::at(Vec3::new(-16.3, 0.7, -15.9)),
+        memberships: Group::World.mask(),
+    };
+    for statics in [common::statics(), vec![field]] {
+        let build = || PhysicsWorld::new(statics.clone(), 16).expect("the scene builds");
+        let answers = |mut world: PhysicsWorld| {
+            for body in common::bodies() {
+                world.add_body(body).expect("the bodies fit");
+            }
+            run(world, 300)
+        };
+        let right = answers(build());
+        for &(name, state) in FloatState::SPOILED {
+            // SAFETY: a world takes the default state before it computes anything.
+            let world = unsafe { state.spoil_while(build) };
+            assert_eq!(answers(world), right, "{name}");
+        }
+    }
 }
 
 /// A height field's statics digest (M6 W12b) is its grid, its heights' range, every height and every hole:

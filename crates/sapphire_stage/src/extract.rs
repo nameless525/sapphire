@@ -26,11 +26,12 @@
 //! the second `Cleanup` after them, and the renderer must see every packet's deltas.
 
 use sapphire_ecs::prelude::*;
-use sapphire_math::Vec3;
-use sapphire_math::{Affine3A, Mat4};
+use sapphire_math::{Mat4, Vec3};
 use sapphire_render::{
     Beam, CellPart, FramePacket, FramePacketRing, InstanceId, LightKind, LocalLight, MeshHandle, MeshInstance,
 };
+
+use crate::bodies::RenderPose;
 
 /// The mesh an entity draws. Adding it starts drawing; removing it (or despawning the entity)
 /// stops.
@@ -76,16 +77,6 @@ pub(crate) struct RenderBeam {
 /// holds still isn't extracted again.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct RenderTransform(pub Mat4);
-
-/// The pose a skinned or morphed [`RenderMesh`] draws in this frame: its skinning palette (one
-/// matrix per palette entry of the mesh, in the mesh's object space) and its morph weights (see
-/// [`sapphire_render::SkinnedInstance`]). Written in place, and only when it changes, so its
-/// vectors never reallocate and a pose that holds still isn't extracted again.
-#[derive(Component, Clone, Debug, Default, PartialEq)]
-pub struct RenderPose {
-    pub palette: Vec<Affine3A>,
-    pub morph_weights: Vec<f32>,
-}
 
 /// The packets extraction fills, and whether the next one resends everything, or every pose.
 #[derive(Resource, Debug, Default)]
@@ -227,8 +218,8 @@ pub(crate) fn extract_poses(
     let mut push = |(entity, pose): Posed<'_>| {
         packet.push_skinned(
             instance_id(entity),
-            pose.palette.iter().copied(),
-            pose.morph_weights.iter().copied(),
+            pose.palette().iter().copied(),
+            pose.morph_weights().iter().copied(),
         );
     };
     if resend {
@@ -256,6 +247,8 @@ fn place(light: LocalLight, transform: Mat4) -> LocalLight {
 mod tests {
     use sapphire_math::Vec3;
     use sapphire_render::InstanceDeltas;
+
+    use sapphire_math::Affine3A;
 
     use super::*;
 
@@ -498,16 +491,16 @@ mod tests {
     fn poses_are_extracted_when_they_change_or_their_instance_starts_over() {
         let mut ecs = ecs();
         let lifted = Affine3A::from_translation(Vec3::Y);
-        let pose = RenderPose { palette: vec![Affine3A::IDENTITY, lifted], morph_weights: vec![0.25] };
+        let pose = RenderPose::new(vec![Affine3A::IDENTITY, lifted], vec![0.25]);
         let posed = ecs.world_mut().spawn((mesh(0), RenderTransform::default(), pose.clone())).id();
         // Not drawn: a pose alone is not a render proxy.
         ecs.world_mut().spawn(pose.clone());
         let id = instance_id(posed);
 
-        assert_eq!(poses(&mut ecs), [(id, pose.palette.clone(), vec![0.25])], "added");
+        assert_eq!(poses(&mut ecs), [(id, pose.palette().to_vec(), vec![0.25])], "added");
         assert!(poses(&mut ecs).is_empty(), "a pose that holds still is sent once");
 
-        ecs.world_mut().get_mut::<RenderPose>(posed).expect("posed").morph_weights[0] = 0.5;
+        ecs.world_mut().get_mut::<RenderPose>(posed).expect("posed").copy_from(pose.palette(), &[0.5]);
         assert_eq!(poses(&mut ecs)[0].2, [0.5]);
         // A new mesh starts its outputs over, so the pose is sent again.
         ecs.world_mut().entity_mut(posed).insert(mesh(1));
@@ -525,7 +518,7 @@ mod tests {
         assert!(poses(&mut ecs).is_empty(), "no pose for an absent instance, even on full resend");
         ecs.world_mut().resource_mut::<RenderExtract>().resend_poses();
         assert!(poses(&mut ecs).is_empty(), "or on pose resend");
-        ecs.world_mut().get_mut::<RenderPose>(posed).expect("posed").morph_weights[0] = 0.75;
+        ecs.world_mut().get_mut::<RenderPose>(posed).expect("posed").copy_from(pose.palette(), &[0.75]);
         assert!(poses(&mut ecs).is_empty(), "changing a rootless pose cannot draw it");
         ecs.world_mut().entity_mut(posed).insert(RenderTransform::default());
         assert_eq!(poses(&mut ecs).len(), 1);
@@ -536,7 +529,7 @@ mod tests {
     #[test]
     fn a_pose_resend_sends_each_pose_once_and_no_instance() {
         let mut ecs = ecs();
-        let pose = RenderPose { palette: vec![Affine3A::IDENTITY], morph_weights: vec![0.25] };
+        let pose = RenderPose::new(vec![Affine3A::IDENTITY], vec![0.25]);
         let posed = instance_id(ecs.world_mut().spawn((mesh(0), at(1.0), pose.clone())).id());
         let still = ecs.world_mut().spawn((mesh(1), at(2.0))).id();
         // Not drawn: a pose alone is not a render proxy, whatever is resent.

@@ -4,6 +4,7 @@ use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial, Material, Mat
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::pack::PackReader;
 use sapphire_assets::{AssetBudgets, AssetServer, Handle, MemoryPackSource};
+use sapphire_body::Physique;
 
 use super::*;
 use crate::cook::{Cook, CookOptions, cook_dir};
@@ -181,6 +182,29 @@ fn packs_hold_every_cooked_asset_as_cooked() {
     let cooked =
         Material::from_cooked(&read_aligned(&scratch.dir.path().join("loose/desktop/hair.smat"))).unwrap();
     assert_eq!(server.get(&material).unwrap().params(), cooked.params.as_slice());
+}
+
+/// A mesh's body goes in the shared pack, with zones or without, since every kind of character that falls reads its own
+/// and no asset names it.
+#[test]
+fn a_body_profile_goes_in_the_shared_pack() {
+    for scratch in [Scratch::new("pack-body"), two_zones("pack-body-zones")] {
+        let mut report = scratch.cook(Cook::Desktop);
+        let mut body = report.assets[0].clone();
+        body.id = Physique::id(body.id);
+        body.output = body.output.with_extension("sphysique");
+        let bytes = Physique::none(body.id).to_cooked().unwrap();
+        fs::write(&body.output, &bytes).unwrap();
+        body.output_hash = blake3::hash(&bytes);
+        let bodys = body.id;
+        report.assets.push(body);
+        let packs = scratch.packs(Cook::Desktop);
+        pack_cooked(&report, &packs, None).unwrap();
+        for file in fs::read_dir(&packs).unwrap().map(|entry| entry.unwrap().path()) {
+            let shared = file.file_stem().unwrap() == SHARED;
+            assert_eq!(ids_in(&fs::read(&file).unwrap()).contains(&bodys), shared, "{}", file.display());
+        }
+    }
 }
 
 #[test]

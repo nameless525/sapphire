@@ -18,6 +18,7 @@ use sapphire_core::Name;
 use sapphire_dialogue::EffectId;
 use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::{Enemy, EnemyDocument, EnemyMind, MoveSet, MoveSetDocument, MoveSetError};
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_serialize::AssetId;
@@ -35,12 +36,16 @@ use crate::zone::{ZoneEntry, ZoneGround, ZoneId};
 use crate::{
     ActorId, ActorRequests, ActorSpawn, ActorTable, ActorTransform, BUDGET_DESKTOP_LOW, Buttons,
     ControllerProfile, Controls, DialogueEffect, DialogueId, MoveRunner, MoveSetId, PARTY_SLOTS,
-    PHYSICS_BUDGET_DESKTOP_LOW, ProfileId, SimConfig, SimRng, Simulation, SlowMotion, TimelineId, WarpTarget,
+    PHYSICS_BUDGET_DESKTOP_LOW, ProfileId, PropDesc, SimConfig, SimRng, Simulation, SlowMotion, TimelineId,
+    WarpTarget, ZoneCast,
 };
 
 /// The test content's document: see that file for its numbers. The real moves came beside it (M2 O3,
 /// `arena-fight`), and the older scenarios stay on it, so tuning those moves moves none of their replays.
 const TEST_MOVES: &str = include_str!("../../../sapphire_moves/test_content/slice.moves.ron");
+
+/// An enemy on [`TEST_MOVES`].
+const TEST_ENEMY: &str = include_str!("../../../sapphire_moves/test_content/slice.enemy.ron");
 
 /// Synthetic timelines, for the scripts that hold a skip to the same checksums as a watch.
 const CINEMATIC_DOCUMENT: &str =
@@ -235,6 +240,7 @@ impl Scenario {
     /// [`Self::set_up`], from `start` (M3 G1): a document's first cast member stands at the save's checkpoint,
     /// and the encounters it cleared stay cleared. A scenario made by code refuses a place in a zone.
     pub fn set_up_from(&self, sim: &mut Simulation, start: &RunStart) -> Result<Vec<ActorId>, ScenarioError> {
+        let _floats = DefaultFloats::hold();
         match (self.setup, &start.zone) {
             (ScenarioSetup::Code(setup), None) => setup(sim),
             (ScenarioSetup::Code(_), Some(_)) => Err(ScenarioError::Document {
@@ -414,6 +420,21 @@ const CODE_SCENARIOS: &[Scenario] = &[
         },
         documents: &[PLAYER_MOVES_PATH, WARRIOR_MOVES_PATH],
         setup: ScenarioSetup::Code(zone_trip),
+        zones: &[],
+    },
+    Scenario {
+        name: "prop-yard",
+        about: "a player on the test moves among crates and barrels in the proving hub, light ones to kick, heavy \
+                ones to push, climb and knock over, with the proving ground to go to, and a button that slows the \
+                world",
+        config: SimConfig {
+            seed: 7,
+            max_actors: 8,
+            step_budget: BUDGET_DESKTOP_LOW,
+            physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
+        },
+        documents: &[TEST_MOVES_PATH],
+        setup: ScenarioSetup::Code(prop_yard),
         zones: &[],
     },
 ];
@@ -664,6 +685,7 @@ pub struct PreparedFight {
 
 impl PreparedFight {
     pub fn new(party: bool) -> Result<Self, ScenarioError> {
+        let _floats = DefaultFloats::hold();
         let (player, warrior) = (player_moves()?, warrior_moves()?);
         Ok(Self {
             cinematics: cinematics_of([(PLAYER_MOVES_PATH, &player), (WARRIOR_MOVES_PATH, &warrior)])?,
@@ -682,6 +704,7 @@ impl PreparedFight {
         config: SimConfig,
         live: &super::LiveMoves,
     ) -> Result<(Simulation, Vec<ActorId>), ScenarioError> {
+        let _floats = DefaultFloats::hold();
         let (sim, cast) = self.inputs(live)?.start(config)?;
         Ok((sim, cast.to_vec()))
     }
@@ -736,6 +759,7 @@ impl PreparedFight {
         live: &super::LiveMoves,
         setup: impl FnOnce(&mut Simulation, &[ActorId]) -> Result<(), ScenarioError>,
     ) -> Result<FightWorld, ScenarioError> {
+        let _floats = DefaultFloats::hold();
         FightWorld::start(config, self.inputs(live)?, setup)
     }
 }
@@ -753,14 +777,87 @@ pub fn arena_fight(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> 
 /// documents. A row's digest is what a show beside a run holds the pack's own zone to.
 pub fn zone_trip(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let cast = arena_fight(sim)?;
+    shelve_the_trip(sim, "zone-trip")?;
+    Ok(cast)
+}
+
+fn shelve_the_trip(sim: &mut Simulation, scenario: &str) -> Result<(), ScenarioError> {
     for stem in ZONE_TRIP_SHELF {
         let baked = baked_zone(stem).ok_or_else(|| ScenarioError::Document {
-            field: "zone-trip".to_owned(),
+            field: scenario.to_owned(),
             problem: format!("no scenario document shelves `{stem}`, so this build keeps no copy of it"),
         })?;
         sim.add_zone(baked.load()?)?;
     }
-    Ok(cast)
+    Ok(())
+}
+
+/// Steps a [`Buttons::SWAP`] press slows the world for, in [`prop_yard`], and to how many thousandths.
+const YARD_SLOW_STEPS: u16 = 60;
+const YARD_SLOW_PER_MILLE: u32 = 200;
+
+/// Any actor's [`Buttons::SWAP`] slows the world for a while, as a perfect dodge does.
+fn slow_the_yard(actors: Query<'_, '_, &Controls>, mut slow: ResMut<'_, SlowMotion>) {
+    if actors.iter().any(|controls| controls.pressed().contains(Buttons::SWAP)) {
+        slow.request(YARD_SLOW_PER_MILLE, YARD_SLOW_STEPS);
+    }
+}
+
+/// Which of [`prop_yard`]'s props are what, by their place in [`Simulation::props`] in the hub, where none ever goes:
+/// crates and barrels of 3 kg that are kicked aside.
+pub const YARD_LIGHT: std::ops::Range<usize> = 0..6;
+/// A stack of four crates of 15 kg, the lowest first.
+pub const YARD_STACK: std::ops::Range<usize> = 6..10;
+/// A crate of 60 kg, the one of 20 kg it's pushed into, one of 300 kg, and a step up beside it.
+pub const YARD_PUSHED: usize = 10;
+pub const YARD_BESIDE: usize = 11;
+pub const YARD_BLOCK: usize = 12;
+pub const YARD_STEP: usize = 13;
+
+/// A player in the proving hub among props (M7 D3b), and the proving ground on the shelf with one of its own.
+/// `content/inputs/prop-yard.inputs.ron` walks it.
+pub fn prop_yard(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
+    let controller = Some(flat_ground(sim)?);
+    let moves = sim.add_move_set(test_moves()?);
+    sim.add_after_dodges(slow_the_yard);
+    // The ground has a fight in it, which the walk stays clear of, and which names a kind of enemy.
+    let kind = EnemyDocument::parse(TEST_ENEMY)?.compile(&MoveSetDocument::parse(TEST_MOVES)?)?;
+    sim.add_enemy(moves, kind.mind)?;
+    sim.set_zone_cast(ZoneCast { moves: &[("warrior", moves)], controller });
+    shelve_the_trip(sim, "prop-yard")?;
+
+    let cube = |size: f32| Shape::Box { half_extents: Vec3::splat(size * 0.5) };
+    let barrel = Shape::Capsule { half_height: 0.15, radius: 0.2 };
+    let mut added = 0;
+    let mut hub = |place: usize, shape: Shape, at: Vec3, mass: f32, light: bool| {
+        debug_assert_eq!(place, added, "they go in in order");
+        added += 1;
+        sim.add_prop_in(PROVING_HUB, &PropDesc { light, ..PropDesc::new(shape, at, mass) })
+    };
+    // Two abreast, a barrel in each pair, on the way north from the hub's start.
+    for place in YARD_LIGHT {
+        let (row, side) = (place / 2, place % 2);
+        let (shape, middle) = if (row + side) % 2 == 0 { (cube(0.4), 0.2) } else { (barrel, 0.35) };
+        hub(place, shape, Vec3::new(side as f32 * 0.5 - 0.2, middle, 2.0 + row as f32), 3.0, true)?;
+    }
+    for place in YARD_STACK {
+        let level = (place - YARD_STACK.start) as f32;
+        hub(place, cube(0.5), Vec3::new(4.0, 0.25 + 0.5 * level, 9.0), 15.0, false)?;
+    }
+    hub(YARD_PUSHED, cube(0.8), Vec3::new(-2.0, 0.4, 9.0), 60.0, false)?;
+    hub(YARD_BESIDE, cube(0.8), Vec3::new(-3.5, 0.4, 9.0), 20.0, false)?;
+    let block = Shape::Box { half_extents: Vec3::new(0.5, 0.25, 0.5) };
+    hub(YARD_BLOCK, block, Vec3::new(0.0, 0.25, 14.0), 300.0, false)?;
+    // A profile steps up 0.3 m.
+    let step = Shape::Box { half_extents: Vec3::new(0.5, 0.125, 0.5) };
+    hub(YARD_STEP, step, Vec3::new(0.0, 0.125, 13.0), 300.0, false)?;
+    // North of where the player comes in, `GROUND_START`.
+    let there = PropDesc::new(cube(0.8), Vec3::new(1.0, 0.4, 2.6), 60.0);
+    sim.add_prop_in(PROVING_GROUND, &there)?;
+
+    let player = sim.spawn(ActorSpawn { moves: Some(moves), controller, ..ActorSpawn::default() })?;
+    sim.enter_zone(HUB_START, player).expect("the hub is on the shelf, and the player just spawned");
+    Ok(vec![player])
 }
 
 #[cfg(test)]
@@ -878,6 +975,20 @@ mod tests {
             &super::super::LiveMoves::default(),
             |sim, _| {
                 sim.set_navigation(&crate::arena::cooked_navmesh())?;
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(ScenarioError::RuntimeProfiles(_))));
+    }
+
+    #[test]
+    fn resettable_setup_refuses_scripts() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let result = prepared.start_resettable_with_setup(
+            SimConfig::default(),
+            &super::super::LiveMoves::default(),
+            |sim, _| {
+                sim.enable_scripts();
                 Ok(())
             },
         );

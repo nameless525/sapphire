@@ -1008,10 +1008,7 @@ fn summary_of(bytes: &[u8]) -> Summary {
             }
         }
         for cue in sim.cues() {
-            let Some(hit) = cue.hit else { continue };
-            if cue.cue == sapphire_gameplay::DEFEATED || cue.cue == sapphire_gameplay::POISE_BROKEN {
-                continue;
-            }
+            let Some(hit) = cue.about.landed() else { continue };
             if hit.target == cast[0] {
                 summary.hits_on_player += 1;
             } else {
@@ -1090,7 +1087,10 @@ fn a_perfect_dodge_of_the_warrior_opens_a_counter_into_the_dash_attack() {
     };
     for tick in 0..3600_u64 {
         sim.step(&press(if tick % 30 == 0 { Buttons::DODGE } else { Buttons::NONE }));
-        if !sim.cues().any(|cue| cue.cue == sapphire_gameplay::PERFECT_DODGE && cue.actor == cast[0]) {
+        if !sim.cues().any(|cue| {
+            cue.cue == sapphire_gameplay::PERFECT_DODGE
+                && cue.from == sapphire_gameplay::CueFrom::Actor(cast[0])
+        }) {
             continue;
         }
         let dodge = sim.actor(cast[0]).expect("alive").moves.current.expect("its dodge");

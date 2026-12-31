@@ -1,0 +1,13 @@
+// An empty basket, kicked aside by whoever walks through it.
+(
+    type: "sapphire::zone::PropKind",
+    version: 1,
+    data: (
+        mesh: "0ec7b5a2-b0a4-465f-afea-d6dcdeaddb5c",
+        shape: Box(half_extents: (0.2, 0.2, 0.2)),
+        mass: 3.0,
+        light: true,
+        friction: 0.6,
+        surface: Some("wicker"),
+    ),
+)

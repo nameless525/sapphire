@@ -8,9 +8,9 @@ use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::replay;
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, ActorTransform, Buttons, CharacterWorld, CombatSet, ControllerProfile,
-    CueEvent, DEFEATED, Faction, Fighter, HitOutcome, HurtboxId, MAX_HURTBOXES, POISE_BROKEN, SimConfig,
-    Simulation, SlowMotion, Stick, TickActions,
+    About, ActorActions, ActorId, ActorSpawn, ActorTransform, Buttons, CharacterWorld, CombatSet,
+    ControllerProfile, CueEvent, CueFrom, DEFEATED, Faction, Fighter, HitCue, HitOutcome, HurtboxId,
+    MAX_HURTBOXES, POISE_BROKEN, SimConfig, Simulation, SlowMotion, Stick, TickActions,
 };
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{HIT_LANDED, MoveSet, MoveSetDocument, PathSample, Weight};
@@ -353,7 +353,13 @@ fn position(sim: &Simulation, actor: ActorId) -> Vec3 {
 }
 
 fn hit_cues(sim: &Simulation) -> Vec<CueEvent> {
-    sim.cues().filter(|cue| cue.hit.is_some()).collect()
+    sim.cues().filter(|cue| cue.about.hit_behind().is_some()).collect()
+}
+
+/// The hit one of [`hit_cues`] carries, and who landed it.
+fn blow(cue: &CueEvent) -> (ActorId, HitCue) {
+    let CueFrom::Actor(by) = cue.from;
+    (by, cue.about.hit_behind().unwrap())
 }
 
 fn assert_near(actual: Vec3, expected: Vec3) {
@@ -418,10 +424,10 @@ fn a_hits_cue_says_all_of_it_in_the_step_that_applies_it() {
     let cues = hit_cues(&sim);
     assert_eq!(cues.len(), 1);
     let cue = cues[0];
-    assert_eq!((cue.actor, cue.cue, cue.tick), (attacker, HIT_LANDED, sim.tick()));
+    assert_eq!((cue.from, cue.cue, cue.tick), (CueFrom::Actor(attacker), HIT_LANDED, sim.tick()));
     assert_eq!(cue.move_time, ticks(2));
     assert_eq!(cue.local_time, started + ticks(2));
-    let hit = cue.hit.unwrap();
+    let hit = cue.about.landed().unwrap();
     assert_eq!((hit.target, hit.hurtbox, hit.weight), (target, 0, Weight::Light));
     assert_eq!((hit.damage, hit.poise, hit.hitstop, hit.outcome), (10, 5, 6, HitOutcome::Flinched));
     // On the chest's surface, toward the blade: chest at z = 1, radius 0.25.
@@ -436,7 +442,7 @@ fn a_hits_cue_says_all_of_it_in_the_step_that_applies_it() {
     let (mut sim, attacker, _) = duel();
     land(&mut sim, attacker, Buttons::SWAP);
     assert_eq!(hit_cues(&sim)[0].cue, name("slam_hit"));
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().weight, Weight::Heavy);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.weight, Weight::Heavy);
 }
 
 /// What a cue carries for what happens to the target, on top of the hit's own.
@@ -452,15 +458,20 @@ fn a_break_and_a_defeat_each_publish_a_cue_of_their_own() {
     idle(&mut sim, 1);
     let cues = hit_cues(&sim);
     assert_eq!(cues.iter().map(|cue| cue.cue).collect::<Vec<_>>(), [HIT_LANDED, POISE_BROKEN]);
-    assert!(cues.iter().all(|cue| cue.hit.unwrap().outcome == HitOutcome::PoiseBroken));
-    assert!(cues.iter().all(|cue| cue.hit.unwrap().target == target));
+    assert!(cues.iter().all(|cue| blow(cue).1.outcome == HitOutcome::PoiseBroken));
+    assert!(cues.iter().all(|cue| blow(cue).1.target == target));
+    // The hit lands once, and its outcome says the same one again.
+    let hit = blow(&cues[0]).1;
+    assert_eq!([cues[0].about, cues[1].about], [About::Hit(hit), About::Outcome(hit)]);
 
     let (mut sim, attacker, target) = duel();
     land(&mut sim, attacker, Buttons::LOCK_ON);
     let cues = hit_cues(&sim);
     assert_eq!(cues.iter().map(|cue| cue.cue).collect::<Vec<_>>(), [HIT_LANDED, DEFEATED]);
-    assert!(cues.iter().all(|cue| cue.hit.unwrap().outcome == HitOutcome::Defeated));
-    assert_eq!(cues[1].hit.unwrap().target, target);
+    assert!(cues.iter().all(|cue| blow(cue).1.outcome == HitOutcome::Defeated));
+    let hit = blow(&cues[0]).1;
+    assert_eq!([cues[0].about, cues[1].about], [About::Hit(hit), About::Outcome(hit)]);
+    assert_eq!(hit.target, target);
 }
 
 // A hit lands exactly once.
@@ -633,8 +644,8 @@ fn spawned_any_way(order: [Role; 3], dead_before: u32, reverse_deaths: bool) -> 
         let line = hit_cues(&sim)
             .iter()
             .map(|cue| {
-                let hit = cue.hit.unwrap();
-                format!("{:?} {:?} {:?}", role_of(cue.actor), role_of(hit.target), hit.outcome)
+                let (by, hit) = blow(cue);
+                format!("{:?} {:?} {:?}", role_of(by), role_of(hit.target), hit.outcome)
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -687,7 +698,7 @@ fn two_actors_hitting_each_other_on_one_tick_trade_in_the_stated_order() {
         sim.step(&press_all(&[(poker, Buttons::LIGHT), (basher, Buttons::HEAVY)]));
         idle(&mut sim, 2);
 
-        let attackers: Vec<_> = hit_cues(&sim).iter().map(|cue| cue.actor).collect();
+        let attackers: Vec<_> = hit_cues(&sim).iter().map(|cue| blow(cue).0).collect();
         let expected = if first_is_poker { [poker, basher] } else { [basher, poker] };
         assert_eq!(attackers, expected);
 
@@ -731,7 +742,7 @@ fn a_target_defeated_earlier_in_a_step_takes_no_more() {
     assert_eq!(sim.hits().events().len(), 2, "both touched");
     assert_eq!(sim.stats().hits_applied, 1, "one applied");
     let cues = hit_cues(&sim);
-    assert_eq!(cues.iter().map(|cue| cue.actor).collect::<Vec<_>>(), [finisher, finisher]);
+    assert_eq!(cues.iter().map(|cue| blow(cue).0).collect::<Vec<_>>(), [finisher, finisher]);
     assert_eq!(fighter(&sim, target).health(), 0);
     assert_eq!(frozen(&sim, poker), 30, "the finish freeze, and not its own 6");
 }
@@ -784,11 +795,8 @@ fn a_stronger_outcome_later_in_a_step_takes_over() {
         let target = sim.spawn(ActorSpawn { position: Vec3::new(0.0, 0.0, 1.0), ..spawn }).unwrap();
         sim.step(&press_all(&[(first, Buttons::SWAP), (second, Buttons::SWAP)]));
         idle(&mut sim, 2);
-        let landed: Vec<_> = hit_cues(&sim)
-            .iter()
-            .filter(|cue| cue.cue != POISE_BROKEN && cue.cue != DEFEATED)
-            .map(|cue| cue.hit.unwrap().outcome)
-            .collect();
+        let landed: Vec<_> =
+            hit_cues(&sim).iter().filter_map(|cue| cue.about.landed()).map(|hit| hit.outcome).collect();
         assert_eq!(landed, outcomes);
         idle(&mut sim, 1);
         assert_eq!(playing(&sim, target), Some(name(reaction)));
@@ -1027,7 +1035,7 @@ fn super_armour_takes_damage_without_a_reaction() {
     assert_eq!(fighter(&sim, target).poise(), 25);
     let stats = sim.stats();
     assert_eq!((stats.hits_applied, stats.hits_absorbed, stats.reactions_forced), (1, 1, 0));
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().outcome, HitOutcome::Absorbed);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.outcome, HitOutcome::Absorbed);
     assert!(!fighter(&sim, target).is_sliding(), "no push");
 
     // And only the attacker stops, so the armoured move comes through it.
@@ -1045,7 +1053,7 @@ fn armour_stops_at_its_threshold_and_its_window() {
     let (mut sim, attacker, target) = duel();
     sim.force_move(target, name("guard"));
     land(&mut sim, attacker, Buttons::LIGHT);
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().outcome, HitOutcome::Flinched);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.outcome, HitOutcome::Flinched);
     assert_eq!(frozen(&sim, target), 6);
     idle(&mut sim, 1);
     assert_eq!(playing(&sim, target), Some(name("flinch")));
@@ -1063,7 +1071,7 @@ fn armour_stops_at_its_threshold_and_its_window() {
     idle(&mut sim, 26);
     land(&mut sim, attacker, Buttons::LIGHT);
     assert_eq!(elapsed(&sim, target), ticks(29));
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().outcome, HitOutcome::Absorbed);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.outcome, HitOutcome::Absorbed);
 
     // And out of it after.
     let (mut sim, attacker, target) = duel();
@@ -1071,7 +1079,7 @@ fn armour_stops_at_its_threshold_and_its_window() {
     idle(&mut sim, 27);
     land(&mut sim, attacker, Buttons::LIGHT);
     assert_eq!(elapsed(&sim, target), ticks(30));
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().outcome, HitOutcome::Flinched);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.outcome, HitOutcome::Flinched);
 }
 
 /// Windows that overlap count for their highest, whatever order they're authored in.
@@ -1082,7 +1090,7 @@ fn overlapping_armour_takes_the_highest_threshold() {
     let (mut sim, attacker, target) = duel_of(moves_with(one, two));
     sim.force_move(target, name("brace"));
     land(&mut sim, attacker, Buttons::LIGHT);
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().outcome, HitOutcome::Absorbed);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.outcome, HitOutcome::Absorbed);
 }
 
 #[test]
@@ -1093,7 +1101,7 @@ fn enough_poise_breaks_armour() {
     for _ in 0..6 {
         sim.force_move(target, name("broken"));
         land(&mut sim, attacker, Buttons::LIGHT);
-        outcomes.push(hit_cues(&sim)[0].hit.unwrap().outcome);
+        outcomes.push(blow(&hit_cues(&sim)[0]).1.outcome);
         idle(&mut sim, 30);
     }
     use HitOutcome::{Absorbed, PoiseBroken};
@@ -1180,7 +1188,7 @@ fn no_refill_and_no_meter_are_authored_with_zeros() {
     assert_eq!(fighter(&sim, target).max_poise(), 0);
     land(&mut sim, attacker, Buttons::JUMP);
     idle(&mut sim, 1);
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().outcome, HitOutcome::Flinched);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.outcome, HitOutcome::Flinched);
     assert_eq!(sim.stats().poise_breaks, 0);
 }
 
@@ -1594,7 +1602,7 @@ fn a_fighter_is_hit_on_the_hurtbox_it_lists_nearest() {
     );
     let (mut sim, attacker, target) = duel_of(set);
     land(&mut sim, attacker, Buttons::LIGHT);
-    assert_eq!(hit_cues(&sim)[0].hit.unwrap().hurtbox, 1);
+    assert_eq!(blow(&hit_cues(&sim)[0]).1.hurtbox, 1);
     assert_eq!(sim.physics().body_count(), 4);
     assert_eq!(fighter(&sim, target).health(), 90);
 
@@ -1817,16 +1825,11 @@ fn the_replay_suites_fight_plays_what_it_says() {
             reactions.push(view.moves.current.expect("just started").name);
         }
 
-        let hits: Vec<_> = sim.cues().filter(|cue| cue.cue != DEFEATED && cue.cue != POISE_BROKEN).collect();
-        let lands_on =
-            |target| hits.iter().filter(|cue| cue.hit.is_some_and(|hit| hit.target == target)).count();
+        let hits: Vec<_> = sim.cues().filter_map(|cue| cue.about.landed()).collect();
+        let lands_on = |target| hits.iter().filter(|hit| hit.target == target).count();
         trades += u32::from(lands_on(player) > 0 && lands_on(opponent) > 0);
-        armoured += hits
-            .iter()
-            .filter(|cue| {
-                cue.hit.is_some_and(|hit| hit.outcome == HitOutcome::Absorbed && hit.target == player)
-            })
-            .count();
+        armoured +=
+            hits.iter().filter(|hit| hit.outcome == HitOutcome::Absorbed && hit.target == player).count();
         if sim.cues().any(|cue| cue.cue == DEFEATED) {
             sim.step(&script.actions(tick + 1, &cast));
             let view = sim.actor(opponent).expect("alive");

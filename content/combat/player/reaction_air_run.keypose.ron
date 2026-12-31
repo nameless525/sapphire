@@ -27,9 +27,9 @@
 
                 LeftUpperArm: (x: 3.5, y: -0.6, z: -46.7),
                 LeftLowerArm: (x: 172.6, y: -76.6, z: -174.1),
-                RightUpperArm: (x: 8, y: 1.5, z: 51.8),
-                RightLowerArm: (x: 19.8, y: 87, z: 28.2),
-                RightHand: (x: -147.9, y: -47.2, z: -24.7),
+                RightUpperArm: (x: -68.5, y: 37.1, z: 77.5),
+                RightLowerArm: (x: -43.7, y: 34.1, z: 1),
+                RightHand: (x: -38.5, y: 2.3, z: -1.8),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),
@@ -80,9 +80,9 @@
                 LeftShoulder: (x: -1, y: -6, z: 1),
                 LeftUpperArm: (x: -11, y: -10.6, z: -31),
                 LeftLowerArm: (x: 19.9, y: -86.2, z: -21.2),
-                RightUpperArm: (x: 9.2, y: -0.6, z: 52.3),
-                RightLowerArm: (x: 0.4, y: 81.4, z: 9.3),
-                RightHand: (x: -142.3, y: -50.1, z: -30.7),
+                RightUpperArm: (x: -75.1, y: 35.9, z: 70),
+                RightLowerArm: (x: -37.7, y: 21.3, z: 0.6),
+                RightHand: (x: -39.1, y: 9.3, z: -7.4),
             }, morphs: {"__hem_fold_left": 0.55, "__hem_fold_right": 0.16}),
 
             // Bring the trailing heel forward first. The free arm rides the rise, the blade stays back.
@@ -102,9 +102,9 @@
                 LeftShoulder: (x: 2, y: -8, z: 1),
                 LeftUpperArm: (x: -20.2, y: -5.3, z: -21.8),
                 LeftLowerArm: (x: 6.6, y: -80, z: -7.9),
-                RightUpperArm: (x: 2.6, y: -1.4, z: 47.4),
-                RightLowerArm: (x: -5, y: 78.1, z: 6.8),
-                RightHand: (x: -130.4, y: -46, z: -40.3),
+                RightUpperArm: (x: -80.6, y: 35.4, z: 62.2),
+                RightLowerArm: (x: -33.5, y: 21.3, z: 0.6),
+                RightHand: (x: -39.7, y: 12.8, z: -10.3),
             }, morphs: {"__hem_fold_left": 0.85, "__hem_fold_right": 0.28}),
 
             // Fold over the shoes as the back heel collects under the pelvis.
@@ -125,9 +125,9 @@
                 LeftShoulder: (x: 1, y: -5),
                 LeftUpperArm: (x: -16, y: 10.5, z: -29.2),
                 LeftLowerArm: (x: 15, y: -85.1, z: -16.3),
-                RightUpperArm: (x: 0.3, y: -8.5, z: 45.5),
-                RightLowerArm: (x: -5.8, y: 82.9, z: 11.6),
-                RightHand: (x: -117.3, y: -30, z: -44.1),
+                RightUpperArm: (x: -83.9, y: 32.4, z: 59),
+                RightLowerArm: (x: -24.9, y: 21.3, z: 0.6),
+                RightHand: (x: -36.2, y: 8.2, z: -5.9),
             }, morphs: {"__hem_fold_left": 0.88, "__hem_fold_right": 0.46}),
 
             // Both knees fold once. The free arm opens to balance and the hilt follows the ribs.
@@ -149,9 +149,9 @@
                 LeftShoulder: (y: 1),
                 LeftUpperArm: (x: -10.1, y: 20.1, z: -33.7),
                 LeftLowerArm: (x: 8.2, y: -81.6, z: -9.4),
-                RightUpperArm: (x: 2.7, y: -18.4, z: 46.1),
-                RightLowerArm: (x: -3.1, y: 84.1, z: 13.9),
-                RightHand: (x: -125.8, y: -21.6, z: -27.2),
+                RightUpperArm: (x: -85.5, y: 25.4, z: 62),
+                RightLowerArm: (x: -23.7, y: 25.2, z: 0.7),
+                RightHand: (x: -32.8, y: -6.3, z: 4.1),
             }, morphs: {"__hem_fold_left": 0.85, "__hem_fold_right": 0.48}),
 
             // The lead shin opens as the chest starts to unfold. The right heel stays behind.
@@ -172,9 +172,9 @@
                 LeftShoulder: (),
                 LeftUpperArm: (x: -6.2, y: 12.7, z: -36.3),
                 LeftLowerArm: (x: 7, y: -80.4, z: -8.2),
-                RightUpperArm: (x: 4.9, y: -17.1, z: 47.1),
-                RightLowerArm: (x: -3.9, y: 82.6, z: 11),
-                RightHand: (x: -135.5, y: -18, z: -17),
+                RightUpperArm: (x: -85.4, y: 25.7, z: 61.9),
+                RightLowerArm: (x: -24.4, y: 21.3, z: 0.6),
+                RightHand: (x: -35.4, y: -13.6, z: 9.6),
             }, morphs: {"__hem_fold_left": 0.85, "__hem_fold_right": 0.36}),
 
             // Send the left shoe forward. The blade falls behind the outside of the right leg.
@@ -196,9 +196,9 @@
                 LeftShoulder: (y: -2),
                 LeftUpperArm: (x: -7.1, y: -3.4, z: -35),
                 LeftLowerArm: (x: 9.7, y: -82.8, z: -11),
-                RightUpperArm: (x: 6, y: -6.3, z: 49.2),
-                RightLowerArm: (x: -2.4, y: 81.4, z: 9.4),
-                RightHand: (x: -142.2, y: -29.8, z: -21.2),
+                RightUpperArm: (x: -80.2, y: 32.6, z: 65.1),
+                RightLowerArm: (x: -31.2, y: 21.3, z: 0.6),
+                RightHand: (x: -38.7, y: -5.6, z: 4.5),
             }, morphs: {"__hem_fold_left": 0.64, "__hem_fold_right": 0.18}),
 
             // Reach for the ball catch and bring the forearms back into traveling carry.
@@ -220,9 +220,9 @@
                 LeftShoulder: (y: -1),
                 LeftUpperArm: (x: -7.7, y: -21, z: -32.2),
                 LeftLowerArm: (x: 22.2, y: -86.5, z: -23.5),
-                RightUpperArm: (x: 6.5, y: 1.3, z: 50.6),
-                RightLowerArm: (x: 1.9, y: 82.9, z: 11.5),
-                RightHand: (x: -145.3, y: -41.9, z: -24.9),
+                RightUpperArm: (x: -75.5, y: 38.2, z: 67.7),
+                RightLowerArm: (x: -38.6, y: 21.3, z: 0.6),
+                RightHand: (x: -38.5, y: 1.6, z: -1.2),
             }, morphs: {"__hem_fold_left": 0.32, "__hem_fold_right": 0.05}),
 
             // Left ball reaches to receive the body. Keep the blade outside the right leg.
@@ -244,9 +244,9 @@
                 LeftShoulder: (),
                 LeftUpperArm: (x: -10, y: -31.7, z: -41.7),
                 LeftLowerArm: (x: 55.3, y: -88.3, z: -56.7),
-                RightUpperArm: (x: -11.9, y: 3.7, z: 68.9),
-                RightLowerArm: (x: -3.7, y: 85.2, z: 17.4),
-                RightHand: (x: -109.4, y: -18.2, z: -41.9),
+                RightUpperArm: (x: -70.5, y: 39, z: 73.7),
+                RightLowerArm: (x: -41.3, y: 29.2, z: 0.9),
+                RightHand: (x: -38.6, y: 4.5, z: -3.5),
 
                 RightThumbProximal: (y: 26, z: 14),
                 RightThumbDistal: (y: 30),

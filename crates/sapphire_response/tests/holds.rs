@@ -292,6 +292,32 @@ fn a_cut_leaves_hands_where_they_hold() {
     }
 }
 
+/// A cut may also take whoever is held somewhere else, and a contact that hasn't been told of it still has the hand on them. It
+/// lets go at once: no joint pulls the two together over what lies between them.
+#[test]
+fn a_cut_that_takes_two_apart_ends_their_hold() {
+    let run = |away: f32| {
+        let mut stage = Stage::of(&handshake(0.7, 1.0));
+        stage.frames(5);
+        stage.actors[0].blow = Some(blow(1, 1));
+        stage.frames(3);
+        stage.clock = stage.clock.cut().expect("one more");
+        let mut stands = stage.actors[1].is;
+        stands[0].translation.x += away;
+        stage.actors[1].clip = Box::new(move |_| stands);
+        stage.actors[0].blow = Some(blow(2, 1));
+        (0..40).fold([0.0_f32; 2], |most, _| {
+            stage.frame(TICK);
+            [0, 1].map(|slot| most[slot].max(stage.actors[slot].off().0))
+        })
+    };
+    // Out of reach is out of reach, however far.
+    let [near, far] = [0.05, 1.0].map(run);
+    for slot in 0..2 {
+        assert!((near[slot] - far[slot]).abs() < 0.001, "{near:?} m off, and {far:?} from farther");
+    }
+}
+
 /// A clip that has a hand in its own trunk: nothing presses it out, struck or not.
 #[test]
 fn a_hand_in_ones_own_trunk_stays_there() {

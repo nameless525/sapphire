@@ -166,6 +166,16 @@ impl Grip {
 pub(crate) struct Grips(Box<[Option<Grip>; MAX_TIES]>);
 
 impl Grips {
+    /// The pose of the person in this place was cut. Whatever it has too far off by now is let go of at once: that's no swaying
+    /// about the edge, and a joint would tear the two together from wherever they are.
+    pub fn cut(&mut self, person: usize) {
+        for grip in self.0.iter_mut().flatten() {
+            if grip.ends.iter().any(|end| end.part / PARTS == person) {
+                grip.apart = PATIENCE;
+            }
+        }
+    }
+
     /// Settles which of `ties` hold in the tick that begins with everybody's parts at `states`.
     pub fn settle(
         &mut self,

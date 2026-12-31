@@ -250,10 +250,11 @@ impl Response {
         let goes_on = std::mem::replace(&mut self.epoch, tick.epoch) == tick.epoch;
         let goes_on = self.go_to(tick.origin) && goes_on;
         self.new.fill([None; PARTS]);
-        for place in &mut self.people {
+        for (number, place) in self.people.iter_mut().enumerate() {
             let Some(person) = place else { continue };
             match tick.member(person.key) {
-                Some(member) => person.follow(member, tick.share, goes_on),
+                Some(member) if person.follow(member, tick.share, goes_on) => {}
+                Some(_) => self.grips.cut(number),
                 None => *place = None,
             }
         }

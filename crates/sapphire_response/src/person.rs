@@ -176,8 +176,8 @@ impl Person {
     }
 
     /// Goes along with the pose to where it is as this tick ends. If that jumps, or the tick doesn't go on from the last one,
-    /// the bodies go, and what they had added fades.
-    pub fn follow(&mut self, member: &Member<'_>, share: f32, goes_on: bool) {
+    /// the bodies go, and what they had added fades. False then.
+    pub fn follow(&mut self, member: &Member<'_>, share: f32, goes_on: bool) -> bool {
         self.pose = member.pose(share);
         self.led = member.led;
         let ends = self.places(&self.pose);
@@ -186,7 +186,8 @@ impl Person {
             to.velocity = (to.position - from.position) / TICK;
             to.spin = spin(from.rotation, to.rotation, TICK);
         }
-        if !goes_on || self.jumps() {
+        let goes_on = goes_on && !self.jumps();
+        if !goes_on {
             // It stands where it ends, as for somebody new.
             for to in &mut self.to {
                 (to.velocity, to.spin) = (Vec3::ZERO, Vec3::ZERO);
@@ -194,6 +195,7 @@ impl Person {
             self.from = self.to;
             self.let_go();
         }
+        goes_on
     }
 
     /// The space of all poses begins elsewhere, `by` from where it did as seen from there.

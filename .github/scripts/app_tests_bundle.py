@@ -12,7 +12,8 @@ course packs and a combined manifest to the desktop cook. Each archive includes 
 `create` checks the remaining files against the cook's bytes and `unpack` restores them by hard link or copy.
 
 `create --tests-only` packages the test executables alone, with no sandbox, tool or cook: the GPU tests'
-shards on lavapipe and on WARP run them that way (`gpu_test_shards.py`).
+shards on lavapipe and on WARP run them that way (`gpu_test_shards.py`). `--symbols` adds the PDB MSVC
+wrote for each, which a backtrace on the shard finds beside it, and fails if one is missing.
 """
 
 import argparse
@@ -151,11 +152,20 @@ def binaries(tests_only: bool) -> set[str]:
     return set() if tests_only else set(BINARIES)
 
 
-def create(workspace: Path, archive: Path, commit: str, messages: list[Path], tests_only: bool = False) -> dict:
+def symbols(path: str) -> str:
+    """Where MSVC puts the PDB of the test executable at `path`."""
+    return str(PurePosixPath(path).with_suffix(".pdb"))
+
+
+def create(workspace: Path, archive: Path, commit: str, messages: list[Path], tests_only: bool = False,
+           with_symbols: bool = False) -> dict:
     tests = tests_from_messages(workspace, messages)
     files = {} if tests_only else {name: workspace / name for name in BINARIES}
     for test in tests.values():
         files[test["path"]] = workspace / test["path"]
+    if with_symbols:
+        # One missing is an error below: it would be learnt of from the next empty backtrace.
+        files.update({name: workspace / name for name in (symbols(test["path"]) for test in tests.values())})
     if not tests_only:
         content = workspace / CONTENT
         if not (content / "shared.spack").is_file():
@@ -199,9 +209,9 @@ def create(workspace: Path, archive: Path, commit: str, messages: list[Path], te
 
 
 def allowed(name: str, test_paths: set[str], tests_only: bool) -> bool:
-    """Only the binaries, the cook, the district's own files and the tests, each where the build put it; only the
-    tests if tests only."""
-    if name in binaries(tests_only) or name in test_paths:
+    """Only the binaries, the cook, the district's own files and the tests with their symbols, each where the build
+    put it; only the tests and their symbols if tests only."""
+    if name in binaries(tests_only) or name in test_paths or name in map(symbols, test_paths):
         return True
     return not tests_only and (name.startswith(CONTENT + "/") or is_district_member(name))
 
@@ -373,6 +383,7 @@ def main() -> int:
     create_command.add_argument("--commit", required=True)
     create_command.add_argument("--messages", required=True, type=Path, nargs="+")
     create_command.add_argument("--tests-only", action="store_true", help="the test executables alone")
+    create_command.add_argument("--symbols", action="store_true", help="each test executable's PDB too")
     unpack_command = commands.add_parser("unpack")
     unpack_command.add_argument("--archive", required=True, type=Path)
     unpack_command.add_argument("--commit", required=True)
@@ -386,7 +397,7 @@ def main() -> int:
         return run(workspace, args.test, arguments)
     verify_checkout(args.commit)
     if args.command == "create":
-        create(workspace, args.archive, args.commit, args.messages, args.tests_only)
+        create(workspace, args.archive, args.commit, args.messages, args.tests_only, args.symbols)
     else:
         unpack(workspace, args.archive, args.commit)
     return 0

@@ -11,6 +11,7 @@ given, so no test can fall between shards unseen. A name in two executables runs
 
 import argparse
 from collections.abc import Callable, Iterator
+import ctypes
 import json
 from pathlib import Path
 import re
@@ -120,6 +121,14 @@ def run_shard(workspace: Path, packages: list[str], shard: int, shards: int, run
     return 1 if problems else 0
 
 
+def report_crashes() -> None:
+    """Has Windows report a test executable's crash, and so keep its minidump. Git's Bash gives what it starts an error
+    mode that hides one, which a test executable would inherit in turn. This keeps only the bit that fails a missing
+    disk or DLL with no message box (`SEM_FAILCRITICALERRORS`), which nobody is there to close."""
+    if sys.platform == "win32":
+        ctypes.windll.kernel32.SetErrorMode(0x0001)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shard", required=True, type=int, help="this shard, from 1")
@@ -128,6 +137,7 @@ def main() -> int:
     args = parser.parse_args()
     # The tests' output is echoed as it comes; a Windows runner's console code page can't print all of it.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    report_crashes()
     return run_shard(Path.cwd(), args.packages, args.shard, args.shards)
 
 

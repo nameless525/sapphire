@@ -68,8 +68,8 @@
 //! (`approach`). Bodies keep out of each other all the while, but for a ghost, of whom nobody does.
 //!
 //! **A blow is laid on the answer and never in it** (`push`): what's solved, judged and gone on from is how everybody would
-//! stand if nobody had been hit. So hands stay together, contacts are the same with blows as without, and once a blow is over
-//! what's drawn is the answer again, to the bit.
+//! stand if nobody had been hit. So contacts are the same with blows as without, and once a blow is over what's drawn is the
+//! answer again, to the bit. Meanwhile a contact between two members holds their bodies together too.
 //!
 //! # Coming and going
 //!
@@ -148,8 +148,8 @@
 //!
 //! # Not built yet
 //!
-//! Nothing in the world is in anybody's way. The page of `group` says where that goes. Whoever holds somebody who's struck
-//! doesn't give way with them, no grip breaks, and nobody goes limp.
+//! Nothing in the world is in anybody's way. The page of `group` says where that goes. No grip breaks from a pull, and nobody
+//! goes limp.
 
 #![forbid(unsafe_code)]
 

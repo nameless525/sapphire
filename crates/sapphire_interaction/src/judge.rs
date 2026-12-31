@@ -50,6 +50,11 @@ const IN_A_ROW: usize = 5;
 /// How long they wait after each try from the last of those on, and a hold after each of its tries.
 pub(crate) const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
 
+/// How far open a contact at its full weight may be and still look like one, in metres. `tolerance` is its own.
+pub(crate) fn may_open(tolerance: f32) -> f32 {
+    OPEN.max(tolerance)
+}
+
 /// What a solve came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
@@ -250,7 +255,7 @@ impl Notes {
         if note.because.is_some() {
             return Finding::Nothing;
         }
-        let is_open = gap > OPEN.max(tolerance);
+        let is_open = gap > may_open(tolerance);
         let ticks = tick - std::mem::replace(&mut note.read, tick);
         let comes_nearer = goes_on && gap < note.nearest;
         note.nearest = if is_open { gap.min(note.nearest) } else { f32::MAX };

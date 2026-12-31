@@ -4,13 +4,11 @@ use std::fmt;
 
 use sapphire_body::Frame;
 use sapphire_contact::ContactSet;
-use sapphire_math::Vec3;
 
-use crate::figure::SEGMENTS;
-use crate::maths::Vector;
+use crate::figure::{Figure, SEGMENTS};
 use crate::matrix::TOUCH;
 use crate::real::Real;
-use crate::rows::Aim;
+use crate::rows::MEMBERS;
 use crate::solve::{Ended, Work};
 use crate::start::Start;
 
@@ -20,7 +18,7 @@ use crate::start::Start;
 /// another's three for each earlier row of the two bodies'.
 ///
 /// **Choose the rows by how many move, and the places by how many are there.** A group of four with two more who have just
-/// left, [`Free::NONE`](crate::Free::NONE), takes `Room { members: 6, ..Room::FOUR }`. Each place costs 11.2 KiB and each
+/// left, whose feet stand on nothing, takes `Room { members: 6, ..Room::FOUR }`. Each place costs 10.6 KiB and each
 /// goal 224 bytes ([`Self::bytes`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
@@ -147,9 +145,8 @@ impl Scratch {
     /// Where member `member` of the last solve goes on from in the next: see [`Member::start`](crate::Member::start).
     ///
     /// One from a solve that gave up is fit for it too: people who stand in each other come apart far more often from there
-    /// than from their clips. But nobody looked whether its last step took a limb through another. In 3 to 8 of 100 such
-    /// heaps one stays on the wrong side, and no later solve says so. After [`Report::crossing`] it's known that one did,
-    /// and only a solve without starts can bring it back.
+    /// than from their clips. But after [`Report::crossing`], which 3 to 8 of 100 such heaps come to, a limb is on the wrong
+    /// side of another. No later solve says so, and only one without starts can bring it back.
     ///
     /// # Panics
     ///
@@ -168,20 +165,12 @@ pub struct Met {
     pub gap: f32,
     /// How far it has slid from the place it was asked at, in metres. Nothing for one that's pinned.
     pub slid: f32,
-    /// How far its facing is off, in radians: 0 where it asks for none, and for a whole frame the one turn that would
-    /// bring both directions round.
-    pub turn_left: f32,
-    /// How hard its place pulls, in the unit that moves a pelvis of pose weight 1 by a metre. A grip or a touch pulls
-    /// with 3 at most, and a support with 30, both times the goal's weight.
-    pub pull: f32,
 }
 
 /// The poses and the goals of the last solve.
 #[derive(Clone, Debug)]
 pub struct Solution {
     poses: Vec<[Frame; SEGMENTS]>,
-    offsets: Vec<[Frame; SEGMENTS]>,
-    root_wants: Vec<Vec3>,
     goals: Vec<Met>,
 }
 
@@ -189,38 +178,18 @@ impl Solution {
     /// An empty one. It never grows within `room`.
     #[must_use]
     pub fn new(room: Room) -> Self {
-        Self {
-            poses: Vec::with_capacity(room.members),
-            offsets: Vec::with_capacity(room.members),
-            root_wants: Vec::with_capacity(room.members),
-            goals: Vec::with_capacity(room.goals),
-        }
+        Self { poses: Vec::with_capacity(room.members), goals: Vec::with_capacity(room.goals) }
     }
 
     /// What [`Self::new`] allocates.
     const fn bytes(room: Room) -> usize {
-        room.members * (2 * size_of::<[Frame; SEGMENTS]>() + size_of::<Vec3>())
-            + room.goals * size_of::<Met>()
+        room.members * size_of::<[Frame; SEGMENTS]>() + room.goals * size_of::<Met>()
     }
 
     /// A member's pose, as its target was given: a frame a segment under its parent, the pelvis's in the group's frame.
     #[must_use]
     pub fn pose(&self, member: usize) -> &[Frame] {
         &self.poses[member]
-    }
-
-    /// What the pose adds to the target: the pelvis's move in its translation, and for each segment the turn that goes
-    /// before the target's own, in the parent's axes. So a caller fades a hold out by these, over whatever its clip does.
-    #[must_use]
-    pub fn offsets(&self, member: usize) -> &[Frame] {
-        &self.offsets[member]
-    }
-
-    /// Where a member's root would go to meet its widest contact, from where its target has it: as far as it has moved,
-    /// and that contact's gap. An estimate, for whoever may move the member by more than the solve does.
-    #[must_use]
-    pub fn root_wants(&self, member: usize) -> Vec3 {
-        self.root_wants[member]
     }
 
     /// How a goal came out, by its place in [`Problem::goals`](crate::Problem::goals).
@@ -231,10 +200,8 @@ impl Solution {
 
     /// Takes the answer out of `work`.
     pub(crate) fn fill<R: Real>(&mut self, work: &Work<R>) {
-        let (figures, list) = (&work.figures, &work.rows.list);
+        let figures = &work.figures;
         self.poses.clear();
-        self.offsets.clear();
-        self.root_wants.clear();
         self.goals.clear();
         self.goals.resize(work.rows.aims.len() + work.pairs.joins.kept.len(), Met::default());
         for kept in &work.pairs.joins.kept {
@@ -242,35 +209,9 @@ impl Solution {
         }
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);
-            self.goals[usize::from(aim.goal)] = Met {
-                gap: miss.way.length().get(),
-                slid: miss.slid.get(),
-                turn_left: miss.turn.get(),
-                pull: aim.pull(list).get(),
-            };
+            self.goals[usize::from(aim.goal)] = Met { gap: miss.way.length().get(), slid: miss.slid.get() };
         }
-        for (m, figure) in figures.iter().enumerate() {
-            self.poses.push(figure.frames());
-            self.offsets.push(figure.offsets());
-            let mut widest = (R::ZERO, Vector::default());
-            for aim in work.rows.aims.iter().filter(|aim| aim.weight() > R::ZERO) {
-                let Some(way) = way_for(aim, m, aim.miss(figures).way) else { continue };
-                let gap = way.length();
-                if gap > widest.0 {
-                    widest = (gap, way);
-                }
-            }
-            self.root_wants.push((figure.root_moved() + widest.1).get());
-        }
-    }
-}
-
-/// The way that member `m` would go to close a gap: none where it isn't one of the ends, or is both.
-fn way_for<R: Real>(aim: &Aim<R>, m: usize, way: Vector<R>) -> Option<Vector<R>> {
-    match aim.members().map(|member| member == Some(m)) {
-        [true, false] => Some(-way),
-        [false, true] => Some(way),
-        _ => None,
+        self.poses.extend(figures.iter().map(Figure::frames));
     }
 }
 
@@ -282,7 +223,7 @@ pub struct Report {
     pub iterations: u8,
     /// Whether the pose stands still with every row met within 0.05 mm and 0.05°: the last step was under 0.2 mm, and
     /// the way that's left is under a millimetre if the next ones go on shrinking as that one did. A contact that pulls
-    /// as hard as it may counts as met, however wide its [`Met::gap`] or its [`Met::turn_left`]. It says "balanced here",
+    /// as hard as it may counts as met, however wide its [`Met::gap`] or how far its facing is off. It says "balanced here",
     /// not "the best there is": a body has more than one way to hold another. With nothing to solve it's true.
     pub settled: bool,
     /// What was made least: how far every pose is from its target, and what the goals leave open. It compares two
@@ -294,16 +235,22 @@ pub struct Report {
     /// a contact joins counts as far as it doesn't: not at all at full weight. Nor do two that nothing in the problem can
     /// move, as both are wholly held or one is an obstacle.
     pub deepest: f32,
+    /// The same for each member, in anybody or anything.
+    pub depths: [f32; MEMBERS],
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
     pub past_limit: f32,
+    /// The same for each member.
+    pub past_limits: [f32; MEMBERS],
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
-    /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
-    /// Whether a step still took two into or through each other after it had been worked out again as often as it may
-    /// be, or as the solve's work allowed. A limb can then be on the wrong side of another, and going on from there
-    /// doesn't bring it back.
-    pub crossing: bool,
+    /// Whom their [pace](crate::Member::pace) or that of somebody joined to them stopped on the way, a bit each. What a goal of
+    /// theirs leaves open says nothing yet.
+    pub held_back: u8,
+    /// Who is of a part in which a step still took two into or through each other, a bit a member, after it had been worked
+    /// out again as often as it may be, or as the solve's work allowed. A limb can then be on the wrong side of another,
+    /// and going on from there doesn't bring it back. A part is all whom contacts and near bodies join.
+    pub crossing: u8,
     /// The most limits and pairs that a step left out for want of room: those with the most room left before they
     /// press. What a step would then have taken through each other gets the place of another, so want of room puts a limb
     /// on the wrong side of one only with [`Self::crossing`] or [`Self::gave_up`], but for a room with too few
@@ -313,13 +260,15 @@ pub struct Report {
     /// **Known limit:** where two have their row already, a step can go past it without a word. That took a limb through
     /// another in 1 to 3 of 100 heaps of made-up people, and never between shipped bodies.
     pub left_out: u16,
-    /// Whether it ended because it couldn't find which limits and pairs press within its rounds and its work, or had a
-    /// step that was none. People who stand deep in each other or on one spot come to that, and now and then a crowd
-    /// that has more rows than room. What it hands out is as finite as any other pose and not one to show: of the last
+    /// Who is of a part for which it couldn't find which limits and pairs press within its rounds and its work, or whose
+    /// step was none, a bit a member. People who stand deep in each other or on one spot come to that, and now and then a
+    /// crowd that has more rows than room. What they get is as finite as any other pose and not one to show: of the last
     /// two the one where nobody is as deep in anybody. The same solve again would end there too, and one that goes on
-    /// from its [`Start`]s often gets further. It's the whole group's: whoever has nothing to do with those people is
-    /// handed out as far as they had come, which can be a single step.
-    pub gave_up: bool,
+    /// from its [`Start`]s often gets further.
+    ///
+    /// It ends the solve for all. Whoever isn't named here has nothing to do with those people, and is handed out as far as
+    /// they had come, which can be a single step: a good one, and with their starts the next solve takes the next.
+    pub gave_up: u8,
 }
 
 impl Report {
@@ -329,10 +278,10 @@ impl Report {
         for aim in &rows.aims {
             cost = cost + aim.cost(&rows.list);
         }
-        let (mut past_limit, mut root_stopped) = (R::ZERO, 0);
+        let (mut past_limits, mut root_stopped) = ([0.0; MEMBERS], 0);
         for (m, figure) in figures.iter().enumerate() {
             cost = cost + figure.cost();
-            past_limit = past_limit.max(work.limits[m].past(figure));
+            past_limits[m] = work.limits[m].past(figure).get();
             root_stopped |= u8::from(figure.root_stopped()) << m;
         }
         Self {
@@ -340,8 +289,11 @@ impl Report {
             settled: ended.settled,
             cost: cost.get(),
             deepest: work.pairs.deepest.get(),
-            past_limit: past_limit.get(),
+            depths: work.pairs.depths.map(R::get),
+            past_limit: past_limits.into_iter().fold(0.0, f32::max),
+            past_limits,
             root_stopped,
+            held_back: ended.held_back,
             crossing: ended.crossing,
             left_out: u16::try_from(ended.left_out + work.pairs.left_out).unwrap_or(u16::MAX),
             gave_up: ended.gave_up,

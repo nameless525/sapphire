@@ -1,7 +1,7 @@
 //! A member as the solve holds it: its joints, its pose, and where that puts its segments.
 
 use sapphire_body::{Frame, JointLimit, SegmentId};
-use sapphire_math::{Quat, Vec3};
+use sapphire_math::Quat;
 
 use crate::capsule::{CAPSULES, Capsule};
 use crate::maths::{Axes, Rotation, Vector};
@@ -463,18 +463,6 @@ impl<R: Real> Figure<R> {
         std::array::from_fn(|s| {
             let translation = if s == 0 { self.root } else { self.from_parent[s] };
             Frame { translation: translation.get(), rotation: self.local[s].get() }
-        })
-    }
-
-    /// What the pose adds to its target: the root's move, and the turn that goes before each segment's own.
-    pub fn offsets(&self) -> [Frame; SEGMENTS] {
-        std::array::from_fn(|s| Frame {
-            translation: if s == 0 { self.root_moved().get() } else { Vec3::ZERO },
-            rotation: if matches!(self.joints[s], Joint::Held) {
-                Quat::IDENTITY
-            } else {
-                self.since_target(s).normalized().get()
-            },
         })
     }
 }

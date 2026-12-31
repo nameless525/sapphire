@@ -432,9 +432,12 @@ impl Model {
         };
 
         let mut rows: Vec<ModelRow> = Vec::new();
+        // What each has or is to have once there's room.
+        let mut places: Vec<Contact> = Vec::new();
         let mut spent = self.live().map(|row| cost(row.contact.spec())).sum::<usize>();
         for former in self.live() {
             let mut row = ModelRow { took_over: None, ..former.clone() };
+            let mut place = row.contact;
             let mut heir = heir(former);
             if let Some(ask) = heir.filter(|ask| former.is_leaving() && !mandatory(&ask.1.contact))
                 && let Some(by) = robbed(former)
@@ -450,6 +453,7 @@ impl Model {
                     row.took_over = (!former.is_leaving()).then_some(key(&row.contact));
                 }
                 (row.source, row.contact) = (*source, as_held(request).contact);
+                place = row.contact;
                 // What it costs more has to be there. If not, it's turned and slides as it did.
                 let (was, is) = (cost(former.contact.spec()), cost(row.contact.spec()));
                 if spent - was + is > self.budget {
@@ -478,6 +482,7 @@ impl Model {
             let newcomer = newcomer.filter(|_| heir.is_none_or(|(_, request)| !holds(request)));
             row.step(heir.map(|(_, request)| as_held(request)).as_ref(), newcomer);
             rows.push(row);
+            places.push(place);
         }
 
         // What's new needs its number, its part, its ends and its places to itself.
@@ -490,7 +495,7 @@ impl Model {
                 .any(|row| row.contact.spec().id == contact.spec().id || self.exclude(&row.contact, contact));
             let earlier = new.iter().filter(|other| rank(other) < rank(ask));
             let earlier = earlier.map(|other| as_held(&other.1).contact);
-            let there: Vec<_> = rows.iter().map(|row| row.contact).chain(earlier).collect();
+            let there: Vec<_> = places.iter().copied().chain(earlier).collect();
             if held || full(self.budget, *contact, &there).next().is_some() {
                 left_out.insert(key(contact), LeftOut::Waiting);
             } else {

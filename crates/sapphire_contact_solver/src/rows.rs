@@ -250,6 +250,14 @@ impl<R: Real> Row<R> {
         }
     }
 
+    /// Whom it's on, a bit each.
+    pub fn members(&self) -> u8 {
+        match &self.push {
+            Push::Ends(ends) => ends.iter().flatten().fold(0, |who, end| who | 1 << end.on.member()),
+            Push::Joints { on, .. } => 1 << on.member(),
+        }
+    }
+
     /// Whether it keeps those two off each other: at an end that goes past the other, or anywhere.
     fn is_of(&self, two: [Name; 2], at: u8) -> bool {
         matches!(self.why, Why::Pair { pair, place } if pair == two && (at != PAST || place == PAST))
@@ -401,10 +409,6 @@ impl<R: Real> Turn<R> {
         Self { sine: turn.sine.times(half), cosine: turn.cosine * half, ..turn }
     }
 
-    fn angle(&self) -> R {
-        self.sine.length().atan2(self.cosine)
-    }
-
     /// Twice the sine of half its angle, along its axis. For a small turn that's the angle, and it grows all the way to
     /// a half turn, where the sine alone is nothing again.
     fn whole(&self) -> Vector<R> {
@@ -426,7 +430,7 @@ const ROUND_ROWS: usize = 2;
 
 impl Goal {
     /// How many of a [`Room`]'s rows such a goal takes at most, for whoever has to count before there's a problem. One that
-    /// [doesn't pull](Self::pulls) takes none.
+    /// weighs nothing takes none.
     #[must_use]
     pub const fn rows(kind: ContactKind, flags: ContactFlags, slide: f32) -> usize {
         if matches!(kind, ContactKind::KeepOut) {
@@ -462,8 +466,6 @@ pub(crate) struct Miss<R> {
     pub way: Vector<R>,
     /// How far it has slid.
     pub slid: R,
-    /// The angle its facing is off by, in radians.
-    pub turn: R,
 }
 
 impl<R: Real> Aim<R> {
@@ -475,7 +477,7 @@ impl<R: Real> Aim<R> {
             slides: Slides::new(goal, figures),
             facing: Facing::of(goal.flags),
             hold: hold(goal.kind),
-            weight: if goal.pulls { R::of(goal.weight.share()) } else { R::ZERO },
+            weight: R::of(goal.weight.share()),
             rows: 0..0,
             softness: [R::ZERO; 2],
         }
@@ -484,11 +486,6 @@ impl<R: Real> Aim<R> {
     /// Whose joints its two ends hang from.
     pub fn movers(&self) -> [Option<On>; 2] {
         [self.ends[0].mover, self.ends[1].mover]
-    }
-
-    /// Whose they are, whether they move or not.
-    pub fn members(&self) -> [Option<usize>; 2] {
-        [&self.ends[0], &self.ends[1]].map(|end| end.on.map(On::member))
     }
 
     /// Whether any joint changes it: its ends aren't one rigid part, nor both held.
@@ -524,15 +521,11 @@ impl<R: Real> Aim<R> {
     pub fn miss(&self, figures: &[Figure<R>]) -> Miss<R> {
         let [at, wanted] = self.places(figures);
         let stand = self.stand(figures);
-        let turn = match self.facing {
-            Facing::Any => R::ZERO,
-            _ => self.turn(self.first_frame(figures), stand.as_ref(), figures).angle(),
-        };
         let (way, slid) = match stand {
             Some(stand) => (stand.way(), stand.slid),
             None => (at - wanted, R::ZERO),
         };
-        Miss { way, slid, turn }
+        Miss { way, slid }
     }
 
     /// The first end's normal, its tangent and what's square to both.
@@ -555,15 +548,6 @@ impl<R: Real> Aim<R> {
         } else {
             Turn::of_one(from[0], into, from[1])
         }
-    }
-
-    /// How hard it pulls, all its place's rows together. The last step may have reckoned with more than the most it may:
-    /// its end was set by how far the place was off before that step.
-    pub fn pull(&self, rows: &[Row<R>]) -> R {
-        let place = &rows[self.rows.clone()];
-        let squared =
-            place.iter().take(self.place_rows()).fold(R::ZERO, |sum, row| sum + row.pull * row.pull);
-        squared.sqrt().min(self.most_pulls()[0])
     }
 
     /// All its rows' places, with those that only hold it back.
@@ -977,12 +961,9 @@ impl<R: Real> Rows<R> {
         pairs: &Pairs<R>,
         spreads: &mut [[Spread<R>; SEGMENTS]],
     ) -> Crossed {
-        let mut crossed = Crossed { left_out: 0, moved_up: false, members: 0 };
+        let mut crossed = Crossed { left_out: 0, moved_up: false, members: pairs.who_crossed() };
         let mut added = 0;
         for near in pairs.crossed(figures) {
-            for name in near.pair.into_iter().filter(|&name| pairs::obstacle(name).is_none()) {
-                crossed.members |= 1 << pairs::whose(name).0;
-            }
             // One that waited has waited long enough.
             if let Some(row) = self.list.iter_mut().find(|row| row.waits && row.is_of(near.pair, near.place))
             {

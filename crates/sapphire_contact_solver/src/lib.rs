@@ -45,11 +45,16 @@
 //!         gap: 0.0,
 //!         slide: 0.05,
 //!         weight: ContactLoad::FULL,
-//!         pulls: true,
 //!         key: 1,
 //!     };
-//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None }];
-//!     let problem = Problem { members: &members, goals: &[goal], obstacles: &[], keep_out: true, iterations: 8 };
+//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None, pace: None }];
+//!     let problem = Problem {
+//!         members: &members,
+//!         goals: &[goal],
+//!         obstacles: &[],
+//!         keep_out: true,
+//!         iterations: 8,
+//!     };
 //!
 //!     // A caller that solves each tick keeps these two.
 //!     let (mut scratch, mut out) = (Scratch::new(Room::SIX), Solution::new(Room::SIX));
@@ -92,9 +97,10 @@
 //!    one through an obstacle, they get a row and it's worked out again, a few times over ([`Report::crossing`]).
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
-//! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
-//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]). All of these are
-//! the whole group's: it goes on until its last part is done, and one that can't be solved ends it for the others.
+//! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says for whom
+//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]). It goes on until
+//! its last part is done or has gone as far as its caller lets it ([`Member::pace`]), and one that can't be solved ends
+//! it for the others as far as they have come.
 //!
 //! Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a length of nothing from
 //! being divided by stands beside the shapes that need it. Everything is written over a number type (`real`), so that a
@@ -128,6 +134,7 @@ mod limits;
 mod maths;
 mod matrix;
 mod obstacles;
+mod pace;
 mod pairs;
 mod parts;
 mod problem;
@@ -161,16 +168,16 @@ pub use start::Start;
 pub fn solve(problem: &Problem<'_>, scratch: &mut Scratch, out: &mut Solution) -> Result<Report, Unsolved> {
     let work = &mut scratch.work;
     let ended = work.solve(problem)?;
-    // The step that it gave up in comes from no solution, so of the poses round it the less deep one is given. The next
+    // The step that a part gave up in comes from no solution, so of the poses round it the less deep one is given. The next
     // solve goes on from the step all the same: a few more come apart from there than from before it.
     let deeper = work.ended_deeper(&ended);
     if deeper {
-        work.swap_back();
+        work.swap_back(ended.gave_up);
     }
     out.fill(work);
     let report = Report::of(&ended, work);
     if deeper {
-        work.swap_back();
+        work.swap_back(ended.gave_up);
     }
     Ok(report)
 }

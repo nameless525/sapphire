@@ -244,7 +244,7 @@ impl<'a> Case<'a> {
 
     fn add(&mut self, ends: [Site; 2], kind: ContactKind) {
         let (flags, weight, key) = (ContactFlags::NONE, ContactLoad::FULL, self.goals.len() as u64);
-        self.goals.push(Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, pulls: true, key });
+        self.goals.push(Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key });
     }
 
     /// Lays a palm there, where it may slide by 5 cm.
@@ -303,6 +303,7 @@ impl<'a> Case<'a> {
                 free: Free::ALL,
                 solid: true,
                 start: starts.get(member),
+                pace: None,
             })
             .collect();
         solve(
@@ -568,7 +569,7 @@ fn close_groups_fit_their_rooms() {
         let (_, scratch, out) = benches.iter_mut().find(|(room, ..)| room.members >= count).unwrap();
         for iterations in [4, 8] {
             let report = case.solve(&[], iterations, scratch, out);
-            if report.left_out > 0 || report.crossing || report.gave_up {
+            if report.left_out > 0 || report.crossing | report.gave_up != 0 {
                 wrong.push(format!("{} of {count} from {}: {report:?}", case.name, case.who[0].name));
             }
         }
@@ -593,7 +594,7 @@ fn close_groups_have_work_left() {
             let report = case.solve(&starts, 8, scratch, out);
             starts = (0..count).map(|member| scratch.start(member)).collect();
             // One that has used it up gives up, or takes fewer steps than it was asked for.
-            if report.gave_up || report.crossing || !report.settled && report.iterations < 8 {
+            if report.gave_up | report.crossing != 0 || !report.settled && report.iterations < 8 {
                 let who = case.who[0].name;
                 wrong.push(format!("{} of {count} from {who}, tick {tick}: {report:?}", case.name));
             }

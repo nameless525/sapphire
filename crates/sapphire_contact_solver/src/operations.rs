@@ -225,7 +225,7 @@ fn nobody_can_ask_for_an_endless_solve() {
             let mut dice = Dice(5);
             for _ in 0..heaps {
                 let (counts, ended) = price(&heap(&mut dice, people, wide, bent), 8, room);
-                gave_up += usize::from(ended.gave_up);
+                gave_up += usize::from(ended.gave_up != 0);
                 dearest = [0, 1].map(|at| counts[at].max(dearest[at]));
             }
         }

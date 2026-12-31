@@ -53,8 +53,8 @@ fn wrist_off(bench: &Bench, scene: &Scene, hand: usize) -> f32 {
 /// they grab. Its aim is 2 mm at the palm, and 2 mm at the wrist as the hold asks for it.
 ///
 /// No wrist lays a palm flat on what's far over its shoulder. There the palm is still at its place, but the hand is turned
-/// off, by 13 to 22° at 1.8 m and 27 to 29° at 2.0, and the wrist is 18 to 40 mm off. `Met::turn_left` says so. So a hold
-/// up there has to ask for a turn that a hand can have.
+/// off, by 13 to 22° at 1.8 m and 27 to 29° at 2.0, and the wrist is 18 to 40 mm off. So a hold up there has to ask for a
+/// turn that a hand can have.
 #[test]
 fn one_alone_holds_a_ledge_that_moves() {
     for (top, front, lies_flat) in
@@ -68,7 +68,7 @@ fn one_alone_holds_a_ledge_that_moves() {
         assert!(report.settled && report.iterations < 30, "a ledge at {top} m: {report:?}");
         assert!(bench.widest(&scene) < 2e-3, "a ledge at {top} m: {} m open", bench.widest(&scene));
         assert_eq!(wrists(&bench, &scene) < 2e-3, lies_flat, "a ledge at {top} m");
-        let turned_off = bench.out.goal(0).turn_left.max(bench.out.goal(1).turn_left);
+        let turned_off = bench.turned_off(&scene, 0).max(bench.turned_off(&scene, 1));
         assert_eq!(turned_off < 0.01, lies_flat, "a ledge at {top} m: {turned_off}");
 
         // A lift that goes up and down by 5 cm, up to 5 mm a tick, while the clip plays on.
@@ -82,7 +82,7 @@ fn one_alone_holds_a_ledge_that_moves() {
             }
             now.obstacles[0].at.translation += up;
             let report = bench.tick(&mut now, 8);
-            assert!(!report.gave_up && !report.crossing, "tick {tick}: {report:?}");
+            assert!(report.gave_up | report.crossing == 0, "tick {tick}: {report:?}");
             let open = bench.widest(&now);
             assert!(open < 2e-3, "a ledge at {top} m: {open} m open at tick {tick}");
             let off = wrists(&bench, &now);
@@ -139,7 +139,7 @@ fn what_a_blow_tore_open_closes_again() {
             let report = bench.solve(&repair, 12);
             let left = bench.widest(&repair);
             assert!(open > 5e-3, "{name}, blow {blow}: only {open} m were open");
-            assert!(!report.gave_up && !report.crossing, "{name}, blow {blow}: {report:?}");
+            assert!(report.gave_up | report.crossing == 0, "{name}, blow {blow}: {report:?}");
             closed += usize::from(left < 1e-3);
             widest = widest.max(left);
             for (member, struck) in repair.targets.iter().enumerate() {
@@ -157,27 +157,4 @@ fn what_a_blow_tore_open_closes_again() {
         );
         assert!(closed >= 28 && widest < 0.02, "{name}: {closed} of 30, {widest} m left");
     }
-}
-
-/// I5's last call: a pose that's drawn lies between two that were solved, so the feet are off the ground by a little. The hold
-/// only says who touches whom, and the feet pull. In three iterations they stand, and nothing pulled at the hands.
-#[test]
-fn feet_are_put_back_and_a_hold_doesnt_pull() {
-    let mut bench = Bench::new();
-    let mut scene = handshake(0.75, 1.0);
-    bench.solve(&scene, 60);
-    let quiet = bench.poses(&scene);
-    scene.targets = quiet.clone();
-    for (target, lift) in scene.targets.iter_mut().zip([0.012, -0.008]) {
-        target[0].translation.y += lift;
-    }
-    let hands = scene.goals.len() - 1;
-    scene.goals[hands].pulls = false;
-    bench.solve(&scene, 3);
-    for foot in 0..hands {
-        assert!(bench.gap(&scene, foot) < 5e-4, "a foot is {} m off", bench.gap(&scene, foot));
-    }
-    assert_eq!(bench.out.goal(hands).pull, 0.0);
-    // They stand where they stood, so the hands are together again as well.
-    assert!(bench.gap(&scene, hands) < 1e-3, "{}", bench.gap(&scene, hands));
 }

@@ -43,10 +43,7 @@ impl Torn {
     }
 }
 
-/// How fast somebody may be drawn elsewhere than their clip has them, beyond its own motion: this far a tick for the point of
-/// the body that goes farthest, in metres, and this much for each joint, in radians. A hand moves by all the joints above
-/// it, so a bound on the joints alone lets it jump.
-const MOST_WAY: f32 = 0.05;
+/// How far each joint may turn a tick where a pose fades, in radians.
 const MOST_TURN: f32 = 10.0 * PI / 180.0;
 /// Less than this can't be seen, in metres and in radians a joint.
 const NOTHING_WAY: f32 = 1e-5;
@@ -63,6 +60,11 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// How far anybody may be drawn elsewhere than they were in a tick, in metres, beyond what their clip and their own way
+    /// do: this for the point of the body that goes farthest. A hand moves by all the joints above it, so a bound on the
+    /// joints alone lets it jump. With half as much an arm that has to go round somebody comes too late.
+    pub const MOST_WAY: f32 = 0.05;
+
     pub(crate) const NOTHING: Self = Self { moved: Vec3::ZERO, turned: [Quat::IDENTITY; SegmentId::COUNT] };
 
     /// What `drawn` adds to `target`.
@@ -97,14 +99,15 @@ impl Kept {
 
     /// As far from this toward `to` as may be drawn after `ticks`, for a body whose clip has it at `target`. All joints go the
     /// same share of their way, so a hand goes straight.
-    fn toward(&self, to: &Self, ticks: f32, body: &Body, target: &Pose) -> Self {
+    pub(crate) fn toward(&self, to: &Self, ticks: f32, body: &Body, target: &Pose) -> Self {
         let part = |share: f32| Self {
             moved: self.moved.lerp(to.moved, share),
             turned: std::array::from_fn(|s| quat_slerp(self.turned[s], to.turned[s], share)),
         };
         let from = Body::in_model(&self.on(target));
-        let is_too_far =
-            |share: f32| farthest(body, &from, &Body::in_model(&part(share).on(target))) > MOST_WAY * ticks;
+        let is_too_far = |share: f32| {
+            farthest(body, &from, &Body::in_model(&part(share).on(target))) > Self::MOST_WAY * ticks
+        };
         let turn = self.turn_to(to);
         let mut share = if turn > MOST_TURN * ticks { MOST_TURN * ticks / turn } else { 1.0 };
         if is_too_far(share) {
@@ -117,6 +120,11 @@ impl Kept {
             share = near;
         }
         if share < 1.0 { part(share) } else { to.clone() }
+    }
+
+    /// How far a point of a body goes at most from this to `other`, whose clip has it at `target`.
+    pub(crate) fn way_to(&self, other: &Self, body: &Body, target: &Pose) -> f32 {
+        farthest(body, &Body::in_model(&self.on(target)), &Body::in_model(&other.on(target)))
     }
 
     /// Fades by the time since it was last drawn, `span` subticks ([`GroupClock::SUBTICKS`] a tick), and adds what's left to

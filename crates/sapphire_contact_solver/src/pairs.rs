@@ -120,6 +120,8 @@ pub(crate) struct Pairs<R> {
     pub left_out: usize,
     /// How much too near the nearest two are, as far as no contact joins them.
     pub deepest: R,
+    /// The same for each member, in anybody or anything.
+    pub depths: [R; MEMBERS],
 }
 
 impl<R: Real> Pairs<R> {
@@ -163,7 +165,8 @@ impl<R: Real> Pairs<R> {
         }
         self.list.clear();
         (self.own, self.shared) = (std::array::from_fn(|_| 0..0), 0..0);
-        (self.left_out, self.deepest, self.close) = (0, R::ZERO, R::of(CLOSE));
+        (self.left_out, self.close) = (0, R::of(CLOSE));
+        (self.deepest, self.depths) = (R::ZERO, [R::ZERO; MEMBERS]);
         if self.keep_out {
             place(figures, &self.joins.hands, &mut self.lines);
             self.joins.take_own(figures, &self.lines);
@@ -280,7 +283,7 @@ impl<R: Real> Pairs<R> {
 
     /// Makes ready to measure, as the capsules are now. Whatever is asked after is by the same pose.
     pub fn begin(&mut self, figures: &[Figure<R>]) {
-        self.deepest = R::ZERO;
+        (self.deepest, self.depths) = (R::ZERO, [R::ZERO; MEMBERS]);
         if !self.keep_out {
             return;
         }
@@ -323,7 +326,12 @@ impl<R: Real> Pairs<R> {
             let ends = meeting.stretch(&nearest).map(|end| (end, run(end.shares[0])));
             let rolls = meeting.rolls(&nearest);
             let joined = if listed.asked() { self.joins.joined(pair) } else { R::ZERO };
-            self.deepest = self.deepest.max(-room * (R::ONE - joined));
+            let depth = -room * (R::ONE - joined);
+            self.deepest = self.deepest.max(depth);
+            for name in pair.into_iter().filter(|&name| obstacle(name).is_none()) {
+                let of = &mut self.depths[whose(name).0];
+                *of = of.max(depth);
+            }
             each(Near { pair, place: NEAREST, balls: nearest, room, joined, rolls });
             for (place, (balls, apart)) in (1..).zip(ends) {
                 let room = balls.gap - wanted;
@@ -516,6 +524,12 @@ impl<R: Real> Pairs<R> {
         let at = [self.lines[m][c].at(share), nearest.at[1]];
         let gap = far(&self.lines, share) - surface;
         (Balls { shares: [share, nearest.shares[1]], at, gap, ..*nearest }, left)
+    }
+
+    /// Whose are the pairs that [`Self::find_crossed`] found, a bit each.
+    pub fn who_crossed(&self) -> u8 {
+        let names = self.found.iter().flat_map(|(listed, _)| listed.pair);
+        names.filter(|&name| obstacle(name).is_none()).fold(0, |who, name| who | 1 << whose(name).0)
     }
 
     /// What [`Self::find_crossed`] found, as it was before the step.

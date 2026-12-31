@@ -12,7 +12,7 @@ use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
     Unsolved, check_target, solve,
 };
-use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::det::{cos, quat_from_axis_angle, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 
 mod common;
@@ -33,7 +33,8 @@ fn two_shake_hands() {
     let [a, b] = scene.goals[hands].ends.map(|site| whereabouts(&bench.poses(&scene), &site));
     assert!((a.normal + b.normal).length() < 2e-3, "palm to palm: {} and {}", a.normal, b.normal);
     let met = bench.out.goal(hands);
-    assert!((met.gap - bench.gap(&scene, hands)).abs() < 1e-5 && met.turn_left < 2e-3, "{met:?}");
+    assert!((met.gap - bench.gap(&scene, hands)).abs() < 1e-5, "{met:?}");
+    assert!(bench.turned_off(&scene, hands) < 2e-3, "{}", bench.turned_off(&scene, hands));
 }
 
 /// What a contact joins isn't kept apart: a grip that presses into an arm gets as deep as it asks.
@@ -55,11 +56,12 @@ fn a_gap_closes_evenly_as_a_hold_ramps() {
     let mut gap = |weight: f32| {
         let scene = handshake(0.75, weight);
         bench.solve(&scene, 40);
+        let moved = apart(&scene.targets[0], &bench.pose(0));
+        assert!(weight > 0.0 || moved < 1e-3, "a weight of nothing moves nobody: {moved} m");
         let last = scene.goals.len() - 1;
         (bench.gap(&scene, last), bench.out.goal(last))
     };
     let (whole, idle) = gap(0.0);
-    assert_eq!(idle.pull, 0.0, "a weight of nothing pulls nothing");
     assert!((idle.gap - whole).abs() < 1e-5, "and its gap is still told");
     for fifths in 1..=5 {
         let weight = fifths as f32 / 5.0;
@@ -105,7 +107,8 @@ fn half_a_hold_closes_half_of_any_way() {
         let half = |left: f32, whole: f32, most: f32| (0.4..most).contains(&(left / whole));
         assert!(report.settled && half(met.gap, 0.1, 0.55), "{way}, {turned}: {met:?}, {report:?}");
         // A facing gives up sooner than a place.
-        assert!(!turned || half(met.turn_left, 0.3, 0.58), "{way}: {met:?}");
+        let turn = bench.turned_off(&scene, hand);
+        assert!(!turned || half(turn, 0.3, 0.58), "{way}: {turn}");
     }
 }
 
@@ -120,23 +123,7 @@ fn a_hold_out_of_reach_leaves_the_feet() {
     for foot in 0..hands {
         assert!(bench.gap(&scene, foot) < 1.5e-4, "a foot slid by {}", bench.gap(&scene, foot));
     }
-    // A grip pulls with 3 at most, however far it is.
-    assert!((bench.out.goal(hands).pull - 3.0).abs() < 1e-2, "{:?}", bench.out.goal(hands));
     assert!(report.past_limit < 2.0 * PI / 180.0, "{report:?}");
-    // Each would have to go farther toward the other than it may.
-    let wants = [0, 1].map(|member| bench.out.root_wants(member));
-    assert!(wants[0].z > 0.5 && wants[1].z < -0.5, "{wants:?}");
-}
-
-/// The most a hold pulls goes by its weight: at a third, one that's far out of reach comes near a third of it and no
-/// nearer.
-#[test]
-fn a_hold_under_way_pulls_by_its_weight() {
-    let scene = handshake(30.0, 1.0 / 3.0);
-    let mut bench = Bench::new();
-    bench.solve(&scene, 200);
-    let hands = bench.out.goal(scene.goals.len() - 1);
-    assert!((0.9..1.0).contains(&hands.pull), "{hands:?}");
 }
 
 /// A pelvis stops 0.25 m and 20° from its clip, and the report says so.
@@ -161,8 +148,6 @@ fn a_root_stops_at_its_limit() {
     assert_eq!(report.root_stopped, 1);
     assert!(moved < 0.2515 && lean < 20.5 * PI / 180.0, "{moved} m, {lean} rad");
     assert!(moved > 0.249 || lean > 19.9 * PI / 180.0, "it goes as far as it may: {moved} m, {lean} rad");
-    let wants = bench.out.root_wants(0);
-    assert!(wants.x > 1.0, "and would go on: {wants}");
 }
 
 /// Somebody who may only move and lean as a whole, asked far past both limits, goes round along them to where they are
@@ -191,8 +176,8 @@ fn every_case_finds_its_balance() {
     let mut bench = Bench::with(Room { numbers: 12_000, ..Room::EIGHT });
     for (name, _, scene) in cases() {
         let report = bench.solve(&scene, 200);
-        assert!(report.settled && !report.gave_up && report.deepest < 1e-4, "{name}: {report:?}");
-        assert!(report.left_out == 0 && !report.crossing, "{name}: {report:?}");
+        assert!(report.settled && report.gave_up == 0 && report.deepest < 1e-4, "{name}: {report:?}");
+        assert!(report.left_out == 0 && report.crossing == 0, "{name}: {report:?}");
         assert!(report.past_limit < 1e-4, "{name}: {report:?}");
         if !name.contains("half weight") {
             assert!(bench.widest(&scene) < 1.2e-3, "{name}: {}", bench.widest(&scene));
@@ -234,10 +219,8 @@ fn a_report_is_true_before_it_settles() {
     for (name, _, scene) in cases().into_iter().chain(far) {
         for iterations in 0..=20 {
             let report = bench.solve(&scene, iterations);
-            for (goal, asked) in scene.goals.iter().enumerate() {
-                let most = if asked.kind == ContactKind::Support { 30.0 } else { 3.0 } * asked.weight.share();
+            for goal in 0..scene.goals.len() {
                 let met = bench.out.goal(goal);
-                assert!(met.pull <= most, "{name}, {iterations}, goal {goal}: {met:?}");
                 assert!((met.gap - bench.gap(&scene, goal)).abs() < 1e-5, "{name}, {iterations}: {met:?}");
             }
             for (member, target) in scene.targets.iter().enumerate() {
@@ -288,7 +271,6 @@ fn what_nobody_can_move_is_left_as_it_is() {
     assert_eq!(bench.solve(&plain, 40).iterations, alone.iterations);
     assert_eq!(bench.poses(&plain), poses, "a hand that holds itself changes nothing");
     assert!((bench.out.goal(inside).gap - 0.03).abs() < 1e-6);
-    assert_eq!(bench.out.goal(inside).pull, 0.0);
 
     // Two who are held where they stand, and one who isn't.
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (0.9, 0.0, 0.0)]);
@@ -298,7 +280,7 @@ fn what_nobody_can_move_is_left_as_it_is() {
         let [a, b] = scene.goals[goal].ends.map(|site| whereabouts(&scene.targets, &site));
         a.point.distance(b.point)
     });
-    (scene.free[0], scene.free[1]) = (Free::NONE, Free::NONE);
+    (scene.free[0], scene.free[1]) = (stock_still(), stock_still());
     let report = bench.solve(&scene, 40);
     assert!(report.settled, "{report:?}");
     assert_eq!(bench.poses(&scene)[..2], scene.targets[..2], "who is held doesn't move");
@@ -390,7 +372,7 @@ fn a_facing_out_of_reach_leaves_the_hand_in_place() {
                 let palm = scene.goals.len() - 1;
                 assert!(report.settled && report.past_limit < 1e-4, "{way}, {by}: {report:?}");
                 assert!(bench.gap(&scene, palm) < 1e-3, "{way}, {by}: {} m off", bench.gap(&scene, palm));
-                (asked, short) = (asked + 1, short + usize::from(bench.out.goal(palm).turn_left > 0.2));
+                (asked, short) = (asked + 1, short + usize::from(bench.turned_off(&scene, palm) > 0.2));
             }
         }
     }
@@ -407,22 +389,6 @@ fn a_facing_costs_no_more_than_it_pulls() {
         // As the clip has it, with the palm on its place.
         let report = bench.solve(&palm_turned(turn, ContactFlags::ALIGN_FRAME), 0);
         assert!((report.cost - costs).abs() < 1e-2 * costs, "{away}: {report:?}");
-    }
-}
-
-/// What's asked of a hand goes to the hips too, by the pose weights: the offsets say what was added to each target.
-#[test]
-fn offsets_are_what_the_pose_adds_to_its_target() {
-    let scene = handshake(0.75, 1.0);
-    let mut bench = Bench::new();
-    bench.solve(&scene, 8);
-    for (member, target) in scene.targets.iter().enumerate() {
-        let (pose, offsets) = (bench.pose(member), bench.out.offsets(member));
-        for (s, (from, offset)) in target.iter().zip(offsets).enumerate() {
-            let turned = quat_normalize(quat_mul(offset.rotation, from.rotation));
-            assert!(between(turned, pose[s].rotation) < 1e-3, "{member}, {s}");
-            assert!((from.translation + offset.translation).distance(pose[s].translation) < 1e-6);
-        }
     }
 }
 
@@ -726,8 +692,8 @@ fn a_goal_has_as_many_rows_as_it_says() {
             scene.problem(0, |problem| solve(problem, &mut bench.scratch, &mut bench.out)).is_ok()
         };
         assert_eq!([rows - 1, rows].map(|rows| fits(&scene, rows)), [false, true], "{flags:?}, {slide} m");
-        // One that only says who touches whom takes none.
-        scene.goals[hand].pulls = false;
+        // One that asks for nothing takes none.
+        scene.goals[hand].weight = ContactLoad::ZERO;
         assert!(fits(&scene, 0), "{flags:?}, {slide} m");
     }
     assert_eq!(Goal::rows(ContactKind::KeepOut, frame, 0.05), 0);
@@ -809,7 +775,8 @@ fn a_bad_problem_moves_nothing() {
     });
 
     let target = &scene.targets[0][..18];
-    let members = [Member { body: &scene.body, target, free: Free::ALL, solid: true, start: None }];
+    let members =
+        [Member { body: &scene.body, target, free: Free::ALL, solid: true, start: None, pace: None }];
     let problem = Problem { members: &members, goals: &[], obstacles: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }

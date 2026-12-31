@@ -7,7 +7,7 @@ use std::alloc::System;
 use sapphire_body::{AnchorId, EffectorMap};
 use sapphire_contact::{
     Batch, Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSet, ContactSpec,
-    Endpoint, GroupClock, GroupKey, LeftOut, MemberKey, Motion, ProbeDir, Request, SupportMode,
+    Draft, Endpoint, GroupClock, GroupKey, LeftOut, MemberKey, Motion, ProbeDir, Request, SupportMode,
     loaded_supports,
 };
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -57,6 +57,7 @@ fn a_group_allocates_only_when_it_is_made() {
     let body = EffectorMap::new(&[]).expect("a body");
     let mut clock = GroupClock::start(GROUP);
     let mut set = ContactSet::new(clock);
+    let mut draft = Draft::new();
     // Twenty ticks each: 96 contacts from the game, and as many from the scene and the engine that want the same
     // places and lose them. The next round's numbers are new. Every other one takes over what's in force, and
     // the rest reach further, so what's in force lets go first.
@@ -81,8 +82,8 @@ fn a_group_allocates_only_when_it_is_made() {
             for _ in 0..5 {
                 let interval = clock.advance(&[2 * u64::from(GroupClock::SUBTICKS); 3]).expect("four ticks");
                 for tick in interval.ticks() {
-                    drop(set.propose(tick, &batch).expect("taken"));
-                    let proposal = set.propose(tick, &batch).expect("taken");
+                    drop(set.propose(tick, &batch, &mut draft).expect("taken"));
+                    let proposal = set.propose(tick, &batch, &mut draft).expect("taken");
                     full += usize::from(proposal.rows().len() == 96);
                     waited += proposal.left_out().iter().filter(|(_, why)| *why == LeftOut::Waiting).count();
                     proposal.commit();

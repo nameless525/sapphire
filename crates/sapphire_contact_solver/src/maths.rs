@@ -206,6 +206,11 @@ impl<R: Real> Motion<R> {
         Self { moves: from.cross(turns), turns }
     }
 
+    /// The way of the point that is `from` the pelvis.
+    pub fn at(&self, from: Vector<R>) -> Vector<R> {
+        self.moves + self.turns.cross(from)
+    }
+
     pub fn plus(self, by: R, other: &Self) -> Self {
         Self { moves: self.moves + other.moves.times(by), turns: self.turns + other.turns.times(by) }
     }

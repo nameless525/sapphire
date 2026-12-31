@@ -330,9 +330,14 @@ pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
     }
 }
 
+/// Nothing moves: somebody who is to be touched as they stand.
+pub fn stock_still() -> Free {
+    SegmentId::ALL.iter().fold(Free::ALL.holding_root(), |free, &id| free.holding(id))
+}
+
 pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
     let (flags, weight) = (ContactFlags::NONE, ContactLoad::FULL);
-    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, pulls: true, key: 0 }
+    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key: 0 }
 }
 
 /// A problem that owns what it's made of.
@@ -347,6 +352,9 @@ pub struct Scene {
     pub goals: Vec<Goal>,
     pub obstacles: Vec<Obstacle>,
     pub keep_out: bool,
+    /// How far a solve may take anybody, in metres, but for those who may go as far as they like: a bit each.
+    pub pace: Option<f32>,
+    pub at_once: u8,
     /// Where each member's last solve left them. Those past its end have none.
     pub starts: Vec<Option<Start>>,
 }
@@ -366,6 +374,8 @@ impl Scene {
             goals: Vec::new(),
             obstacles: Vec::new(),
             keep_out: true,
+            pace: None,
+            at_once: 0,
             starts: Vec::new(),
         };
         for member in 0..places.len() {
@@ -400,12 +410,22 @@ impl Scene {
         self.add(goal(ContactKind::Grip, ends))
     }
 
+    /// The capsule of a segment that `point` of it is nearest to.
+    fn touched(&self, segment: SegmentId, point: Vec3) -> &BodyProxy {
+        let capsules = ProxyId::ALL.iter().map(|&id| self.body.proxy(id));
+        let on = capsules.filter(|capsule| capsule.segment == segment);
+        let off = |capsule: &&BodyProxy| capsule.distance(point).abs();
+        on.min_by(|a, b| off(a).total_cmp(&off(b))).expect("a capsule")
+    }
+
     /// Calls `with` with the whole problem.
     pub fn problem<T>(&self, iterations: u8, with: impl FnOnce(&Problem<'_>) -> T) -> T {
         let starts = self.starts.iter().map(Option::as_ref).chain(std::iter::repeat(None));
-        let solid = (0..).map(|m| self.gone >> m & 1 == 0);
-        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(solid).zip(starts))
-            .map(|(((target, &free), solid), start)| Member { body: &self.body, target, free, solid, start })
+        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(starts).enumerate())
+            .map(|(m, ((target, &free), start))| {
+                let pace = self.pace.filter(|_| self.at_once >> m & 1 == 0);
+                Member { body: &self.body, target, free, solid: self.gone >> m & 1 == 0, start, pace }
+            })
             .collect();
         let Self { goals, obstacles, keep_out, .. } = self;
         with(&Problem { members: &members, goals, obstacles, keep_out: *keep_out, iterations })
@@ -697,23 +717,28 @@ impl Dice {
 pub fn playing(scene: &Scene, tick: usize) -> Scene {
     let mut now = scene.clone();
     for (member, target) in now.targets.iter_mut().enumerate() {
-        let wave = |times: f32| {
-            let share = tick as f32 / 60.0 * times + member as f32 * 0.3;
-            sapphire_math::det::sin_cos(share * 2.0 * PI).0
-        };
-        target[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
-        turn(target, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
-        for (id, axis, most) in [
-            (SegmentId::Head, Vec3::Y, 0.1),
-            (SegmentId::LeftUpperArm, Vec3::X, 0.1),
-            (SegmentId::RightUpperArm, Vec3::Z, 0.1),
-            (SegmentId::RightForearm, Vec3::X, 0.15),
-            (SegmentId::LeftHand, Vec3::Z, 0.1),
-        ] {
-            turn(target, id, axis, most * wave(2.0));
-        }
+        sway(target, member, tick as f32 / 60.0);
     }
     now
+}
+
+/// What [`playing`] does to one of them, `seconds` on.
+pub fn sway(pose: &mut Pose, member: usize, seconds: f32) {
+    let wave = |times: f32| {
+        let share = seconds * times + member as f32 * 0.3;
+        sapphire_math::det::sin_cos(share * 2.0 * PI).0
+    };
+    pose[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
+    turn(pose, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
+    for (id, axis, most) in [
+        (SegmentId::Head, Vec3::Y, 0.1),
+        (SegmentId::LeftUpperArm, Vec3::X, 0.1),
+        (SegmentId::RightUpperArm, Vec3::Z, 0.1),
+        (SegmentId::RightForearm, Vec3::X, 0.15),
+        (SegmentId::LeftHand, Vec3::Z, 0.1),
+    ] {
+        turn(pose, id, axis, most * wave(2.0));
+    }
 }
 
 /// People who stand anywhere within `wide` of one place, their joints bent any way by up to `bent`, each with both hands on
@@ -796,14 +821,50 @@ impl Bench {
             Site::On { member, segment, place } => {
                 let frame = Body::in_model(&poses[usize::from(*member)])[segment.index()];
                 let there = frame.inverse().point(a.point);
-                let capsules = ProxyId::ALL.iter().map(|&id| scene.body.proxy(id));
-                let on = capsules.filter(|capsule| capsule.segment == *segment);
-                let off = |capsule: &&BodyProxy| capsule.distance(place.point).abs();
-                let touched = on.min_by(|a, b| off(a).total_cmp(&off(b))).expect("a capsule");
+                let touched = scene.touched(*segment, place.point);
                 touched.distance(there) - touched.distance(place.point)
             }
         };
         (off - gap).abs().max(apart - slide)
+    }
+
+    /// How far a goal's facing is off in the poses it gave, in radians, by the frames and the capsules alone.
+    pub fn turned_off(&self, scene: &Scene, goal: usize) -> f32 {
+        let poses = self.poses(scene);
+        let Goal { ends, slide, flags, .. } = scene.goals[goal];
+        let [a, mut b] = ends.map(|site| whereabouts(&poses, &site));
+        if let Site::On { member, segment, place } = &ends[1]
+            && slide >= 1e-3
+            && !flags.contains(ContactFlags::PIN_TANGENT)
+        {
+            // The skin faces as the place does, and turns as the capsule's way out does from there.
+            let frame = Body::in_model(&poses[usize::from(*member)])[segment.index()];
+            let there = frame.inverse().point(a.point);
+            let touched = scene.touched(*segment, place.point);
+            let out = |at: Vec3| {
+                let far = |way: Vec3| touched.distance(at + way * 1e-3) - touched.distance(at - way * 1e-3);
+                Vec3::new(far(Vec3::X), far(Vec3::Y), far(Vec3::Z)).normalize()
+            };
+            let face = (place.normal + out(there) - out(place.point)).normalize();
+            // And its tangent goes the shortest way with it.
+            let along = place.tangent
+                - (place.normal + face) * (place.tangent.dot(face) / (1.0 + place.normal.dot(face)));
+            [b.normal, b.tangent] = [face, along].map(|way| quat_rotate(frame.rotation, way));
+        }
+        if flags.contains(ContactFlags::ALIGN_FRAME) {
+            let pairs = [
+                (a.normal, -b.normal),
+                (a.tangent, b.tangent),
+                (a.normal.cross(a.tangent), (-b.normal).cross(b.tangent)),
+            ];
+            let twice_the_sine = pairs.iter().fold(Vec3::ZERO, |sum, (a, b)| sum + a.cross(*b)).length();
+            let trace: f32 = pairs.iter().map(|(a, b)| a.dot(*b)).sum();
+            sapphire_math::det::atan2(twice_the_sine, trace - 1.0)
+        } else if flags.contains(ContactFlags::ALIGN_NORMAL) {
+            angle_between(a.normal, -b.normal)
+        } else {
+            0.0
+        }
     }
 
     /// The widest gap of the goals `scene` has.
@@ -815,13 +876,13 @@ impl Bench {
 /// Every bit of an answer.
 pub fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
     let mut bits = vec![report.cost.to_bits(), u32::from(report.iterations), report.past_limit.to_bits()];
-    for frame in (0..scene.targets.len()).flat_map(|m| [bench.out.pose(m), bench.out.offsets(m)].concat()) {
+    for frame in (0..scene.targets.len()).flat_map(|m| bench.out.pose(m)) {
         bits.extend(frame.translation.to_array().map(f32::to_bits));
         bits.extend(frame.rotation.to_array().map(f32::to_bits));
     }
     for goal in 0..scene.goals.len() {
         let met = bench.out.goal(goal);
-        bits.extend([met.gap, met.slid, met.turn_left, met.pull].map(f32::to_bits));
+        bits.extend([met.gap, met.slid].map(f32::to_bits));
     }
     bits
 }

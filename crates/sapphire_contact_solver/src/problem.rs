@@ -62,11 +62,6 @@ pub struct Goal {
     /// have two poses at one weight, and one asked from over a metre away and far askew can circle and never settle. At
     /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
     pub weight: ContactLoad,
-    /// Whether it pulls. False only says who touches whom: it asks nothing, as at [`ContactLoad::ZERO`], and nothing keeps
-    /// apart what it joins, as far as its weight goes. So a second solve can put right what a pose that's drawn has got
-    /// wrong, feet off the ground or an arm in somebody, and leave a hand that holds where it is. It says nothing about a
-    /// keep-out, which never pulls.
-    pub pulls: bool,
     /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.
     pub key: u64,
 }
@@ -78,8 +73,6 @@ pub struct Free(u32);
 impl Free {
     /// Everything moves.
     pub const ALL: Self = Self(u32::MAX);
-    /// Nothing moves: somebody whose pose is settled elsewhere, to be touched as they stand.
-    pub const NONE: Self = Self(0);
 
     /// The bit past the segments'.
     const ROOT_MOVES: u32 = 1 << SegmentId::COUNT;
@@ -125,9 +118,17 @@ pub struct Member<'a> {
     ///
     /// The solver can't tell a start that's out of date, but for one of another body. The group's origin may have moved
     /// since, and its axes may not have turned. A start also stays with the answer it had: where a hold can't close from
-    /// there, a solve of the same problem without it may, and [`Report::cost`](crate::Report::cost) says which is better.
-    /// Look for that at full weight and with 16 iterations: at a smaller weight the arm goes back to its clip.
+    /// there, a solve of the same problem without it may.
     pub start: Option<&'a Start>,
+    /// How far the solve may take anything of it from where it begins, in metres and all its steps together. None for as
+    /// far as it has to go. **For people who may not jump:** what the solve adds to the clip then changes by no more than
+    /// this, on a way on which no limb goes through another, and the next one goes on from there with the [`Start`]s of this.
+    /// What the clip does itself isn't counted. [`Report::held_back`](crate::Report::held_back) says who still has a way
+    /// to go.
+    ///
+    /// Those whom contacts join go together: once one has gone as far as it may, so have the others that may go as far or
+    /// less. Whoever may go farther does, so a hand can be left to follow at once where a blow throws what it holds.
+    pub pace: Option<f32>,
 }
 
 /// Something in the world that bodies keep out of. Nothing pushes it.

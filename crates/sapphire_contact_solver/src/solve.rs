@@ -11,6 +11,7 @@ use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
 use crate::matrix::Matrix;
 use crate::obstacles;
+use crate::pace::{Began, HARDLY};
 use crate::pairs::Pairs;
 use crate::parts::Parts;
 use crate::problem::{Member, Problem, Site, Solid};
@@ -31,10 +32,21 @@ use crate::tuning::{
 pub(crate) struct Ended {
     pub iterations: u8,
     pub settled: bool,
-    pub gave_up: bool,
-    /// Whether a step was taken that still took something through something else.
-    pub crossing: bool,
+    /// Who is of a part that gave up, a bit each.
+    pub gave_up: u8,
+    /// Who has gone as far as they may, or as somebody of their part may.
+    pub held_back: u8,
+    /// Who is of a part that took a step which still took something through something else.
+    pub crossing: u8,
     pub left_out: usize,
+}
+
+/// What was taken of a step.
+struct Taken<R> {
+    /// How much of it each member took.
+    shares: [R; MEMBERS],
+    /// Who has gone as far as they may, or as somebody of their part may, a bit each.
+    held_back: u8,
 }
 
 /// Everything a solve works on, in the number `R`.
@@ -67,6 +79,8 @@ pub(crate) struct Work<R> {
     /// The poses that a step went from, to take it back, and how deep anybody was in anybody there.
     before: Vec<Pose<R>>,
     deepest: R,
+    /// How far anything of each may be in the end from where it began, if there's a bound.
+    pace: [Option<R>; MEMBERS],
 }
 
 impl<R: Real> Work<R> {
@@ -90,6 +104,7 @@ impl<R: Real> Work<R> {
             going_on: 0,
             before: Vec::with_capacity(members),
             deepest: R::ZERO,
+            pace: [None; MEMBERS],
         }
     }
 
@@ -140,6 +155,7 @@ impl<R: Real> Work<R> {
         self.spare =
             SPARE_ROUNDS + ROUNDS_A_STEP * usize::from(problem.iterations) + ROUNDS_A_MEMBER * members.len();
         self.work = self.room.work.saturating_mul(usize::from(problem.iterations.div_ceil(8)));
+        self.pace = std::array::from_fn(|m| members.get(m)?.pace.map(R::of));
         self.go_on(members);
         Ok(())
     }
@@ -181,8 +197,9 @@ impl<R: Real> Work<R> {
 
     /// Solves the problem that was taken in.
     fn run(&mut self, iterations: u8) -> Ended {
+        let began = std::array::from_fn(|m| self.figures.get(m).map(Began::of).unwrap_or_default());
         if iterations > 0 {
-            unlock(&mut self.figures, &self.limits, &self.rows.aims);
+            unlock(&mut self.figures, &self.limits, &self.rows.aims, &self.pace);
         }
         self.pairs.set_out(&self.figures);
         let mut ended = Ended::default();
@@ -200,14 +217,16 @@ impl<R: Real> Work<R> {
                 if self.going_on == 0 {
                     self.press_touched();
                 }
-            } else {
+            } else if ended.held_back == 0 {
                 ended.settled = stands && self.rows.met();
+            } else if stands {
+                return ended;
             }
-            if ended.settled || ended.gave_up || ended.iterations == iterations || self.has_spent_all() {
+            if ended.settled || ended.gave_up != 0 || ended.iterations == iterations || self.has_spent_all() {
                 return ended;
             }
             self.deepest = self.pairs.deepest;
-            let Some(still) = self.go(left_out, &mut ended, &mut went) else { return ended };
+            let Some(still) = self.go(left_out, &began, &mut ended, &mut went) else { return ended };
             stands = still;
             ended.iterations += 1;
         }
@@ -228,7 +247,13 @@ impl<R: Real> Work<R> {
     ///
     /// What the step would take through each other gets a row, and the same step is solved again with those. `lengths` has how
     /// long each member's last step was, and gets this one's.
-    fn go(&mut self, mut left_out: usize, ended: &mut Ended, lengths: &mut [R; MEMBERS]) -> Option<bool> {
+    fn go(
+        &mut self,
+        mut left_out: usize,
+        began: &[Began<R>; MEMBERS],
+        ended: &mut Ended,
+        lengths: &mut [R; MEMBERS],
+    ) -> Option<bool> {
         self.before.clear();
         self.before.extend(self.figures.iter().map(Figure::pose));
         // Who comes from their clip, a bit each. How stiff what pulls at them makes them is known after this step.
@@ -236,11 +261,11 @@ impl<R: Real> Work<R> {
         self.set_out();
         let mut tries = MOST_CROSSINGS;
         let (parts, taken, own) = loop {
-            ended.gave_up = !self.press();
+            ended.gave_up = self.press();
             ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
             let own = self.lengths(R::of(SETTLED_ARM));
             let parts = Parts::of(&self.rows.list);
-            let taken = self.take_step(&parts, self.relaxation(&parts));
+            let taken = self.take_step(&parts, self.relaxation(&parts), began);
             // The larger of a number and what isn't one may be the number, so no length tells that every part of a step is.
             // The pose does, and nothing has looked at it yet.
             if own.iter().any(|&own| own >= R::of(STEP_ABSURD))
@@ -248,20 +273,21 @@ impl<R: Real> Work<R> {
             {
                 self.go_back();
                 self.rows.list.iter_mut().for_each(|row| row.pull = R::ZERO);
-                ended.gave_up = true;
+                ended.gave_up = !0 >> (MEMBERS - self.figures.len());
                 return None;
             }
             self.pairs.follow(&self.figures);
             // Where all of them have their rows already, they go round each other.
-            if ended.gave_up
-                || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))
-            {
+            if !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place)) {
                 break (parts, taken, own);
             }
-            if tries == 0 || self.has_spent_all() {
-                // Of a step that was cut short the less deep pose is given, as after any that ends a solve.
-                ended.gave_up = tries > 0;
-                ended.crossing = true;
+            if ended.gave_up != 0 || tries == 0 || self.has_spent_all() {
+                let crossed = parts.with(self.pairs.who_crossed());
+                ended.crossing |= crossed;
+                if tries > 0 {
+                    // Of a step that was cut short the less deep pose is given, as after any that ends a solve.
+                    ended.gave_up |= crossed;
+                }
                 break (parts, taken, own);
             }
             tries -= 1;
@@ -288,13 +314,21 @@ impl<R: Real> Work<R> {
         };
         self.pairs.arrive();
         // One that was cut short is kept too: two of them to and fro would never be damped otherwise.
-        self.last.clear();
-        self.last.extend(self.step.iter().zip(taken).map(|(step, taken)| Some((*step, taken))));
+        for ((last, step), taken) in self.last.iter_mut().zip(&self.step).zip(taken.shares) {
+            // Whoever may go no farther has their last step still.
+            if taken > R::ZERO {
+                *last = Some((*step, taken));
+            }
+        }
+        ended.held_back = taken.held_back;
         self.rows.keep_pulls();
         // As those went before who are of one part now.
         let (went, before) = (parts.most(&own), parts.most(lengths));
         *lengths = own;
-        Some((0..self.figures.len()).all(|m| stands_still(taken[m], went[m], before[m])))
+        // A step that goes past the bound may have been too long. The next one tells, from where this one ends.
+        let may_go = |m: usize| taken.held_back >> m & 1 == 0 || taken.shares[m] > R::of(HARDLY);
+        let is_done = |m: usize| !may_go(m) || stands_still(taken.shares[m], went[m], before[m]);
+        Some((0..self.figures.len()).all(is_done))
     }
 
     /// Whether the solve has done all the work it may.
@@ -311,12 +345,14 @@ impl<R: Real> Work<R> {
 
     /// Whether the solve that `ended` gave up in a step which leaves somebody deeper in somebody than they were.
     pub fn ended_deeper(&self, ended: &Ended) -> bool {
-        ended.gave_up && self.pairs.deepest > self.deepest
+        ended.gave_up != 0 && self.pairs.deepest > self.deepest
     }
 
-    /// Everybody back to where the last step began, with the rows as they are there. A second time takes the step again.
-    pub fn swap_back(&mut self) {
-        for (figure, before) in self.figures.iter_mut().zip(&mut self.before) {
+    /// Those of `members`, a bit each, back to where the last step began, with the rows as they are there. A second time takes
+    /// the step again.
+    pub fn swap_back(&mut self, members: u8) {
+        let both = self.figures.iter_mut().zip(&mut self.before).enumerate();
+        for (_, (figure, before)) in both.filter(|(m, _)| members >> m & 1 != 0) {
             let now = figure.pose();
             figure.go_back(before);
             *before = now;
@@ -367,7 +403,8 @@ impl<R: Real> Work<R> {
     }
 
     /// Finds which rows that only push are in force, with every goal in force: solves, lets go of those that would pull,
-    /// takes up those that the step would break, and solves again. False where it gave up, with the last solution standing.
+    /// takes up those that the step would break, and solves again. Gives who is of a part in which some are still wrong, a bit
+    /// each, where it gave up with the last solution standing. In the other parts that one is right.
     ///
     /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time (block pivoting: Júdice
     /// and Pires 1994). The one that's most wrong gets there in the fewest rounds. Only a fixed order is sure to end, so
@@ -375,7 +412,7 @@ impl<R: Real> Work<R> {
     ///
     /// People who stand in one place can take thousands of rounds. So the whole solve has a stock of them
     /// ([`SPARE_ROUNDS`]), and so much work that they may take ([`Room::work`]). Where either is used up it ends.
-    fn press(&mut self) -> bool {
+    fn press(&mut self) -> u8 {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
         let mut round = 0;
         loop {
@@ -391,9 +428,11 @@ impl<R: Real> Work<R> {
                     && !row.waits
                     && if row.on { row.pull < least } else { brings(row) < R::of(-TAKE_UP) }
             }));
-            let Some(last) = self.wrong.len().checked_sub(1) else { return true };
+            let Some(last) = self.wrong.len().checked_sub(1) else { return 0 };
             if self.spare == 0 || self.has_spent_all() {
-                return false;
+                let list = &self.rows.list;
+                let wrong = self.wrong.iter().fold(0, |who, &at| who | list[usize::from(at)].members());
+                return Parts::of(list).with(wrong);
             }
             self.spare -= 1;
             let change = if self.wrong.len() < fewest {
@@ -494,22 +533,44 @@ impl<R: Real> Work<R> {
         })
     }
 
-    /// Takes so much of each member's step, or as much as their part may. Gives how much it took of each.
-    fn take_step(&mut self, parts: &Parts, omegas: [R; MEMBERS]) -> [R; MEMBERS] {
+    /// Takes so much of each member's step, or as much as their part may. Nobody goes farther in a solve than their
+    /// [pace](Member::pace) lets them, and those of a part who may go as far as each other take the same share, so that what
+    /// they hold comes no farther apart.
+    fn take_step(&mut self, parts: &Parts, omegas: [R; MEMBERS], began: &[Began<R>; MEMBERS]) -> Taken<R> {
         let longest = parts.most(&self.lengths(R::of(STEP_MOVE / STEP_TURN)));
-        let taken = std::array::from_fn(|m| {
+        let mut shares: [R; MEMBERS] = std::array::from_fn(|m| {
             let (most, omega) = (longest[m], omegas[m]);
             if omega * most > R::of(STEP_MOVE) { R::of(STEP_MOVE) / most } else { omega }
         });
+        let mut held_back = 0;
+        if self.pace.iter().any(Option::is_some) {
+            let count = self.figures.len();
+            // As far as each may go themselves.
+            let mut own = shares;
+            for (m, own) in own.iter_mut().enumerate().take(count) {
+                let (Some(pace), figure) = (self.pace[m], &self.figures[m]) else { continue };
+                *own = began[m].within(figure, &motions(figure, &self.step[m], !0), pace, *own);
+            }
+            for (m, share) in shares.iter_mut().enumerate().take(count) {
+                let Some(pace) = self.pace[m] else { continue };
+                let beside = (0..count).filter(|&other| parts.part(other) == parts.part(m));
+                let bound = beside.filter(|&other| self.pace[other].is_some_and(|others| others <= pace));
+                let least = bound.fold(*share, |least, other| least.min(own[other]));
+                if least < *share {
+                    *share = least;
+                    held_back |= 1 << m;
+                }
+            }
+        }
         let steps = self.figures.iter_mut().zip(&mut self.limits).zip(&self.step);
-        for (((figure, limits), moves), by) in steps.zip(taken) {
+        for (((figure, limits), moves), by) in steps.zip(shares) {
             for s in (1..SEGMENTS).filter(|s| figure.turning >> s & 1 != 0) {
                 let [x, y, z] = moves.turns[s].0.map(R::abs);
                 limits.turned(s, (x + y + z) * by);
             }
             figure.step(moves, by);
         }
-        taken
+        Taken { shares, held_back }
     }
 }
 
@@ -528,6 +589,9 @@ fn stands_still<R: Real>(omega: R, went: R, before: R) -> bool {
 fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
     for member in problem.members {
         check_target(member.target)?;
+        if member.pace.is_some_and(f32::is_nan) {
+            return Err(Unsolved::NotFinite);
+        }
     }
     for goal in problem.goals {
         if goal.kind == ContactKind::KeepOut {

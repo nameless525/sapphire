@@ -10,7 +10,7 @@ use sapphire_math::det::{exp, quat_conjugate, quat_from_axis_angle, quat_mul, qu
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
     self, Figure, FigureDesc, FigureRoom, FigureStep, FigureWork, GroundPiece, Hung, Joint, JointLimit, Led,
-    MAX_JOINTS, MAX_PARTS, Met, Part, PartState, Pull, Push, damp_joint, pull, reach_for, strike,
+    MAX_JOINTS, MAX_PARTS, Met, Part, PartShape, PartState, Pull, Push, damp_joint, pull, reach_for, strike,
 };
 
 const SEATS: usize = 6;
@@ -20,7 +20,8 @@ const HEAD: usize = 5;
 const HAND: usize = 8;
 const FEET: [usize; 2] = [14, 17];
 /// What a group is given: more pairs and contacts than six in a heap have.
-const ROOM: FigureRoom = FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, pairs: 512, contacts: 512 };
+const ROOM: FigureRoom =
+    FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, limbs: 0, pairs: 512, contacts: 512 };
 const SECONDS: f32 = 1.0 / 120.0;
 
 /// People who are pulled toward `targets`, in one figure.
@@ -164,7 +165,7 @@ impl Group {
                 let jointed = |joint: &Joint| {
                     [joint.parent, joint.child] == [a, b] || [joint.parent, joint.child] == [b, a]
                 };
-                let [far, near] = [a, b].map(|part| match self.crowd.parts[part].unwrap().shape {
+                let [far, near] = [a, b].map(|part| match middle(&self.crowd.parts[part].unwrap()) {
                     Shape::Box { half_extents } => half_extents.length(),
                     Shape::Capsule { half_height, radius } => half_height + radius,
                     Shape::Sphere { radius } => radius,
@@ -188,7 +189,7 @@ impl Group {
     /// How deep two are in each other as `states` has them, or minus how far apart they are. Never less than it is: it's the
     /// least of what they'd have to move by along each of many ways.
     fn overlap(&self, states: &[PartState], a: usize, b: usize) -> f32 {
-        let [first, second] = [a, b].map(|part| (self.crowd.parts[part].unwrap().shape, states[part]));
+        let [first, second] = [a, b].map(|part| (middle(&self.crowd.parts[part].unwrap()), states[part]));
         let along = |way: Vec3| {
             let apart = (second.1.position - first.1.position).dot(way);
             reach(first, way) + reach(second, way) - apart
@@ -212,6 +213,14 @@ impl Group {
             if along(next) < along(best) { best = next } else { stride *= 0.5 }
         }
         along(best)
+    }
+}
+
+/// The shape of a part that has one in its middle, as all of theirs do.
+fn middle(part: &Part) -> Shape {
+    match part.shape {
+        PartShape::Middle(shape) => shape,
+        PartShape::Limbs(..) => unreachable!("nobody here has limbs"),
     }
 }
 
@@ -299,7 +308,7 @@ fn a_grip_on_sixty_times_its_mass_opens_by_under_5_mm() {
     let mut crowd = Crowd::new(SEATS, 1);
     crowd.sit(0, Vec3::Y, Quat::IDENTITY, Vec3::ZERO);
     let hand = crowd.states[HAND].position;
-    let load = Part { shape: Shape::Sphere { radius: 0.05 }, mass: 30.0, inertia: Vec3::splat(0.27) };
+    let load = Part { shape: Shape::Sphere { radius: 0.05 }.into(), mass: 30.0, inertia: Vec3::splat(0.27) };
     crowd.parts.push(Some(load));
     crowd.rest.push(PartState { position: Vec3::X * 100.0, ..PartState::default() });
     let position = hand - Vec3::Y * 0.26;
@@ -490,7 +499,7 @@ fn struck_heap(higher: f32, speed: f32) -> Vec<f32> {
 /// Puts 30 kg in the first one's free hand, of 0.5 kg.
 fn load(group: &mut Group) {
     let hand = HAND + 3;
-    let load = Part { shape: Shape::Sphere { radius: 0.05 }, mass: 30.0, inertia: Vec3::splat(0.27) };
+    let load = Part { shape: Shape::Sphere { radius: 0.05 }.into(), mass: 30.0, inertia: Vec3::splat(0.27) };
     let PartState { position, rotation, .. } = group.states[hand];
     let fingers = Vec3::NEG_Y * 0.06;
     let tip = position + quat_rotate(rotation, fingers);

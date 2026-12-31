@@ -43,6 +43,7 @@ pub fn joints() -> Vec<Joint> {
 pub fn figure(parts: &[Part], joints: &[Joint]) -> Figure {
     Figure {
         parts: parts.as_ptr(),
+        limbs: std::ptr::null(),
         joints: joints.as_ptr(),
         part_count: parts.len() as u32,
         joint_count: joints.len() as u32,
@@ -125,7 +126,7 @@ pub fn world() -> World {
 impl World {
     pub fn figure(&self, figure: &Figure, rest: &[PartState]) -> Status {
         assert_eq!(rest.len(), figure.part_count as usize);
-        let room = FigureRoom { parts: figure.part_count, joints: figure.joint_count };
+        let room = FigureRoom { parts: figure.part_count, joints: figure.joint_count, limbs: 0 };
         // SAFETY: `figure` points to as many parts and joints as it says, and there is a state for each part.
         unsafe { sj_figure_create(self.0, &room, figure, rest.as_ptr()) }
     }

@@ -7,7 +7,7 @@ use sapphire_body::{Body, Frame, JointLimit, Link, SegmentId, SegmentStrength};
 use sapphire_math::det::{quat_conjugate, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 use sapphire_physics::Shape;
-use sapphire_physics::dynamics::{Hung, Joint, JointLimit as Limit, MOST_SLACK, Part, carried};
+use sapphire_physics::dynamics::{Hung, Joint, JointLimit as Limit, MOST_SLACK, Part, PartShape, carried};
 
 use crate::Pose;
 
@@ -48,7 +48,7 @@ const LEAST_SLACK: f32 = 1e-3;
 pub(crate) const NO_PART: Part = Part { shape: SHAPE, mass: 1.0, inertia: Vec3::ONE };
 
 /// Nobody meets anybody or anything yet, so this is no more than a size that the solver takes.
-const SHAPE: Shape = Shape::Sphere { radius: 0.05 };
+const SHAPE: PartShape = PartShape::Middle(Shape::Sphere { radius: 0.05 });
 
 /// A segment as a part.
 #[derive(Clone, Copy, Debug)]

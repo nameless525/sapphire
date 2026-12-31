@@ -19,14 +19,25 @@ extern "C" {
 #define SJ_NONE 0xffffffffu // the shape of no part and the kind of no joint: an empty place, whose rest isn't read
 #define SJ_MAX_PIECES 128u
 
-// One rigid body, its centre of mass at its shape's middle.
+#define SJ_LIMB 5u // the shape of a part that an SjLimb has
+
+// One rigid body, its centre of mass at its shape's middle, or anywhere in a limb.
 typedef struct SjPart
 {
-    float size[3];    // as SjBodyDesc::size, each from 0.1 mm to 100 m, but a capsule's half height may be less, to 0
-    uint32_t shape;   // SJ_BOX..., or SJ_NONE
+    // As SjBodyDesc::size, each from 0.1 mm to 100 m, but a capsule's half height may be less, to 0. A limb's are 0.
+    float size[3];
+    uint32_t shape;   // SJ_BOX..., SJ_LIMB or SJ_NONE
     float mass;       // kg, above 0
     float inertia[3]; // kg m² about the part's own axes, each above 0 and together over 1e-6
 } SjPart;
+
+// One capsule or two, each the hull of two balls: x, y, z in the part's own space, up to 100 m off, and the radius, from
+// 0.1 mm to 100 m. One whose one ball holds the other is that ball.
+typedef struct SjLimb
+{
+    uint32_t count; // 1 or 2
+    float balls[2][2][4]; // with 1 the second's are all 0
+} SjLimb;
 
 enum { SJ_BALL = 0, SJ_HINGE = 1, SJ_LOOSE_HINGE = 2 };
 
@@ -57,11 +68,14 @@ typedef struct SjFigureRoom
 {
     uint32_t parts;
     uint32_t joints;
+    uint32_t limbs; // how many of the parts' places, from the first on, may have a limb: at most `parts`
 } SjFigureRoom;
 
 typedef struct SjFigure
 {
     const SjPart *parts;
+    const SjLimb *limbs; // as many as the room has, or as many as there are parts if that's fewer: read where a part is one,
+                         // and may be null if none is
     const SjJoint *joints;
     uint32_t part_count;  // places, 1 to its room's
     uint32_t joint_count; // places, at most its room's
@@ -156,6 +170,9 @@ SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartSta
 // where it is, its contacts and its joints' pulls: `states` isn't read for it. A joint is made anew if it isn't the same as
 // before or holds a new part. `rest` says which pairs with a new part overlap, and so never meet.
 SjStatus sj_figure_change(uint64_t world, const SjFigure *figure, const SjPartState *rest, const SjPartState *states, const uint32_t is_new[SJ_PART_WORDS]) noexcept;
+// Gives a part that's a limb other capsules, from the next step on. It stays where it is, and so do its joints and who it
+// doesn't meet. It forgets how it pushed whoever it touches.
+SjStatus sj_figure_limb(uint64_t world, uint32_t part, const SjLimb *limb) noexcept;
 // Moves every part by `by`. Nothing they know of each other is lost. The ground stays.
 SjStatus sj_figure_shift(uint64_t world, const float by[3]) noexcept;
 // All the pairs that don't meet from the next step on, besides those that never do: SJ_PART_WORDS words for each of the

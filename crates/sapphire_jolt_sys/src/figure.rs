@@ -19,20 +19,34 @@ pub const NONE: u32 = u32::MAX;
 /// The most pieces of ground.
 pub const MAX_PIECES: usize = 128;
 
-/// One rigid body, its centre of mass at its shape's middle.
+/// [`Part::shape`] of one that a [`Limb`] has.
+pub const SHAPE_LIMB: u32 = 5;
+
+/// One rigid body, its centre of mass at its shape's middle, or anywhere in a limb.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Part {
     /// As [`BodyDesc::size`](crate::BodyDesc::size), each from 0.1 mm to 100 m, but a capsule's half height may be
-    /// less, to 0.
+    /// less, to 0. A limb's are 0.
     pub size: [f32; 3],
-    /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE) or
-    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE), or [`NONE`].
+    /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE),
+    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE) or [`SHAPE_LIMB`], or [`NONE`].
     pub shape: u32,
     /// kg, above 0.
     pub mass: f32,
     /// kg m² about the part's own axes, each above 0 and together over 1e-6, under which Jolt takes a body for a point.
     pub inertia: [f32; 3],
+}
+
+/// One capsule or two, each the hull of two balls: x, y, z in the part's own space, up to 100 m off, and the radius, from
+/// 0.1 mm to 100 m. One whose one ball holds the other is that ball.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limb {
+    /// 1 or 2.
+    pub count: u32,
+    /// With 1 the second's are all 0.
+    pub balls: [[[f32; 4]; 2]; 2],
 }
 
 /// [`Joint::limit`]: the child turns about its axis and then swings. The swing's rotation vector has a part about the
@@ -72,12 +86,17 @@ pub struct FigureRoom {
     pub parts: u32,
     /// Places for its joints, at most [`MAX_JOINTS`].
     pub joints: u32,
+    /// How many of the places for parts, from the first on, may have a [`Limb`].
+    pub limbs: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Figure {
     pub parts: *const Part,
+    /// As many as the room has, or as many as there are parts if that's fewer. Read where a part is one, and may be null if
+    /// none is.
+    pub limbs: *const Limb,
     pub joints: *const Joint,
     /// Places, 1 to its room's.
     pub part_count: u32,
@@ -190,8 +209,10 @@ pub struct FigureReport {
 // `cpp/figure.cpp` holds its own to the same sizes.
 const _: () = {
     assert!(size_of::<Part>() == 32);
+    assert!(size_of::<Limb>() == 68);
     assert!(size_of::<Joint>() == 108);
-    assert!(size_of::<Figure>() == 48);
+    assert!(size_of::<FigureRoom>() == 12);
+    assert!(size_of::<Figure>() == 56);
     assert!(size_of::<PartState>() == 52);
     assert!(size_of::<Piece>() == 44);
     assert!(size_of::<Led>() == 32);
@@ -227,6 +248,9 @@ unsafe extern "C" {
         states: *const PartState,
         is_new: *const u32,
     ) -> Status;
+    /// Gives a part that's a limb other capsules, from the next step on. It stays where it is, and so do its joints and who
+    /// it doesn't meet. It forgets how it pushed whoever it touches.
+    pub fn sj_figure_limb(world: u64, part: u32, limb: *const Limb) -> Status;
     /// Moves every part by `by`, 3 values. Nothing they know of each other is lost. The ground stays.
     pub fn sj_figure_shift(world: u64, by: *const f32) -> Status;
     /// All the pairs that don't meet from the next step on, besides those that never do: [`PART_WORDS`] words for each of

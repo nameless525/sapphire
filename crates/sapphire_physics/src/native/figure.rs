@@ -8,8 +8,8 @@ use sapphire_jolt_sys::Status;
 
 use super::convex;
 use crate::dynamics::{
-    FigureDesc, FigureError, FigureRoom, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, Led,
-    MAX_GROUND_PIECES, MAX_JOINTS, MAX_PARTS, Met, Part, PartSet, PartState, Push,
+    Ball, FigureDesc, FigureError, FigureRoom, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, Led,
+    Limb, MAX_GROUND_PIECES, MAX_JOINTS, MAX_PARTS, Met, Part, PartSet, PartShape, PartState, Push,
 };
 
 const _: () = assert!(
@@ -32,6 +32,8 @@ pub(crate) struct NativeFigure {
 struct Given {
     room: FigureRoom,
     parts: Vec<sys::Part>,
+    /// For the places that have room for them.
+    limbs: Vec<sys::Limb>,
     joints: Vec<sys::Joint>,
     states: Vec<sys::PartState>,
     led: Vec<sys::Led>,
@@ -97,8 +99,19 @@ fn part(from: &Option<Part>) -> sys::Part {
     let Some(Part { shape, mass, inertia }) = from else {
         return sys::Part { shape: sys::NONE, ..sys::Part::default() };
     };
-    let sys::Convex { size, shape } = convex(shape);
+    let sys::Convex { size, shape } = match shape {
+        PartShape::Middle(shape) => convex(shape),
+        PartShape::Limbs(..) => sys::Convex { size: [0.0; 3], shape: sys::SHAPE_LIMB },
+    };
     sys::Part { size, shape, mass: *mass, inertia: inertia.to_array() }
+}
+
+fn limbs(first: &Limb, second: Option<&Limb>) -> sys::Limb {
+    let balls = |limb: &Limb| limb.map(|Ball { center, radius }| center.extend(radius).to_array());
+    sys::Limb {
+        count: 1 + u32::from(second.is_some()),
+        balls: [balls(first), second.map_or([[0.0; 4]; 2], balls)],
+    }
 }
 
 fn led(from: &Led) -> sys::Led {
@@ -126,6 +139,7 @@ impl Given {
         Self {
             room,
             parts: Vec::with_capacity(room.parts),
+            limbs: Vec::with_capacity(room.limbs),
             joints: Vec::with_capacity(room.joints),
             states: Vec::with_capacity(room.parts),
             led: Vec::with_capacity(room.parts),
@@ -143,12 +157,18 @@ impl Given {
         }
         self.parts.clear();
         self.parts.extend(desc.parts.iter().map(part));
+        self.limbs.clear();
+        self.limbs.extend(desc.parts.iter().take(self.room.limbs).map(|part| match part {
+            Some(Part { shape: PartShape::Limbs(first, second), .. }) => limbs(first, second.as_ref()),
+            _ => sys::Limb::default(),
+        }));
         self.joints.clear();
         let none = sys::Joint { kind: sys::NONE, ..sys::Joint::default() };
         self.joints.extend(desc.joints.iter().map(|from| from.as_ref().map_or(none, joint)));
         self.states(states);
         Ok(sys::Figure {
             parts: self.parts.as_ptr(),
+            limbs: self.limbs.as_ptr(),
             joints: self.joints.as_ptr(),
             part_count: parts as u32,
             joint_count: joints as u32,
@@ -217,7 +237,7 @@ impl NativeFigure {
         rest: &[PartState],
     ) -> Result<Self, FigureError> {
         super::start().map_err(FigureError::Unsupported)?;
-        if room.parts > MAX_PARTS || room.joints > MAX_JOINTS {
+        if room.parts > MAX_PARTS || room.joints > MAX_JOINTS || room.limbs > room.parts {
             return Err(FigureError::Invalid);
         }
         let count = |count: usize| u32::try_from(count).map_err(|_| FigureError::Invalid);
@@ -235,17 +255,22 @@ impl NativeFigure {
         let mut joints = Vec::with_capacity(room.joints);
         joints.extend_from_slice(desc.joints);
         let made = Self { world, joints, places: desc.parts.len(), given };
-        let room = sys::FigureRoom { parts: room.parts as u32, joints: room.joints as u32 };
+        let room = sys::FigureRoom {
+            parts: room.parts as u32,
+            joints: room.joints as u32,
+            limbs: room.limbs as u32,
+        };
         let rest = made.given.states.as_ptr();
-        // SAFETY: `figure` points to as many parts and joints as it says, in lists that moved with `given` and kept their
-        // places on the heap, and `rest` holds a state for each part.
+        // SAFETY: `figure` points to as many parts and joints as it says and to a limb for each of them that has room for one, in
+        // lists that moved with `given` and kept their places on the heap, and `rest` holds a state for each part.
         checked(unsafe { sys::sj_figure_create(world, &room, &figure, rest) })?;
         Ok(made)
     }
 
     pub(crate) fn start(&mut self, desc: &FigureDesc<'_>, from: &[PartState]) -> Result<(), FigureError> {
         let figure = self.given.figure(desc, from)?;
-        // SAFETY: `figure` points to as many parts and joints as it says, and there's a state for each part.
+        // SAFETY: `figure` points to as many parts and joints as it says and to a limb for each part that has room for one, and
+        // there's a state for each part.
         checked(unsafe { sys::sj_figure_start(self.world, &figure, self.given.states.as_ptr()) })?;
         self.joints.copy_from_slice(desc.joints);
         Ok(())
@@ -266,8 +291,8 @@ impl NativeFigure {
         let mut is_new = PartSet::default();
         new.iter().enumerate().filter(|(_, new)| new.is_some()).for_each(|(part, _)| is_new.insert(part));
         let (rest, states) = (self.given.states.as_ptr(), self.given.new.as_ptr());
-        // SAFETY: `figure` points to as many parts and joints as it says, and there are two states for each part and a bit for
-        // each there can be.
+        // SAFETY: `figure` points to as many parts and joints as it says and to a limb for each part that has room for one, and
+        // there are two states for each part and a bit for each there can be.
         checked(unsafe { sys::sj_figure_change(self.world, &figure, rest, states, is_new.0.as_ptr()) })?;
         self.places = desc.parts.len();
         self.joints.clear();
@@ -275,16 +300,28 @@ impl NativeFigure {
         Ok(())
     }
 
+    pub(crate) fn set_limbs(
+        &mut self,
+        part: usize,
+        first: &Limb,
+        second: Option<&Limb>,
+    ) -> Result<(), FigureError> {
+        // One past any part is as wrong as this is.
+        let part = u32::try_from(part).unwrap_or(u32::MAX);
+        // SAFETY: a `Limb`, valid for the call.
+        checked(unsafe { sys::sj_figure_limb(self.world, part, &limbs(first, second)) })
+    }
+
     pub(crate) fn shift(&mut self, by: Vec3) -> Result<(), FigureError> {
         // SAFETY: three values, valid for the call.
         checked(unsafe { sys::sj_figure_shift(self.world, by.to_array().as_ptr()) })
     }
 
-    pub(crate) fn set_apart(&mut self, pairs: &[[usize; 2]]) -> Result<(), FigureError> {
+    pub(crate) fn set_apart(&mut self, pairs: impl Iterator<Item = [usize; 2]>) -> Result<(), FigureError> {
         let Given { apart, .. } = &mut self.given;
         apart.clear();
         apart.resize(self.places * sys::PART_WORDS, 0);
-        for &[a, b] in pairs {
+        for [a, b] in pairs {
             if a.max(b) >= self.places {
                 return Err(FigureError::Invalid);
             }

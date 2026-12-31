@@ -9,8 +9,10 @@
 //! - **It doesn't** damp, drive or put anything to sleep. The caller has every part's velocity between steps, and
 //!   changes it as it likes: [`damp_joint`], [`ease`], [`pull`] and [`strike`] are for that.
 //! - **Parts and joints have places.** One may stand empty, so that somebody can go and no other part's number changes.
-//! - **Nothing allocates** after [`Figure::new`] or [`Figure::with_room`] (rule R6): not a start, new ground, new limits
-//!   or a step.
+//! - **A part is one shape in the middle of its mass, or a limb:** one or two capsules anywhere about that, thicker at one
+//!   end if need be, which may get thinner while the rest goes on ([`PartShape`], [`Figure::set_limbs`]).
+//! - **Nothing allocates** after [`Figure::new`] or [`Figure::with_room`] (rule R6): not a start, new ground, new limits,
+//!   other capsules or a step.
 //! - **The same calls give the same bits**, per architecture, whatever the figure did before its last start, and however
 //!   much room it has, as long as no step says that it overflowed.
 //! - A figure may move between threads. Making one starts Jolt, as a world does.
@@ -44,11 +46,37 @@ pub fn solver_allocations() -> u64 {
     crate::native::figure::allocations()
 }
 
-/// One rigid body, its centre of mass at its shape's middle.
+/// A ball of a [`Limb`], in its part's own space: up to 100 m off, and from 0.1 mm to 100 m in radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ball {
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+/// The hull of two balls: a capsule that may be thicker at one end. If the one ball holds the other it's that ball.
+pub type Limb = [Ball; 2];
+
+/// What a [`Part`] is made of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PartShape {
+    /// One shape, its middle at the part's centre of mass. A capsule's half height may be 0. A box's edges are rounded by up to
+    /// 1 cm, its faces staying where they are.
+    Middle(Shape),
+    /// One or two capsules, wherever they are about the part's centre of mass. Only in a place that has room for them
+    /// ([`FigureRoom::limbs`]).
+    Limbs(Limb, Option<Limb>),
+}
+
+impl From<Shape> for PartShape {
+    fn from(shape: Shape) -> Self {
+        Self::Middle(shape)
+    }
+}
+
+/// One rigid body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
-    /// A capsule's half height may be 0. A box's edges are rounded by up to 1 cm, its faces staying where they are.
-    pub shape: Shape,
+    pub shape: PartShape,
     /// kg.
     pub mass: f32,
     /// kg m² about its own axes.
@@ -95,6 +123,8 @@ pub struct FigureRoom {
     /// Places for its parts, 1 to [`MAX_PARTS`], and for its joints, at most [`MAX_JOINTS`].
     pub parts: usize,
     pub joints: usize,
+    /// How many of the places for parts, from the first on, have room for [`PartShape::Limbs`]. Each takes about 0.7 KB.
+    pub limbs: usize,
     /// How many pairs of parts, the ground among them, may come near each other in a step, from 4 on, and how many pairs
     /// of surfaces may touch. A step that finds more leaves some out, and says so.
     pub pairs: usize,
@@ -106,9 +136,11 @@ impl FigureRoom {
     #[must_use]
     pub fn of(desc: &FigureDesc<'_>) -> Self {
         let parts = desc.parts.len();
+        let is_limb = |part: &Option<Part>| matches!(part, Some(Part { shape: PartShape::Limbs(..), .. }));
         Self {
             parts,
             joints: desc.joints.len(),
+            limbs: desc.parts.iter().rposition(is_limb).map_or(0, |last| last + 1),
             pairs: (parts * (parts + 1) / 2).max(4),
             // A limb meets the ground on one to three sides and other limbs on one or two. Jolt hands the room out 4 KiB
             // at a time, once for what a step begins with and again for what a swept part runs into, so a small figure
@@ -351,6 +383,13 @@ impl Figure {
         self.native.change(desc, rest, new)
     }
 
+    /// Gives a part of [`PartShape::Limbs`] other capsules, from the next step on: when it gets thinner, say. No part moves for
+    /// it, and all joints and pairs that don't meet stay as they are. It forgets how it pushed whoever it touches. A later
+    /// [`Self::change`] has to have it as it is from here on.
+    pub fn set_limbs(&mut self, part: usize, first: &Limb, second: Option<&Limb>) -> Result<(), FigureError> {
+        self.native.set_limbs(part, first, second)
+    }
+
     /// Moves everybody by `by`, as when the origin moves. Nothing they know of each other is lost. The ground stays where it
     /// is, for the caller to set anew.
     pub fn shift(&mut self, by: Vec3) -> Result<(), FigureError> {
@@ -361,7 +400,7 @@ impl Figure {
     /// that may meet again, here or because its joint went, waits until it's clear, which is no deeper in each other than
     /// [`FigureDesc::overlap`]: at once it would be thrown apart. A start empties the list, and a [`Self::change`] takes
     /// every pair out that a part came to or went from.
-    pub fn set_apart(&mut self, pairs: &[[usize; 2]]) -> Result<(), FigureError> {
+    pub fn set_apart(&mut self, pairs: impl Iterator<Item = [usize; 2]>) -> Result<(), FigureError> {
         self.native.set_apart(pairs)
     }
 

@@ -57,7 +57,7 @@ pub fn part((_, shape, mass): Limb) -> Part {
     };
     let square = half * half;
     let inertia = Vec3::new(square.y + square.z, square.z + square.x, square.x + square.y) * mass / 3.0;
-    Part { shape, mass, inertia }
+    Part { shape: shape.into(), mass, inertia }
 }
 
 /// What a part hangs from, where in one who stands at the origin, and whether it only bends.

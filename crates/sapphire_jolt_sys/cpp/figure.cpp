@@ -21,6 +21,7 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/GroupFilter.h>
 #include <Jolt/Physics/Collision/ManifoldBetweenTwoFaces.h>
+#include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -36,8 +37,10 @@ using namespace JPH;
 
 // src/figure.rs holds its own to the same sizes.
 static_assert(sizeof(SjPart) == 32);
+static_assert(sizeof(SjLimb) == 68);
 static_assert(sizeof(SjJoint) == 108);
-static_assert(sizeof(SjFigure) == 48);
+static_assert(sizeof(SjFigureRoom) == 12);
+static_assert(sizeof(SjFigure) == 56);
 static_assert(sizeof(SjPartState) == 52);
 static_assert(sizeof(SjPiece) == 44);
 static_assert(sizeof(SjLed) == 32);
@@ -85,7 +88,7 @@ constexpr float cShortest = 1.0e-4f; // m: a capsule with less between its ends 
 
 bool IsValid(const SjPart &part)
 {
-    if (part.shape > SJ_CAPSULE || !(part.mass > 0.0f && part.mass <= 1.0e6f))
+    if ((part.shape > SJ_CAPSULE && part.shape != SJ_LIMB) || !(part.mass > 0.0f && part.mass <= 1.0e6f))
         return false;
     for (float moment : part.inertia)
         if (!(moment > 0.0f && moment <= 1.0e9f))
@@ -95,11 +98,22 @@ bool IsValid(const SjPart &part)
         return false;
     for (uint i = 0; i < 3; ++i)
     {
-        bool has = i == 0 || part.shape == SJ_BOX || (i == 1 && part.shape == SJ_CAPSULE);
+        bool has = part.shape != SJ_LIMB && (i == 0 || part.shape == SJ_BOX || (i == 1 && part.shape == SJ_CAPSULE));
         bool may_be_none = i == 0 && part.shape == SJ_CAPSULE && part.size[0] >= 0.0f && part.size[0] < cShortest;
         if (!(has ? (part.size[i] >= cShortest && part.size[i] <= 100.0f) || may_be_none : part.size[i] == 0.0f))
             return false;
     }
+    return true;
+}
+
+bool IsValid(const SjLimb &limb)
+{
+    if (limb.count != 1 && limb.count != 2)
+        return false;
+    for (uint i = 0; i < 2; ++i)
+        for (const float (&ball)[4] : limb.balls[i])
+            if (i < limb.count ? !(Within(ball, 100.0f) && ball[3] >= cShortest) : !(ball[0] == 0.0f && ball[1] == 0.0f && ball[2] == 0.0f && ball[3] == 0.0f))
+                return false;
     return true;
 }
 
@@ -126,7 +140,17 @@ bool IsValid(const SjJoint &joint, uint parts)
 }
 
 bool IsThere(const SjFigure &figure, uint part) { return part < figure.part_count && figure.parts[part].shape != SJ_NONE; }
+bool IsLimb(const SjFigure &figure, uint part) { return part < figure.part_count && figure.parts[part].shape == SJ_LIMB; }
 bool HasJoint(const SjFigure &figure, uint joint) { return joint < figure.joint_count && figure.joints[joint].kind != SJ_NONE; }
+
+// Whether some part is a limb and there's no list of them.
+bool LacksLimbs(const SjFigure &figure)
+{
+    for (uint i = 0; figure.limbs == nullptr && i < figure.part_count && i < SJ_MAX_PARTS; ++i)
+        if (IsLimb(figure, i))
+            return true;
+    return false;
+}
 
 // Whether a part's bit is set.
 bool IsIn(const uint32 *parts, uint part) { return (parts[part / 32] >> part % 32 & 1) != 0; }
@@ -134,12 +158,13 @@ bool IsIn(const uint32 *parts, uint part) { return (parts[part / 32] >> part % 3
 template <class T>
 bool IsSame(const T &a, const T &b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
 
-bool IsValid(const SjFigure &figure)
+// `limbs` is how many places have room for one.
+bool IsValid(const SjFigure &figure, uint limbs)
 {
     if (figure.part_count < 1 || figure.part_count > SJ_MAX_PARTS || figure.joint_count > SJ_MAX_JOINTS)
         return false;
     for (uint i = 0; i < figure.part_count; ++i)
-        if (IsThere(figure, i) && !IsValid(figure.parts[i]))
+        if (IsThere(figure, i) && !(IsValid(figure.parts[i]) && (!IsLimb(figure, i) || (i < limbs && IsValid(figure.limbs[i])))))
             return false;
     for (uint i = 0; i < figure.joint_count; ++i)
     {
@@ -233,12 +258,72 @@ public:
     }
 };
 
+// Room for a limb's capsules, made in place as one shape. Jolt keeps what a compound is made of in lists, which take their
+// room as this is made and never more.
+class Limb
+{
+public:
+    JPH_OVERRIDE_NEW_DELETE
+
+    Limb()
+    {
+        mShape.SetEmbedded();
+        Make({ 2, { { { 0.0f, 0.0f, 0.0f, 1.0f } }, { { 0.0f, 0.0f, 0.0f, 1.0f } } } });
+    }
+    ~Limb() { Clear(); }
+
+    const Shape *Make(const SjLimb &from)
+    {
+        Clear();
+        for (uint i = 0; i < from.count; ++i)
+        {
+            const float (&a)[4] = from.balls[i][0], (&b)[4] = from.balls[i][1];
+            Vec3 low(a[0], a[1], a[2]), high(b[0], b[1], b[2]);
+            float length = (high - low).Length();
+            // One ball holds the other, or as good as.
+            if (length < std::abs(a[3] - b[3]) + cShortest)
+                mShape.AddShape(a[3] < b[3] ? high : low, Quat::sIdentity(), mCapsules[i].Make<SphereShape>(max(a[3], b[3])));
+            else
+                mShape.AddShape(0.5f * (low + high), Quat::sFromTo(Vec3::sAxisY(), (high - low) / length), Capsule(mCapsules[i], 0.5f * length, a[3], b[3]));
+        }
+        mFrom = from;
+        return &mShape;
+    }
+    // What it was last made as.
+    const SjLimb &From() const { return mFrom; }
+
+private:
+    void Clear()
+    {
+        for (uint i = mShape.GetNumSubShapes(); i-- > 0;)
+            mShape.RemoveShape(i);
+        for (Placed &capsule : mCapsules)
+            capsule.Clear();
+    }
+
+    // Along +Y, from its lower ball to its upper.
+    static const Shape *Capsule(Placed &place, float half, float low, float high)
+    {
+        if (low == high)
+            return place.Make<CapsuleShape>(half, low);
+        TaperedCapsuleShapeSettings settings(half, high, low);
+        settings.SetEmbedded();
+        ShapeSettings::ShapeResult made;
+        return place.Make<TaperedCapsuleShape>(settings, made);
+    }
+
+    Placed mCapsules[2];
+    MutableCompoundShape mShape; // goes first, as it holds on to them
+    SjLimb mFrom = {};
+};
+
 struct Part
 {
     JPH_OVERRIDE_NEW_DELETE
 
     Body *body = nullptr;
-    Placed shape; // empty for an empty place
+    Placed placed; // what it's made of, unless it's a limb
+    const Shape *shape = nullptr; // none for an empty place
     SjPart from = {}; // what it was last made as
 };
 
@@ -476,6 +561,7 @@ public:
         mAtRest(room.parts),
         mListed(room.parts),
         mHeld(room.parts),
+        mLimbs(room.limbs),
         mParts(room.parts),
         mJoints(room.joints),
         mPartPlaces(figure.part_count),
@@ -520,7 +606,8 @@ public:
     }
 
     uint PartPlaces() const { return mPartPlaces; }
-    bool IsThere(uint part) const { return part < mPartPlaces && mParts[part].shape.Get() != nullptr; }
+    uint LimbPlaces() const { return mLimbs.size(); }
+    bool IsThere(uint part) const { return part < mPartPlaces && mParts[part].shape != nullptr; }
 
     // Whether it has the same places filled as `figure`.
     bool IsFilledAs(const SjFigure &figure) const
@@ -572,6 +659,8 @@ public:
             bool is_there = ::IsThere(figure, i);
             if (IsIn(is_new, i) ? !is_there : is_there && !(IsThere(i) && IsSame(figure.parts[i], mParts[i].from)))
                 return false;
+            if (IsLimb(figure, i) && !IsIn(is_new, i) && !IsSame(figure.limbs[i], mLimbs[i].From()))
+                return false;
         }
         return figure.part_count <= mParts.size() && figure.joint_count <= mJoints.size();
     }
@@ -618,14 +707,25 @@ public:
     {
         auto is_near = [&](const Part &part) {
             DVec3 to = part.body->GetPosition() + by;
-            return part.shape.Get() == nullptr || max(max(std::abs(to.GetX()), std::abs(to.GetY())), std::abs(to.GetZ())) <= cMaxAway;
+            return part.shape == nullptr || max(max(std::abs(to.GetX()), std::abs(to.GetY())), std::abs(to.GetZ())) <= cMaxAway;
         };
         if (!std::all_of(mParts.begin(), mParts.end(), is_near))
             return false;
         BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
         for (const Part &part : mParts)
-            if (part.shape.Get() != nullptr)
+            if (part.shape != nullptr)
                 bodies.SetPositionAndRotation(part.body->GetID(), part.body->GetPosition() + by, part.body->GetRotation(), EActivation::DontActivate);
+        return true;
+    }
+
+    // Returns whether it took it.
+    bool SetLimb(uint i, const SjLimb &from)
+    {
+        if (!IsThere(i) || mParts[i].from.shape != SJ_LIMB)
+            return false;
+        mLimbs[i].Make(from);
+        // As large as it is now, and with nothing kept of whoever it touched.
+        mSystem.GetBodyInterfaceNoLock().NotifyShapeChanged(mParts[i].body->GetID(), Vec3::sZero(), false, EActivation::DontActivate);
         return true;
     }
 
@@ -743,12 +843,12 @@ public:
     {
         for (const Part &part : mParts)
         {
-            if (part.shape.Get() == nullptr)
+            if (part.shape == nullptr)
             {
                 out.Write(uint32(SJ_NONE));
                 continue;
             }
-            part.shape.Get()->SaveBinaryState(out);
+            part.shape->SaveBinaryState(out);
             out.Write(part.body->GetMotionType());
         }
         mGround.Write(out);
@@ -855,15 +955,17 @@ private:
         mSystem.GetBodyInterfaceNoLock().DeactivateBody(body.GetID());
         body.SetMotionType(EMotionType::Dynamic);
         body.SetShapeInternal(&mStandIn, false); // lets go of the shape about to go
-        part.shape.Clear();
+        part.placed.Clear();
+        part.shape = nullptr;
         if (!::IsThere(figure, i))
             return;
         const SjPart &from = part.from = figure.parts[i];
-        const Shape *shape = from.shape == SJ_BOX ? part.shape.Make<BoxShape>(Load(from.size), Rounding(Load(from.size)))
-                : from.shape == SJ_SPHERE             ? part.shape.Make<SphereShape>(from.size[0])
-                : from.size[0] < cShortest            ? part.shape.Make<SphereShape>(from.size[1])
-                                                      : part.shape.Make<CapsuleShape>(from.size[0], from.size[1]);
-        body.SetShapeInternal(shape, false);
+        part.shape = from.shape == SJ_LIMB ? mLimbs[i].Make(figure.limbs[i])
+                : from.shape == SJ_BOX     ? part.placed.Make<BoxShape>(Load(from.size), Rounding(Load(from.size)))
+                : from.shape == SJ_SPHERE  ? part.placed.Make<SphereShape>(from.size[0])
+                : from.size[0] < cShortest ? part.placed.Make<SphereShape>(from.size[1])
+                                           : part.placed.Make<CapsuleShape>(from.size[0], from.size[1]);
+        body.SetShapeInternal(part.shape, false);
         MotionProperties &motion = *body.GetMotionProperties();
         motion.SetInverseMass(1.0f / from.mass);
         motion.SetInverseInertia(Vec3::sOne() / Load(from.inertia), Quat::sIdentity());
@@ -909,7 +1011,7 @@ private:
     {
         CollideShapeSettings settings;
         Hit hit;
-        CollisionDispatch::sCollideShapeVsShape(mParts[a].shape.Get(), mParts[b].shape.Get(), Vec3::sOne(), Vec3::sOne(),
+        CollisionDispatch::sCollideShapeVsShape(mParts[a].shape, mParts[b].shape, Vec3::sOne(), Vec3::sOne(),
             at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, hit);
         return hit;
     }
@@ -917,16 +1019,20 @@ private:
     // Finds which pairs overlap as they stand in `rest`: all, or those with one that's new.
     void FindOverlaps(const SjPartState *rest, const uint32 *is_new)
     {
+        Mat44 at[SJ_MAX_PARTS];
+        AABox bounds[SJ_MAX_PARTS];
         for (uint a = 0; a < mPartPlaces; ++a)
+        {
+            if (!IsThere(a))
+                continue;
+            at[a] = Mat44::sRotationTranslation(Turn(rest[a].rotation), Load(rest[a].position));
+            bounds[a] = mParts[a].shape->GetWorldSpaceBounds(at[a], Vec3::sOne());
             for (uint b = 0; b < a; ++b)
-            {
-                if (!IsThere(a) || !IsThere(b) || (is_new != nullptr && !IsIn(is_new, a) && !IsIn(is_new, b)))
-                    continue;
-                Mat44 at_a = Mat44::sRotationTranslation(Turn(rest[a].rotation), Load(rest[a].position));
-                Mat44 at_b = Mat44::sRotationTranslation(Turn(rest[b].rotation), Load(rest[b].position));
-                if (Overlap(a, b, at_a, at_b).HadHit())
+                // Of several people nearly every pair lies apart, which their bounds say for next to nothing.
+                if (IsThere(b) && (is_new == nullptr || IsIn(is_new, a) || IsIn(is_new, b)) && bounds[a].Overlaps(bounds[b])
+                    && Overlap(a, b, at[a], at[b]).HadHit())
                     mAtRest.Set(a, b);
-            }
+        }
     }
 
     // Keeps apart whoever is held so now. Who no longer is stays so until LetMeet.
@@ -1009,6 +1115,7 @@ private:
     SphereShape mStandIn { 1.0f };
     Ground mGround;
     Body *mGroundBody = nullptr;
+    Row<Limb> mLimbs; // by the parts' places, the first ones
     Row<Part> mParts;
     Row<Joint> mJoints;
     // How many of each the figure has now, filled or empty.
@@ -1040,10 +1147,10 @@ extern "C" {
 
 SjStatus sj_figure_create(uint64_t world, const SjFigureRoom *room, const SjFigure *figure, const SjPartState *rest) noexcept
 {
-    if (room == nullptr || figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || rest == nullptr)
+    if (room == nullptr || figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || rest == nullptr || LacksLimbs(*figure))
         return SJ_NULL_POINTER;
-    if (room->parts > SJ_MAX_PARTS || room->joints > SJ_MAX_JOINTS || figure->part_count > room->parts
-        || figure->joint_count > room->joints || !IsValid(*figure) || !AllValid(*figure, rest))
+    if (room->parts > SJ_MAX_PARTS || room->joints > SJ_MAX_JOINTS || room->limbs > room->parts || figure->part_count > room->parts
+        || figure->joint_count > room->joints || !IsValid(*figure, room->limbs) || !AllValid(*figure, rest))
         return SJ_INVALID_VALUE;
     return WithWorld(world, [&](WorldView &view) -> SjStatus {
         const PhysicsSystem &system = view.System();
@@ -1056,12 +1163,10 @@ SjStatus sj_figure_create(uint64_t world, const SjFigureRoom *room, const SjFigu
 
 SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartState *states) noexcept
 {
-    if (figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || states == nullptr)
+    if (figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || states == nullptr || LacksLimbs(*figure))
         return SJ_NULL_POINTER;
-    if (!IsValid(*figure) || !AllValid(*figure, states))
-        return SJ_INVALID_VALUE;
     return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
-        if (!in.IsFilledAs(*figure))
+        if (!IsValid(*figure, in.LimbPlaces()) || !AllValid(*figure, states) || !in.IsFilledAs(*figure))
             return SJ_INVALID_VALUE;
         in.Start(*figure, states);
         return SJ_OK;
@@ -1070,19 +1175,26 @@ SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartSta
 
 SjStatus sj_figure_change(uint64_t world, const SjFigure *figure, const SjPartState *rest, const SjPartState *states, const uint32_t is_new[SJ_PART_WORDS]) noexcept
 {
-    if (figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || rest == nullptr || states == nullptr || is_new == nullptr)
+    if (figure == nullptr || figure->parts == nullptr || (figure->joints == nullptr && figure->joint_count != 0) || rest == nullptr || states == nullptr || is_new == nullptr || LacksLimbs(*figure))
         return SJ_NULL_POINTER;
-    if (!IsValid(*figure) || !AllValid(*figure, rest))
-        return SJ_INVALID_VALUE;
     for (uint i = 0; i < figure->part_count; ++i)
         if (IsIn(is_new, i) && !IsValid(states[i]))
             return SJ_INVALID_VALUE;
     return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
-        if (!in.CanBecome(*figure, is_new))
+        if (!IsValid(*figure, in.LimbPlaces()) || !AllValid(*figure, rest) || !in.CanBecome(*figure, is_new))
             return SJ_INVALID_VALUE;
         in.Change(*figure, rest, states, is_new);
         return SJ_OK;
     });
+}
+
+SjStatus sj_figure_limb(uint64_t world, uint32_t part, const SjLimb *limb) noexcept
+{
+    if (limb == nullptr)
+        return SJ_NULL_POINTER;
+    if (!IsValid(*limb))
+        return SJ_INVALID_VALUE;
+    return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus { return in.SetLimb(part, *limb) ? SJ_OK : SJ_INVALID_VALUE; });
 }
 
 SjStatus sj_figure_shift(uint64_t world, const float by[3]) noexcept

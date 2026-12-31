@@ -161,7 +161,7 @@ impl Response {
         let joints = vec![[None; PARTS]; members];
         let rest = vec![[PartState::default(); PARTS]; members];
         let count = members * PARTS;
-        let room = FigureRoom { parts: count, joints: count, pairs: 4, contacts: 64 };
+        let room = FigureRoom { parts: count, joints: count, limbs: 0, pairs: 4, contacts: 64 };
         let figure = Figure::with_room(room, &describe(&parts, &joints), rest.as_flattened())?;
         Ok(Self {
             figure,

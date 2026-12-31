@@ -250,9 +250,13 @@ mod tests {
 
     use super::*;
     use crate::Shape;
+    use crate::dynamics::PartShape;
 
-    const PART: Part =
-        Part { shape: Shape::Sphere { radius: 0.1 }, mass: 2.0, inertia: Vec3::new(0.02, 0.03, 0.04) };
+    const PART: Part = Part {
+        shape: PartShape::Middle(Shape::Sphere { radius: 0.1 }),
+        mass: 2.0,
+        inertia: Vec3::new(0.02, 0.03, 0.04),
+    };
 
     fn turned(angle: f32) -> PartState {
         PartState { rotation: quat_from_axis_angle(Vec3::Y, angle), ..PartState::default() }

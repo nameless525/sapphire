@@ -19,7 +19,7 @@ mod drive;
 
 use glam::{Quat, Vec3};
 
-pub use drive::{Pull, damp_joint, pull, strike};
+pub use drive::{Hung, Near, Pull, carried, damp_joint, damp_joints, is_back, off_target, pull, strike};
 
 use crate::native::figure::NativeFigure;
 use crate::shape::Shape;

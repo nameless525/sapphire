@@ -1,14 +1,8 @@
-//! A turn by a spin, and a matrix read as a frame, in scalars.
+//! A matrix read as a frame, in scalars.
 
-use sapphire_math::det::{quat_from_axis_angle, quat_from_mat3, quat_mul};
-use sapphire_math::{Mat3, Mat4, Quat, Vec3};
+use sapphire_math::det::quat_from_mat3;
+use sapphire_math::{Mat3, Mat4, Quat};
 use sapphire_pose_formats::ragdoll::Frame;
-
-/// `rotation` turned by `by`, an axis as long as the angle in radians.
-pub(crate) fn turned(rotation: Quat, by: Vec3) -> Quat {
-    let angle = by.length();
-    if angle > 1e-9 { quat_mul(quat_from_axis_angle(by / angle, angle), rotation) } else { rotation }
-}
 
 /// A world-from-model matrix as a frame: its place, its turn and its scale (read from its first column,
 /// as uniform).

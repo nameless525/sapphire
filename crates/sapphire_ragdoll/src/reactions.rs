@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 
 use bevy_reflect::TypePath;
 use sapphire_body_pose::HitTaken;
-use sapphire_math::det::exp;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
@@ -27,16 +26,6 @@ pub struct RagdollDrive {
     pub frequency: f32,
     /// Its damping ratio: 1 comes back with no overshoot, less swings past. 0 to 4.
     pub damping: f32,
-}
-
-impl RagdollDrive {
-    /// The share of a driven body's speed and spin, less its target's, that the damping takes away over a
-    /// sub-step of `step` seconds: the exact decay of 2ζω, so the speed a second keeps is e^(−2ζω) however many
-    /// sub-steps cut it.
-    #[must_use]
-    pub fn damping_share(self, step: f32) -> f32 {
-        1.0 - exp(-2.0 * self.damping * std::f32::consts::TAU * self.frequency * step)
-    }
 }
 
 /// When a powered reaction must be back on its pose, in ticks of the move it plays (60 a second).
@@ -202,27 +191,5 @@ mod tests {
         let drives = reactions.drives();
         assert_eq!(drives[BodyGroup::Legs.index()], reactions.legs);
         assert_eq!(reactions.timing(true), reactions.from_landing);
-    }
-
-    /// A driven body's speed and spin, less its target's, decay by e^(−2ζω) a second whatever the sub-steps cut
-    /// it into (M6 A12): over a phone's 30 Hz frame and a desktop's 60 Hz one, in one sub-step or eight, each
-    /// shipped drive keeps what the continuous decay keeps, within 1%.
-    #[test]
-    fn the_drives_damping_is_the_same_each_second_however_the_frame_is_cut() {
-        let reactions = RagdollReactions::shipped();
-        for (group, drive) in reactions.drives().into_iter().enumerate() {
-            for frame in [1.0 / 30.0, 1.0 / 60.0_f32] {
-                let continuous = exp(-2.0 * drive.damping * std::f32::consts::TAU * drive.frequency * frame);
-                for substeps in [1_u8, 2, 4, 8] {
-                    let step = frame / f32::from(substeps);
-                    let kept =
-                        (0..substeps).fold(1.0_f32, |kept, _| kept * (1.0 - drive.damping_share(step)));
-                    assert!(
-                        (kept - continuous).abs() <= 0.01 * continuous,
-                        "group {group}, a {frame} s frame in {substeps}: kept {kept}, not {continuous}"
-                    );
-                }
-            }
-        }
     }
 }

@@ -182,7 +182,7 @@ fn a_struck_body_comes_back_to_its_moving_pose_within_the_count() {
 
 /// A heavy blow moves the body off its pose, past `near` within 8 ticks, so the reaction shows: at every
 /// tier's quality, at 30 and 60 frames a second. (That the drives' damping is the same each second however a
-/// frame is cut is asked beside `RagdollDrive::damping_share`.)
+/// frame is cut is asked beside `Pull::damped`.)
 #[test]
 fn a_blow_moves_the_body_off_its_pose() {
     let reactions = RagdollReactions::shipped();

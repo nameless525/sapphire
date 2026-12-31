@@ -73,14 +73,14 @@ use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, Led, MAX_GROUND_PIECES,
-    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState, Pull, REACH, damp_joint, pull,
+    MAX_PARTS, MOST_SLACK, Near, Part, PartSet, PartState, Pull, REACH, damp_joints, is_back, off_target,
+    pull,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
 
 pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
-use maths::turned;
 pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 use rig::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
@@ -357,32 +357,29 @@ impl Ragdoll {
     /// both go on as they move at the end of the last frame: in the profile's order. By 0 it's how far each is. None before a
     /// start.
     pub fn off_targets(&self, ahead: f32) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.aimed().map(move |(body, target)| off_target(body, &target, ahead))
+    }
+
+    /// Each body, and its target as both are and move at the end of the last frame. None before a start.
+    fn aimed(&self) -> impl Iterator<Item = (&PartState, PartState)> + '_ {
         let targets = if self.started { &self.targets[..] } else { &[] };
-        self.limbs.states.iter().zip(targets).zip(&self.targets_move).map(move |((body, target), moving)| {
-            let position = body.position + body.velocity * ahead;
-            let place = target.0 + moving.0 * ahead;
-            let rotation = turned(body.rotation, body.spin * ahead);
-            ((position - place).length(), quat_angle_between(rotation, turned(target.1, moving.1 * ahead)))
+        self.limbs.states.iter().zip(targets).zip(&self.targets_move).map(|((body, target), moving)| {
+            let ((position, rotation), (velocity, spin)) = (*target, *moving);
+            (body, PartState { position, rotation, velocity, spin })
         })
     }
 
     /// Whether a powered one is back on the pose it's driven to, for whoever then hands the pose back: near it, as
-    /// `reactions` has near, and staying so. Never once it's loose.
-    ///
-    /// Being near its pose isn't enough: a body struck away from it is near on its way out too, and may pass it. So each of
-    /// its bodies has to be near, and as it moves against its target still near a tick on, by when the hand-back has begun
-    /// to take off what's left. An arm on its way out doesn't hide behind a leg coming home. No further ahead than a tick,
-    /// since the drives slow a body all the while: at 4 Hz one is carried on by what it covers in 0.9 of a tick, and at 6 Hz
-    /// in 0.6.
+    /// `reactions` has near, and by [`is_back`] still near a tick on, when the hand-back has begun to take off what's left.
+    /// Never once it's loose.
     ///
     /// The speeds are the solver's own at the last frame's end, whatever its length. So ask after a frame that
     /// [stepped](RagdollWork::stepped), and not on one that no time passed on: a blow or a new target since then has moved
     /// nothing yet. Allocates nothing.
     #[must_use]
     pub fn is_back(&self, reactions: &RagdollReactions) -> bool {
-        let turned = reactions.near_degrees.to_radians();
-        let near = |ahead| self.off_targets(ahead).all(|off| off.0 <= reactions.near && off.1 <= turned);
-        self.is_powered() && near(0.0) && near(TICK)
+        let near = Near { metres: reactions.near, radians: reactions.near_degrees.to_radians() };
+        self.is_powered() && is_back(self.aimed(), near, TICK)
     }
 
     /// Each body's drive group, in the profile's order.
@@ -526,12 +523,7 @@ impl Ragdoll {
             let (velocity, spin) = self.targets_move[child];
             let target =
                 PartState { position: to.0, rotation: quat_nlerp(from.1, to.1, along), velocity, spin };
-            let by = Pull {
-                frequency: drive.frequency,
-                share: drive.damping_share(step),
-                carried,
-                most: f32::INFINITY,
-            };
+            let by = Pull::damped(drive.frequency, drive.damping, carried, step);
             pull(&self.limbs.parts[child], &mut self.limbs.states[child], &target, &by, step);
         }
         let (from, to) = (self.targets_from[0], self.targets[0]);
@@ -839,16 +831,6 @@ impl Limbs {
         }
     }
 
-    /// A body as its joints feel it. Nothing moves a root that's led but its target.
-    fn felt(&self, index: usize, is_root_led: bool) -> Part {
-        let part = self.parts[index];
-        if index == 0 && is_root_led {
-            Part { mass: f32::INFINITY, inertia: Vec3::INFINITY, ..part }
-        } else {
-            part
-        }
-    }
-
     fn places(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
         self.states.iter().map(|body| (body.position, body.rotation))
     }
@@ -856,12 +838,8 @@ impl Limbs {
     /// Slows how each joint's two bodies turn against each other, and every body. A powered one's root is led.
     fn damp(&mut self, step: f32, settling: f32, touching: PartSet, is_root_led: bool) {
         let share = min(JOINT_DAMPING * step, 1.0);
-        for index in 0..self.joints.len() {
-            let Joint { parent, child, .. } = self.joints[index];
-            let parts = [parent, child].map(|index| self.felt(index, is_root_led));
-            let states = self.states.get_disjoint_mut([parent, child]);
-            damp_joint([&parts[0], &parts[1]], states.expect("a joint is between two bodies"), share);
-        }
+        let joints = self.joints.iter().map(|joint| [joint.parent, joint.child]);
+        damp_joints(&self.parts, joints, &mut self.states, share, |body| body == 0 && is_root_led);
         let damped = |rate: f32| 1.0 / (1.0 + (rate + settling) * step);
         let (linear, angular, rolling) =
             (damped(LINEAR_DAMPING), damped(ANGULAR_DAMPING), damped(ROLLING_DAMPING));

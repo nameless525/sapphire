@@ -25,6 +25,7 @@ use sapphire_body::{Body, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{held, max, min, quat_conjugate, quat_mul, quat_normalize, quat_rotate, spin};
 use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_physics::dynamics::{Hung, carried};
 use sapphire_pose_formats::ragdoll::{
     BodyShape, Frame, MAX_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
 };
@@ -288,40 +289,22 @@ impl RagdollRig {
 
     /// What each joint's child carries about its anchor, kilogram square metres: every body below it, by its mass and
     /// where `body` says it is. A drive as stiff as this times its angular frequency squared answers at that frequency.
-    pub fn carried(&self, body: impl Fn(usize) -> (Vec3, Quat), carried: &mut [f32]) {
-        // Summed from the leaves up (joints come parent before child). Positions are taken from the
-        // root body's, so a fight a kilometre from the zone's origin sums the same metres as one beside it
-        // (in the world's, the parallel-axis terms cancel in `f32`).
+    pub fn carried(&self, body: impl Fn(usize) -> (Vec3, Quat), to: &mut [f32]) {
+        // Positions are taken from the root body's, so a fight a kilometre from the zone's origin sums the same
+        // metres as one beside it.
         let origin = body(0).0;
-        let mut mass = [0.0_f32; MAX_BODIES];
-        let mut moment = [Vec3::ZERO; MAX_BODIES];
-        let mut square = [0.0_f32; MAX_BODIES];
-        for (index, profile) in self.bodies.iter().enumerate() {
-            let position = body(index).0 - origin;
-            let own = self.masses[index];
-            mass[index] = own;
-            moment[index] = position * own;
-            // A scalar drive represents all axes. Add the mean principal moment
-            // to the point-mass term so a body centred on its anchor still turns.
-            let moments = profile.shape.scaled(self.scales[index]).principal_moments(own);
-            let centered = (moments.x + moments.y + moments.z) / 3.0;
-            square[index] = position.length_squared() * own + centered;
+        let mut parts = [Hung::default(); MAX_BODIES];
+        for (index, (part, profile)) in parts.iter_mut().zip(&self.bodies).enumerate() {
+            let mass = self.masses[index];
+            let moments = profile.shape.scaled(self.scales[index]).principal_moments(mass);
+            *part = Hung::new(mass, moments, body(index).0 - origin);
         }
-        for joint in self.joints.iter().rev() {
-            let (parent, child) = (usize::from(joint.parent), usize::from(joint.child));
-            mass[parent] += mass[child];
-            moment[parent] += moment[child];
-            square[parent] += square[child];
-        }
-        for (index, (inertia, joint)) in carried.iter_mut().zip(&self.joints).enumerate() {
-            let (position, rotation) = body(usize::from(joint.parent));
-            let anchor = position + quat_rotate(rotation, self.anchors(index)[0]) - origin;
-            let child = usize::from(joint.child);
-            *inertia = max(
-                square[child] - 2.0 * anchor.dot(moment[child]) + mass[child] * anchor.length_squared(),
-                1e-4,
-            );
-        }
+        let joints = self.joints.iter().enumerate().map(|(index, joint)| {
+            let [parent, child] = [joint.parent, joint.child].map(usize::from);
+            let (position, rotation) = body(parent);
+            ([parent, child], position + quat_rotate(rotation, self.anchors(index)[0]) - origin)
+        });
+        carried(&mut parts, joints, to);
     }
 
     /// Turns `locals`, a pose of the character it was made for, as `body` says its bodies lie: each bone a body

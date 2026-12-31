@@ -1906,6 +1906,23 @@ fn what_no_hold_can_be_is_refused_by_name() {
     assert_eq!(Hold::new(7, vec![good]), Err(HoldFault::TooMany));
     assert!(Hold::new(2, touches_of(24)).is_ok());
     assert_eq!(Hold::new(2, touches_of(25)), Err(HoldFault::TooMany));
+
+    // Nor more of one's supports, or more grips though nobody has too many contacts.
+    let supports = |many| {
+        let support = |touch| HoldContact { kind: ContactKind::Support, ..touch };
+        Hold::new(2, touches_of(many).into_iter().map(support).collect())
+    };
+    assert!(supports(12).is_ok());
+    assert_eq!(supports(13), Err(HoldFault::TooMany));
+    let grips = |many: usize| {
+        let hands = ["palm_l", "palm_r", "heel_l"].map(place);
+        let of = |one: usize| {
+            hands.map(|hand| HoldContact { from: (one, hand), to: ((one + 1) % 6, hand), ..good })
+        };
+        Hold::new(6, (0..6).flat_map(of).take(many).collect())
+    };
+    assert!(grips(16).is_ok());
+    assert_eq!(grips(17), Err(HoldFault::TooMany));
 }
 
 /// So many different places of the second, that the first touches with one hand.

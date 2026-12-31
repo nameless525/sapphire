@@ -1854,6 +1854,8 @@ mod tests {
         ] {
             assert!(sources::repository_file(path).is_file(), "{path}");
         }
+        let quiet = LiveTuning::sources_of(&QUIET);
+        assert!(quiet.iter().any(|source| source.path == HOLDS_PATH && source.document == Document::Holds));
         let camera = std::fs::read_to_string(sources::default_camera()).expect("the camera's document");
         assert_eq!(CameraTuning::from_ron(&camera).expect("reads"), CameraTuning::default_tuning());
         assert!(sources::repository_file(CAMERA_PATH).ends_with("default_camera.ron"));

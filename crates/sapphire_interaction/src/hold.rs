@@ -52,7 +52,7 @@ pub enum HoldFault {
     TooSlow,
     #[error("one hand would hold two things, or the same one twice")]
     Exclude,
-    #[error("it has more people, contacts or grips than the largest group has room for")]
+    #[error("it has more people, contacts, supports or grips than the largest group has room for")]
     TooMany,
     #[error("it requires no contact, so it would be held with nobody's hand on anybody")]
     NothingRequired,

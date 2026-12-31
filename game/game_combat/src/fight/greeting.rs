@@ -30,8 +30,8 @@ const FACING: f32 = 0.866;
 /// For how many ticks the player stands there first.
 const STANDS: u32 = 30;
 
-/// For how many ticks the hand is offered: a third of a second until the two meet, then two seconds. Counted from the
-/// offer, so that it also ends if they never meet, or are torn apart.
+/// For how many ticks the hand is offered. Two that meet halfway need a third of a second of it, and one that goes all of
+/// the way to a shoulder up to a second. Counted from the offer, so that it also ends if they never meet, or are torn apart.
 const LASTS: u32 = 140;
 
 /// Slower than this, in m/s, is standing.

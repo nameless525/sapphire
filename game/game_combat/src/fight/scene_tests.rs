@@ -26,7 +26,7 @@ use sapphire_stage::turntable::Turntable;
 
 #[path = "../../../../crates/sapphire_stage/tests/limbed/mod.rs"]
 pub(super) mod limbed;
-use limbed::limbed;
+use limbed::{limbed, plain};
 
 const HIPS: [f32; 3] = [0.0, 0.8, 0.0];
 
@@ -65,7 +65,7 @@ impl FightShow {
         self.sample_timeline(alpha);
         scene.pose_frame(
             self,
-            |_, _| {},
+            |_, _, _| false,
             |scene, show, list| show.list_fighters(scene, list, (player, enemies), alpha, None),
             |scene, show, listed| show.pose_fighters(scene, listed, (player, enemies), alpha, None),
             |scene, show, frame| show.read_fighters(scene, frame),
@@ -100,7 +100,7 @@ impl Staged {
             self.show.sample_timeline(at);
             self.scene.pose_frame(
                 &mut self.show,
-                |_, _| {},
+                |_, _, _| false,
                 |_, show, list| show.list_roots(list, at),
                 |_, _, _| {},
                 |_, _, _| {},
@@ -483,7 +483,7 @@ fn hair(pose: &CharacterPose) -> sapphire_anim::SpringBones {
 /// One who shows the body the simulation solved stands on the stage's list where that body is, not where its last two
 /// steps have the fighter, and its hair takes a turn like everyone else's.
 #[test]
-fn a_solved_body_is_listed_where_it_stands_and_wears_its_springs() {
+fn a_solved_body_is_listed_where_it_stands_wears_its_springs_and_joins_nobody() {
     let bytes = clip().to_cooked().unwrap();
     let cooked = Clip::read(&bytes).unwrap();
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
@@ -503,7 +503,7 @@ fn a_solved_body_is_listed_where_it_stands_and_wears_its_springs() {
     let clips = (&table, std::slice::from_ref(&table));
     scene.pose_frame(
         show,
-        |_, _| {},
+        |_, _, _| false,
         |scene, show, list| {
             show.list_fighters(scene, list, clips, 1.0, None);
             // The body's read already, with no simulation to read it from.
@@ -518,6 +518,17 @@ fn a_solved_body_is_listed_where_it_stands_and_wears_its_springs() {
     }
     let stats = scene.anim_stats();
     assert_eq!((stats.evaluated, stats.springs), (2, 2), "{stats:?}");
+
+    // The simulation reads its hits from it, so nobody may be joined to it.
+    let (profile, parents) = plain::body(AssetId::from_bytes([9; 16]));
+    let rest = vec![sapphire_math::Transform::IDENTITY; parents.len()];
+    let joints = sapphire_body::Joints { parents: &parents, rest: &rest };
+    let body =
+        Arc::new(sapphire_body::Body::new(profile, AssetId::from_bytes([9; 16]), joints).unwrap().unwrap());
+    let group = scene.groups_mut().unwrap().create_group().unwrap();
+    for entity in fighters {
+        assert_eq!(scene.join(group, entity, &body), Err(sapphire_stage::bodies::JoinError::Solved));
+    }
     fight.finish().unwrap();
 }
 
@@ -537,7 +548,7 @@ fn a_fighter_is_posed_at_the_pace_on_the_list() {
         let clips = (&table, std::slice::from_ref(&table));
         scene.pose_frame(
             show,
-            |_, _| {},
+            |_, _, _| false,
             |scene, show, list| {
                 show.list_fighters(scene, list, clips, 1.0, None);
                 if let Some(pace) = pace {
@@ -1642,6 +1653,7 @@ fn a_conversation_isnt_slowed_by_the_dodge_before_it() {
     fight.dialogue.open(sapphire_gameplay::DialogueId::from_raw(0), run).expect("it opens");
     for _ in 0..3 {
         assert!(fight.holds_step());
+        assert!(fight.show.cue_sounds().held, "its loops wait too");
         assert_eq!(frame(&mut fight, &mut staged.scene), (1.0, 1.0), "held, at the world's own speed");
     }
 
@@ -1653,6 +1665,7 @@ fn a_conversation_isnt_slowed_by_the_dodge_before_it() {
     }
     assert!(!fight.holds_step());
     step(&mut sim, &mut fight, &mut staged.scene);
+    assert!(!fight.show.cue_sounds().held);
     assert_eq!(frame(&mut fight, &mut staged.scene), (slowed, slowed), "the fight goes on as it was");
 }
 
@@ -1672,6 +1685,8 @@ fn a_cutscene_holds_the_fight_and_a_skip_lets_it_go() {
     fight.step_alone(&mut staged.scene, &mut laps);
     let started = tick(&fight);
     assert_eq!(fight.show.alpha_of_fighters(0.25), 0.25, "a fight going on draws between its steps");
+    let waits = |fight: &Fight, scene: &Scene| fight.cue_sounds(false, scene).held;
+    assert!(!waits(&fight, &staged.scene));
 
     fight.show.play_timeline(square_look(), Origin::default());
     for _ in 0..30 {
@@ -1679,12 +1694,50 @@ fn a_cutscene_holds_the_fight_and_a_skip_lets_it_go() {
     }
     assert_eq!(tick(&fight), started, "held");
     assert_eq!(fight.show.alpha_of_fighters(0.25), 1.0, "on the latest step");
+    assert!(waits(&fight, &staged.scene), "and its loops with it");
 
     fight.show.skip_timeline().expect("playing");
     assert_eq!(fight.show.alpha_of_fighters(0.25), 1.0, "and still, until there's another");
     fight.step_alone(&mut staged.scene, &mut laps);
     assert_eq!(tick(&fight), started + 1);
     assert_eq!(fight.show.alpha_of_fighters(0.25), 0.25);
+    assert!(!waits(&fight, &staged.scene));
+}
+
+/// A run that's another simulation, whose own count starts from 0 again, places its props under new numbers, so none is
+/// taken for one of the last run's that moved. So does one that starts over in place.
+#[test]
+fn no_two_runs_props_have_a_number_in_common() {
+    let option = CombatOption::Run {
+        scenario: "coopers-yard".to_owned(),
+        start: sapphire_gameplay::replay::RunStart::default(),
+        script: None,
+        keep: None,
+    };
+    let yard = || Combat::new(&option).expect("sets up");
+    let mut fight = Fight { combat: Some(yard()), ..Fight::default() };
+    let mut ground = sapphire_ground::Ground::default();
+    let mut placed = |fight: &mut Fight| -> Vec<PropNumber> {
+        ground.place_props(|props| assert!(fight.place_props(1.0, None, props)));
+        let props = fight.combat.as_ref().expect("on").simulation().props();
+        let names = props.iter().map(|prop| prop.name.expect("the document's").as_u64());
+        names.map(|name| ground.prop_named(name, &mut 0).expect("placed").number).collect()
+    };
+    let mut seen = std::collections::HashSet::new();
+    for run in 0..3 {
+        let numbers = placed(&mut fight);
+        assert!(!numbers.is_empty());
+        assert_eq!(placed(&mut fight), numbers, "the same run's keep theirs");
+        for number in numbers {
+            assert!(seen.insert(number), "{number:?} again in run {run}");
+        }
+        fight.combat = Some(yard());
+    }
+    // One that starts over in place, as only the stock fight does, which has no props yet.
+    let mut combat = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("sets up");
+    let first = fight.show.number_run(combat.simulation().run());
+    combat.restart();
+    assert_ne!(fight.show.number_run(combat.simulation().run()), first);
 }
 
 /// A new fight stands everyone somewhere else, so the renderer hears of it once: temporal AA drops

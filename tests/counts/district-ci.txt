@@ -12,6 +12,7 @@
 # exit-walks: --bench 7000 --draw-every 7 --size 320x180 --zone nature --zone-walk day:32 --compute-threads 3 --day-length 144 --strike 30,0,600 --weather-plan bench/nature/day.weather_plan.ron, at each tier's settings and cook
 # fight-effects-heavy-walks: --bench 1600 --draw-every 7 --size 320x180 --compute-threads 3 --arena --party --mount zone_proving_hub --ambient on --hud live --cues --no-hot-reload --live-link off --effects-heavy on --replay tests/replays/district-ultimate.sreplay (a dev build), at each tier's settings and cook
 # nature-moon-walks: --bench 3800 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3 --weather-state clear:storm@0.15 --shafts-look 0.35,0.7,1,0.72,0.45, at each tier's settings and cook
+# props-walks: --bench 720 --draw-every 7 --size 320x180 --compute-threads 3 --arena --hud live --cues --no-hot-reload --live-link off --replay tests/replays/coopers-yard.sreplay, at each tier's settings and cook
 # reported in counts.txt, not held (each follows timing: the draws' order is the order cells arrive in, and a reading lands when its map does):
 #   materials bound: bound when the next draw's material differs, so it follows the draws' order
 #   vertex buffers bound: bound when the next draw's mesh differs, so it follows the draws' order
@@ -10681,3 +10682,877 @@ nature-moon-mobile-low-night | zone scatter cells held | p50 256 p95 259 worst 2
 nature-moon-mobile-low-night | zone scatter cells sent | p50 0 p95 1 worst 2 total 41
 nature-moon-mobile-low-night | zone scatter cells taken out | p50 0 p95 0 worst 2 total 6
 nature-moon-mobile-low-night | zone scatter plants held | p50 3298 p95 3784 worst 4014 total 1789062
+
+props-desktop-high-noon | adaptation passes | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | after-resolve passes | not exercised
+props-desktop-high-noon | ambient characters in view | not exercised
+props-desktop-high-noon | ambient characters spawned | not exercised
+props-desktop-high-noon | ambient dispatches | p50 3 p95 3 worst 3 total 465
+props-desktop-high-noon | ambient in the far band | not exercised
+props-desktop-high-noon | ambient in the middle band | not exercised
+props-desktop-high-noon | ambient kinds | not exercised
+props-desktop-high-noon | ambient kinds missing | not exercised
+props-desktop-high-noon | ambient motes | not exercised
+props-desktop-high-noon | ambient motes fading | not exercised
+props-desktop-high-noon | ambient motes first kind | not exercised
+props-desktop-high-noon | ambient motes left out | not exercised
+props-desktop-high-noon | ambient motes second kind | not exercised
+props-desktop-high-noon | ambient motes third kind | not exercised
+props-desktop-high-noon | ambient spring rigs | not exercised
+props-desktop-high-noon | animation jobs | not exercised
+props-desktop-high-noon | ao capsules | p50 2 p95 2 worst 2 total 306
+props-desktop-high-noon | banded sprites | not exercised
+props-desktop-high-noon | banded strips drawn | not exercised
+props-desktop-high-noon | beam passes | not exercised
+props-desktop-high-noon | beams drawn | not exercised
+props-desktop-high-noon | beams offered | not exercised
+props-desktop-high-noon | bend sprites drawn | not exercised
+props-desktop-high-noon | breath puffs live | not exercised
+props-desktop-high-noon | bytes admitted | p50 0 p95 0 worst 43411288 total 43411288
+props-desktop-high-noon | bytes decoded waiting | not exercised
+props-desktop-high-noon | bytes given back | not exercised
+props-desktop-high-noon | bytes over budget in use | not exercised
+props-desktop-high-noon | cached cascades redrawn | not exercised
+props-desktop-high-noon | capsule bits in fullest cluster | p50 1 p95 2 worst 2 total 164
+props-desktop-high-noon | capsule bits set | p50 124 p95 336 worst 920 total 22799
+props-desktop-high-noon | capsule clusters marked | p50 124 p95 280 worst 920 total 22379
+props-desktop-high-noon | carried lights drawn | not exercised
+props-desktop-high-noon | cascade 0 draws | p50 7 p95 8 worst 8 total 902
+props-desktop-high-noon | cascade 1 draws | p50 7 p95 8 worst 8 total 925
+props-desktop-high-noon | cascade 2 draws | p50 8 p95 8 worst 8 total 1207
+props-desktop-high-noon | cascade 3 draws | p50 7 p95 8 worst 8 total 1082
+props-desktop-high-noon | cascade bounds reduced | not exercised
+props-desktop-high-noon | cascade refit halves | not exercised
+props-desktop-high-noon | cascades drawn | p50 4 p95 4 worst 4 total 620
+props-desktop-high-noon | cells drawn as proxies | not exercised
+props-desktop-high-noon | character map draws | p50 13 p95 13 worst 13 total 2007
+props-desktop-high-noon | character pixels | not exercised
+props-desktop-high-noon | character prepass draws | p50 11 p95 14 worst 14 total 1754
+props-desktop-high-noon | character prepass triangles | p50 36038 p95 42429 worst 42429 total 5693623
+props-desktop-high-noon | characters animated | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | characters breathing | not exercised
+props-desktop-high-noon | characters thinned | not exercised
+props-desktop-high-noon | clearance arm tests | p50 2418 p95 5141 worst 7479 total 387253
+props-desktop-high-noon | clearance depth reads | p50 24 p95 53 worst 77 total 4099
+props-desktop-high-noon | clearance parts solved | p50 11 p95 12 worst 12 total 1782
+props-desktop-high-noon | clearance probe builds | p50 7 p95 7 worst 12 total 938
+props-desktop-high-noon | clearance probe reads | p50 1745 p95 4034 worst 6126 total 300361
+props-desktop-high-noon | clearance search misses | not exercised
+props-desktop-high-noon | clearance solves | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | clearance stale reads | not exercised
+props-desktop-high-noon | clearance whole solves | not exercised
+props-desktop-high-noon | cloud deck texels baked | not exercised
+props-desktop-high-noon | cloud shadows | not exercised
+props-desktop-high-noon | cloud shaft pipelines | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | cloud shafts | not exercised
+props-desktop-high-noon | combat effect lights | not exercised
+props-desktop-high-noon | combat effect pixels | not exercised
+props-desktop-high-noon | combat effects | not exercised
+props-desktop-high-noon | combat effects stopped by distance | not exercised
+props-desktop-high-noon | combat effects thinned | not exercised
+props-desktop-high-noon | combat events | not exercised
+props-desktop-high-noon | combat mesh particles | not exercised
+props-desktop-high-noon | combat mesh particles dropped | not exercised
+props-desktop-high-noon | combat particles | not exercised
+props-desktop-high-noon | combat ribbon points dropped | not exercised
+props-desktop-high-noon | combat stateless | not exercised
+props-desktop-high-noon | combat strip points | not exercised
+props-desktop-high-noon | combat strips | not exercised
+props-desktop-high-noon | cover frames | not exercised
+props-desktop-high-noon | cover frost | not exercised
+props-desktop-high-noon | cover glints | not exercised
+props-desktop-high-noon | cover lattice cells | not exercised
+props-desktop-high-noon | cover sand | not exercised
+props-desktop-high-noon | cover snow | not exercised
+props-desktop-high-noon | culled by a pass | p50 113 p95 141 worst 147 total 18006
+props-desktop-high-noon | culled by distance | not exercised
+props-desktop-high-noon | culled by size | not exercised
+props-desktop-high-noon | culled by view | p50 22 p95 34 worst 34 total 3374
+props-desktop-high-noon | culled past outline cutoff | not exercised
+props-desktop-high-noon | dark fog volumes drawn | not exercised
+props-desktop-high-noon | decals drawn | not exercised
+props-desktop-high-noon | draw calls | p50 110 p95 133 worst 134 total 17119
+props-desktop-high-noon | draw instances | p50 163 p95 192 worst 194 total 24690
+props-desktop-high-noon | draws past 64 m | not exercised
+props-desktop-high-noon | draws proxies stood in for | not exercised
+props-desktop-high-noon | draws untested for unseen | not exercised
+props-desktop-high-noon | effect atlas bytes | not exercised
+props-desktop-high-noon | effect atlas layers | not exercised
+props-desktop-high-noon | effect lights refused | not exercised
+props-desktop-high-noon | effect mesh particle pixels | not exercised
+props-desktop-high-noon | effect pixels | not exercised
+props-desktop-high-noon | effect sprites | not exercised
+props-desktop-high-noon | effect stateless pixels | not exercised
+props-desktop-high-noon | effects culled | not exercised
+props-desktop-high-noon | effects tested | not exercised
+props-desktop-high-noon | face clips refused | not exercised
+props-desktop-high-noon | field atlas bytes | not exercised
+props-desktop-high-noon | field atlas levels skipped | not exercised
+props-desktop-high-noon | field cascades restaled | not exercised
+props-desktop-high-noon | field caster chunks | not exercised
+props-desktop-high-noon | field caster draws | not exercised
+props-desktop-high-noon | field caster draws over the cap | not exercised
+props-desktop-high-noon | field chunks culled | not exercised
+props-desktop-high-noon | field chunks drawn | not exercised
+props-desktop-high-noon | field chunks fading | not exercised
+props-desktop-high-noon | field chunks lit again | not exercised
+props-desktop-high-noon | field draws | not exercised
+props-desktop-high-noon | field draws over the cap | not exercised
+props-desktop-high-noon | field fades over the cap | not exercised
+props-desktop-high-noon | field far trees drawn | not exercised
+props-desktop-high-noon | field far trees held | not exercised
+props-desktop-high-noon | field grounds taken | not exercised
+props-desktop-high-noon | field impostor draws | not exercised
+props-desktop-high-noon | field impostors drawn | not exercised
+props-desktop-high-noon | field impostors for the cap | not exercised
+props-desktop-high-noon | field light lists | not exercised
+props-desktop-high-noon | field light lists over room | not exercised
+props-desktop-high-noon | field plant bytes uploaded | not exercised
+props-desktop-high-noon | field plant hole bytes | not exercised
+props-desktop-high-noon | field plant writes | not exercised
+props-desktop-high-noon | field plants at level 0 | not exercised
+props-desktop-high-noon | field plants at level 1 | not exercised
+props-desktop-high-noon | field plants at level 2 | not exercised
+props-desktop-high-noon | field plants at level 3 | not exercised
+props-desktop-high-noon | field plants cast as cards | not exercised
+props-desktop-high-noon | field plants cast as proxies | not exercised
+props-desktop-high-noon | field repacks | not exercised
+props-desktop-high-noon | field resident bytes | not exercised
+props-desktop-high-noon | field ring plants left out | not exercised
+props-desktop-high-noon | field run tables | not exercised
+props-desktop-high-noon | field runs | not exercised
+props-desktop-high-noon | field spot chunks | not exercised
+props-desktop-high-noon | field spot draws | not exercised
+props-desktop-high-noon | field spot draws over the cap | not exercised
+props-desktop-high-noon | field vines drawn | not exercised
+props-desktop-high-noon | field vines held | not exercised
+props-desktop-high-noon | flat upscale groups | not exercised
+props-desktop-high-noon | floater contacts | not exercised
+props-desktop-high-noon | floater ground queries | not exercised
+props-desktop-high-noon | floater ground stops | not exercised
+props-desktop-high-noon | floaters | not exercised
+props-desktop-high-noon | floaters riding | not exercised
+props-desktop-high-noon | fog volumes drawn | not exercised
+props-desktop-high-noon | fog volumes in the zone | not exercised
+props-desktop-high-noon | fog volumes in view | not exercised
+props-desktop-high-noon | foliage weather frames | not exercised
+props-desktop-high-noon | foliage weather pipelines | not exercised
+props-desktop-high-noon | frame thread loads | not exercised
+props-desktop-high-noon | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 163680
+props-desktop-high-noon | frames with effects tested | not exercised
+props-desktop-high-noon | frames with every effect culled | not exercised
+props-desktop-high-noon | froxel frame lights | not exercised
+props-desktop-high-noon | froxel lights left to beams | not exercised
+props-desktop-high-noon | froxels lit | not exercised
+props-desktop-high-noon | glare frames | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | glare reads | p50 259200 p95 259200 worst 259200 total 40176000
+props-desktop-high-noon | grass trail blasts | not exercised
+props-desktop-high-noon | grass trail refills | not exercised
+props-desktop-high-noon | grass trail starts | not exercised
+props-desktop-high-noon | grass trail texels brought in | not exercised
+props-desktop-high-noon | grass trail writes | not exercised
+props-desktop-high-noon | held off screen | not exercised
+props-desktop-high-noon | hull pixels | not exercised
+props-desktop-high-noon | ice bound pixels | not exercised
+props-desktop-high-noon | ice draws | not exercised
+props-desktop-high-noon | ice frames | not exercised
+props-desktop-high-noon | ice pipelines | not exercised
+props-desktop-high-noon | inset drawn bytes | not exercised
+props-desktop-high-noon | inset draws | not exercised
+props-desktop-high-noon | inset held bytes | not exercised
+props-desktop-high-noon | instances proxies stood in for | not exercised
+props-desktop-high-noon | joints | p50 309 p95 309 worst 333 total 47919
+props-desktop-high-noon | leaf bursts | not exercised
+props-desktop-high-noon | leaves live | not exercised
+props-desktop-high-noon | level switches | not exercised
+props-desktop-high-noon | light steps | not exercised
+props-desktop-high-noon | light steps held | not exercised
+props-desktop-high-noon | lightning flash | not exercised
+props-desktop-high-noon | lights | not exercised
+props-desktop-high-noon | lights dropped | not exercised
+props-desktop-high-noon | lights lifting darkness | not exercised
+props-desktop-high-noon | lod0 draws | p50 129 p95 158 worst 160 total 19420
+props-desktop-high-noon | lod1+ draws | not exercised
+props-desktop-high-noon | longest run | p50 4 p95 4 worst 4 total 606
+props-desktop-high-noon | main character triangles | p50 70716 p95 83366 worst 83366 total 11174202
+props-desktop-high-noon | main control map draws | p50 2 p95 6 worst 6 total 374
+props-desktop-high-noon | main draws | p50 35 p95 46 worst 46 total 5443
+props-desktop-high-noon | main draws above level 0 | not exercised
+props-desktop-high-noon | main draws in cells past 128 m | not exercised
+props-desktop-high-noon | main draws in cells past 32 m | not exercised
+props-desktop-high-noon | main draws in cells past 64 m | not exercised
+props-desktop-high-noon | main draws past 128 m | not exercised
+props-desktop-high-noon | main draws past 32 m | not exercised
+props-desktop-high-noon | main draws past 64 m | not exercised
+props-desktop-high-noon | main instances | p50 35 p95 46 worst 46 total 5443
+props-desktop-high-noon | main mesh draws | p50 34 p95 45 worst 45 total 5288
+props-desktop-high-noon | main triangles | p50 71937 p95 85259 worst 85259 total 11387313
+props-desktop-high-noon | main triangles in cells past 128 m | not exercised
+props-desktop-high-noon | main triangles in cells past 32 m | not exercised
+props-desktop-high-noon | main triangles in cells past 64 m | not exercised
+props-desktop-high-noon | main triangles past 128 m | not exercised
+props-desktop-high-noon | main triangles past 32 m | not exercised
+props-desktop-high-noon | main triangles past 64 m | not exercised
+props-desktop-high-noon | median run | p50 3 p95 4 worst 4 total 470
+props-desktop-high-noon | mesh draws considered | p50 264 p95 264 worst 264 total 40800
+props-desktop-high-noon | mesh pool capacity | p50 4997136 p95 4997136 worst 4997136 total 774556080
+props-desktop-high-noon | mesh pool floor | p50 4997136 p95 4997136 worst 4997136 total 774556080
+props-desktop-high-noon | moon shafts | not exercised
+props-desktop-high-noon | moving shadow casters | p50 2 p95 4 worst 4 total 290
+props-desktop-high-noon | outline draws | p50 14 p95 18 worst 18 total 2234
+props-desktop-high-noon | pipelines set | p50 31 p95 39 worst 41 total 4943
+props-desktop-high-noon | planar characters | not exercised
+props-desktop-high-noon | planar frames | not exercised
+props-desktop-high-noon | poses evaluated | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | poses held | not exercised
+props-desktop-high-noon | post draws | p50 10 p95 10 worst 10 total 1550
+props-desktop-high-noon | powered forced | not exercised
+props-desktop-high-noon | powered held | not exercised
+props-desktop-high-noon | powered late | not exercised
+props-desktop-high-noon | powered refused | not exercised
+props-desktop-high-noon | powered started | not exercised
+props-desktop-high-noon | precipitation drops | not exercised
+props-desktop-high-noon | precipitation drops at water | not exercised
+props-desktop-high-noon | precipitation layers | not exercised
+props-desktop-high-noon | precipitation passes | not exercised
+props-desktop-high-noon | precipitation pipelines | not exercised
+props-desktop-high-noon | precipitation sheets | not exercised
+props-desktop-high-noon | precipitation shelter bytes | not exercised
+props-desktop-high-noon | probe dispatches | not exercised
+props-desktop-high-noon | probe key bytes | not exercised
+props-desktop-high-noon | probe lookups at an edge | not exercised
+props-desktop-high-noon | probe lookups by class | not exercised
+props-desktop-high-noon | probe lookups in open cells | not exercised
+props-desktop-high-noon | probe lookups outside the grid | not exercised
+props-desktop-high-noon | probe lookups read whole | not exercised
+props-desktop-high-noon | probe set read unmade | not exercised
+props-desktop-high-noon | probe sets held | not exercised
+props-desktop-high-noon | probes composed | not exercised
+props-desktop-high-noon | ragdoll contacts | not exercised
+props-desktop-high-noon | ragdoll ground dropped | not exercised
+props-desktop-high-noon | ragdoll joint solves | not exercised
+props-desktop-high-noon | ragdoll sub-steps | not exercised
+props-desktop-high-noon | ragdolls held | not exercised
+props-desktop-high-noon | ragdolls lost | not exercised
+props-desktop-high-noon | ragdolls meeting | not exercised
+props-desktop-high-noon | ragdolls refused | not exercised
+props-desktop-high-noon | ragdolls rested | not exercised
+props-desktop-high-noon | reads held | not exercised
+props-desktop-high-noon | received capsule slots | not exercised
+props-desktop-high-noon | received map slots | p50 0 p95 2 worst 2 total 18
+props-desktop-high-noon | received slots traded | not exercised
+props-desktop-high-noon | refit first half triangles | not exercised
+props-desktop-high-noon | refit second half triangles | not exercised
+props-desktop-high-noon | run instances | p50 48 p95 58 worst 60 total 6410
+props-desktop-high-noon | runs | p50 14 p95 19 worst 20 total 2094
+props-desktop-high-noon | scene instances | p50 14 p95 14 worst 14 total 2170
+props-desktop-high-noon | scene prepass character triangles | p50 33646 p95 39905 worst 39905 total 5320619
+props-desktop-high-noon | scene prepass draws | p50 12 p95 17 worst 17 total 1939
+props-desktop-high-noon | scene prepass draws in cells past 64 m | not exercised
+props-desktop-high-noon | scene prepass draws past 64 m | not exercised
+props-desktop-high-noon | scene prepass triangles in cells past 64 m | not exercised
+props-desktop-high-noon | scene prepass triangles past 64 m | not exercised
+props-desktop-high-noon | shadow capsules | not exercised
+props-desktop-high-noon | shadow character triangles | p50 41972 p95 41972 worst 41972 total 6481924
+props-desktop-high-noon | shadow draws above level 0 | not exercised
+props-desktop-high-noon | shadow draws in cells past 64 m | not exercised
+props-desktop-high-noon | shadow draws past 128 m | not exercised
+props-desktop-high-noon | shadow draws past 32 m | not exercised
+props-desktop-high-noon | shadow draws past 64 m | not exercised
+props-desktop-high-noon | shadow lookups classified lit | not exercised
+props-desktop-high-noon | shadow lookups classified shadowed | not exercised
+props-desktop-high-noon | shadow lookups filtered | not exercised
+props-desktop-high-noon | shadow lookups past the cascades | not exercised
+props-desktop-high-noon | shadow mesh draws | p50 67 p95 76 worst 77 total 9774
+props-desktop-high-noon | shadow triangles | p50 48388 p95 49492 worst 49540 total 7481828
+props-desktop-high-noon | shadow triangles in cells past 64 m | not exercised
+props-desktop-high-noon | shadow triangles past 128 m | not exercised
+props-desktop-high-noon | shadow triangles past 32 m | not exercised
+props-desktop-high-noon | shadow triangles past 64 m | not exercised
+props-desktop-high-noon | shedding chunks | not exercised
+props-desktop-high-noon | skinned again with the same pose | not exercised
+props-desktop-high-noon | skinned instances | p50 1 p95 1 worst 2 total 156
+props-desktop-high-noon | skinned instances above level 0 | not exercised
+props-desktop-high-noon | skinned instances with vertices that held still | not exercised
+props-desktop-high-noon | skinned vertices | p50 24951 p95 24951 worst 31068 total 3873522
+props-desktop-high-noon | skinned vertices that held still | not exercised
+props-desktop-high-noon | sky optics | not exercised
+props-desktop-high-noon | sky pipelines | p50 11 p95 11 worst 11 total 1705
+props-desktop-high-noon | sky pixels | not exercised
+props-desktop-high-noon | sky pixels under a whole deck | not exercised
+props-desktop-high-noon | snow press bodies | not exercised
+props-desktop-high-noon | snow press bytes | not exercised
+props-desktop-high-noon | snow press refills | not exercised
+props-desktop-high-noon | snow press starts | not exercised
+props-desktop-high-noon | snow press texels | not exercised
+props-desktop-high-noon | snow trenches in view | not exercised
+props-desktop-high-noon | spot draws | not exercised
+props-desktop-high-noon | spot load bytes | not exercised
+props-desktop-high-noon | spot tiles cached | not exercised
+props-desktop-high-noon | spot tiles redrawn | not exercised
+props-desktop-high-noon | spring chains in wind | p50 18 p95 18 worst 18 total 2772
+props-desktop-high-noon | spring entries | p50 0 p95 0 worst 1 total 1
+props-desktop-high-noon | spring rigs in wind | p50 1 p95 1 worst 1 total 154
+props-desktop-high-noon | spring rigs stepped | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | ssr fallbacks | not exercised
+props-desktop-high-noon | ssr frames | not exercised
+props-desktop-high-noon | ssr hits | not exercised
+props-desktop-high-noon | ssr marched | not exercised
+props-desktop-high-noon | ssr pixels | not exercised
+props-desktop-high-noon | ssr water | not exercised
+props-desktop-high-noon | stamp atlas bytes | not exercised
+props-desktop-high-noon | stamps drawn | not exercised
+props-desktop-high-noon | stamps laid | not exercised
+props-desktop-high-noon | stamps live | not exercised
+props-desktop-high-noon | stamps refilled | not exercised
+props-desktop-high-noon | stateless bytes | not exercised
+props-desktop-high-noon | stateless culled | not exercised
+props-desktop-high-noon | stateless draws | not exercised
+props-desktop-high-noon | stateless instances | not exercised
+props-desktop-high-noon | stateless left out | not exercised
+props-desktop-high-noon | stateless particles | not exercised
+props-desktop-high-noon | stateless particles left out | not exercised
+props-desktop-high-noon | stateless written | not exercised
+props-desktop-high-noon | stepped sprites | not exercised
+props-desktop-high-noon | storm cells | not exercised
+props-desktop-high-noon | storm deck | not exercised
+props-desktop-high-noon | streamed texture bytes | p50 47254090 p95 47254090 worst 47254090 total 7324383950
+props-desktop-high-noon | streamed texture pool | not exercised
+props-desktop-high-noon | temporal draws | not exercised
+props-desktop-high-noon | terrain cast patches | not exercised
+props-desktop-high-noon | terrain light lists | not exercised
+props-desktop-high-noon | terrain pages resident | not exercised
+props-desktop-high-noon | terrain pages uploaded | not exercised
+props-desktop-high-noon | terrain patches | not exercised
+props-desktop-high-noon | terrain patches at level 0 | not exercised
+props-desktop-high-noon | terrain patches at level 1 | not exercised
+props-desktop-high-noon | terrain patches at level 2 | not exercised
+props-desktop-high-noon | terrain patches at level 3 | not exercised
+props-desktop-high-noon | terrain patches at level 4 | not exercised
+props-desktop-high-noon | terrain patches at level 5 | not exercised
+props-desktop-high-noon | terrain patches at level 6 | not exercised
+props-desktop-high-noon | terrain patches at level 7 | not exercised
+props-desktop-high-noon | terrain patches lit | not exercised
+props-desktop-high-noon | texture bytes raised | p50 0 p95 0 worst 43405312 total 43405312
+props-desktop-high-noon | texture bytes wanted | not exercised
+props-desktop-high-noon | texture levels lowered | not exercised
+props-desktop-high-noon | texture levels raised | p50 0 p95 0 worst 83 total 83
+props-desktop-high-noon | texture lowers waiting | not exercised
+props-desktop-high-noon | texture pool bytes | p50 47275528 p95 47275528 worst 47275528 total 7327706840
+props-desktop-high-noon | texture tail bytes | p50 3848778 p95 3848778 worst 3848778 total 596560590
+props-desktop-high-noon | textured sprites | not exercised
+props-desktop-high-noon | textures in debt | not exercised
+props-desktop-high-noon | triangles | p50 191452 p95 218240 worst 218816 total 30104864
+props-desktop-high-noon | triangles past 64 m | not exercised
+props-desktop-high-noon | ui draws | p50 1 p95 1 worst 1 total 155
+props-desktop-high-noon | ui quads | p50 22 p95 22 worst 22 total 3410
+props-desktop-high-noon | uncovered draws | not exercised
+props-desktop-high-noon | uncovered triangles | not exercised
+props-desktop-high-noon | unseen draws | not exercised
+props-desktop-high-noon | unseen draws past 64 m | not exercised
+props-desktop-high-noon | unseen draws tested | not exercised
+props-desktop-high-noon | unseen triangles | not exercised
+props-desktop-high-noon | unseen triangles past 64 m | not exercised
+props-desktop-high-noon | unseen triangles tested | not exercised
+props-desktop-high-noon | upscale draws | not exercised
+props-desktop-high-noon | upscale groups | not exercised
+props-desktop-high-noon | vertices skinned again with the same pose | not exercised
+props-desktop-high-noon | vfx mesh layers | not exercised
+props-desktop-high-noon | vfx mesh particles | not exercised
+props-desktop-high-noon | vfx mesh runs | not exercised
+props-desktop-high-noon | vfx ribbon points | not exercised
+props-desktop-high-noon | water bank draws | not exercised
+props-desktop-high-noon | water bound pixels | not exercised
+props-desktop-high-noon | water dive passes | not exercised
+props-desktop-high-noon | water draws | not exercised
+props-desktop-high-noon | water flowing | not exercised
+props-desktop-high-noon | water frames under water | not exercised
+props-desktop-high-noon | water grid draws | not exercised
+props-desktop-high-noon | water grid vertices | not exercised
+props-desktop-high-noon | water info bytes | not exercised
+props-desktop-high-noon | water look draws | not exercised
+props-desktop-high-noon | water rain ring layers | not exercised
+props-desktop-high-noon | water refraction bytes | not exercised
+props-desktop-high-noon | water refraction copies | not exercised
+props-desktop-high-noon | water ring events | not exercised
+props-desktop-high-noon | water ring events dropped | not exercised
+props-desktop-high-noon | water sites | not exercised
+props-desktop-high-noon | water sites firing | not exercised
+props-desktop-high-noon | water splashes | not exercised
+props-desktop-high-noon | water splashes dropped | not exercised
+props-desktop-high-noon | water swim events dropped | not exercised
+props-desktop-high-noon | water twin evaluations | not exercised
+props-desktop-high-noon | water underside draws | not exercised
+props-desktop-high-noon | water waders | not exercised
+props-desktop-high-noon | water wading marks | not exercised
+props-desktop-high-noon | water wading wake points | not exercised
+props-desktop-high-noon | water waves | not exercised
+props-desktop-high-noon | wet characters | not exercised
+props-desktop-high-noon | wet ring layers | not exercised
+props-desktop-high-noon | wet shelter | not exercised
+props-desktop-high-noon | wet streaks | not exercised
+props-desktop-high-noon | world effect lights | not exercised
+props-desktop-high-noon | world effect pixels | not exercised
+props-desktop-high-noon | world effects | not exercised
+props-desktop-high-noon | world effects resident | not exercised
+props-desktop-high-noon | world effects spawned | not exercised
+props-desktop-high-noon | world effects stopped | not exercised
+props-desktop-high-noon | world effects stopped by distance | not exercised
+props-desktop-high-noon | world effects thinned | not exercised
+props-desktop-high-noon | world events | not exercised
+props-desktop-high-noon | world mesh particles | not exercised
+props-desktop-high-noon | world mesh particles dropped | not exercised
+props-desktop-high-noon | world particles | not exercised
+props-desktop-high-noon | world stateless | not exercised
+props-desktop-high-noon | world strip points | not exercised
+props-desktop-high-noon | world strips | not exercised
+props-desktop-high-noon | worst texture debt frames | not exercised
+props-desktop-high-noon | zone grass chunks held | not exercised
+props-desktop-high-noon | zone grass chunks let go | not exercised
+props-desktop-high-noon | zone grass chunks queued | not exercised
+props-desktop-high-noon | zone grass chunks sent | not exercised
+props-desktop-high-noon | zone grass chunks started | not exercised
+props-desktop-high-noon | zone grass clumps held | not exercised
+props-desktop-high-noon | zone resident kinds | not exercised
+props-desktop-high-noon | zone scatter bytes held | not exercised
+props-desktop-high-noon | zone scatter cells held | not exercised
+props-desktop-high-noon | zone scatter cells sent | not exercised
+props-desktop-high-noon | zone scatter cells taken out | not exercised
+props-desktop-high-noon | zone scatter plants held | not exercised
+
+props-mobile-low-noon | adaptation passes | not exercised
+props-mobile-low-noon | after-resolve passes | not exercised
+props-mobile-low-noon | ambient characters in view | not exercised
+props-mobile-low-noon | ambient characters spawned | not exercised
+props-mobile-low-noon | ambient dispatches | not exercised
+props-mobile-low-noon | ambient in the far band | not exercised
+props-mobile-low-noon | ambient in the middle band | not exercised
+props-mobile-low-noon | ambient kinds | not exercised
+props-mobile-low-noon | ambient kinds missing | not exercised
+props-mobile-low-noon | ambient motes | not exercised
+props-mobile-low-noon | ambient motes fading | not exercised
+props-mobile-low-noon | ambient motes first kind | not exercised
+props-mobile-low-noon | ambient motes left out | not exercised
+props-mobile-low-noon | ambient motes second kind | not exercised
+props-mobile-low-noon | ambient motes third kind | not exercised
+props-mobile-low-noon | ambient spring rigs | not exercised
+props-mobile-low-noon | animation jobs | not exercised
+props-mobile-low-noon | ao capsules | p50 2 p95 2 worst 2 total 229
+props-mobile-low-noon | banded sprites | not exercised
+props-mobile-low-noon | banded strips drawn | not exercised
+props-mobile-low-noon | beam passes | not exercised
+props-mobile-low-noon | beams drawn | not exercised
+props-mobile-low-noon | beams offered | not exercised
+props-mobile-low-noon | bend sprites drawn | not exercised
+props-mobile-low-noon | breath puffs live | not exercised
+props-mobile-low-noon | bytes admitted | p50 0 p95 0 worst 23488056 total 23488056
+props-mobile-low-noon | bytes decoded waiting | not exercised
+props-mobile-low-noon | bytes given back | not exercised
+props-mobile-low-noon | bytes over budget in use | not exercised
+props-mobile-low-noon | cached cascades redrawn | not exercised
+props-mobile-low-noon | capsule bits in fullest cluster | p50 2 p95 3 worst 4 total 247
+props-mobile-low-noon | capsule bits set | p50 235 p95 562 worst 1303 total 32783
+props-mobile-low-noon | capsule clusters marked | p50 165 p95 346 worst 926 total 22510
+props-mobile-low-noon | carried lights drawn | not exercised
+props-mobile-low-noon | cascade 0 draws | p50 5 p95 8 worst 8 total 643
+props-mobile-low-noon | cascade 1 draws | p50 8 p95 8 worst 8 total 900
+props-mobile-low-noon | cascade 2 draws | not exercised
+props-mobile-low-noon | cascade 3 draws | not exercised
+props-mobile-low-noon | cascade bounds reduced | not exercised
+props-mobile-low-noon | cascade refit halves | not exercised
+props-mobile-low-noon | cascades drawn | p50 2 p95 2 worst 2 total 232
+props-mobile-low-noon | cells drawn as proxies | not exercised
+props-mobile-low-noon | character map draws | not exercised
+props-mobile-low-noon | character pixels | not exercised
+props-mobile-low-noon | character prepass draws | p50 11 p95 14 worst 14 total 1313
+props-mobile-low-noon | character prepass triangles | p50 21784 p95 26271 worst 26271 total 2584557
+props-mobile-low-noon | characters animated | p50 1 p95 1 worst 1 total 116
+props-mobile-low-noon | characters breathing | not exercised
+props-mobile-low-noon | characters thinned | not exercised
+props-mobile-low-noon | clearance arm tests | p50 0 p95 3363 worst 5578 total 86121
+props-mobile-low-noon | clearance depth reads | p50 0 p95 33 worst 61 total 937
+props-mobile-low-noon | clearance parts solved | p50 3 p95 15 worst 15 total 674
+props-mobile-low-noon | clearance probe builds | p50 0 p95 11 worst 12 total 356
+props-mobile-low-noon | clearance probe reads | p50 0 p95 1976 worst 4642 total 58937
+props-mobile-low-noon | clearance search misses | not exercised
+props-mobile-low-noon | clearance solves | p50 1 p95 1 worst 1 total 116
+props-mobile-low-noon | clearance stale reads | not exercised
+props-mobile-low-noon | clearance whole solves | not exercised
+props-mobile-low-noon | cloud deck texels baked | not exercised
+props-mobile-low-noon | cloud shadows | not exercised
+props-mobile-low-noon | cloud shaft pipelines | not exercised
+props-mobile-low-noon | cloud shafts | not exercised
+props-mobile-low-noon | combat effect lights | not exercised
+props-mobile-low-noon | combat effect pixels | not exercised
+props-mobile-low-noon | combat effects | not exercised
+props-mobile-low-noon | combat effects stopped by distance | not exercised
+props-mobile-low-noon | combat effects thinned | not exercised
+props-mobile-low-noon | combat events | not exercised
+props-mobile-low-noon | combat mesh particles | not exercised
+props-mobile-low-noon | combat mesh particles dropped | not exercised
+props-mobile-low-noon | combat particles | not exercised
+props-mobile-low-noon | combat ribbon points dropped | not exercised
+props-mobile-low-noon | combat stateless | not exercised
+props-mobile-low-noon | combat strip points | not exercised
+props-mobile-low-noon | combat strips | not exercised
+props-mobile-low-noon | cover frames | not exercised
+props-mobile-low-noon | cover frost | not exercised
+props-mobile-low-noon | cover glints | not exercised
+props-mobile-low-noon | cover lattice cells | not exercised
+props-mobile-low-noon | cover sand | not exercised
+props-mobile-low-noon | cover snow | not exercised
+props-mobile-low-noon | culled by a pass | p50 33 p95 44 worst 50 total 4082
+props-mobile-low-noon | culled by distance | not exercised
+props-mobile-low-noon | culled by size | not exercised
+props-mobile-low-noon | culled by view | p50 14 p95 20 worst 20 total 1571
+props-mobile-low-noon | culled past outline cutoff | not exercised
+props-mobile-low-noon | dark fog volumes drawn | not exercised
+props-mobile-low-noon | decals drawn | not exercised
+props-mobile-low-noon | draw calls | p50 64 p95 73 worst 76 total 7477
+props-mobile-low-noon | draw instances | p50 103 p95 113 worst 120 total 11747
+props-mobile-low-noon | draws past 64 m | not exercised
+props-mobile-low-noon | draws proxies stood in for | not exercised
+props-mobile-low-noon | draws untested for unseen | not exercised
+props-mobile-low-noon | effect atlas bytes | not exercised
+props-mobile-low-noon | effect atlas layers | not exercised
+props-mobile-low-noon | effect lights refused | not exercised
+props-mobile-low-noon | effect mesh particle pixels | not exercised
+props-mobile-low-noon | effect pixels | not exercised
+props-mobile-low-noon | effect sprites | not exercised
+props-mobile-low-noon | effect stateless pixels | not exercised
+props-mobile-low-noon | effects culled | not exercised
+props-mobile-low-noon | effects tested | not exercised
+props-mobile-low-noon | face clips refused | not exercised
+props-mobile-low-noon | field atlas bytes | not exercised
+props-mobile-low-noon | field atlas levels skipped | not exercised
+props-mobile-low-noon | field cascades restaled | not exercised
+props-mobile-low-noon | field caster chunks | not exercised
+props-mobile-low-noon | field caster draws | not exercised
+props-mobile-low-noon | field caster draws over the cap | not exercised
+props-mobile-low-noon | field chunks culled | not exercised
+props-mobile-low-noon | field chunks drawn | not exercised
+props-mobile-low-noon | field chunks fading | not exercised
+props-mobile-low-noon | field chunks lit again | not exercised
+props-mobile-low-noon | field draws | not exercised
+props-mobile-low-noon | field draws over the cap | not exercised
+props-mobile-low-noon | field fades over the cap | not exercised
+props-mobile-low-noon | field far trees drawn | not exercised
+props-mobile-low-noon | field far trees held | not exercised
+props-mobile-low-noon | field grounds taken | not exercised
+props-mobile-low-noon | field impostor draws | not exercised
+props-mobile-low-noon | field impostors drawn | not exercised
+props-mobile-low-noon | field impostors for the cap | not exercised
+props-mobile-low-noon | field light lists | not exercised
+props-mobile-low-noon | field light lists over room | not exercised
+props-mobile-low-noon | field plant bytes uploaded | not exercised
+props-mobile-low-noon | field plant hole bytes | not exercised
+props-mobile-low-noon | field plant writes | not exercised
+props-mobile-low-noon | field plants at level 0 | not exercised
+props-mobile-low-noon | field plants at level 1 | not exercised
+props-mobile-low-noon | field plants at level 2 | not exercised
+props-mobile-low-noon | field plants at level 3 | not exercised
+props-mobile-low-noon | field plants cast as cards | not exercised
+props-mobile-low-noon | field plants cast as proxies | not exercised
+props-mobile-low-noon | field repacks | not exercised
+props-mobile-low-noon | field resident bytes | not exercised
+props-mobile-low-noon | field ring plants left out | not exercised
+props-mobile-low-noon | field run tables | not exercised
+props-mobile-low-noon | field runs | not exercised
+props-mobile-low-noon | field spot chunks | not exercised
+props-mobile-low-noon | field spot draws | not exercised
+props-mobile-low-noon | field spot draws over the cap | not exercised
+props-mobile-low-noon | field vines drawn | not exercised
+props-mobile-low-noon | field vines held | not exercised
+props-mobile-low-noon | flat upscale groups | not exercised
+props-mobile-low-noon | floater contacts | not exercised
+props-mobile-low-noon | floater ground queries | not exercised
+props-mobile-low-noon | floater ground stops | not exercised
+props-mobile-low-noon | floaters | not exercised
+props-mobile-low-noon | floaters riding | not exercised
+props-mobile-low-noon | fog volumes drawn | not exercised
+props-mobile-low-noon | fog volumes in the zone | not exercised
+props-mobile-low-noon | fog volumes in view | not exercised
+props-mobile-low-noon | foliage weather frames | not exercised
+props-mobile-low-noon | foliage weather pipelines | not exercised
+props-mobile-low-noon | frame thread loads | not exercised
+props-mobile-low-noon | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 122496
+props-mobile-low-noon | frames with effects tested | not exercised
+props-mobile-low-noon | frames with every effect culled | not exercised
+props-mobile-low-noon | froxel frame lights | not exercised
+props-mobile-low-noon | froxel lights left to beams | not exercised
+props-mobile-low-noon | froxels lit | not exercised
+props-mobile-low-noon | glare frames | not exercised
+props-mobile-low-noon | glare reads | not exercised
+props-mobile-low-noon | grass trail blasts | not exercised
+props-mobile-low-noon | grass trail refills | not exercised
+props-mobile-low-noon | grass trail starts | not exercised
+props-mobile-low-noon | grass trail texels brought in | not exercised
+props-mobile-low-noon | grass trail writes | not exercised
+props-mobile-low-noon | held off screen | not exercised
+props-mobile-low-noon | hull pixels | not exercised
+props-mobile-low-noon | ice bound pixels | not exercised
+props-mobile-low-noon | ice draws | not exercised
+props-mobile-low-noon | ice frames | not exercised
+props-mobile-low-noon | ice pipelines | not exercised
+props-mobile-low-noon | inset drawn bytes | not exercised
+props-mobile-low-noon | inset draws | not exercised
+props-mobile-low-noon | inset held bytes | not exercised
+props-mobile-low-noon | instances proxies stood in for | not exercised
+props-mobile-low-noon | joints | p50 309 p95 309 worst 333 total 35868
+props-mobile-low-noon | leaf bursts | not exercised
+props-mobile-low-noon | leaves live | not exercised
+props-mobile-low-noon | level switches | not exercised
+props-mobile-low-noon | light steps | not exercised
+props-mobile-low-noon | light steps held | not exercised
+props-mobile-low-noon | lightning flash | not exercised
+props-mobile-low-noon | lights | not exercised
+props-mobile-low-noon | lights dropped | not exercised
+props-mobile-low-noon | lights lifting darkness | not exercised
+props-mobile-low-noon | lod0 draws | p50 72 p95 82 worst 89 total 8151
+props-mobile-low-noon | lod1+ draws | not exercised
+props-mobile-low-noon | longest run | p50 4 p95 4 worst 4 total 451
+props-mobile-low-noon | main character triangles | p50 42208 p95 51149 worst 51149 total 5010925
+props-mobile-low-noon | main control map draws | p50 2 p95 6 worst 6 total 280
+props-mobile-low-noon | main draws | p50 30 p95 38 worst 38 total 3577
+props-mobile-low-noon | main draws above level 0 | not exercised
+props-mobile-low-noon | main draws in cells past 128 m | not exercised
+props-mobile-low-noon | main draws in cells past 32 m | not exercised
+props-mobile-low-noon | main draws in cells past 64 m | not exercised
+props-mobile-low-noon | main draws past 128 m | not exercised
+props-mobile-low-noon | main draws past 32 m | not exercised
+props-mobile-low-noon | main draws past 64 m | not exercised
+props-mobile-low-noon | main instances | p50 35 p95 46 worst 46 total 4076
+props-mobile-low-noon | main mesh draws | p50 34 p95 45 worst 45 total 3960
+props-mobile-low-noon | main triangles | p50 43369 p95 52778 worst 52778 total 5148301
+props-mobile-low-noon | main triangles in cells past 128 m | not exercised
+props-mobile-low-noon | main triangles in cells past 32 m | not exercised
+props-mobile-low-noon | main triangles in cells past 64 m | not exercised
+props-mobile-low-noon | main triangles past 128 m | not exercised
+props-mobile-low-noon | main triangles past 32 m | not exercised
+props-mobile-low-noon | main triangles past 64 m | not exercised
+props-mobile-low-noon | median run | p50 2 p95 4 worst 4 total 344
+props-mobile-low-noon | mesh draws considered | p50 119 p95 119 worst 119 total 13804
+props-mobile-low-noon | mesh pool capacity | p50 3948560 p95 3948560 worst 3948560 total 458032960
+props-mobile-low-noon | mesh pool floor | p50 3948560 p95 3948560 worst 3948560 total 458032960
+props-mobile-low-noon | moon shafts | not exercised
+props-mobile-low-noon | moving shadow casters | p50 2 p95 4 worst 4 total 228
+props-mobile-low-noon | outline draws | p50 7 p95 9 worst 9 total 836
+props-mobile-low-noon | pipelines set | p50 21 p95 27 worst 27 total 2508
+props-mobile-low-noon | planar characters | not exercised
+props-mobile-low-noon | planar frames | not exercised
+props-mobile-low-noon | poses evaluated | p50 1 p95 1 worst 1 total 116
+props-mobile-low-noon | poses held | not exercised
+props-mobile-low-noon | post draws | p50 8 p95 8 worst 8 total 928
+props-mobile-low-noon | powered forced | not exercised
+props-mobile-low-noon | powered held | not exercised
+props-mobile-low-noon | powered late | not exercised
+props-mobile-low-noon | powered refused | not exercised
+props-mobile-low-noon | powered started | not exercised
+props-mobile-low-noon | precipitation drops | not exercised
+props-mobile-low-noon | precipitation drops at water | not exercised
+props-mobile-low-noon | precipitation layers | not exercised
+props-mobile-low-noon | precipitation passes | not exercised
+props-mobile-low-noon | precipitation pipelines | not exercised
+props-mobile-low-noon | precipitation sheets | not exercised
+props-mobile-low-noon | precipitation shelter bytes | not exercised
+props-mobile-low-noon | probe dispatches | not exercised
+props-mobile-low-noon | probe key bytes | not exercised
+props-mobile-low-noon | probe lookups at an edge | not exercised
+props-mobile-low-noon | probe lookups by class | not exercised
+props-mobile-low-noon | probe lookups in open cells | not exercised
+props-mobile-low-noon | probe lookups outside the grid | not exercised
+props-mobile-low-noon | probe lookups read whole | not exercised
+props-mobile-low-noon | probe set read unmade | not exercised
+props-mobile-low-noon | probe sets held | not exercised
+props-mobile-low-noon | probes composed | not exercised
+props-mobile-low-noon | ragdoll contacts | not exercised
+props-mobile-low-noon | ragdoll ground dropped | not exercised
+props-mobile-low-noon | ragdoll joint solves | not exercised
+props-mobile-low-noon | ragdoll sub-steps | not exercised
+props-mobile-low-noon | ragdolls held | not exercised
+props-mobile-low-noon | ragdolls lost | not exercised
+props-mobile-low-noon | ragdolls meeting | not exercised
+props-mobile-low-noon | ragdolls refused | not exercised
+props-mobile-low-noon | ragdolls rested | not exercised
+props-mobile-low-noon | reads held | not exercised
+props-mobile-low-noon | received capsule slots | p50 0 p95 2 worst 2 total 14
+props-mobile-low-noon | received map slots | not exercised
+props-mobile-low-noon | received slots traded | not exercised
+props-mobile-low-noon | refit first half triangles | not exercised
+props-mobile-low-noon | refit second half triangles | not exercised
+props-mobile-low-noon | run instances | p50 36 p95 46 worst 46 total 3466
+props-mobile-low-noon | runs | p50 10 p95 15 worst 15 total 1133
+props-mobile-low-noon | scene instances | p50 14 p95 14 worst 14 total 1624
+props-mobile-low-noon | scene prepass character triangles | not exercised
+props-mobile-low-noon | scene prepass draws | not exercised
+props-mobile-low-noon | scene prepass draws in cells past 64 m | not exercised
+props-mobile-low-noon | scene prepass draws past 64 m | not exercised
+props-mobile-low-noon | scene prepass triangles in cells past 64 m | not exercised
+props-mobile-low-noon | scene prepass triangles past 64 m | not exercised
+props-mobile-low-noon | shadow capsules | p50 2 p95 2 worst 2 total 229
+props-mobile-low-noon | shadow character triangles | not exercised
+props-mobile-low-noon | shadow draws above level 0 | not exercised
+props-mobile-low-noon | shadow draws in cells past 64 m | not exercised
+props-mobile-low-noon | shadow draws past 128 m | not exercised
+props-mobile-low-noon | shadow draws past 32 m | not exercised
+props-mobile-low-noon | shadow draws past 64 m | not exercised
+props-mobile-low-noon | shadow lookups classified lit | not exercised
+props-mobile-low-noon | shadow lookups classified shadowed | not exercised
+props-mobile-low-noon | shadow lookups filtered | not exercised
+props-mobile-low-noon | shadow lookups past the cascades | not exercised
+props-mobile-low-noon | shadow mesh draws | p50 27 p95 32 worst 32 total 2878
+props-mobile-low-noon | shadow triangles | p50 2812 p95 3256 worst 3256 total 315776
+props-mobile-low-noon | shadow triangles in cells past 64 m | not exercised
+props-mobile-low-noon | shadow triangles past 128 m | not exercised
+props-mobile-low-noon | shadow triangles past 32 m | not exercised
+props-mobile-low-noon | shadow triangles past 64 m | not exercised
+props-mobile-low-noon | shedding chunks | not exercised
+props-mobile-low-noon | skinned again with the same pose | not exercised
+props-mobile-low-noon | skinned instances | p50 1 p95 1 worst 2 total 117
+props-mobile-low-noon | skinned instances above level 0 | not exercised
+props-mobile-low-noon | skinned instances with vertices that held still | not exercised
+props-mobile-low-noon | skinned vertices | p50 15196 p95 15196 worst 20054 total 1767594
+props-mobile-low-noon | skinned vertices that held still | not exercised
+props-mobile-low-noon | sky optics | not exercised
+props-mobile-low-noon | sky pipelines | p50 11 p95 11 worst 11 total 1276
+props-mobile-low-noon | sky pixels | not exercised
+props-mobile-low-noon | sky pixels under a whole deck | not exercised
+props-mobile-low-noon | snow press bodies | not exercised
+props-mobile-low-noon | snow press bytes | not exercised
+props-mobile-low-noon | snow press refills | not exercised
+props-mobile-low-noon | snow press starts | not exercised
+props-mobile-low-noon | snow press texels | not exercised
+props-mobile-low-noon | snow trenches in view | not exercised
+props-mobile-low-noon | spot draws | not exercised
+props-mobile-low-noon | spot load bytes | not exercised
+props-mobile-low-noon | spot tiles cached | not exercised
+props-mobile-low-noon | spot tiles redrawn | not exercised
+props-mobile-low-noon | spring chains in wind | p50 18 p95 18 worst 18 total 2070
+props-mobile-low-noon | spring entries | p50 0 p95 0 worst 1 total 1
+props-mobile-low-noon | spring rigs in wind | p50 1 p95 1 worst 1 total 115
+props-mobile-low-noon | spring rigs stepped | p50 1 p95 1 worst 1 total 116
+props-mobile-low-noon | ssr fallbacks | not exercised
+props-mobile-low-noon | ssr frames | not exercised
+props-mobile-low-noon | ssr hits | not exercised
+props-mobile-low-noon | ssr marched | not exercised
+props-mobile-low-noon | ssr pixels | not exercised
+props-mobile-low-noon | ssr water | not exercised
+props-mobile-low-noon | stamp atlas bytes | not exercised
+props-mobile-low-noon | stamps drawn | not exercised
+props-mobile-low-noon | stamps laid | not exercised
+props-mobile-low-noon | stamps live | not exercised
+props-mobile-low-noon | stamps refilled | not exercised
+props-mobile-low-noon | stateless bytes | not exercised
+props-mobile-low-noon | stateless culled | not exercised
+props-mobile-low-noon | stateless draws | not exercised
+props-mobile-low-noon | stateless instances | not exercised
+props-mobile-low-noon | stateless left out | not exercised
+props-mobile-low-noon | stateless particles | not exercised
+props-mobile-low-noon | stateless particles left out | not exercised
+props-mobile-low-noon | stateless written | not exercised
+props-mobile-low-noon | stepped sprites | not exercised
+props-mobile-low-noon | storm cells | not exercised
+props-mobile-low-noon | storm deck | not exercised
+props-mobile-low-noon | streamed texture bytes | p50 25933045 p95 25933045 worst 25933045 total 3008233220
+props-mobile-low-noon | streamed texture pool | not exercised
+props-mobile-low-noon | temporal draws | not exercised
+props-mobile-low-noon | terrain cast patches | not exercised
+props-mobile-low-noon | terrain light lists | not exercised
+props-mobile-low-noon | terrain pages resident | not exercised
+props-mobile-low-noon | terrain pages uploaded | not exercised
+props-mobile-low-noon | terrain patches | not exercised
+props-mobile-low-noon | terrain patches at level 0 | not exercised
+props-mobile-low-noon | terrain patches at level 1 | not exercised
+props-mobile-low-noon | terrain patches at level 2 | not exercised
+props-mobile-low-noon | terrain patches at level 3 | not exercised
+props-mobile-low-noon | terrain patches at level 4 | not exercised
+props-mobile-low-noon | terrain patches at level 5 | not exercised
+props-mobile-low-noon | terrain patches at level 6 | not exercised
+props-mobile-low-noon | terrain patches at level 7 | not exercised
+props-mobile-low-noon | terrain patches lit | not exercised
+props-mobile-low-noon | texture bytes raised | p50 0 p95 0 worst 23482368 total 23482368
+props-mobile-low-noon | texture bytes wanted | not exercised
+props-mobile-low-noon | texture levels lowered | not exercised
+props-mobile-low-noon | texture levels raised | p50 0 p95 0 worst 79 total 79
+props-mobile-low-noon | texture lowers waiting | not exercised
+props-mobile-low-noon | texture pool bytes | p50 25954196 p95 25954196 worst 25954196 total 3010686736
+props-mobile-low-noon | texture tail bytes | p50 2450677 p95 2450677 worst 2450677 total 284278532
+props-mobile-low-noon | textured sprites | not exercised
+props-mobile-low-noon | textures in debt | not exercised
+props-mobile-low-noon | triangles | p50 68017 p95 81313 worst 82093 total 8054666
+props-mobile-low-noon | triangles past 64 m | not exercised
+props-mobile-low-noon | ui draws | p50 1 p95 1 worst 1 total 116
+props-mobile-low-noon | ui quads | p50 22 p95 22 worst 22 total 2552
+props-mobile-low-noon | uncovered draws | not exercised
+props-mobile-low-noon | uncovered triangles | not exercised
+props-mobile-low-noon | unseen draws | not exercised
+props-mobile-low-noon | unseen draws past 64 m | not exercised
+props-mobile-low-noon | unseen draws tested | not exercised
+props-mobile-low-noon | unseen triangles | not exercised
+props-mobile-low-noon | unseen triangles past 64 m | not exercised
+props-mobile-low-noon | unseen triangles tested | not exercised
+props-mobile-low-noon | upscale draws | not exercised
+props-mobile-low-noon | upscale groups | not exercised
+props-mobile-low-noon | vertices skinned again with the same pose | not exercised
+props-mobile-low-noon | vfx mesh layers | not exercised
+props-mobile-low-noon | vfx mesh particles | not exercised
+props-mobile-low-noon | vfx mesh runs | not exercised
+props-mobile-low-noon | vfx ribbon points | not exercised
+props-mobile-low-noon | water bank draws | not exercised
+props-mobile-low-noon | water bound pixels | not exercised
+props-mobile-low-noon | water dive passes | not exercised
+props-mobile-low-noon | water draws | not exercised
+props-mobile-low-noon | water flowing | not exercised
+props-mobile-low-noon | water frames under water | not exercised
+props-mobile-low-noon | water grid draws | not exercised
+props-mobile-low-noon | water grid vertices | not exercised
+props-mobile-low-noon | water info bytes | not exercised
+props-mobile-low-noon | water look draws | not exercised
+props-mobile-low-noon | water rain ring layers | not exercised
+props-mobile-low-noon | water refraction bytes | not exercised
+props-mobile-low-noon | water refraction copies | not exercised
+props-mobile-low-noon | water ring events | not exercised
+props-mobile-low-noon | water ring events dropped | not exercised
+props-mobile-low-noon | water sites | not exercised
+props-mobile-low-noon | water sites firing | not exercised
+props-mobile-low-noon | water splashes | not exercised
+props-mobile-low-noon | water splashes dropped | not exercised
+props-mobile-low-noon | water swim events dropped | not exercised
+props-mobile-low-noon | water twin evaluations | not exercised
+props-mobile-low-noon | water underside draws | not exercised
+props-mobile-low-noon | water waders | not exercised
+props-mobile-low-noon | water wading marks | not exercised
+props-mobile-low-noon | water wading wake points | not exercised
+props-mobile-low-noon | water waves | not exercised
+props-mobile-low-noon | wet characters | not exercised
+props-mobile-low-noon | wet ring layers | not exercised
+props-mobile-low-noon | wet shelter | not exercised
+props-mobile-low-noon | wet streaks | not exercised
+props-mobile-low-noon | world effect lights | not exercised
+props-mobile-low-noon | world effect pixels | not exercised
+props-mobile-low-noon | world effects | not exercised
+props-mobile-low-noon | world effects resident | not exercised
+props-mobile-low-noon | world effects spawned | not exercised
+props-mobile-low-noon | world effects stopped | not exercised
+props-mobile-low-noon | world effects stopped by distance | not exercised
+props-mobile-low-noon | world effects thinned | not exercised
+props-mobile-low-noon | world events | not exercised
+props-mobile-low-noon | world mesh particles | not exercised
+props-mobile-low-noon | world mesh particles dropped | not exercised
+props-mobile-low-noon | world particles | not exercised
+props-mobile-low-noon | world stateless | not exercised
+props-mobile-low-noon | world strip points | not exercised
+props-mobile-low-noon | world strips | not exercised
+props-mobile-low-noon | worst texture debt frames | not exercised
+props-mobile-low-noon | zone grass chunks held | not exercised
+props-mobile-low-noon | zone grass chunks let go | not exercised
+props-mobile-low-noon | zone grass chunks queued | not exercised
+props-mobile-low-noon | zone grass chunks sent | not exercised
+props-mobile-low-noon | zone grass chunks started | not exercised
+props-mobile-low-noon | zone grass clumps held | not exercised
+props-mobile-low-noon | zone resident kinds | not exercised
+props-mobile-low-noon | zone scatter bytes held | not exercised
+props-mobile-low-noon | zone scatter cells held | not exercised
+props-mobile-low-noon | zone scatter cells sent | not exercised
+props-mobile-low-noon | zone scatter cells taken out | not exercised
+props-mobile-low-noon | zone scatter plants held | not exercised

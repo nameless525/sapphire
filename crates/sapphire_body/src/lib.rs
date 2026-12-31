@@ -31,12 +31,14 @@
 //! | Contacts (M7 I4) | Each segment under its parent, and which segments are one rigid part | [`Body::segments_from_joints`], [`Body::ride`] |
 //! | | What each weighs, how far it may turn and how thick it is | [`Body::segment`], [`Body::read_limits`], [`Body::proxy`] |
 //! | | Where a contact's end is, and the hand it occupies | [`Body::anchor`], [`Body::effectors`] |
-//! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
+//! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests, at the size drawn | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
 //! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
 //! | The ragdoll | Where each of its joints sits, a clavicle or a neck between, and how far it goes | [`Body::link`], [`Body::segment`], [`Body::rest`] |
+//! | | What each of its parts weighs, and how hard its joint pulls it ([`Segment::strength`]) | [`Body::segment`] |
 //! | | A limit that yanks no joint while two poses are pulled between | [`Body::limits_widened_to`], [`JointLimit::either`] |
 //! | | What a blow does to a body, and which segments it reaches | [`Blow`] |
-//! | A group's settle (M7 I5) | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
+//! | A group's settle (M7 I5) | The body of whoever is drawn larger or smaller than they were made, and where their root has them | [`Body::at_size`], [`Body::placed`] |
+//! | | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
 //! | The cook | The same reading of a limit, a capsule and a joint's segment | [`Turn`], [`Capsule`], [`segments_by_joint`] |

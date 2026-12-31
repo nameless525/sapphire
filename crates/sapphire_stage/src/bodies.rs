@@ -21,9 +21,9 @@
 //!    body and lie on the ground under its feet. The palette and the morphs come last, since springs move joints.
 //! 4. **Read** ([`Finished`]). Footsteps, a blade in a hand, the frame's counts.
 //!
-//! One character's pose, ragdoll and finish run in one job. The types hold the rest of the order: the list is a
-//! [`List`] while passes list, a [`Posing`] while they pose, a [`Posed`] once every pass has, and finishing that gives
-//! the [`Finished`], which what reads a drawn pose asks for.
+//! One character's pose, ragdoll and finish run in one job, but for whoever is joined with others. The types hold the
+//! rest of the order: the list is a [`List`] while passes list, a [`Posing`] while they pose, a [`Posed`] once every
+//! pass has, and finishing that gives the [`Finished`], which what reads a drawn pose asks for.
 //!
 //! A source never draws. It moves joints and fills a [`FinishInput`](finish::FinishInput): what
 //! [`finish()`](finish::finish) can't see for itself, as plain values. So a finish can run in the job that posed
@@ -37,22 +37,26 @@
 //!
 //! # Characters joined together
 //!
-//! There are none yet. They come in at two places, both in
-//! [`Scene::pose_frame`](crate::scene::Scene::pose_frame):
+//! They come in at two places, both in [`Scene::pose_frame`](crate::scene::Scene::pose_frame), and `joined` is
+//! the one module that knows of them:
 //!
 //! - **Settle**, between the last list and the first pose: who joins and who leaves. Everyone's place and pace is
-//!   on the list by then and nobody has moved, so a group can still be paced as one.
-//! - **Solve**, between the last pose and [`Posed::finish`]: a group moves its members' poses together.
+//!   on the list by then and nobody has moved, so a group is paced as one.
+//! - **Solve**, between the last pose and the read, in [`Posed::finish`]: a group moves its members' poses together.
 //!
-//! So a member's job poses it and stops there, keeping its [`FinishInput`](finish::FinishInput), and its finish
-//! is [`Posed::finish`]'s, by entity. That has two parts, one after the other for everyone: first the poses drawn,
-//! a job a group, since partners who hold each other are pinned in their group's order; then [`finish()`](finish::finish),
-//! a job a member, since springs lie against a partner's body and that must be where it's drawn.
+//! So a member's job poses it and stops there, leaving its [`FinishInput`](finish::FinishInput) with the character.
+//! A group is one job after that: it solves, puts every member's joints where they're drawn, and then runs
+//! [`finish()`](finish::finish) on each. Its members wait for their own group alone, and whoever is in none is
+//! finished in their own job as ever.
+//!
+//! A pose that its group alone moved is [`PoseChange::Carried`](finish::PoseChange): all follows it as it does any
+//! other, but its springs still have their own last result in the joints, and don't take that for the clip's.
 //!
 //! # Who may move a pose
 //!
 //! Only this module. What plays on a character is private to it, and so is the inside of a [`RenderPose`]: others
-//! ask by a method that says what for ([`GraphDriver::set_hits`], [`GraphDriver::replace_graph`]).
+//! ask by a method that says what for ([`GraphDriver::set_hits`], [`GraphDriver::replace_graph`]). A group says how its
+//! members are posed, and `joined` puts it into their joints: a group is asked for a pose nowhere else.
 //!
 //! And a listed character's [`RenderTransform`](crate::extract::RenderTransform) is written off its line. The one
 //! place a pose moves a listed root is a clip whose ragdoll was lost in the air, which is handed back within the
@@ -67,6 +71,7 @@ mod clip;
 mod drawn;
 mod finish;
 mod graph;
+mod joined;
 mod list;
 mod midway;
 mod pose;
@@ -75,6 +80,8 @@ mod read;
 pub use clip::ClipPlayer;
 pub use drawn::{Drawn, RenderPose};
 pub use graph::GraphDriver;
+pub use joined::JoinError;
+pub(crate) use joined::Joins;
 pub use list::{List, Listed, Posing, SpringTurn};
 pub(crate) use midway::{Midway, assert_settled};
 pub(crate) use pose::{ClipEvaluation, Posed, StandFrame};

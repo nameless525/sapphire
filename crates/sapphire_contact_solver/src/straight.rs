@@ -7,15 +7,22 @@ use std::f32::consts::PI;
 
 use sapphire_body::SegmentId;
 
+use crate::capsule::{CAPSULES, Line, RIDDEN};
 use crate::figure::{Figure, Joint, PARENT};
 use crate::limits::Limits;
 use crate::real::Real;
-use crate::rows::Aim;
+use crate::rows::{Aim, MEMBERS};
 use crate::tuning::{STRAIGHT, STRAIGHT_ASKED, STRAIGHT_BACK, STRAIGHT_BEND};
 
 /// Bends each straight elbow and knee under a goal that wants its hand or foot nearer the body, to the side with more
-/// room. As far as brings the end there by itself, up to [`STRAIGHT_BEND`].
-pub(crate) fn unlock<R: Real>(figures: &mut [Figure<R>], limits: &[Limits<R>], aims: &[Aim<R>]) {
+/// room. As far as brings the end there by itself, up to [`STRAIGHT_BEND`], and at most half of what a member's `pace` leaves
+/// for the whole solve: any bend will do for the steps to find on.
+pub(crate) fn unlock<R: Real>(
+    figures: &mut [Figure<R>],
+    limits: &[Limits<R>],
+    aims: &[Aim<R>],
+    pace: &[Option<R>; MEMBERS],
+) {
     for aim in aims.iter().filter(|aim| aim.weight() > R::ZERO) {
         let movers = aim.movers();
         for (end, mover) in movers.into_iter().enumerate() {
@@ -49,12 +56,25 @@ pub(crate) fn unlock<R: Real>(figures: &mut [Figure<R>], limits: &[Limits<R>], a
             let two = R::of(2.0);
             let cosine = ((x * x + y * y - wanted * wanted) / (two * x * y)).max(-R::ONE).min(R::ONE);
             let inside = (R::ONE - cosine * cosine).sqrt().atan2(cosine);
-            let more = (R::of(PI) - inside).min(R::of(STRAIGHT_BEND)) - bent;
+            let mut more = (R::of(PI) - inside).min(R::of(STRAIGHT_BEND)) - bent;
+            if let Some(pace) = pace[on.member()] {
+                more = more.min(pace * R::of(0.5) / reach_below(figure, hinge));
+            }
             if more > R::ZERO {
                 figure.bend(hinge, way * more);
             }
         }
     }
+}
+
+/// How far the skin of what hangs from `hinge` is from it at most.
+fn reach_below<R: Real>(figure: &Figure<R>, hinge: usize) -> R {
+    let ends = (0..CAPSULES).filter(|&c| hinge_over(RIDDEN[c]) == Some(hinge)).flat_map(|c| {
+        let line = Line::of(figure, c);
+        [R::ZERO, R::ONE]
+            .map(|share| (line.at(share) - figure.at[hinge]).length() + figure.capsules[c].thick(share))
+    });
+    ends.fold(R::ZERO, R::max)
 }
 
 /// The elbow or knee that `segment` hangs from, if it's of a limb.

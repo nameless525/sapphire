@@ -14,6 +14,8 @@ sapphire_audio.workspace = true
 # The body a ragdoll's joints are held to.
 sapphire_body.workspace = true
 sapphire_camera.workspace = true
+# Whom a character's group knows it by.
+sapphire_contact.workspace = true
 sapphire_core.workspace = true
 sapphire_ecs.workspace = true
 # bevy's `Component` / `Resource` derives resolve the `bevy_ecs` crate by name (see sapphire_ecs).
@@ -21,6 +23,8 @@ bevy_ecs.workspace = true
 sapphire_gameplay.workspace = true
 # What everyone on a stage stands on.
 sapphire_ground.workspace = true
+# Characters joined together (M7 I5).
+sapphire_interaction.workspace = true
 # The warm-up pool, where a boot fits the character's clearance off the frame (M4 H4).
 sapphire_jobs.workspace = true
 sapphire_loc.workspace = true
@@ -51,6 +55,8 @@ sapphire_livelink = { workspace = true, optional = true }
 [dev-dependencies]
 # The tests hold allocations to their budgets, so they count them as an app does.
 sapphire_core = { workspace = true, features = ["mimalloc"] }
+# The made-up people of its tests, who shake hands here too.
+sapphire_contact_solver.workspace = true
 # Reads the shipped key-pose documents, for the breath's test. Tools may be dev-dependencies (xtask check-layers).
 sapphire_pipeline.workspace = true
 # A zone with no art, for streaming's tests.

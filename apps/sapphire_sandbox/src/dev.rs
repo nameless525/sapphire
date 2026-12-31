@@ -387,7 +387,9 @@ impl DevTools {
         self.overlay.configure_graph(executor, frame.gpu, frame.gpu_timing);
         // Only a window has someone to play.
         let combat = self.overlay.shows_combat().then(|| {
-            self.combat = crate::combat_panel::snapshot(frame.combat, &self.recorder, frame.input.is_some());
+            let refused = frame.scene.ground().props_refused();
+            self.combat =
+                crate::combat_panel::snapshot(frame.combat, refused, &self.recorder, frame.input.is_some());
             &self.combat
         });
         // The bench's count rows against their budgets (M5 X1), evaluated only while their panel shows.

@@ -65,6 +65,12 @@ impl<R: Real> Capsule<R> {
         }
     }
 
+    /// What its body gave it.
+    pub fn numbers(&self) -> impl Iterator<Item = R> + use<R> {
+        let Self { from, along, radius, taper, gives, .. } = *self;
+        from.0.into_iter().chain(along.0).chain([radius, taper, gives])
+    }
+
     /// A body's, by [`ProxyId`].
     pub fn all(body: &Body) -> [Self; CAPSULES] {
         let mut capsules = std::array::from_fn(|c| Self::new(body.proxy(ProxyId::ALL[c])));

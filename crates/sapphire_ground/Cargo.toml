@@ -8,13 +8,13 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# How many slots there are for props, which the cook reads too. The tests read the committed zones' colliders with it.
+sapphire_colliders.workspace = true
 sapphire_math.workspace = true
 # The scenery's colliders, and how each question is answered.
 sapphire_physics.workspace = true
 
 [dev-dependencies]
-# The committed zones' colliders, which every purpose is held to what it took before on.
-sapphire_colliders.workspace = true
 # Counts allocations under R6's test.
 sapphire_core.workspace = true
 sapphire_serialize.workspace = true

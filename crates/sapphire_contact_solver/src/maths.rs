@@ -20,6 +20,11 @@ impl<R: Real> Vector<R> {
         Vec3::from_array(self.0.map(R::get))
     }
 
+    /// The same in another number.
+    pub fn to<S: Real>(self) -> Vector<S> {
+        Vector(self.0.map(|part| S::of(part.get())))
+    }
+
     /// The unit vector along axis `k`.
     pub fn unit(k: usize) -> Self {
         let mut v = Self::default();
@@ -199,6 +204,11 @@ impl<R: Real> Motion<R> {
     /// The small turn `turns` about a point that is `from` the pelvis.
     pub fn about(from: Vector<R>, turns: Vector<R>) -> Self {
         Self { moves: from.cross(turns), turns }
+    }
+
+    /// The way of the point that is `from` the pelvis.
+    pub fn at(&self, from: Vector<R>) -> Vector<R> {
+        self.moves + self.turns.cross(from)
     }
 
     pub fn plus(self, by: R, other: &Self) -> Self {

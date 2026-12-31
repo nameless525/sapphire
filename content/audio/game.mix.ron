@@ -12,6 +12,7 @@
 //   normalization, set by the mix as authored (`Wide`): measured by sapphire_cues' `tests/loudness.rs` on the
 //   fights' replays, and fixed here when one misses, never in the test's tolerance.
 // - `footsteps` (M6 U3): six feet heard at once, the oldest giving way, however many walk.
+// - `props` (M7 D3b): six knocks and landings of crates and barrels at once, the quietest giving way, however many fall.
 // - The reverbs (M6 U5) are what a zone's rooms sound like, by name: `shelter` a small covered space that rings
 //   briefly, `street` open lanes between walls, short and dark. The world's buses and the voices reach the
 //   listener's room from the same space only; the interface and the music never do.
@@ -81,6 +82,7 @@
         ],
         groups: [
             (name: "footsteps", limit: (max: 6, rule: StopOldest)),
+            (name: "props", limit: (max: 6, rule: StopQuietest)),
         ],
         occlusion: Some((open_hz: 20000.0, closed_hz: 1200.0, closed_db: -8.0, attack: 0.08, release: 0.3)),
     ),

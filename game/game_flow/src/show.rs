@@ -1549,8 +1549,8 @@ impl SceneShow for GameShow {
         self.shown.follow_content(scene, content, changes);
     }
 
-    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
-        self.shown.place_props(alpha, props);
+    fn place_props(&mut self, alpha: f32, zone: Option<AssetId>, props: &mut Placing<'_>) -> bool {
+        self.shown.place_props(alpha, zone, props)
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

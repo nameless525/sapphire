@@ -126,7 +126,7 @@ pub use mesh_axis::{MeshAxisBinding, MeshAxisError, MeshAxisProbe, MeshAxisWitne
 pub use mover::{MAX_MOVE_HITS, MoveHit, MoveOptions, MoveOutcome};
 pub use query::{Overlaps, Penetration, QueryFilter, RayHit, RayTally, ShapeHit};
 pub use rigid::{RigidBody, RigidDesc, RigidId, RigidLimits, RigidState};
-pub use sapphire_colliders::{ColliderSet, CollisionGroups, Group, GroupMask};
+pub use sapphire_colliders::{BEARS, ColliderSet, CollisionGroups, Group, GroupMask, UNDERFOOT};
 pub use shape::{Pose, Shape};
 pub use stats::{PhysicsStats, STEP_BUDGET_DESKTOP_LOW_US, STEP_BUDGET_MOBILE_LOW_US};
 pub use world::{

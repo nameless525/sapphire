@@ -84,6 +84,18 @@ fn ask(spec: ContactSpec, motion: Motion) -> Request {
     Request { contact, motion, let_go_ticks: ticks, make_way_ticks: ticks }
 }
 
+/// As a solver might count: more for one that's turned, and for one that slides and isn't pinned.
+pub(super) fn cost(spec: &ContactSpec) -> usize {
+    let turned = if spec.flags.contains(ContactFlags::ALIGN_FRAME) {
+        3
+    } else if spec.flags.contains(ContactFlags::ALIGN_NORMAL) {
+        2
+    } else {
+        0
+    };
+    3 + turned + usize::from(spec.slide > 0.0 && !spec.flags.contains(ContactFlags::PIN_TANGENT))
+}
+
 fn follow(spec: ContactSpec) -> Request {
     ask(spec, Motion::Follow)
 }
@@ -95,20 +107,25 @@ fn key(spec: ContactSpec) -> ContactKey {
 /// A set with three members and two props, and the clock that owes it ticks.
 struct Group {
     set: ContactSet,
+    draft: Draft,
     clock: GroupClock,
 }
 
 impl Group {
     fn new() -> Self {
+        Self::within(Budget::ENDLESS)
+    }
+
+    fn within(budget: Budget) -> Self {
         let clock = GroupClock::start(GROUP);
-        let mut set = ContactSet::new(clock);
+        let mut set = ContactSet::within(clock, budget);
         for slot in 0..3 {
             set.bind_member(member(slot), EffectorMap::new(&[]).expect("a body")).expect("a free place");
         }
         for slot in 0..2 {
             set.bind_prop(prop(slot)).expect("a free place");
         }
-        Self { set, clock }
+        Self { set, draft: Draft::new(), clock }
     }
 
     fn next_tick(&self) -> GroupTick {
@@ -123,7 +140,7 @@ impl Group {
 
     fn try_tick(&mut self, batch: &Batch<'_>) -> Result<Vec<(u16, LeftOut)>, BatchError> {
         let tick = self.next_tick();
-        let proposal = self.set.propose(tick, batch)?;
+        let proposal = self.set.propose(tick, batch, &mut self.draft)?;
         let left_out = proposal.left_out().iter().map(|(key, why)| (key.contact.number(), *why)).collect();
         proposal.commit();
         self.clock = self.clock.advance(&[u64::from(GroupClock::SUBTICKS)]).expect("one tick").end();
@@ -235,7 +252,7 @@ fn a_hand_is_kept_until_it_has_let_go_and_retries_change_nothing() {
         let before = group.set.rows().to_vec();
         let owed = group.next_tick();
         let asked = Batch { authored: &batch, ..Batch::default() };
-        let once = group.set.propose(owed, &asked).expect("taken").rows().to_vec();
+        let once = group.set.propose(owed, &asked, &mut group.draft).expect("taken").rows().to_vec();
         assert_eq!(group.set.rows(), before);
         assert_eq!(group.tick(&batch), [(42, LeftOut::Waiting)]);
         assert_eq!(group.set.rows(), once);
@@ -269,7 +286,7 @@ fn a_smooth_release_over_six_ticks_spills_into_a_seventh_however_the_ticks_are_c
                 let weight = ContactLoad::from_share(share).expect("a share");
                 let batch = [ask(ContactSpec { weight, ..old }, Motion::Release), follow(new)];
                 let batch = Batch { authored: &batch, ..Batch::default() };
-                group.set.propose(tick, &batch).expect("taken").commit();
+                group.set.propose(tick, &batch, &mut group.draft).expect("taken").commit();
                 path.push((group.weight(old), group.weight(new)));
             }
             group.clock = interval.end();
@@ -616,15 +633,18 @@ fn ticks_run_in_order_and_once() {
     let first = group.next_tick();
     group.tick(&[]);
     let batch = Batch::default();
-    let refused = group.set.propose(first, &batch).map(|_| ()).expect_err("already run");
+    let refused = group.set.propose(first, &batch, &mut group.draft).map(|_| ()).expect_err("already run");
     assert_eq!(refused, BatchError::WrongTick { expected: 1, got: 0 });
     let ahead = group.clock.advance(&[2 * u64::from(GroupClock::SUBTICKS)]).expect("two ticks");
     let ahead = ahead.ticks().nth(1).expect("two ticks");
-    assert!(group.set.propose(ahead, &batch).is_err());
+    assert!(group.set.propose(ahead, &batch, &mut group.draft).is_err());
     let elsewhere = GroupClock::start(GroupKey { generation: 6, ..GROUP });
     let other = elsewhere.advance(&[u64::from(GroupClock::SUBTICKS)]).expect("one tick").ticks().next();
-    let refused =
-        group.set.propose(other.expect("one tick"), &batch).map(|_| ()).expect_err("another group's");
+    let refused = group
+        .set
+        .propose(other.expect("one tick"), &batch, &mut group.draft)
+        .map(|_| ())
+        .expect_err("another group's");
     assert_eq!(refused, BatchError::OtherGroup);
 }
 
@@ -639,17 +659,20 @@ fn a_failure_at_any_of_four_ticks_is_picked_up_where_it_was() {
         let mut group = Group::new();
         let interval = group.clock.advance(&spans).expect("four ticks");
         for tick in interval.ticks().take(fails_at) {
-            group.set.propose(tick, &good).expect("taken").commit();
+            group.set.propose(tick, &good, &mut group.draft).expect("taken").commit();
         }
         let failed = interval.ticks().nth(fails_at).expect("four ticks");
-        assert_eq!(group.set.propose(failed, &bad).err(), Some(BatchError::TooMany(Source::Authored)));
+        assert_eq!(
+            group.set.propose(failed, &bad, &mut group.draft).err(),
+            Some(BatchError::TooMany(Source::Authored))
+        );
 
         // The next frame has more to give, and starts from the old clock.
         let again = group.clock.advance(&[spans[0], spans[1], 7]).expect("four ticks");
         let from = group.set.next_tick();
         let mut run = 0;
         for tick in again.ticks().filter(|tick| tick.number() >= from) {
-            group.set.propose(tick, &good).expect("taken").commit();
+            group.set.propose(tick, &good, &mut group.draft).expect("taken").commit();
             run += 1;
         }
         assert_eq!((run, group.weights()), (4 - fails_at, vec![(1, 4 * STEP)]));
@@ -1225,6 +1248,17 @@ impl Director {
         load(units)
     }
 
+    fn facing(&mut self) -> ContactFlags {
+        let pinned = if self.one_in(4) { ContactFlags::PIN_TANGENT } else { ContactFlags::NONE };
+        pinned
+            | self.pick(&[
+                ContactFlags::NONE,
+                ContactFlags::NONE,
+                ContactFlags::ALIGN_NORMAL,
+                ContactFlags::ALIGN_FRAME,
+            ])
+    }
+
     fn motion(&mut self) -> Motion {
         match self.random.below(8) {
             0 => Motion::Release,
@@ -1266,12 +1300,14 @@ impl Director {
             if kind == Support && self.one_in(2) {
                 flags = flags | ContactFlags::LOAD_BEARING;
             }
+            flags = flags | self.facing();
             let mut spec = ContactSpec {
                 generation,
                 flags,
                 weight: self.weight(),
                 priority: self.random.below(3) as u8,
                 gap: self.pick(&[0.0, 0.0, 0.0, 0.01]),
+                slide: self.pick(&[0.0, 0.0, 0.02]),
                 ..spec(number, kind, acting, self.end())
             };
             if kind == Grip && self.one_in(2) {
@@ -1297,7 +1333,10 @@ impl Director {
         }
         let other = *self.pick(&others).contact.spec();
         let weight = if self.one_in(2) { other.weight } else { self.weight() };
-        let again = ContactSpec { id: id(number), generation, weight, ..other };
+        let mut again = ContactSpec { id: id(number), generation, weight, ..other };
+        if self.one_in(2) {
+            again.flags = again.flags | self.facing();
+        }
         let request = ask(again, self.motion());
         let request = self.leaving(request);
         (self.pick(&[Source::Runtime, Source::Authored]), request)
@@ -1330,7 +1369,15 @@ impl Director {
                     self.want(number, made);
                 }
                 5..=14 => {
-                    let request = ask(ContactSpec { weight: self.weight(), ..old }, self.motion());
+                    let mut spec = ContactSpec { weight: self.weight(), ..old };
+                    if self.one_in(4) {
+                        let turned = ContactFlags::ALIGN_NORMAL
+                            | ContactFlags::ALIGN_FRAME
+                            | ContactFlags::PIN_TANGENT;
+                        spec.flags = spec.flags.without(turned) | self.facing();
+                        spec.slide = self.pick(&[0.0, 0.02]);
+                    }
+                    let request = ask(spec, self.motion());
                     let source = if self.one_in(4) { Source::Runtime } else { source };
                     self.wanted.insert(number, (source, request));
                 }
@@ -1428,7 +1475,8 @@ fn both(
 ) -> Reasons {
     let interval = clock.advance(&[u64::from(GroupClock::SUBTICKS)]).expect("one tick");
     let owed = interval.ticks().next().expect("one tick");
-    let proposal = set.propose(owed, &batch(lists)).expect("what was taken once is taken again");
+    let mut draft = Draft::new();
+    let proposal = set.propose(owed, &batch(lists), &mut draft).expect("what was taken once is taken again");
     let (rows, left_out) = answer(&proposal);
     proposal.commit();
     let (next, expected) = model.tick(&batch(lists)).expect("taken");
@@ -1530,6 +1578,13 @@ fn hold(
         let key = named(request);
         let in_force = set.rows().iter().any(|row| (row.key().contact, row.key().generation) == key);
         assert!(in_force != left_out.contains_key(&key));
+        if let Some(row) = set.rows().iter().find(|row| (row.key().contact, row.key().generation) == key) {
+            let (held, asked) = (row.contact().spec(), request.contact.spec());
+            assert!(
+                held.flags.contains(asked.flags) && held.slide == asked.slide,
+                "{key:?} is as asked by now"
+            );
+        }
         let is_over = left_out.get(&key) == Some(&LeftOut::Over);
         assert!(!is_over || over.contains(&key) || by_turns.contains_key(&key), "{key:?}");
     }
@@ -1567,11 +1622,14 @@ fn compare(
     anchors: &'static [u8],
     ticks: u32,
     one_leaves_in: u32,
+    budget: usize,
 ) -> BTreeMap<&'static str, u32> {
     let body = EffectorMap::new(&[]).expect("a body");
     let mut clock = GroupClock::start(GROUP);
-    let mut set = ContactSet::new(clock);
+    let mut set = ContactSet::within(clock, Budget { most: budget, cost });
+    let mut draft = Draft::new();
     let mut model = Model::default();
+    model.budget = budget;
     let mut director = Director {
         random: Pcg32::new(seed, 1),
         members: (0..members).map(member).collect(),
@@ -1598,12 +1656,12 @@ fn compare(
         let tick = interval.ticks().next().expect("one tick");
         let before = set.rows().to_vec();
         let expected = model.tick(&batch(&lists));
-        let got = set.propose(tick, &batch(&lists)).map(|proposal| answer(&proposal));
+        let got = set.propose(tick, &batch(&lists), &mut draft).map(|proposal| answer(&proposal));
         assert_eq!(set.rows(), before, "only a commit changes the group");
         for list in &mut lists {
             director.shuffle(list);
         }
-        let shuffled = set.propose(tick, &batch(&lists)).map(|proposal| {
+        let shuffled = set.propose(tick, &batch(&lists), &mut draft).map(|proposal| {
             let answer = answer(&proposal);
             proposal.commit();
             answer
@@ -1614,11 +1672,14 @@ fn compare(
                 assert_eq!(got_left_out, left_out);
                 agree(&rows, &next);
                 check_rows(&before, &rows);
+                let spent = |rows: &[Row]| rows.iter().map(|row| cost(row.contact().spec())).sum::<usize>();
+                assert!(spent(&rows) <= budget, "{} of {budget}", spent(&rows));
                 for why in left_out.values() {
                     count(match why {
                         LeftOut::Outranked { .. } => "outranked",
                         LeftOut::Waiting => "waiting",
                         LeftOut::Over => "over",
+                        LeftOut::NoRoom(Cap::Budget) => "left out for its cost",
                         LeftOut::NoRoom(_) => "left out for room",
                         LeftOut::StaleEnd => "stale end",
                         LeftOut::Changed => "changed",
@@ -1644,6 +1705,7 @@ fn compare(
                 let BatchError::Mandatory { contact, why } = one else { panic!("{one:?}") };
                 count(match why {
                     LeftOut::Outranked { .. } => "conflict",
+                    LeftOut::NoRoom(Cap::Budget) => "refused for its cost",
                     LeftOut::NoRoom(_) => "refused for room",
                     LeftOut::NoEffector => "refused for no effector",
                     why => panic!("no reason to refuse: {why:?}"),
@@ -1712,7 +1774,7 @@ fn add_up(runs: impl Iterator<Item = BTreeMap<&'static str, u32>>) -> BTreeMap<&
 
 #[test]
 fn a_small_group_does_as_the_model_says() {
-    let all = add_up((0..100).map(|seed| compare(seed, 10, 2, FEW, 200, 40)));
+    let all = add_up((0..100).map(|seed| compare(seed, 10, 2, FEW, 200, 40, usize::MAX)));
     let wanted = [
         "taken",
         "taken over",
@@ -1732,7 +1794,147 @@ fn a_small_group_does_as_the_model_says() {
 
 #[test]
 fn a_crowded_group_does_as_the_model_says() {
-    let all = add_up((0..10).map(|seed| compare(100 + seed, 220, 6, EVERY, 100, 400)));
+    let all = add_up((0..10).map(|seed| compare(100 + seed, 220, 6, EVERY, 100, 400, usize::MAX)));
     let wanted = ["taken", "taken over", "waiting", "outranked", "left out for room", "refused for room"];
     assert_seen(&all, &wanted);
+}
+
+#[test]
+fn a_group_on_a_budget_does_as_the_model_says() {
+    let all = add_up((0..100).map(|seed| compare(200 + seed, 10, 2, FEW, 200, 40, 18)));
+    let wanted = ["taken", "taken over", "waiting", "left out for its cost", "refused for its cost"];
+    assert_seen(&all, &wanted);
+}
+
+#[test]
+fn what_costs_too_much_is_left_out() {
+    let mut group = Group::within(Budget { most: 11, cost });
+    let on = |number: u16, flags| {
+        let part = [LEFT_PALM, RIGHT_PALM, PELVIS][usize::from(number) - 1];
+        ContactSpec { flags, ..spec(number, ContactKind::Touch, anchor(member(0), part), FLOOR) }
+    };
+    let (plain, turned) = (ContactFlags::NONE, ContactFlags::ALIGN_FRAME);
+    let no_room = LeftOut::NoRoom(Cap::Budget);
+    // Three and six are nine. The third would make it twelve.
+    let asked = [on(1, plain), on(2, turned), on(3, plain)];
+    assert_eq!(group.tick(&asked.map(follow)), [(3, no_room)]);
+    let needed = required(asked[2]);
+    let refused = group.try_tick(&Batch {
+        runtime: &[required(asked[0]), required(asked[1]), needed].map(follow),
+        ..Batch::default()
+    });
+    assert_eq!(refused, Err(BatchError::Mandatory { contact: key(needed), why: no_room }));
+    // Two change places. The first turns once the second doesn't any more.
+    let swapped = [on(1, turned), on(2, plain)].map(follow);
+    let mut turned_ones = || {
+        assert_eq!(group.tick(&swapped), []);
+        let is_turned = |row: &Row| row.contact().spec().flags.contains(turned);
+        group.set.rows().iter().map(is_turned).collect::<Vec<_>>()
+    };
+    assert_eq!(turned_ones(), [false, false]);
+    assert_eq!(turned_ones(), [true, false]);
+}
+
+/// It isn't kept as it was, though there would be room for that.
+#[test]
+fn a_contact_that_is_to_turn_and_no_longer_fits_lets_go() {
+    let mut group = Group::within(Budget { most: 7, cost });
+    let touch = |number, part| spec(number, ContactKind::Touch, anchor(member(0), part), FLOOR);
+    let (first, second) = (touch(1, LEFT_PALM), touch(2, RIGHT_PALM));
+    for _ in 0..20 {
+        assert_eq!(group.tick(&[first, second].map(follow)), []);
+    }
+    let turned = ContactSpec { flags: ContactFlags::ALIGN_NORMAL, ..second };
+    for _ in 0..20 {
+        assert_eq!(group.tick(&[first, turned].map(follow)), [(2, LeftOut::NoRoom(Cap::Budget))]);
+    }
+    assert_eq!(group.weights(), [(1, FULL)]);
+}
+
+/// What was pinned slides once there's room for that. Until then it's as it was.
+#[test]
+fn a_pinned_contact_slides_once_there_is_room() {
+    let mut group = Group::within(Budget { most: 6, cost });
+    let touch = |number, part| spec(number, ContactKind::Touch, anchor(member(0), part), FLOOR);
+    let pinned = ContactSpec { slide: 0.02, flags: ContactFlags::PIN_TANGENT, ..touch(1, LEFT_PALM) };
+    let other = touch(2, RIGHT_PALM);
+    assert_eq!(group.tick(&[pinned, other].map(follow)), []);
+    let free = ContactSpec { flags: ContactFlags::NONE, ..pinned };
+    let mut alone = 0;
+    for _ in 0..20 {
+        // The two don't fit any more, and the other takes its time to let go.
+        assert_eq!(group.tick(&[free, other].map(follow)), [(2, LeftOut::NoRoom(Cap::Budget))]);
+        let specs: Vec<_> = group.set.rows().iter().map(|row| *row.contact().spec()).collect();
+        assert!(specs.iter().map(cost).sum::<usize>() <= 6);
+        assert_eq!(specs[0].flags.contains(ContactFlags::PIN_TANGENT), specs.len() == 2);
+        alone += usize::from(specs.len() == 1);
+    }
+    assert!((1..20).contains(&alone), "alone for {alone} ticks");
+}
+
+/// Others come and go without a pause, so something is always letting go, and never enough of it at once.
+#[test]
+fn a_contact_turns_though_others_come_and_go() {
+    let dear = |spec: &ContactSpec| if spec.flags.contains(ContactFlags::ALIGN_FRAME) { 5 } else { 1 };
+    let mut group = Group::within(Budget { most: 8, cost: dear });
+    let touch = |number, who, part| spec(number, ContactKind::Touch, anchor(member(who), part), FLOOR);
+    // One is asked for over nine ticks, and its part again eighteen later.
+    let other = |turn: usize| {
+        let part = [RIGHT_PALM, LEFT_HEEL, PELVIS][turn / 3 % 3];
+        let generation = turn as u32 / 20;
+        ContactSpec { generation, ..touch(2 + (turn % 20) as u16, (turn % 3) as u8, part) }
+    };
+    let first = touch(1, 0, LEFT_PALM);
+    let three = |turn: usize| [other(turn), other(turn + 1), other(turn + 2)];
+    let with = |first: ContactSpec, turn: usize| {
+        let [a, b, c] = three(turn);
+        [first, a, b, c].map(|spec| Request { let_go_ticks: 12, ..follow(spec) })
+    };
+    let mut turn = 0;
+    for tick in 0..30 {
+        turn = tick / 3;
+        group.tick(&with(first, turn));
+    }
+    let turned = ContactSpec { flags: ContactFlags::ALIGN_FRAME, ..first };
+    let took = (0..200).find(|tick| {
+        group.tick(&with(turned, turn + tick / 3));
+        let first = group.set.rows().iter().find(|row| row.key().contact == id(1));
+        first.is_some_and(|row| row.contact().spec().flags.contains(ContactFlags::ALIGN_FRAME))
+    });
+    assert!(took.is_some_and(|ticks| (1..=24).contains(&ticks)), "it took {took:?}");
+}
+
+#[test]
+fn what_mandatory_contacts_ask_of_one_costs_as_much_as_all_of_it() {
+    let palm = required(spec(1, ContactKind::Touch, anchor(member(0), LEFT_PALM), FLOOR));
+    let again = ContactSpec { id: id(2), flags: palm.flags | ContactFlags::ALIGN_FRAME, ..palm };
+    let asked = [palm, again].map(follow);
+    let batch = Batch { runtime: &asked, ..Batch::default() };
+    assert!(Group::within(Budget { most: 6, cost }).try_tick(&batch).is_ok());
+    let why = LeftOut::NoRoom(Cap::Budget);
+    let refused = Group::within(Budget { most: 5, cost }).try_tick(&batch);
+    assert_eq!(refused, Err(BatchError::Mandatory { contact: key(again), why }));
+}
+
+/// Two mandatory contacts that are one hold as the first does. Once that's over, the second goes on by itself and may slide,
+/// so there has to be room for it from the start.
+#[test]
+fn a_mandatory_contact_has_room_for_what_the_other_leaves_it() {
+    let still = required(spec(1, ContactKind::Touch, anchor(member(0), LEFT_PALM), FLOOR));
+    let slides = ContactSpec { id: id(2), slide: 0.02, ..still };
+    let pinned = ContactSpec { flags: still.flags | ContactFlags::PIN_TANGENT, ..slides };
+    for first in [still, ContactSpec { id: id(1), ..pinned }] {
+        let asked = [first, slides].map(follow);
+        let batch = Batch { runtime: &asked, ..Batch::default() };
+        let why = LeftOut::NoRoom(Cap::Budget);
+        let refused = Group::within(Budget { most: 3, cost }).try_tick(&batch);
+        assert_eq!(refused, Err(BatchError::Mandatory { contact: key(slides), why }));
+        let mut group = Group::within(Budget { most: 4, cost });
+        assert!(group.try_tick(&batch).is_ok());
+        group.set.end(key(first)).expect("it's in force");
+        for _ in 0..20 {
+            assert!(group.try_tick(&batch).is_ok());
+        }
+        assert_eq!(group.set.rows()[0].contact().spec(), &slides);
+    }
 }

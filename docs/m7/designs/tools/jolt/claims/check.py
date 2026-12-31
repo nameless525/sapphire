@@ -158,8 +158,8 @@ CLAIMS = {
     "swing": {
         "swing.plain_frame_low": ("lower stop of a SwingTwist with a half angle of 70 degrees", []),
         "swing.plain_frame_high": ("upper stop of it", []),
-        "swing.turned_frame_low": ("lower stop with the frame turned by 50 degrees", [(D7, r"a range of (−\d+)° to 120° stopped at both bounds")]),
-        "swing.turned_frame_high": ("upper stop with the frame turned by 50 degrees", [(D7, r"a range of −20° to (\d+)° stopped at both bounds")]),
+        "swing.turned_frame_low": ("lower stop with the frame turned by 50 degrees", [(D7, r"Turning the frame on the first body to the middle of a range is exact for swing about one axis alone")]),
+        "swing.turned_frame_high": ("upper stop with the frame turned by 50 degrees", [(D7, r"Turning the frame on the first body to the middle of a range is exact for swing about one axis alone")]),
     },
     "codec": {
         "codec.pile_24.raw": ("most bytes of the contact stream in a tick, 24 bodies", []),

@@ -5,8 +5,8 @@ use std::f32::consts::PI;
 use sapphire_body::{ProxyId, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
-    solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
+    Unsolved, solve,
 };
 use sapphire_math::Vec3;
 
@@ -162,8 +162,9 @@ fn go_through(bench: &mut Bench, scene: &Scene) -> (bool, usize, Option<String>)
     for iterations in 1..=4 {
         let report = bench.solve(scene, iterations);
         left_out += usize::from(report.left_out > 0);
-        if report.gave_up || report.crossing {
-            return (report.crossing, left_out, None);
+        if report.gave_up | report.crossing != 0 {
+            // Of those who gave up it only says more.
+            return (report.crossing & !report.gave_up != 0, left_out, None);
         }
         let after: Vec<_> = bench.poses(scene).iter().map(|pose| capsules(scene, pose)).collect();
         for (n, m) in (0..clips.len()).flat_map(|n| (0..n).map(move |m| (n, m))) {
@@ -208,6 +209,86 @@ fn a_huddle_that_overfills_its_room_stays_apart() {
     }
 }
 
+/// Six who stand half a metre to three quarters from each other, arms over their neighbours' shoulders, have more rows than
+/// their room at every distance. A report says so, and nobody's limb goes through another's unless it says that too.
+#[test]
+fn a_crowd_of_six_goes_through_nobody_without_a_word() {
+    let mut bench = Bench::with(Room::SIX);
+    for apart in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75] {
+        let mut left_out = 0;
+        for up in [0.6, 0.9, 1.2, 1.5] {
+            let scene = huddle(6, apart, up);
+            for tick in (0..60).step_by(12) {
+                let (_, full, two) = go_through(&mut bench, &playing(&scene, tick));
+                assert_eq!(two, None, "{apart}, arms up by {up}, {tick}");
+                left_out += full;
+            }
+        }
+        assert!(left_out > 20, "{apart}: {left_out}");
+    }
+}
+
+/// A solve may do only so much work. One that spends it before it knows what presses gives up, as people packed close do. No
+/// limb goes through another in it without a word.
+#[test]
+fn a_solve_that_has_spent_its_work_gives_up() {
+    let [mut bench, mut whole] =
+        [100_000, Room::SIX.work].map(|work| Bench::with(Room { work, ..Room::SIX }));
+    let mut gave_up = 0;
+    for off in [0.4, 0.5, 0.6, 0.7] {
+        for tick in (0..60).step_by(6) {
+            let scene = playing(&huddle(6, off, 0.3), tick);
+            let (_, _, two) = go_through(&mut bench, &scene);
+            assert_eq!(two, None, "at {off}, {tick}");
+            let report = bench.solve(&scene, 4);
+            assert!(report.cost.is_finite(), "at {off}, {tick}: {report:?}");
+            gave_up += usize::from(report.gave_up != 0 && whole.solve(&scene, 4).gave_up == 0);
+        }
+    }
+    assert!(gave_up > 20, "only {gave_up} gave up");
+}
+
+/// One that spends it with a step done takes no more, and hands out what it would if it were asked for no more.
+#[test]
+fn a_solve_that_has_spent_its_work_takes_fewer_steps() {
+    let mut whole = Bench::new();
+    let mut fewer = 0;
+    for (name, _, scene) in cases() {
+        for work in [30, 100] {
+            let mut bench = Bench::with(Room { work, ..Room::EIGHT });
+            let report = bench.solve(&scene, 8);
+            if report.gave_up != 0 || report.settled {
+                continue;
+            }
+            assert!(report.iterations < 8, "{name} with {work}: {report:?}");
+            assert_eq!(report, whole.solve(&scene, report.iterations), "{name} with {work}");
+            assert_eq!(bench.poses(&scene), whole.poses(&scene), "{name} with {work}");
+            fewer += 1;
+        }
+    }
+    assert_eq!(fewer, 3);
+}
+
+/// Five who each hold both neighbours' shoulders, 70 and 80 cm apart, keep out of each other from tick to tick in their
+/// room. With a matrix of 5,400 numbers they don't.
+#[test]
+fn five_who_hold_each_other_keep_apart() {
+    let mut bench = Bench::with(Room::SIX);
+    for apart in [0.7, 0.8] {
+        let mut scene = huddle(5, apart, 0.0);
+        for hand in scene.goals.iter_mut().filter(|goal| goal.kind == ContactKind::Touch) {
+            (hand.kind, hand.flags, hand.slide) = (ContactKind::Grip, ContactFlags::ALIGN_NORMAL, 0.0);
+        }
+        let mut starts = Vec::new();
+        for tick in 0..40 {
+            let mut now = Scene { starts, ..playing(&scene, tick) };
+            let report = bench.tick(&mut now, 4);
+            assert!(report.gave_up == 0 && report.deepest < 0.01, "{apart}, {tick}: {report:?}");
+            starts = now.starts;
+        }
+    }
+}
+
 /// With no room for every pair the list goes less far than a cold start's step. What goes farther than it is looked at all
 /// the same, so nobody goes through another for being left off it.
 #[test]
@@ -245,7 +326,7 @@ fn a_row_fits_its_room() {
         for tick in [17, 40] {
             for iterations in [4, 8] {
                 let report = bench.solve(&playing(&scene, tick), iterations);
-                let whole = report.left_out == 0 && !report.crossing && !report.gave_up;
+                let whole = report.left_out == 0 && report.crossing | report.gave_up == 0;
                 assert!(whole, "{count}, {tick}: {report:?}");
             }
         }
@@ -259,7 +340,7 @@ fn a_report_says_when_retakes_ran_out() {
     let mut bench = Bench::with(Room { rows: 130, ..Room::SIX });
     for tick in [0, 12, 24, 36, 48] {
         let report = bench.solve(&playing(&huddle(5, 0.4, 0.3), tick), 1);
-        assert!(report.crossing && !report.gave_up, "{tick}: {report:?}");
+        assert!(report.crossing != 0 && report.gave_up == 0, "{tick}: {report:?}");
     }
 }
 
@@ -283,7 +364,7 @@ fn a_report_says_how_deep_anybody_is() {
     let [told, found] = [bench.solve(&two, 0).deepest, deepest(&two, &two.targets)];
     assert!(found > 0.05 && (told - found).abs() < 1e-4, "{told}, and it's {found}");
     // What nothing here can move isn't anybody's to mend.
-    two.free = vec![Free::NONE; 2];
+    two.free = vec![stock_still(); 2];
     assert_eq!(bench.solve(&two, 8).deepest, 0.0);
 
     let [whole, faint, held] =
@@ -349,6 +430,70 @@ fn clips_that_overlap_are_moved_apart() {
     }
 }
 
+/// Of somebody who is gone only the places are left that others hold: the rest stand as if those were in the world, though
+/// one stands right where the body was. With the body there they don't.
+#[test]
+fn nobody_keeps_out_of_a_member_who_is_gone() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0), (0.1, 0.15, 0.0)]);
+    let hand = scene.grip((0, "palm", Left), (2, "palm", Left));
+    let chests = [on(0, 1.0, "chest", Left), on(2, 1.0, "chest", Left)];
+    scene.add(Goal { gap: 0.3, ..goal(ContactKind::KeepOut, chests) });
+    scene.free[2] = stock_still();
+    let held = whereabouts(&scene.targets, &scene.goals[hand].ends[1]);
+
+    let mut without = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0)]);
+    without.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Left), Site::At(held)]));
+    let report = bench.solve(&without, 200);
+    assert!(report.settled && report.deepest < 1e-3, "{report:?}");
+    let expected = bench.poses(&without);
+    let off = |bench: &Bench, scene: &Scene| {
+        let poses = bench.poses(scene);
+        (0..2).map(|m| apart(&expected[m], &poses[m])).fold(0.0, f32::max)
+    };
+    bench.solve(&scene, 200);
+    let there = off(&bench, &scene);
+    assert!(there > 0.05, "the body moves nobody: {there}");
+    scene.gone = 0b100;
+    let report = bench.solve(&scene, 200);
+    assert!(report.settled && report.deepest < 1e-3, "{report:?}");
+    let gone = off(&bench, &scene);
+    assert!(gone < 1e-4, "{gone}");
+}
+
+/// Somebody who is gone and still moves keeps out of nothing, not of an obstacle and not of themselves.
+#[test]
+fn a_member_who_is_gone_keeps_out_of_nothing() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let at = scene.targets[0][0];
+    scene.obstacles.push(Obstacle { shape: Solid::Capsule { half: 0.1, radius: 0.2 }, at, key: 1 });
+    let [there, gone] = [0, 1].map(|gone| {
+        scene.gone = gone;
+        bench.solve(&scene, 200);
+        apart(&scene.targets[0], &bench.poses(&scene)[0])
+    });
+    assert!(there > 0.05 && gone < 1e-5, "{there}, {gone}");
+}
+
+/// Nor does somebody who is gone hold up a step that goes farther than a list with room for few pairs.
+#[test]
+fn a_long_step_goes_through_a_member_who_is_gone() {
+    let mut bench = Bench::with(Room { pairs: 60, ..Room::FOUR });
+    let mut reach = |x: f32, z: f32, gone: u8| {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (x, z, 0.0)]);
+        scene.goals.retain(|goal| matches!(goal.ends[0], Site::On { member: 0, .. }));
+        (scene.free[1], scene.gone) = (stock_still(), gone);
+        let there = Place { point: Vec3::new(0.2, 1.3, 0.9), normal: Vec3::Z, tangent: Vec3::Y };
+        scene.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Left), Site::At(there)]));
+        bench.solve(&scene, 1);
+        bench.poses(&scene)[0]
+    };
+    let free = reach(4.0, 0.0, 0b00);
+    let [there, gone] = [0b00, 0b10].map(|gone| apart(&free, &reach(0.0, 0.45, gone)));
+    assert!(there > 0.2 && gone < 1e-5, "{there}, {gone}");
+}
+
 /// What a clip has of its own body stays as it is, however deep an arm is in the side.
 #[test]
 fn a_clip_may_touch_itself() {
@@ -395,10 +540,7 @@ fn a_keep_out_sets_how_near_two_come() {
             assert!(report.settled && report.deepest < 1e-4, "{asked}, {weight}: {report:?}");
             let wanted = free.max(asked * weight);
             assert!((found - wanted).abs() < 1e-3, "{asked}, {weight}: {found}, not {wanted}");
-            assert!(
-                (met.gap - (asked - found).max(0.0)).abs() < 1e-4 && met.pull == 0.0,
-                "{asked}, {weight}: {met:?}"
-            );
+            assert!((met.gap - (asked - found).max(0.0)).abs() < 1e-4, "{asked}, {weight}: {met:?}");
         }
     }
 
@@ -500,7 +642,7 @@ fn two_deep_in_each_other_come_out() {
             let report = bench.solve(&scene, iterations);
             let poses = bench.poses(&scene);
             let deep = deepest(&scene, &poses);
-            assert!(deep < most && !report.gave_up, "{off} at {iterations}: {deep}, {report:?}");
+            assert!(deep < most && report.gave_up == 0, "{off} at {iterations}: {deep}, {report:?}");
             assert!(bench.widest(&scene) < 0.03, "{off} at {iterations}: {}", bench.widest(&scene));
             for (pose, target) in poses.iter().zip(&scene.targets) {
                 let moved = pose[0].translation.distance(target[0].translation);
@@ -527,14 +669,17 @@ fn on_one_spot_everybody_still_has_a_pose() {
                 scene.goals.clear();
             }
             let report = bench.solve(&scene, 8);
-            assert!(report.settled || report.iterations == 8 || report.gave_up, "{places:?}: {report:?}");
+            assert!(
+                report.settled || report.iterations == 8 || report.gave_up != 0,
+                "{places:?}: {report:?}"
+            );
             for (pose, target) in bench.poses(&scene).iter().zip(&scene.targets) {
                 assert!(pose.iter().all(|frame| frame.translation.is_finite() && frame.rotation.is_finite()));
                 let moved = pose[0].translation.distance(target[0].translation);
                 assert!(moved < 0.3, "{places:?}: {moved}, {report:?}");
             }
             let met = (0..scene.goals.len()).map(|goal| bench.out.goal(goal));
-            assert!(report.cost.is_finite() && met.into_iter().all(|met| (met.gap + met.pull).is_finite()));
+            assert!(report.cost.is_finite() && met.into_iter().all(|met| met.gap.is_finite()));
             let first = bits(&scene, &bench, &report);
             let again = bench.solve(&scene, 8);
             assert_eq!(bits(&scene, &bench, &again), first, "{places:?}");

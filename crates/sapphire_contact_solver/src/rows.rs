@@ -20,7 +20,7 @@ use crate::pairs::{self, Name, Near, PAST, Pairs};
 use crate::problem::{Goal, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
-use crate::slide::{Slides, Stand};
+use crate::slide::{Slides, Stand, may_slide};
 use crate::spread::{Spread, spread, spread_below};
 use crate::tuning::{
     FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, KEEP_SOFTNESS, LEAST_GIVE, LEAST_STIFFNESS,
@@ -250,6 +250,14 @@ impl<R: Real> Row<R> {
         }
     }
 
+    /// Whom it's on, a bit each.
+    pub fn members(&self) -> u8 {
+        match &self.push {
+            Push::Ends(ends) => ends.iter().flatten().fold(0, |who, end| who | 1 << end.on.member()),
+            Push::Joints { on, .. } => 1 << on.member(),
+        }
+    }
+
     /// Whether it keeps those two off each other: at an end that goes past the other, or anywhere.
     fn is_of(&self, two: [Name; 2], at: u8) -> bool {
         matches!(self.why, Why::Pair { pair, place } if pair == two && (at != PAST || place == PAST))
@@ -349,6 +357,26 @@ enum Facing {
     Frames,
 }
 
+impl Facing {
+    const fn of(flags: ContactFlags) -> Self {
+        if flags.contains(ContactFlags::ALIGN_FRAME) {
+            Self::Frames
+        } else if flags.contains(ContactFlags::ALIGN_NORMAL) {
+            Self::Normals
+        } else {
+            Self::Any
+        }
+    }
+
+    const fn rows(self) -> usize {
+        match self {
+            Self::Any => 0,
+            Self::Normals => 2,
+            Self::Frames => 3,
+        }
+    }
+}
+
 /// The turn that would bring a goal's first end round to face its second.
 #[derive(Clone, Copy, Debug)]
 struct Turn<R> {
@@ -381,10 +409,6 @@ impl<R: Real> Turn<R> {
         Self { sine: turn.sine.times(half), cosine: turn.cosine * half, ..turn }
     }
 
-    fn angle(&self) -> R {
-        self.sine.length().atan2(self.cosine)
-    }
-
     /// Twice the sine of half its angle, along its axis. For a small turn that's the angle, and it grows all the way to
     /// a half turn, where the sine alone is nothing again.
     fn whole(&self) -> Vector<R> {
@@ -404,11 +428,24 @@ const SLIDING_ROWS: usize = 2;
 /// Those that hold it back where these two are round. They come after all the rest of the goal's.
 const ROUND_ROWS: usize = 2;
 
+impl Goal {
+    /// How many of a [`Room`]'s rows such a goal takes at most, for whoever has to count before there's a problem. One that
+    /// weighs nothing takes none.
+    #[must_use]
+    pub const fn rows(kind: ContactKind, flags: ContactFlags, slide: f32) -> usize {
+        if matches!(kind, ContactKind::KeepOut) {
+            return 0;
+        }
+        let place = if may_slide(flags, slide) { SLIDING_ROWS + ROUND_ROWS } else { PINNED_ROWS };
+        place + Facing::of(flags).rows()
+    }
+}
+
 /// A goal, ready to use.
 #[derive(Clone, Debug)]
 pub(crate) struct Aim<R> {
     /// Its place in the problem's list.
-    pub goal: usize,
+    pub goal: u16,
     ends: [Spot<R>; 2],
     gap: R,
     slides: Option<Slides<R>>,
@@ -429,25 +466,16 @@ pub(crate) struct Miss<R> {
     pub way: Vector<R>,
     /// How far it has slid.
     pub slid: R,
-    /// The angle its facing is off by, in radians.
-    pub turn: R,
 }
 
 impl<R: Real> Aim<R> {
     fn new(at: usize, goal: &Goal, figures: &[Figure<R>]) -> Self {
-        let facing = if goal.flags.contains(ContactFlags::ALIGN_FRAME) {
-            Facing::Frames
-        } else if goal.flags.contains(ContactFlags::ALIGN_NORMAL) {
-            Facing::Normals
-        } else {
-            Facing::Any
-        };
         Self {
-            goal: at,
+            goal: at as u16,
             ends: [Spot::new(&goal.ends[0], figures), Spot::new(&goal.ends[1], figures)],
             gap: R::of(goal.gap),
             slides: Slides::new(goal, figures),
-            facing,
+            facing: Facing::of(goal.flags),
             hold: hold(goal.kind),
             weight: R::of(goal.weight.share()),
             rows: 0..0,
@@ -458,11 +486,6 @@ impl<R: Real> Aim<R> {
     /// Whose joints its two ends hang from.
     pub fn movers(&self) -> [Option<On>; 2] {
         [self.ends[0].mover, self.ends[1].mover]
-    }
-
-    /// Whose they are, whether they move or not.
-    pub fn members(&self) -> [Option<usize>; 2] {
-        [&self.ends[0], &self.ends[1]].map(|end| end.on.map(On::member))
     }
 
     /// Whether any joint changes it: its ends aren't one rigid part, nor both held.
@@ -498,15 +521,11 @@ impl<R: Real> Aim<R> {
     pub fn miss(&self, figures: &[Figure<R>]) -> Miss<R> {
         let [at, wanted] = self.places(figures);
         let stand = self.stand(figures);
-        let turn = match self.facing {
-            Facing::Any => R::ZERO,
-            _ => self.turn(self.first_frame(figures), stand.as_ref(), figures).angle(),
-        };
         let (way, slid) = match stand {
             Some(stand) => (stand.way(), stand.slid),
             None => (at - wanted, R::ZERO),
         };
-        Miss { way, slid, turn }
+        Miss { way, slid }
     }
 
     /// The first end's normal, its tangent and what's square to both.
@@ -529,15 +548,6 @@ impl<R: Real> Aim<R> {
         } else {
             Turn::of_one(from[0], into, from[1])
         }
-    }
-
-    /// How hard it pulls, all its place's rows together. The last step may have reckoned with more than the most it may:
-    /// its end was set by how far the place was off before that step.
-    pub fn pull(&self, rows: &[Row<R>]) -> R {
-        let place = &rows[self.rows.clone()];
-        let squared =
-            place.iter().take(self.place_rows()).fold(R::ZERO, |sum, row| sum + row.pull * row.pull);
-        squared.sqrt().min(self.most_pulls()[0])
     }
 
     /// All its rows' places, with those that only hold it back.
@@ -683,6 +693,8 @@ pub(crate) struct Crossed {
     pub left_out: usize,
     /// Whether one went that others stood behind on the list.
     pub moved_up: bool,
+    /// Whose they are, a bit each.
+    pub members: u8,
 }
 
 /// Every row of a solve, in the order they are solved in: goals by member and then key, those between members last,
@@ -719,6 +731,13 @@ impl<R: Real> Rows<R> {
         }
     }
 
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(room: Room) -> usize {
+        room.goals * size_of::<Aim<R>>()
+            + room.rows * (size_of::<Row<R>>() + size_of::<(u32, R)>())
+            + room.members * size_of::<[[R; SIDES]; SEGMENTS]>()
+    }
+
     /// Takes the goals of a problem, and lists their rows, still empty.
     pub fn take(&mut self, goals: &[Goal], figures: &[Figure<R>]) -> Result<(), Unsolved> {
         self.aims.clear();
@@ -729,7 +748,7 @@ impl<R: Real> Rows<R> {
             [Some(a), Some(b)] if a.member() != b.member() => MEMBERS,
             [a, b] => a.or(b).map_or(MEMBERS, On::member),
         };
-        self.aims.sort_unstable_by_key(|aim| (member_of(aim), goals[aim.goal].key));
+        self.aims.sort_unstable_by_key(|aim| (member_of(aim), goals[usize::from(aim.goal)].key));
 
         self.list.clear();
         self.pushed.clear();
@@ -741,12 +760,7 @@ impl<R: Real> Rows<R> {
             if !aim.can_change() || aim.weight <= R::ZERO {
                 continue;
             }
-            let facing = match aim.facing {
-                Facing::Any => 0,
-                Facing::Normals => 2,
-                Facing::Frames => 3,
-            };
-            let count = aim.place_rows() + facing;
+            let count = aim.place_rows() + aim.facing.rows();
             aim.rows = next..next + count;
             next = aim.all_rows().end;
             let member = member_of(aim);
@@ -868,7 +882,6 @@ impl<R: Real> Rows<R> {
         pairs: &mut Pairs<R>,
         free: &mut [[Spread<R>; SEGMENTS]],
     ) -> usize {
-        self.keep_pulls();
         let of_goals = self.of_goals();
         self.list.truncate(of_goals);
         self.apart = of_goals..of_goals;
@@ -948,7 +961,7 @@ impl<R: Real> Rows<R> {
         pairs: &Pairs<R>,
         spreads: &mut [[Spread<R>; SEGMENTS]],
     ) -> Crossed {
-        let mut crossed = Crossed { left_out: 0, moved_up: false };
+        let mut crossed = Crossed { left_out: 0, moved_up: false, members: pairs.who_crossed() };
         let mut added = 0;
         for near in pairs.crossed(figures) {
             // One that waited has waited long enough.
@@ -1062,8 +1075,8 @@ impl<R: Real> Rows<R> {
         )
     }
 
-    /// Keeps what each limit pulled with, by its joint: the next list has others.
-    fn keep_pulls(&mut self) {
+    /// Keeps what each limit and pair pulled with: the next list has others.
+    pub fn keep_pulls(&mut self) {
         for (m, held) in self.held.iter_mut().enumerate() {
             *held = [[R::ZERO; SIDES]; SEGMENTS];
             for row in &self.list[self.limits[m].clone()] {
@@ -1083,6 +1096,38 @@ impl<R: Real> Rows<R> {
             }
         }
         // They come in that order but for the last few, which a step would have crossed.
+        self.pushed.sort_unstable_by_key(|&(order, _)| order);
+    }
+
+    /// The sides on which each of a member's joints pressed against its limit in the last step, a bit each.
+    pub fn pressed(&self, member: usize) -> [u8; SEGMENTS] {
+        self.held[member].map(|sides| {
+            (0..SIDES).filter(|&side| sides[side] > R::ZERO).fold(0, |bits, side| bits | 1 << side)
+        })
+    }
+
+    /// The pairs that pushed in the last step, at which place and how hard.
+    pub fn pushed(&self) -> impl Iterator<Item = ([Name; 2], u8, R)> + '_ {
+        self.pushed.iter().map(|&(order, pull)| {
+            let [_, a, b, place] = order.to_be_bytes();
+            ([a, b], place, pull)
+        })
+    }
+
+    /// Goes on from what an earlier solve ended with: `pressed` is what [`Self::pressed`] gave for each member.
+    pub fn go_on(
+        &mut self,
+        pressed: impl Iterator<Item = (usize, [u8; SEGMENTS])>,
+        pushed: impl Iterator<Item = ([Name; 2], u8, R)>,
+    ) {
+        for (member, joints) in pressed {
+            // Whether it presses is all that anybody asks of it before it's worked out again.
+            self.held[member] = joints
+                .map(|bits| std::array::from_fn(|side| if bits >> side & 1 != 0 { R::ONE } else { R::ZERO }));
+        }
+        // They may be from a larger room.
+        let pushed = pushed.take(self.most[0]);
+        self.pushed.extend(pushed.map(|(pair, place, pull)| (order(pair, place), pull)));
         self.pushed.sort_unstable_by_key(|&(order, _)| order);
     }
 

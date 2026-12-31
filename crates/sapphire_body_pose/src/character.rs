@@ -240,6 +240,12 @@ impl CharacterPose {
         }
     }
 
+    /// Whether this shows a body that the simulation solved, which presentation mayn't move.
+    #[must_use]
+    pub fn shows_a_solved_body(&self) -> bool {
+        self.cosmetic_protection.is_some()
+    }
+
     /// Returns a detached presentation pose to ordinary constraint evaluation.
     pub fn clear_body_presentation(&mut self) {
         self.cosmetic_protection = None;

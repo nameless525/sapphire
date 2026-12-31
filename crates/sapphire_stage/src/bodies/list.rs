@@ -15,6 +15,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_ground::Ground;
 use sapphire_math::{Mat4, Vec3};
 
+use super::joined::Joins;
 use super::read::Outcome;
 use crate::anim_levels::AnimPace;
 use crate::extract::RenderTransform;
@@ -28,6 +29,15 @@ pub struct Listed {
     /// Whether it's posed this frame, and at what level. The one place that says so: whatever is to pace characters
     /// together changes it here, before anything has acted on it.
     pub pace: AnimPace,
+    /// Its own clock's time this frame, in ticks, whether or not it's posed. None for whoever plays on no clock.
+    pub ticks: Option<f64>,
+    /// Whether a ragdoll has it or is to have it from this frame on. Then nobody else moves it.
+    pub falls: bool,
+    /// Whether it lies where it fell, and keeps that pose whatever its pace: so nobody else can go by that.
+    pub lies: bool,
+    /// Whether its pass has stood it somewhere else at once, or started it afresh. Its graph hears of that with its next
+    /// pose, but whoever it's joined with can't wait for that.
+    pub cut: bool,
     /// What its frame did, once it's posed. Read from a [`Finished`](super::Finished) frame, as its pose is.
     pub(super) outcome: Outcome,
 }
@@ -36,7 +46,17 @@ impl Listed {
     /// `entity` standing at `root`, holding the pose it has until its pass says more of it.
     #[must_use]
     pub fn standing(entity: Entity, root: Mat4) -> Self {
-        Self { entity, root, pace: AnimPace::Hold { off_screen: false }, outcome: Outcome::default() }
+        let pace = AnimPace::Hold { off_screen: false };
+        Self {
+            entity,
+            root,
+            pace,
+            ticks: None,
+            falls: false,
+            lies: false,
+            cut: false,
+            outcome: Outcome::default(),
+        }
     }
 
     /// Draws it where it stands, by its own `transform`: touched only when it moved, since extraction watches it.
@@ -83,6 +103,11 @@ impl List {
         self.lines
     }
 
+    /// Everyone's lines to change, and the ground they're on.
+    pub(super) fn parts(&mut self) -> (&mut [Listed], &Ground) {
+        (&mut self.lines, &self.ground)
+    }
+
     /// The ground everyone in the frame is on.
     #[must_use]
     pub fn ground(&self) -> &Ground {
@@ -123,8 +148,13 @@ impl List {
     }
 
     fn of_mut(&mut self, entity: Entity) -> Option<&mut Listed> {
-        self.lines.iter_mut().find(|listed| listed.entity == entity)
+        line_of_mut(&mut self.lines, entity)
     }
+}
+
+/// `entity`'s line in `lines`, to change.
+pub(super) fn line_of_mut(lines: &mut [Listed], entity: Entity) -> Option<&mut Listed> {
+    lines.iter_mut().find(|listed| listed.entity == entity)
 }
 
 /// `entity`'s line in `lines`.
@@ -134,34 +164,40 @@ pub(super) fn line_of(lines: &[Listed], entity: Entity) -> Option<&Listed> {
 
 /// Everyone in a frame while their poses move. Who's here and where each stands is settled: a pose is solved for a
 /// place, so nobody is added or moved from now on. What posing each of them did is noted here.
-#[derive(Debug)]
-pub struct Posing(List);
+pub struct Posing {
+    list: List,
+    /// The groups, while the frame has them: nobody joins or leaves one from here until everyone's finished.
+    joins: Option<Box<Joins>>,
+}
 
 impl Posing {
-    /// Every pass has listed whom it has in `everyone`.
-    pub(crate) fn new(everyone: List) -> Self {
-        Self(everyone)
+    /// Every pass has listed whom it has in `everyone`, so who's joined with whom this frame is settled.
+    pub(crate) fn new(mut everyone: List, mut joins: Option<Box<Joins>>, world: &mut World) -> Self {
+        if let Some(joins) = &mut joins {
+            joins.settle(world, &mut everyone);
+        }
+        Self { list: everyone, joins }
     }
 
-    pub(super) fn into_list(self) -> List {
-        self.0
+    pub(super) fn into_parts(self) -> (List, Option<Box<Joins>>) {
+        (self.list, self.joins)
     }
 
     /// `entity`'s line: `None` for whoever isn't in the frame.
     #[must_use]
     pub fn of(&self, entity: Entity) -> Option<&Listed> {
-        self.0.of(entity)
+        self.list.of(entity)
     }
 
     /// The ground everyone in the frame is on, whichever job asks.
     #[must_use]
     pub fn ground(&self) -> &Ground {
-        self.0.ground()
+        self.list.ground()
     }
 
     /// Notes what posing `entity` did, for whoever reads the frame once it's finished.
     pub fn note(&mut self, entity: Entity, outcome: Outcome) {
-        if let Some(listed) = self.0.of_mut(entity) {
+        if let Some(listed) = self.list.of_mut(entity) {
             listed.outcome = outcome;
         }
     }
@@ -169,7 +205,7 @@ impl Posing {
     /// Moves `entity` to `root`, for the one pose that ends somewhere else than it was listed: a clip whose fall
     /// was lost in the air.
     pub(crate) fn hand_back(&mut self, entity: Entity, root: Mat4) {
-        if let Some(listed) = self.0.of_mut(entity) {
+        if let Some(listed) = self.list.of_mut(entity) {
             listed.root = root;
         }
     }

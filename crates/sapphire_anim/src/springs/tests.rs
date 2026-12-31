@@ -226,6 +226,28 @@ fn springs_at_30_60_and_120_hz() {
     }
 }
 
+/// Somebody else moves the body under a pose that the springs have written, and the animation gives nothing. The hair
+/// hangs as if the animation had moved it there, and isn't bent further by where it was drawn.
+#[test]
+fn a_body_moved_under_the_springs_is_read_again() {
+    let sways_on = |ticks: f64| Posed { chest: sway(ticks).chest, ..sway(60.0) };
+    let [mut evaluated, mut moved] = [(); 2].map(|()| Character::new(&hair(), Substeps::Two));
+    for character in [&mut evaluated, &mut moved] {
+        (0..=60).for_each(|tick| _ = character.frame(sway, f64::from(tick)));
+    }
+    for tick in 61..=150 {
+        let ticks = f64::from(tick);
+        evaluated.frame(sways_on, ticks);
+        moved.pose.locals_mut()[1].rotation = sways_on(ticks).chest;
+        moved.pose.finish();
+        moved.springs.read_again();
+        let frame = moved.frame_at(ticks, false, true);
+        moved.springs.update(&mut moved.pose, &frame);
+        let apart = evaluated.world_of(TIP).distance(moved.world_of(TIP));
+        assert!(apart < 1e-5, "{apart} m apart at {tick}");
+    }
+}
+
 /// How a test's character is driven a frame: leading, or taking a turn every `n`th frame and waiting
 /// between.
 #[derive(Clone, Copy, Debug)]

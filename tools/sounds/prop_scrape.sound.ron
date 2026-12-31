@@ -1,0 +1,15 @@
+// A wooden crate dragged over a stone floor (M7 D3b): a rasp that catches ten times a second, four seconds round. A
+// placeholder: a recording replaces it.
+(
+    type: "sapphire::soundgen::Sound",
+    version: 1,
+    data: (
+        path: "audio/generated/props/scrape.ogg",
+        sound: Stem((
+            tempo_bpm: 150.0,
+            beats_per_bar: 5,
+            bars: 2,
+            part: Rub((corner_hz: 1800.0, catches_per_beat: 4, knock: 0.12, knock_hz: 320.0, seed: 5171)),
+        )),
+    ),
+)

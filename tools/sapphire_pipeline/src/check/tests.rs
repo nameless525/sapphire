@@ -900,7 +900,7 @@ fn a_zone_s_bad_prop_kind_is_refused_by_its_field() {
         )
     };
     fs::create_dir_all(tree.root().join("props")).unwrap();
-    fs::write(tree.root().join("props/ball.prop.ron"), kind("2.0")).unwrap();
+    fs::write(tree.root().join("props/ball.prop.ron"), kind("20.0")).unwrap();
     fs::write(tree.root().join("props/air.prop.ron"), kind("0.0")).unwrap();
     for name in ["ball", "air", "gone"] {
         let text = format!(

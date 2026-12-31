@@ -1,0 +1,13 @@
+// `game/game_app/tests/zone_trip.rs` plays its recording on a stage. Zone 0 is the hub.
+(
+    type: "sapphire::gameplay::InputsDocument",
+    version: 1,
+    data: (
+        about: "the player does as in `coopers-yard`, and goes to the hub while the stack comes down",
+        like: "coopers-yard",
+        ticks: 330,
+        commands: [
+            (250, EnterZone(zone: 0, spawner: 0)),
+        ],
+    ),
+)

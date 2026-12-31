@@ -1196,7 +1196,14 @@ mod size_tests {
     struct Wide(#[expect(dead_code, reason = "only its size matters")] [u8; 64 * 1024]);
 
     impl SceneShow for Wide {
-        fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+        fn place_props(
+            &mut self,
+            _: f32,
+            _: Option<sapphire_assets::AssetId>,
+            _: &mut sapphire_ground::Placing<'_>,
+        ) -> bool {
+            false
+        }
     }
 
     /// Hooks as large as an app's tools might be.

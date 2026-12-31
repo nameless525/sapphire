@@ -1,7 +1,4 @@
 //! From contacts and feet to what the solver is asked. Nothing else in the crate names an anchor of a body.
-//!
-//! **To come:** a contact's room to slide goes into its goal here, once the solver's goals have one. Until then each is a
-//! pin.
 
 use sapphire_body::{AnchorId, Body, EffectorId, SegmentId};
 use sapphire_contact::{
@@ -11,6 +8,7 @@ use sapphire_contact_solver::{Goal, Place, Site};
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_rotate;
 
+use crate::approach::{Approaches, is_former, out_of};
 use crate::leave::Pose;
 
 /// What the feet stand by: the left heel and ball, then the right.
@@ -81,6 +79,18 @@ pub(crate) fn can_hold<'a>(spec: &ContactSpec, body_of: impl Fn(MemberKey) -> Op
 /// How far the ends of a contact have to go to meet, as the clips have them: half of what's between two hands, as each
 /// goes its half. 0 where an end is on nobody in the solve.
 pub(crate) fn way(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
+    between(spec, figures).map_or(0.0, |(way, are_hands)| if are_hands { way / 2.0 } else { way })
+}
+
+/// How far out from its place a contact comes and goes. Two hands meet in the open, with nothing to get round, and a foot goes
+/// down as its clip has it.
+pub(crate) fn out(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
+    let goes_round = |&(_, are_hands): &(f32, bool)| !are_hands && spec.kind != ContactKind::Support;
+    between(spec, figures).filter(goes_round).map_or(0.0, |(way, _)| out_of(way))
+}
+
+/// How far the ends of a contact are from meeting, and whether both are hands.
+fn between(spec: &ContactSpec, figures: &Figures<'_>) -> Option<(f32, bool)> {
     let end = |end: &ContactEnd| {
         let ContactEnd::Anchor { member, anchor } = *end else { return None };
         let figure = figure(figures, member)?;
@@ -88,9 +98,8 @@ pub(crate) fn way(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
         Some((place, segment.is_hand()))
     };
     let [a, b] = in_order(spec);
-    let (Some((a, a_goes)), Some((b, b_goes))) = (end(&a), end(&b)) else { return 0.0 };
-    let between = a.point.distance(b.point + b.normal * spec.gap);
-    if a_goes && b_goes { between / 2.0 } else { between }
+    let ((a, a_is_hand), (b, b_is_hand)) = (end(&a)?, end(&b)?);
+    Some((a.point.distance(b.point + b.normal * spec.gap), a_is_hand && b_is_hand))
 }
 
 /// A contact's ends, the acting one first.
@@ -114,6 +123,7 @@ pub(crate) struct Asked {
 pub(crate) fn list(
     [before, rows]: [&[Row]; 2],
     share: f32,
+    approaches: &Approaches,
     figures: &Figures<'_>,
     goals: &mut Vec<Goal>,
     asked: &mut Vec<Asked>,
@@ -123,8 +133,8 @@ pub(crate) fn list(
     // How much of each foot the contacts have.
     let mut taken = [[0.0_f32; 2]; MemberKey::SLOTS];
     for row in rows {
-        let is_former = |former: &&Row| former.key() == row.key() || Some(former.key()) == row.took_over();
-        let former = before.iter().find(is_former).map_or(0.0, |former| former.weight().share());
+        let former =
+            before.iter().find(|former| is_former(former, row)).map_or(0.0, |former| former.weight().share());
         let weight = former + (row.weight().share() - former) * share;
         if let Some(effector) = row.effector() {
             for (foot, taken) in FEET.iter().zip(&mut taken[effector.member.slot()]) {
@@ -133,7 +143,7 @@ pub(crate) fn list(
                 }
             }
         }
-        let Some(goal) = contact(row, weight, figures) else { continue };
+        let Some(goal) = contact(row, weight, approaches.out(row, weight), figures) else { continue };
         let spec = row.contact().spec();
         asked.push(Asked {
             key: row.key(),
@@ -147,8 +157,13 @@ pub(crate) fn list(
     }
 }
 
-/// One contact as a goal. None at no weight, and where an end is on nobody in the solve.
-fn contact(row: &Row, weight: f32, figures: &Figures<'_>) -> Option<Goal> {
+/// How many of a solve's rows a contact takes.
+pub(crate) fn rows(spec: &ContactSpec) -> usize {
+    Goal::rows(spec.kind, spec.flags, spec.slide)
+}
+
+/// One contact as a goal, so far `out` from its place. None at no weight, and where an end is on nobody in the solve.
+fn contact(row: &Row, weight: f32, out: f32, figures: &Figures<'_>) -> Option<Goal> {
     let weight = ContactLoad::from_share(weight).ok().filter(|&weight| weight > ContactLoad::ZERO)?;
     let spec = row.contact().spec();
     let site = |end: ContactEnd| {
@@ -163,8 +178,8 @@ fn contact(row: &Row, weight: f32, figures: &Figures<'_>) -> Option<Goal> {
         ends: [site(acting)?, site(surface)?],
         kind: spec.kind,
         flags: spec.flags,
-        gap: spec.gap,
-        slide: 0.0,
+        gap: spec.gap + out,
+        slide: spec.slide,
         weight,
         key: u64::from(key.contact.number()) << 32 | u64::from(key.generation),
     })

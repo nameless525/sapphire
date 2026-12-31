@@ -1,6 +1,7 @@
 //! Body profiles at cook (M7 I2): what each humanoid mesh's body is made of, for poses that touch.
 //!
 //! - [`rig`]: its 19 segments, from its skeleton and that skeleton's ragdoll.
+//! - [`masses`]: what each of them weighs.
 //! - [`skin`]: what of its mesh is its body, as the skeleton rests.
 //! - [`fit`]: the 18 capsules in that skin.
 //! - [`anchors`]: the 67 places on it that a contact can name.
@@ -9,8 +10,8 @@
 //! - [`report`]: how well it all fits, for whoever tunes it.
 //!
 //! Every skinned mesh whose skeleton has a humanoid map cooks one beside it (`lady.sphysique` beside `lady.smesh`),
-//! whether the skeleton is its own or another source's. The masses are the skeleton's ragdoll's ([`crate::ragdoll`]),
-//! after its document. The limits are made here, and nowhere else. `<name>.body.ron` beside the mesh's source ([`document_path`], a
+//! whether the skeleton is its own or another source's. The masses and the limits are made here, and
+//! nowhere else: the skeleton's ragdoll ([`crate::ragdoll`]) says only where its bodies are. `<name>.body.ron` beside the mesh's source ([`document_path`], a
 //! [`PhysiqueOverride`]) changes that mesh's profile alone.
 //!
 //! - **With no document,** a skeleton that makes no body, or none that the format takes, cooks the "none" and a
@@ -51,16 +52,17 @@ pub mod anchors;
 mod figure;
 pub mod fit;
 pub mod limits;
+pub mod masses;
 pub mod parts;
 pub mod report;
 pub mod rig;
 pub mod skin;
 
 /// Reading the body document. Bump it whenever the same document changes a profile differently.
-pub const IMPORTER: Stage = Stage { name: "body document", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "body document", version: 2 };
 /// The fit and the `.sphysique` writer. Bump it whenever they write other bytes, or another report, for the same
 /// mesh, skeleton, ragdoll, clips and document.
-pub const COOKER: Stage = Stage { name: "sphysique", version: 2 };
+pub const COOKER: Stage = Stage { name: "sphysique", version: 3 };
 
 /// A mesh's body profile, beside it.
 pub const RECIPE: Recipe =
@@ -315,6 +317,59 @@ fn thin_enough(body: &rig::Body, field: String, radius: f32) -> Result<(), MakeE
     Err(invalid(field, problem))
 }
 
+/// What `document` says a segment weighs, by the side it says it of: the first of `ids` that it sets.
+fn set_mass(document: &PhysiqueOverride, ids: &[SegmentId]) -> Option<String> {
+    let said = |id: SegmentId| {
+        let other = if document.asymmetric { id } else { id.mirror() };
+        [id, other].into_iter().find(|side| document.masses.contains_key(side))
+    };
+    ids.iter().find_map(|&id| said(id)).map(|id| format!("masses.{id:?}"))
+}
+
+/// Why `document`'s weights make no body, by the one to blame, or why the skeleton and its ragdoll make none.
+fn weights_refused(document: &PhysiqueOverride, error: rig::RigError) -> MakeError {
+    use SegmentId as S;
+    let field = match error {
+        rig::RigError::Ratio { segment, .. } => {
+            set_mass(document, &[segment, segment.parent().unwrap_or(segment)])
+        }
+        rig::RigError::ChestOutside(_) => {
+            set_mass(document, &[S::Chest, S::Neck, S::LeftClavicle, S::RightClavicle, S::Abdomen])
+        }
+        _ => None,
+    };
+    match field {
+        Some(field) => invalid(field, error.to_string()),
+        None => MakeError::Rig(error),
+    }
+}
+
+/// Refuses a weight of `document`'s that throws a hand's middle of mass out of the hand. The hand has what its forearm
+/// leaves of the ragdoll's middle for both, which lies in the hand only while the two weigh about as a person's do.
+fn hands_hold_their_middles(
+    body: &rig::Body,
+    document: &PhysiqueOverride,
+    capsules: &[Capsule; fit::PROXIES],
+) -> Result<(), MakeError> {
+    for [forearm, hand] in
+        [[SegmentId::LeftForearm, SegmentId::LeftHand], [SegmentId::RightForearm, SegmentId::RightHand]]
+    {
+        let Some(field) = set_mass(document, &[forearm, hand]) else { continue };
+        let own = ProxyId::ALL.iter().zip(capsules).filter(|(id, _)| id.segment() == hand);
+        let outside = own.map(|(_, capsule)| capsule.distance(body.segment(hand).center));
+        let outside = outside.fold(f64::INFINITY, f64::min);
+        if outside > 0.0 {
+            let [arm, own] = [forearm, hand].map(|id| body.segment(id).mass);
+            let problem = format!(
+                "with {arm:.2} kg in the forearm and {own:.2} in the hand, the hand's middle of mass would be \
+                 {outside:.2} m outside it: a hand weighs about a quarter of its forearm, so set both"
+            );
+            return Err(invalid(field, problem));
+        }
+    }
+    Ok(())
+}
+
 /// [`in_reach`] of how far the document says each segment's own skin reaches.
 fn skin_in_reach(body: &rig::Body, document: &PhysiqueOverride) -> Result<(), MakeError> {
     let mut within = document.skin.within.iter();
@@ -372,9 +427,10 @@ pub struct Made {
 
 /// The body profile of `source`.
 pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
-    let body = rig::Body::new(source.skeleton, source.bones, source.ragdoll)?;
-    let rest = rig::rest_frames(source.skeleton)?;
     let document = source.document;
+    let body = rig::Body::new(source.skeleton, source.bones, source.ragdoll, &masses::masses(document))
+        .map_err(|error| weights_refused(document, error))?;
+    let rest = rig::rest_frames(source.skeleton)?;
     let alike = !document.asymmetric;
     skin_in_reach(&body, document)?;
     let mut skin = skin::Skin::new(source.mesh, &body, &rest, &choice(document, source.mesh)?);
@@ -396,6 +452,7 @@ pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
         Some(if mirrored { fit::mirrored(set, middle) } else { set })
     });
     let capsules = fit::fit(&body, &skin, alike, &set);
+    hands_hold_their_middles(&body, document, &capsules)?;
     let mut places = anchors::place(&body, &skin, &capsules, alike);
     anchors_in_reach(&body, document, &places)?;
     anchors::set(&mut places, document, &capsules, middle);
@@ -796,6 +853,15 @@ mod tests {
                 "limits: {LeftClavicle: SwingTwist(swing: (0.0, 1.0, 0.0, 1.0), twist: (0.0, 0.0))}",
                 "limits.LeftClavicle",
             ),
+            // The hand's middle of mass would be out in the air, whichever of the two is off and whichever side says it.
+            ("masses: {LeftForearm: 3.0}", "masses.LeftForearm"),
+            ("masses: {RightForearm: 3.0}", "masses.RightForearm"),
+            ("asymmetric: true, masses: {RightForearm: 3.0}", "masses.RightForearm"),
+            ("masses: {LeftHand: 0.1}", "masses.LeftHand"),
+            ("masses: {LeftForearm: 1.0, RightHand: 0.05}", "masses.LeftForearm"),
+            // The chest's, and one far off the segment it hangs from.
+            ("masses: {LeftClavicle: 20.0}", "masses.LeftClavicle"),
+            ("masses: {Head: 60.0}", "masses.Head"),
         ] {
             match figure.try_make(&[], &document(data)).map(|_| ()) {
                 Err(MakeError::Document(PhysiqueDocumentError::Invalid { field: named, .. })) => {
@@ -804,6 +870,9 @@ mod tests {
                 other => panic!("{data}: {other:?}"),
             }
         }
+        // A heavy arm whose hand weighs a quarter of its forearm, as a person's does.
+        let heavy = figure.try_make(&[], &document("masses: {LeftForearm: 3.0, LeftHand: 0.75}"));
+        assert_eq!(heavy.expect("a heavy arm").physique.segments[SegmentId::RightHand.index()].mass, 0.75);
         // A mascot's head, a third of its height.
         let third = figure.body.height() / 3.0;
         let head =

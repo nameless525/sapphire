@@ -329,7 +329,7 @@ fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
     let bytes = skeleton().to_cooked().expect("cooked");
     let (pose, ..) = body(Skeleton::read(&bytes).expect("a valid skeleton"));
     let shape = BodyShape::Box { half_extents: Vec3::splat(0.1) };
-    let hips = RagdollBody { joint: 0, shape, mass: 8.0, offset: Vec3::ZERO, turn: Quat::IDENTITY };
+    let hips = RagdollBody { joint: 0, shape, offset: Vec3::ZERO, turn: Quat::IDENTITY };
     let profile = RagdollProfile { bodies: vec![hips], joints: Vec::new() };
     let mut fall = RagdollDriver::new(&profile, with_body().1.into(), &pose).expect("a valid ragdoll");
     let mut slots = RagdollSlots::new(1);

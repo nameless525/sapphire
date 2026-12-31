@@ -539,7 +539,6 @@ mod tests {
         let body = CookedBody {
             joint: u16::MAX,
             shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
-            mass: 1.0,
             offset: [0.0; 3],
             turn: [0.0, 0.0, 0.0, 1.0],
         };

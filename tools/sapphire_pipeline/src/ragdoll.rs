@@ -38,10 +38,10 @@ use crate::cook::Recipe;
 use crate::sources::Sources;
 
 /// Reading the override document. Bump it whenever the same document changes a profile differently.
-pub const IMPORTER: Stage = Stage { name: "ragdoll override", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "ragdoll override", version: 2 };
 /// The generator and the `.sragdoll` writer. Bump it whenever they write other bytes for the same skeleton,
 /// map and document.
-pub const COOKER: Stage = Stage { name: "sragdoll", version: 4 };
+pub const COOKER: Stage = Stage { name: "sragdoll", version: 5 };
 
 /// A skeleton's ragdoll profile, beside it.
 pub const RECIPE: Recipe = Recipe {

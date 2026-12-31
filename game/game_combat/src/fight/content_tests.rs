@@ -135,7 +135,6 @@ fn enemy_ragdoll(bodies: usize) -> Vec<u8> {
             .map(|joint| RagdollBody {
                 joint: joint as u16,
                 shape: BodyShape::Box { half_extents: Vec3::new(0.1, 0.05, 0.1) },
-                mass: 5.0,
                 offset: Vec3::new(0.0, 0.05, 0.0),
                 turn: sapphire_math::Quat::IDENTITY,
             })

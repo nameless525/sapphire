@@ -22,7 +22,7 @@ fn a_profile_that_isnt_a_tree_is_refused() {
     };
     assert_eq!(refused(&|profile| profile.joints.swap(0, 1)), RagdollError::NotATree(0));
     assert_eq!(refused(&|profile| _ = profile.joints.pop()), RagdollError::Unjoined(1));
-    assert_eq!(refused(&|profile| profile.bodies[2].mass = 0.0), RagdollError::BadBody(2));
+    assert_eq!(refused(&|profile| profile.bodies[2].offset.x = f32::NAN), RagdollError::BadBody(2));
     assert_eq!(
         refused(&|profile| profile.bodies[1].joint = profile.bodies[0].joint),
         RagdollError::SameJoint(0, 1)
@@ -51,9 +51,7 @@ fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names()
     assert!(RagdollProfile::from_cooked(read, ridden).is_err(), "a skeleton missing a joint a body rides");
 
     let mut document = RagdollOverride::default();
-    document
-        .bodies
-        .insert(HumanBone::Head, BodyOverride { mass: Some(6.0), radius: Some(0.08), half_extents: None });
+    document.bodies.insert(HumanBone::Head, BodyOverride { radius: Some(0.08), half_extents: None });
     let mut changed = profile.clone();
     changed.apply(&document, &bones, cooked.len()).expect("it takes it");
     let head =
@@ -68,7 +66,7 @@ fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names()
         else {
             panic!("the head is a capsule");
         };
-        assert_eq!((after.mass, radius), (6.0, 0.08));
+        assert_eq!(radius, 0.08);
         assert!((half_height + radius - (was + r0)).abs() < 1e-6, "its ends stay where they were");
     }
     assert_eq!(changed.joints, profile.joints);
@@ -76,7 +74,7 @@ fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names()
     let mut document = RagdollOverride::default();
     document
         .bodies
-        .insert(HumanBone::LeftThumbProximal, BodyOverride { mass: Some(1.0), ..BodyOverride::default() });
+        .insert(HumanBone::LeftThumbProximal, BodyOverride { radius: Some(0.01), ..BodyOverride::default() });
     match profile.clone().apply(&document, &bones, cooked.len()) {
         Err(RagdollError::Override { field, .. }) => assert_eq!(field, "bodies.LeftThumbProximal"),
         other => panic!("{other:?}"),
@@ -91,15 +89,15 @@ fn a_refused_override_leaves_the_entire_profile_unchanged() {
     let mut profile = RagdollProfile::humanoid(cooked, &bones).expect("humanoid");
     let before = profile.clone();
     let mut document = RagdollOverride::default();
-    let foot = |mass, radius| BodyOverride { mass: Some(mass), radius, half_extents: None };
+    let foot = |radius, half_extents| BodyOverride { radius, half_extents };
     // The foot is a box. Fail first on its shape, then in the final consistency check.
-    for change in [foot(3.0, Some(0.1)), foot(-1.0, None)] {
+    for change in [foot(Some(0.1), None), foot(None, Some([0.1, -1.0, 0.1]))] {
         document.bodies.insert(HumanBone::LeftFoot, change);
         assert!(profile.apply(&document, &bones, cooked.len()).is_err());
         assert_eq!(profile, before);
     }
-    document.bodies.insert(HumanBone::LeftFoot, foot(3.0, None));
-    profile.apply(&document, &bones, cooked.len()).expect("mass alone");
+    document.bodies.insert(HumanBone::LeftFoot, foot(None, Some([0.1, 0.05, 0.1])));
+    profile.apply(&document, &bones, cooked.len()).expect("a box alone");
     assert_ne!(profile, before);
 }
 

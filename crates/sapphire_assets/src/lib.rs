@@ -73,11 +73,11 @@
 //!   Their format and checks are `sapphire_zone::terrain`'s; the simulation's heights ride inline in the zone.
 //! - Shelter (`.sshelter`, M6 W6): [`AssetKind::Shelter`] packs and loads a zone's cooked shelter tile a cell, a
 //!   sub-asset of the zone that streams with its cell. Its format and checks are `sapphire_zone::shelter`'s.
-//! - Ragdoll profiles ([`ragdoll`], `.sragdoll`, M6 A13): a skeleton's bodies, masses and joint limits, generated
+//! - Ragdoll profiles ([`ragdoll`], `.sragdoll`, M6 A13): a skeleton's bodies and joints, generated
 //!   at cook from its source's humanoid map and loaded beside the skeleton; and the override document
 //!   (`<name>.ragdoll.ron`) the cook reads for the rest.
 //! - Body profiles (`.sphysique`, M7 I2): [`AssetKind::Physique`] packs and loads a character mesh's segments,
-//!   capsules, skin anchors, soft regions and joint limits, fitted at cook and found by the mesh it belongs to.
+//!   masses, capsules, skin anchors, soft regions and joint limits, fitted at cook and found by the mesh it belongs to.
 //!   Their format and checks are `sapphire_body`'s. [`physique`] has their file names and the document
 //!   (`<name>.body.ron`) that corrects one. Nothing reads them yet.
 //! - Costume and skin variants ([`variant`], `.svariant`, M6 C9): a character's other looks over one base mesh,

@@ -58,12 +58,12 @@
 //!   the mesh's skin names by a derived ID, as a clip does. A mesh or an animation source may share
 //!   another source's instead (`skeleton:`, `rig:`).
 //! - **Ragdoll profiles** cook beside every skinned source's own skeleton that has a humanoid map → `.sragdoll`
-//!   (M6 A13, [`ragdoll`]): bodies, masses and joints from that map and the skeleton's rest, changed by
+//!   (M6 A13, [`ragdoll`]): bodies and joints from that map and the skeleton's rest, changed by
 //!   the source's `<name>.ragdoll.ron` if it has one. They read the skeleton and the rig as this cook made
 //!   them, so they cook with the meshes sharing a skeleton.
 //! - **Body profiles** cook beside every skinned mesh whose skeleton, its own or a shared one, has a humanoid map →
-//!   `.sphysique` (M7 I2, [`physique`]): the body's segments, thickness, skin anchors and limits, for contacts and
-//!   the solver, changed by the source's `<name>.body.ron` if it has one. They read the skeleton, its ragdoll and
+//!   `.sphysique` (M7 I2, [`physique`]): the body's segments, masses, thickness, skin anchors and limits, for
+//!   contacts and the solver, changed by the source's `<name>.body.ron` if it has one. They read the skeleton, its ragdoll and
 //!   its clips as this cook made them, so they cook after the clips. Each writes a report beside it.
 //! - **Clips** cook a glTF's or an FBX's animations and a VRMA's → `.sclip` when its sidecar asks
 //!   (M2 N1, [`clip`]), one per animation chosen (`run.glb` → `run.Walk.sclip`) and one more per rig

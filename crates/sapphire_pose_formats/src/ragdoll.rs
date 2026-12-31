@@ -2,8 +2,8 @@
 //! meet, generated at cook from a skinned source's humanoid map and its skeleton's rest, and the override document a
 //! source may have beside it for the rest.
 //!
-//! - **[`RagdollProfile`]** says what a ragdoll is made of: capsules and boxes on bones, with masses, and the points they
-//!   are joined at, as the skeleton rests. How far a joint goes is its character's body's to say (`sapphire_body`). The
+//! - **[`RagdollProfile`]** says what a ragdoll is made of: capsules and boxes on bones, and the points they are joined at,
+//!   as the skeleton rests. What they weigh and how far a joint goes is its character's body's to say (`sapphire_body`). The
 //!   cook makes one with [`RagdollProfile::humanoid`] and changes it by the source's override document
 //!   ([`RagdollProfile::apply`]). Every number is a scalar `f32`'s, in a fixed order, so it's the same on every
 //!   architecture.
@@ -16,11 +16,11 @@
 //!   a ragdoll of, with no document to blame, cooks one, says why in a cook warning, and its kinds play their authored
 //!   defeats.
 //! - **[`RagdollOverride`]** is `<name>.ragdoll.ron` beside the source (`warrior.ragdoll.ron` beside
-//!   `warrior.glb`), read by that cook and nothing else: per body, by the humanoid bone it rides, a mass, a
-//!   capsule's radius or a box's half extents. A body left out keeps the generator's. How far a joint goes is said in the
-//!   mesh's `<name>.body.ron`. The chest's box rides `UpperChest` where the map
-//!   has one and `Chest` where it doesn't (the look-dev character's rides `UpperChest`), and a document
-//!   naming a bone no body rides is refused, naming the bone that does.
+//!   `warrior.glb`), read by that cook and nothing else: per body, by the humanoid bone it rides, a capsule's
+//!   radius or a box's half extents. A body left out keeps the generator's. What one weighs and how far a joint goes
+//!   is said in the mesh's `<name>.body.ron`. The chest's box rides `UpperChest` where the map has one and `Chest`
+//!   where it doesn't (the look-dev character's rides `UpperChest`), and a document naming a bone no body rides is
+//!   refused, naming the bone that does.
 //!
 //! ```ron
 //! (
@@ -29,8 +29,8 @@
 //!     data: (
 //!         bodies: {
 //!             // The chest's box, as wide and deep as its plates.
-//!             Chest: (half_extents: (0.5, 0.3, 0.38), mass: 20.0),
-//!             RightLowerArm: (mass: 2.5),
+//!             Chest: (half_extents: (0.5, 0.3, 0.38)),
+//!             RightLowerArm: (radius: 0.05),
 //!         },
 //!     ),
 //! )
@@ -77,15 +77,13 @@ pub enum CookedShape {
     },
 }
 
-/// A rigid body on a bone, cooked.
+/// A rigid body on a bone, cooked. What it weighs is said by the character's body.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct CookedBody {
     /// The skeleton's joint it drives.
     pub joint: u16,
     pub shape: CookedShape,
-    /// In kilograms.
-    pub mass: f32,
     /// Its middle in its joint's frame, and its turn from the joint's (`[x, y, z, w]`).
     pub offset: [f32; 3],
     pub turn: [f32; 4],
@@ -114,8 +112,8 @@ pub struct CookedRagdoll {
 }
 
 impl Versioned for CookedRagdoll {
-    /// 1: M6 A13. 2: its joints say nothing of how far they go.
-    const VERSION: u32 = 2;
+    /// 1: M6 A13. 2: its joints say nothing of how far they go. 3: nor its bodies of what they weigh.
+    const VERSION: u32 = 3;
 }
 
 /// A ragdoll profile or its override document that can't be read.
@@ -124,7 +122,7 @@ pub enum RagdollAssetError {
     /// Boxed: RON's errors are large.
     #[error(transparent)]
     Document(Box<DocumentError>),
-    /// What's wrong, and where in the document: `bodies.Chest.mass`.
+    /// What's wrong, and where in the document: `bodies.Chest.radius`.
     #[error("`{field}`: {problem}")]
     Invalid { field: String, problem: String },
     #[error(transparent)]
@@ -189,7 +187,7 @@ impl ArchivedCookedRagdoll {
                 CookedShape::Capsule { half_height, radius } => [half_height, radius, 0.0],
                 CookedShape::Box { half_extents } => half_extents,
             };
-            if !finite(&[&shape, &body.offset, &body.turn, &[body.mass]]) {
+            if !finite(&[&shape, &body.offset, &body.turn]) {
                 return Err(format!("body {index} has a number that isn't finite"));
             }
         }
@@ -222,13 +220,11 @@ impl Versioned for RagdollOverride {
     const VERSION: u32 = 1;
 }
 
-/// What a body's override sets, in kilograms and the skeleton's model units; what it leaves out stays the
-/// generator's. A radius is a capsule's and half extents a box's.
+/// What a body's override sets, in the skeleton's model units; what it leaves out stays the generator's. A radius is a
+/// capsule's and half extents a box's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodyOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mass: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,7 +232,8 @@ pub struct BodyOverride {
 }
 
 impl RagdollOverride {
-    /// Reads a document and checks what it can say by itself. One of 0.3.0's that sets `joints` is told where they went.
+    /// Reads a document and checks what it can say by itself. One of 0.3.0's that sets `joints` or a `mass` is told where
+    /// they went.
     pub fn parse(text: &str) -> Result<Self, RagdollAssetError> {
         let document: Self =
             sapphire_serialize::from_ron(text).map_err(|error| match error.unknown_field() {
@@ -244,13 +241,19 @@ impl RagdollOverride {
                     field,
                     "how far a joint goes is its mesh's body's to say: set `limits` in `<name>.body.ron`",
                 ),
+                Some(field @ "mass") => invalid(
+                    field,
+                    "what a body weighs is its mesh's body's to say: set `masses` in `<name>.body.ron`. The number \
+                     isn't the same one, since there each segment has its own: split a lower arm's between the forearm \
+                     and the hand, 4 to 1, and take the neck's and the clavicles' off a chest's",
+                ),
                 _ => RagdollAssetError::Document(Box::new(error)),
             })?;
         document.check()?;
         Ok(document)
     }
 
-    /// Checks everything that needs nothing outside the document, naming the field: every mass, radius and
+    /// Checks everything that needs nothing outside the document, naming the field: every radius and
     /// extent finite and above zero, and a body setting at least one.
     pub fn check(&self) -> Result<(), RagdollAssetError> {
         let positive = |field: String, value: f32| {
@@ -270,9 +273,6 @@ impl RagdollOverride {
                     field,
                     "a body is a capsule, with a radius, or a box, with half extents",
                 ));
-            }
-            if let Some(mass) = body.mass {
-                positive(format!("{field}.mass"), mass)?;
             }
             if let Some(radius) = body.radius {
                 positive(format!("{field}.radius"), radius)?;
@@ -298,8 +298,8 @@ mod tests {
         version: 1,
         data: (
             bodies: {
-                Chest: (half_extents: (0.5, 0.3, 0.38), mass: 20.0),
-                RightLowerArm: (mass: 2.5),
+                Chest: (half_extents: (0.5, 0.3, 0.38)),
+                RightLowerArm: (radius: 0.05),
             },
         ),
     )"#;
@@ -310,14 +310,12 @@ mod tests {
                 CookedBody {
                     joint: 0,
                     shape: CookedShape::Box { half_extents: [0.2, 0.1, 0.1] },
-                    mass: 9.0,
                     offset: [0.0, 0.05, 0.0],
                     turn: [0.0, 0.0, 0.0, 1.0],
                 },
                 CookedBody {
                     joint: 1,
                     shape: CookedShape::Capsule { half_height: 0.2, radius: 0.1 },
-                    mass: 7.0,
                     offset: [0.0, 0.2, 0.0],
                     turn: [0.0, 0.0, 0.0, 1.0],
                 },
@@ -359,7 +357,7 @@ mod tests {
         let cases: &[Spoil] = &[
             |p| p.bodies.clear(),
             |p| p.bodies = vec![p.bodies[0]; MAX_BODIES + 1],
-            |p| p.bodies[1].mass = f32::NAN,
+            |p| p.bodies[1].offset[0] = f32::NAN,
             |p| p.bodies[0].shape = CookedShape::Box { half_extents: [0.1, f32::INFINITY, 0.1] },
             |p| p.joints[0].child = 2,
             |p| p.joints[0].anchor_in_child[1] = f32::NAN,
@@ -375,16 +373,23 @@ mod tests {
     #[test]
     fn an_override_reads_and_writes() {
         let document = RagdollOverride::parse(DOCUMENT).expect("parses");
-        assert_eq!(document.bodies[&HumanBone::Chest].mass, Some(20.0));
+        assert_eq!(document.bodies[&HumanBone::Chest].half_extents, Some([0.5, 0.3, 0.38]));
         let text = sapphire_serialize::to_ron(&document).expect("writes");
         assert_eq!(RagdollOverride::parse(&text).expect("reads what it wrote"), document);
     }
 
     #[test]
     fn a_field_nobody_knows_is_refused() {
-        let text = DOCUMENT.replacen("(mass: 2.5)", "(mass: 2.5, friction: 0.5)", 1);
+        let text = DOCUMENT.replacen("(radius: 0.05)", "(radius: 0.05, friction: 0.5)", 1);
         let error = RagdollOverride::parse(&text).expect_err("no such field").to_string();
         assert!(error.contains("friction"), "{error}");
+        let text = DOCUMENT.replacen("(radius: 0.05)", "(radius: 0.05, mass: 2.5)", 1);
+        let error = RagdollOverride::parse(&text).expect_err("a mass is its body's").to_string();
+        assert!(error.contains("`mass`") && error.contains("`masses` in `<name>.body.ron`"), "{error}");
+        assert!(
+            error.contains("4 to 1") && error.contains("clavicles"),
+            "the number isn't the same one: {error}"
+        );
         let text =
             DOCUMENT.replacen("bodies:", "joints: {Head: ConeTwist(swing: 30.0, twist: 40.0)}, bodies:", 1);
         let error = RagdollOverride::parse(&text).expect_err("a joint's limits are its body's").to_string();
@@ -398,8 +403,8 @@ mod tests {
     fn a_bad_override_names_the_field() {
         type Spoil = fn(&mut RagdollOverride);
         let cases: &[(&str, Spoil)] = &[
-            ("`bodies.RightLowerArm.mass`", |d| {
-                d.bodies.get_mut(&HumanBone::RightLowerArm).unwrap().mass = Some(0.0)
+            ("`bodies.RightLowerArm.radius`", |d| {
+                d.bodies.get_mut(&HumanBone::RightLowerArm).unwrap().radius = Some(0.0)
             }),
             ("`bodies.Chest.half_extents[2]`", |d| {
                 d.bodies.get_mut(&HumanBone::Chest).unwrap().half_extents = Some([0.5, 0.3, -1.0]);

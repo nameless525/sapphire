@@ -6439,14 +6439,12 @@ mod tests {
                     RagdollBody {
                         joint: 0,
                         shape: BodyShape::Box { half_extents: Vec3::new(0.15, 0.1, 0.1) },
-                        mass: 9.0,
                         offset: Vec3::ZERO,
                         turn: Quat::IDENTITY,
                     },
                     RagdollBody {
                         joint: 1,
                         shape: BodyShape::Capsule { half_height: 0.1, radius: 0.1 },
-                        mass: 7.0,
                         offset: Vec3::new(0.0, 0.2, 0.0),
                         turn: Quat::IDENTITY,
                     },

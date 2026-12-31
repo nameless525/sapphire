@@ -30,7 +30,7 @@ use crate::Scene;
 use crate::anim_graph::{ClipTable, GraphScript, GraphShow};
 use crate::anim_levels::AnimPace;
 use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, Listed, RenderPose, SpringTurn};
-use crate::extract::RenderTransform;
+use crate::extract::{RenderMesh, RenderTransform};
 use crate::ik::{IkControls, IkDriver};
 use crate::lookdev::FigureJoints;
 use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, RagdollThrow};
@@ -1092,6 +1092,34 @@ fn whoever_isnt_drawn_where_they_are_waits() {
     stage.frame(1.0);
     assert_eq!(stage.left(), Some(Some(Torn::Fell)));
     assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));
+}
+
+/// An entity that's put away and stood up as somebody else, all between two frames, is no longer who was in the hold.
+#[test]
+fn whoever_comes_back_from_the_spares_is_in_no_group() {
+    let mesh = RenderMesh(MeshHandle::from_raw(0));
+    let mut stage = Stage::pairs(SWAYS, 1);
+    for person in &stage.people {
+        stage.scene.world_mut().entity_mut(person.entity).insert(mesh);
+    }
+    stage.frames(3, 1.0);
+    let hold = stage.shake(0, 1);
+    stage.frames(40, 1.0);
+    stage.scene.world_mut().clear_trackers();
+    // A new renderer has the same mesh under another handle, and that's nobody else.
+    let mut entity = stage.scene.world_mut().entity_mut(stage.people[0].entity);
+    entity.insert(RenderMesh(MeshHandle::from_raw(1)));
+    stage.frame(1.0);
+    assert!(stage.is_in(0) && stage.scene.hold_events().is_empty());
+    let mut entity = stage.scene.world_mut().entity_mut(stage.people[0].entity);
+    entity.remove::<RenderMesh>();
+    entity.insert(mesh);
+    // Before anybody has looked they aren't taken for the old one either.
+    assert_eq!(stage.try_to_shake(1, 0), Err(NotNow::NotDrawn.into()));
+    stage.frame(1.0);
+    assert!(!stage.is_in(0));
+    let said: Vec<_> = stage.scene.hold_events().iter().map(|event| (event.hold, event.what)).collect();
+    assert_eq!(said, [(hold, HoldNews::Ended(Ending::Left))]);
 }
 
 /// A hold that's asked for anew in every frame, by whoever knows no better, brings the hands together all the same: the

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bevy_ecs::change_detection::Tick;
 use sapphire_anim::sole_stands;
 use sapphire_body::{AnchorId, Body, Frame, SegmentId};
 use sapphire_interaction::{Kept, Torn, Who};
@@ -34,6 +35,8 @@ impl Clone for Membership {
 #[derive(Debug)]
 struct Member {
     who: Who,
+    /// Since when they've had their mesh.
+    mesh_since: Option<Tick>,
     /// Their mesh's body at the size they're drawn. All that's below is at that size.
     body: Arc<Body>,
     /// Whether a group has them this frame. So [`Joins`](super::Joins) says as a frame settles, and nobody else.
@@ -70,6 +73,11 @@ impl Membership {
 
     pub(in crate::bodies) fn who(&self) -> Option<Who> {
         Some(self.0.as_ref()?.who)
+    }
+
+    /// Since when they had had their mesh as they came.
+    pub(super) fn mesh_since(&self) -> Option<Tick> {
+        self.0.as_ref()?.mesh_since
     }
 
     /// Where a member stands by their `root`: None if that draws them at another size than their body's.
@@ -121,10 +129,11 @@ impl GraphDriver {
 
     /// Makes this character ready to be in a group with `body`, their mesh's at their size. The group's first frame has
     /// the pose drawn last, if the graph has nothing newer by then.
-    pub(super) fn make_member(&mut self, who: Who, body: &Arc<Body>) {
+    pub(super) fn make_member(&mut self, who: Who, body: &Arc<Body>, mesh_since: Option<Tick>) {
         if let Some(member) = self.membership.member().filter(|member| Arc::ptr_eq(&member.body, body)) {
             // It may still have something of an earlier group. Its clock begins anew.
-            (member.who, member.posed_at, member.is_new, member.has_jumped) = (who, None, true, false);
+            (member.who, member.mesh_since) = (who, mesh_since);
+            (member.posed_at, member.is_new, member.has_jumped) = (None, true, false);
             return;
         }
         let place = self.posed.map_or(Mat4::IDENTITY, |posed| posed.root);
@@ -153,6 +162,7 @@ impl GraphDriver {
         let stands = self.stands(body, &clip, &place);
         self.membership.0 = Some(Box::new(Member {
             who,
+            mesh_since,
             body: Arc::clone(body),
             is_in: false,
             kept,

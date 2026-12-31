@@ -22,6 +22,7 @@
 
 use std::sync::Arc;
 
+use bevy_ecs::change_detection::Tick;
 use sapphire_anim::{evaluate_all, reuse_list};
 use sapphire_body::Body;
 use sapphire_contact::{MemberKey, Source};
@@ -39,6 +40,7 @@ use super::graph::GraphDriver;
 use super::list::{List, Listed, line_of, line_of_mut};
 use super::read::Finished;
 use crate::anim_levels::AnimPace;
+use crate::extract::RenderMesh;
 use crate::scene::Figure;
 
 mod member;
@@ -216,11 +218,16 @@ impl Joins {
         self.follow_tier(tier);
         let people = who.iter().map(|&entity| come(world, last, entity)).collect::<Result<Vec<_>, _>>()?;
         let new: Vec<_> = people.iter().map(|(who, _)| self.groups.seat(*who).is_none()).collect();
+        // Whoever has just come back as somebody else is still in the old one's group.
+        if who.iter().zip(&new).any(|(&entity, is_new)| !is_new && !is_still(world, entity)) {
+            return Err(NotNow::NotDrawn.into());
+        }
         let named: Vec<_> = people.iter().map(|(who, body)| (*who, body)).collect();
         let key = self.groups.hold(hold, &named, by)?;
         for ((&entity, (who, body)), is_new) in who.iter().zip(&people).zip(new) {
+            let mesh_since = mesh_since(world, entity);
             if let Some(mut driver) = world.get_mut::<GraphDriver>(entity).filter(|_| is_new) {
-                driver.make_member(*who, body);
+                driver.make_member(*who, body, mesh_since);
             }
         }
         Ok(key)
@@ -411,11 +418,25 @@ fn come(world: &World, last: &Finished, entity: Entity) -> Result<(Who, Arc<Body
     Ok((who, driver.body_as_drawn(made, &listed.root).ok_or(NotNow::NoSize)?))
 }
 
+/// Since when `entity` has had a mesh. One that's put away has none, and has one again as it comes back as somebody else,
+/// maybe before anybody has looked.
+fn mesh_since(world: &World, entity: Entity) -> Option<Tick> {
+    Some(world.get_entity(entity).ok()?.get_change_ticks::<RenderMesh>()?.added)
+}
+
+/// Whether `entity`, whom a group has or had, wasn't put away since they came to it.
+fn is_still(world: &World, entity: Entity) -> bool {
+    let driver = world.get::<GraphDriver>(entity);
+    driver.is_some_and(|driver| driver.membership.mesh_since() == mesh_since(world, entity))
+}
+
 /// Whether whoever has `seat` is still who took it: neither gone nor with another mesh or one that's just landing.
 fn is_here(world: &World, seat: &Seat) -> bool {
     let (driver, render) = (world.get::<GraphDriver>(seat.entity), world.get::<RenderPose>(seat.entity));
     let is_who = driver.is_some_and(|driver| driver.membership.who() == Some(seat.who));
-    is_who && driver.zip(render).is_some_and(|(driver, render)| driver.fits(render))
+    is_who
+        && is_still(world, seat.entity)
+        && driver.zip(render).is_some_and(|(driver, render)| driver.fits(render))
 }
 
 /// Whose pace a group takes: the lowest. Whoever lies still, or holds in the nearest band, isn't between two poses, as

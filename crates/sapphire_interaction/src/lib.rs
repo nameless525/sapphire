@@ -1,12 +1,17 @@
-//! Characters in contact, a group at a time: who is in one, its clock, what's wanted of it, and what's drawn. A group
-//! asks `sapphire_contact` which contacts hold, asks `sapphire_contact_solver` for the poses, and judges the answer.
+//! Characters who take hold of each other. **One call begins a hold and another ends it** ([`Groups::hold`],
+//! [`Groups::let_go`]), and [`HoldEvent`]s say what becomes of it. Whoever is in one is posed with the others in a group:
+//! that asks `sapphire_contact` which contacts are in force and `sapphire_contact_solver` for the poses, and judges the
+//! answer.
 //!
 //! # Owns
 //!
-//! - **Who is in which group** ([`Groups`], [`Who`]) and who may join: nobody is in two.
+//! - **A hold's life** ([`Hold`], [`HoldKey`]): when it's asked for, which goes before which, when it's tried again and
+//!   what its asker is told. Its rules are a table on the page of `holds`.
+//! - **Who is in which group** ([`Groups`], [`Who`]). Nobody asks for a group: whoever is in a hold is in one, and nobody is
+//!   in two.
 //! - **A group's time.** It moves as far as the longest that a member's own clock did, in whole ticks of
 //!   [`GroupClock`](sapphire_contact::GroupClock).
-//! - **What's wanted** of a group, a list a source ([`Groups::want`]), and how long each ramp takes.
+//! - **How long a hand takes** to its place and back, and from where it comes.
 //! - **What an answer means:** who waits, what's let go, what's met, and who's torn out. Its rules are a table on the page
 //!   of `judge`.
 //! - **What's drawn** of each member ([`Group::drawn`]), how fast that may change, and what somebody who leaves takes along
@@ -19,18 +24,18 @@
 //!   out it came.
 //! - **Poses from clips, roots, joints and the ground:** the stage's. It gives each member's segments
 //!   ([`Group::pose`]) and writes what's drawn back to the joints.
-//! - **Contacts that game systems add one by one,** and scenes. They keep a source's list and hand it over whole.
+//! - **Why people hold each other,** and which holds there are by name. The game and scenes ask for them.
 //! - **Pushes, blows and breaking grips:** `sapphire_response`, to come.
 //!
 //! # A frame
 //!
 //! ```text
-//!  the game and scenes   create_group, add_member, want, part, tear
+//!  the game and scenes   Groups::hold, let_go, tear
 //!  the stage   settle    who has left is drawn on from where they were (Kept)
 //!              pose      each member's clip, then Group::pose, and Group::cut if that clip was cut
 //!              solve     Group::solve, a job a group:
 //!                          1 place   everybody in the group's own frame
-//!                          2 run     the ticks owed: which contacts hold, and how firm
+//!                          2 run     the ticks owed: what the holds ask for, which contacts hold, and how firm
 //!                          3 pose    one solve, for the moment drawn, that goes on from the last
 //!                          4 judge   who's in, what's met, what's let go from the next tick on
 //!                          5 show    each member's pose against their own root
@@ -40,7 +45,7 @@
 //!
 //! **Contacts tick, and the pose is solved once a frame.** So a group's contacts are the same at any frame rate until
 //! something hangs on the pose: a hold that stays open, a bad solve, somebody who waits to come in. Those are judged once a
-//! frame and counted in ticks. The simulation reads none of it ([`GroupEvent`] says what that means for a writer).
+//! frame and counted in ticks. The simulation reads none of it ([`HoldEvent`] says what that means for a writer).
 //!
 //! **If nobody has a new pose, moves or has time go by, nothing runs:** a paused game's group stays as it is, to the bit.
 //! If only time goes by, there's no solve either once every weight is where it's going and nobody waits.
@@ -63,20 +68,42 @@
 //!
 //! # Coming and going
 //!
-//! - **Whoever joins** is drawn as their clip has them until a solve with them is good. They're tried on five ticks in a
-//!   row, each time from where the last try stopped. Then they wait and are tried again, and the others go on without them:
-//!   in the frame of a bad try there's a second solve, so nobody sees it.
-//! - **[`Groups::part`]** lets go of them first, at the pace of their hands. They leave with the last contact.
-//! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* with their last pose while it lets go, for as
-//!   long as its hands need, 18 ticks at most.
+//! - **Whoever a hold names** joins the group that the others are in, or a new one. They're drawn as their clip has them
+//!   until a solve with them is good. They're tried on five ticks in a row, each time from where the last try stopped. Then
+//!   they wait and are tried again, and the others go on without them: in the frame of a bad try there's a second solve, so
+//!   nobody sees it.
+//! - **Whoever no hold names any more** is out once the last hand on them has let go, at its own pace. Until then a new hold
+//!   finds them there, and the hands turn round.
+//! - **[`Groups::tear`]** takes them out at once, and ends their holds. What held them sees a *ghost* with their last pose
+//!   while it lets go, for as long as its hands need, 18 ticks at most.
 //! - **A group ends** with its last member. Whoever can't be read for a quarter of a second, or is over 256 m from most
 //!   others for as long, is torn out of it, and the others stay.
 //!
 //! # Use
 //!
 //! ```
-//! use sapphire_body::Frame;
-//! use sapphire_interaction::{Groups, Work};
+//! use std::sync::Arc;
+//!
+//! use sapphire_body::{AnchorId, Body, Frame};
+//! use sapphire_contact::{ContactKind, Source};
+//! use sapphire_interaction::{Groups, Hold, HoldContact, HoldKey, NoHold, Who, Work};
+//!
+//! /// Has two people shake hands, until somebody lets go of it. Each is there with their mesh's own [`Body`].
+//! fn shake_hands(groups: &mut Groups, two: [(Who, &Arc<Body>); 2]) -> Result<HoldKey, NoHold> {
+//!     let palm = AnchorId::named("palm_r").expect("everybody has one");
+//!     let hands = HoldContact {
+//!         from: (0, palm),
+//!         to: (1, palm),
+//!         kind: ContactKind::Grip,
+//!         facing: true,
+//!         slide: 0.0,
+//!         comes: 18,
+//!         goes: 18,
+//!         required: true,
+//!     };
+//!     let handshake = Hold::new(2, vec![hands]).expect("it's a hold");
+//!     groups.hold(&handshake, &two, Source::Authored)
+//! }
 //!
 //! /// One frame of the stage. `clip` gives a member's place and segments, and `draw` takes them.
 //! fn frame(
@@ -105,12 +132,14 @@
 //!         }
 //!     }
 //!     groups.close();
-//!     let _ = groups.events();
+//!     for event in groups.hold_events() {
+//!         let _ = (event.hold, event.what);
+//!     }
 //! }
 //! ```
 //!
-//! [`Work`] is made once a job, for the same [`GroupSize`] as the groups. After that, and once a group is made and
-//! its members are in, a frame allocates nothing.
+//! [`Work`] is made once a job, for the same [`GroupSize`] as the groups. After that a frame allocates nothing, and
+//! [`Groups::hold`] does.
 //!
 //! # Not built yet
 //!
@@ -123,14 +152,16 @@ mod event;
 mod goals;
 mod group;
 mod groups;
+mod hold;
+mod holds;
 mod judge;
 mod leave;
-mod wishes;
 
 #[cfg(test)]
 mod tests;
 
-pub use event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
+pub use event::{Ending, GroupEvent, HoldEvent, HoldNews, NoHold, What, Who, Why};
 pub use group::{Group, Work};
 pub use groups::{Caps, GroupSize, Groups};
+pub use hold::{Hold, HoldContact, HoldFault, HoldKey};
 pub use leave::{Kept, Torn};

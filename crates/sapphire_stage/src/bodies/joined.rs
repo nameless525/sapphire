@@ -24,10 +24,10 @@ use std::sync::Arc;
 
 use sapphire_anim::{evaluate_all, reuse_list};
 use sapphire_body::Body;
-use sapphire_contact::{GroupKey, MemberKey};
+use sapphire_contact::{MemberKey, Source};
 use sapphire_ecs::prelude::*;
 use sapphire_ground::Ground;
-use sapphire_interaction::{Caps, Group, GroupError, GroupSize, Groups, Torn, Who, Work};
+use sapphire_interaction::{Caps, Group, GroupSize, Groups, Hold, HoldKey, NoHold, Torn, Who, Work};
 use sapphire_math::Mat4;
 use sapphire_render::quality::TierId;
 use sapphire_world::light_rig::CharacterLightRig;
@@ -37,13 +37,13 @@ use super::drawn::{Drawn, RenderPose};
 use super::finish::FinishWork;
 use super::graph::GraphDriver;
 use super::list::{List, Listed, line_of, line_of_mut};
+use super::read::Finished;
 use crate::anim_levels::AnimPace;
-use crate::extract::RenderTransform;
 use crate::scene::Figure;
 
 mod member;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) use member::Membership;
 
@@ -58,24 +58,58 @@ const fn caps(tier: TierId) -> Caps {
     Caps { groups, size, all_members }
 }
 
-/// Why somebody isn't let into a group.
+/// Why there's no hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub enum JoinError {
-    #[error("they play no graph")]
-    NoGraph,
-    /// It reads its hits from the pose that's drawn.
-    #[error("the simulation solves their body")]
-    Solved,
-    #[error("that body is another skeleton's")]
-    OtherBody,
-    /// Their root stretches or shears them, or is no root.
-    #[error("they're drawn at no one size")]
-    NoSize,
-    /// Between a frame's list and its finish.
-    #[error("a frame is being posed")]
+pub enum HoldError {
+    /// It may be had later, so ask again.
+    #[error("not now: {0}")]
+    NotNow(#[from] NotNow),
+    /// The same people never have it.
+    #[error("never: {0}")]
+    Never(#[from] Never),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum NotNow {
+    /// There was no frame yet, or one is being posed.
+    #[error("no frame is finished")]
     Midway,
-    #[error(transparent)]
-    Group(#[from] GroupError),
+    /// Somebody isn't in the last frame, falls, or hasn't been posed since they came or were stood where they are.
+    #[error("somebody isn't drawn where they are")]
+    NotDrawn,
+    /// It reads its hits from the pose that's drawn.
+    #[error("the simulation solves somebody's body")]
+    Solved,
+    /// Their root stretches or shears them, or is no root.
+    #[error("somebody is drawn at no one size")]
+    NoSize,
+    #[error("there are as many groups, people in them or contacts as there may be")]
+    NoRoom,
+    #[error("they're in two groups already")]
+    TwoGroups,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum Never {
+    #[error("there's no hold of that name")]
+    NoSuchHold,
+    #[error("it's for another number of people, or somebody is in it twice")]
+    WrongPeople,
+    #[error("somebody's mesh has no body")]
+    NoBody,
+    #[error("a body has no such place, or none that can take hold")]
+    NoAnchor,
+}
+
+impl From<NoHold> for HoldError {
+    fn from(why: NoHold) -> Self {
+        match why {
+            NoHold::NoRoom => NotNow::NoRoom.into(),
+            NoHold::TwoGroups => NotNow::TwoGroups.into(),
+            NoHold::WrongPeople => Never::WrongPeople.into(),
+            NoHold::NoAnchor => Never::NoAnchor.into(),
+        }
+    }
 }
 
 /// A member in this frame.
@@ -147,16 +181,20 @@ impl Joins {
         &self.groups
     }
 
-    /// The groups to change, with as many as `tier` has. Another tier's caps wait until there's no group, nor anything
-    /// to say of the last one.
-    pub(crate) fn groups_mut(&mut self, tier: TierId) -> &mut Groups {
-        if self.caps != caps(tier) && self.groups.groups().is_empty() && self.groups.events().is_empty() {
+    #[cfg(test)]
+    pub(crate) fn groups_mut(&mut self) -> &mut Groups {
+        &mut self.groups
+    }
+
+    /// Goes over to the caps of `tier`, once there's no group nor anything to say of the last one.
+    fn follow_tier(&mut self, tier: TierId) {
+        let has_said_all = self.groups.events().is_empty() && self.groups.hold_events().is_empty();
+        if self.caps != caps(tier) && self.groups.groups().is_empty() && has_said_all {
             let run = self.run + 1;
             // Whoever was in a group learns by their seat that they're out, as the next frame begins.
             let seats = std::mem::take(&mut self.seats);
             *self = Self { run, groups: Groups::new(run, caps(tier)), seats, ..Self::new(tier) };
         }
-        &mut self.groups
     }
 
     /// Ends every group at once, and tells nobody: everything starts over. Allocates nothing.
@@ -164,32 +202,32 @@ impl Joins {
         self.groups.restart(self.run);
     }
 
-    /// Takes `entity` into `group`, with its mesh's `body`, at the size they're drawn. Whoever grows or shrinks from
-    /// then on is out.
-    pub(crate) fn join(
+    /// Has `who` take hold of each other as `hold` says, with as many groups as `tier` has. `last` is the frame that's
+    /// drawn now. Each comes as they're drawn there, and at that size: whoever grows or shrinks from then on is out.
+    pub(crate) fn hold(
         &mut self,
         world: &mut World,
-        group: GroupKey,
-        entity: Entity,
-        body: &Arc<Body>,
-    ) -> Result<MemberKey, JoinError> {
-        let placed = world.get::<RenderTransform>(entity).map_or(Mat4::IDENTITY, |transform| transform.0);
-        let mut driver = world.get_mut::<GraphDriver>(entity).ok_or(JoinError::NoGraph)?;
-        if !driver.may_join() {
-            return Err(JoinError::Solved);
+        last: &Finished,
+        tier: TierId,
+        hold: &Hold,
+        who: &[Entity],
+        by: Source,
+    ) -> Result<HoldKey, HoldError> {
+        self.follow_tier(tier);
+        let people = who.iter().map(|&entity| come(world, last, entity)).collect::<Result<Vec<_>, _>>()?;
+        let new: Vec<_> = people.iter().map(|(who, _)| self.groups.seat(*who).is_none()).collect();
+        let named: Vec<_> = people.iter().map(|(who, body)| (*who, body)).collect();
+        let key = self.groups.hold(hold, &named, by)?;
+        for ((&entity, (who, body)), is_new) in who.iter().zip(&people).zip(new) {
+            if let Some(mut driver) = world.get_mut::<GraphDriver>(entity).filter(|_| is_new) {
+                driver.make_member(*who, body);
+            }
         }
-        if !driver.fits_body(body) {
-            return Err(JoinError::OtherBody);
-        }
-        // The body by its skeleton: a mesh that changes under a character makes them a new driver, which is in no
-        // group.
-        let rig = body.rig().to_bytes();
-        let rig = rig.as_chunks::<4>().0.iter().fold(0, |all, &part| all ^ u32::from_le_bytes(part));
-        let who = Who { number: entity.to_bits(), body: rig };
-        let sized = driver.body_as_drawn(body, &placed).ok_or(JoinError::NoSize)?;
-        let key = self.groups.add_member(group, who, &sized)?;
-        driver.make_member(who, body, &sized);
         Ok(key)
+    }
+
+    pub(crate) fn let_go(&mut self, hold: HoldKey) -> bool {
+        self.groups.let_go(hold)
     }
 
     /// Whoever is in a group now, by group.
@@ -353,6 +391,24 @@ fn why_not(world: &World, listed: &Listed) -> Option<Torn> {
         Listed { falls: true, .. } => Some(Torn::Fell),
         _ => (!is_as_large()).then_some(Torn::Forced),
     }
+}
+
+/// `entity` as a hold takes them: who they are, and their mesh's body at the size that `last` draws them.
+fn come(world: &World, last: &Finished, entity: Entity) -> Result<(Who, Arc<Body>), HoldError> {
+    let driver = world.get::<GraphDriver>(entity).ok_or(NotNow::NotDrawn)?;
+    // Whoever was cut and isn't posed there yet, or falls, would only be torn out as the next frame begins.
+    let is_drawn =
+        |listed: &&Listed| driver.posed.is_some() && !listed.falls && (!listed.cut || listed.pace.updates());
+    let listed = last.of(entity).filter(is_drawn).ok_or(NotNow::NotDrawn)?;
+    if !driver.may_join() {
+        return Err(NotNow::Solved.into());
+    }
+    let made = driver.mesh_body.as_ref().ok_or(Never::NoBody)?;
+    // The body by its skeleton: a mesh that changes under a character makes them a new driver, which is in no group.
+    let rig = made.rig().to_bytes();
+    let rig = rig.as_chunks::<4>().0.iter().fold(0, |all, &part| all ^ u32::from_le_bytes(part));
+    let who = Who { number: entity.to_bits(), body: rig };
+    Ok((who, driver.body_as_drawn(made, &listed.root).ok_or(NotNow::NoSize)?))
 }
 
 /// Whether whoever has `seat` is still who took it: neither gone nor with another mesh or one that's just landing.

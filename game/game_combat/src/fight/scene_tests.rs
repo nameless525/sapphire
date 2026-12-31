@@ -471,7 +471,7 @@ fn hair(pose: &CharacterPose) -> sapphire_anim::SpringBones {
 /// One who shows the body the simulation solved stands on the stage's list where that body is, not where its last two
 /// steps have the fighter, and its hair takes a turn like everyone else's.
 #[test]
-fn a_solved_body_is_listed_where_it_stands_wears_its_springs_and_joins_nobody() {
+fn a_solved_body_is_listed_where_it_stands_wears_its_springs_and_holds_nobody() {
     let bytes = clip().to_cooked().unwrap();
     let cooked = Clip::read(&bytes).unwrap();
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
@@ -507,16 +507,9 @@ fn a_solved_body_is_listed_where_it_stands_wears_its_springs_and_joins_nobody() 
     let stats = scene.anim_stats();
     assert_eq!((stats.evaluated, stats.springs), (2, 2), "{stats:?}");
 
-    // The simulation reads its hits from it, so nobody may be joined to it.
-    let (profile, parents) = plain::body(AssetId::from_bytes([9; 16]));
-    let rest = vec![sapphire_math::Transform::IDENTITY; parents.len()];
-    let joints = sapphire_body::Joints { parents: &parents, rest: &rest };
-    let body =
-        Arc::new(sapphire_body::Body::new(profile, AssetId::from_bytes([9; 16]), joints).unwrap().unwrap());
-    let group = scene.groups_mut().unwrap().create_group().unwrap();
-    for entity in fighters {
-        assert_eq!(scene.join(group, entity, &body), Err(sapphire_stage::bodies::JoinError::Solved));
-    }
+    // The simulation reads its hits from it, so nobody may take hold of it.
+    use sapphire_stage::scene::joined::{HANDSHAKE, NotNow, Source};
+    assert_eq!(scene.hold(HANDSHAKE, &fighters, Source::Runtime), Err(NotNow::Solved.into()));
     fight.finish().unwrap();
 }
 

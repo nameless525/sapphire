@@ -43,6 +43,7 @@ use sapphire_zone::{
 };
 
 use super::*;
+use crate::bodies::two_hold_hands;
 use crate::content::Content;
 use crate::extract::RenderMesh;
 use crate::orbit::OrbitCamera;
@@ -1447,20 +1448,21 @@ fn closing_a_zone_clears_its_prints() {
     assert!(!scene.may_print(), "nor declared");
 }
 
-/// Whether `groups` have the group `key`.
-fn is_in(groups: Option<&mut sapphire_interaction::Groups>, key: sapphire_contact::GroupKey) -> bool {
-    groups.expect("no frame has them").groups().iter().any(|group| group.key() == key)
+/// How many groups there are.
+fn groups(scene: &mut Scene) -> usize {
+    scene.joins().expect("somebody has held somebody").groups_mut().groups().len()
 }
 
-/// Whoever is joined together in a zone isn't in the next.
+/// Whoever has hold of each other in a zone hasn't in the next, and that hold's key names nothing there.
 #[test]
-fn a_zone_trip_empties_the_groups() {
+fn a_zone_trip_ends_every_hold() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
-    let group = scene.groups_mut().expect("no frame has them").create_group().expect("room");
-    assert!(is_in(scene.groups_mut(), group));
+    let hold = two_hold_hands(&mut scene);
+    assert_eq!(groups(&mut scene), 1);
     assert!(scene.close_zone(&mut content).is_none(), "nothing was open to give back");
-    assert!(!is_in(scene.groups_mut(), group));
+    assert_eq!(groups(&mut scene), 0);
+    assert!(!scene.let_go(hold) && scene.hold_events().is_empty());
 }
 
 /// A little of everything, near enough to see all at once.
@@ -1524,7 +1526,7 @@ fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
     walk.settle();
     let drawing = walk.drawing();
     for _ in 0..4 {
-        let group = walk.scene.groups_mut().expect("no frame has them").create_group().expect("room");
+        let hold = two_hold_hands(&mut walk.scene);
         let next = ZoneStage::open(
             &mut walk.content,
             SyntheticZone::id(),
@@ -1536,7 +1538,7 @@ fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
         )
         .expect("replacement loaded");
         walk.scene.open_zone(next, &mut walk.content).expect("replacement installed");
-        assert!(!is_in(walk.scene.groups_mut(), group));
+        assert!(groups(&mut walk.scene) == 0 && !walk.scene.let_go(hold));
         walk.settle();
         assert_eq!(walk.drawing(), drawing);
         assert!(walk.content.streaming_parts().0.is_mounted(PACK));

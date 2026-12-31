@@ -80,8 +80,10 @@ mod read;
 pub use clip::ClipPlayer;
 pub use drawn::{Drawn, RenderPose};
 pub use graph::GraphDriver;
-pub use joined::JoinError;
 pub(crate) use joined::Joins;
+#[cfg(all(test, feature = "dev"))]
+pub(crate) use joined::tests::two_hold_hands;
+pub use joined::{HoldError, Never, NotNow};
 pub use list::{List, Listed, Posing, SpringTurn};
 pub(crate) use midway::{Midway, assert_settled};
 pub(crate) use pose::{ClipEvaluation, Posed, StandFrame};

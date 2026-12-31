@@ -7,14 +7,14 @@ use sapphire_contact::{GroupClock, MemberKey};
 use sapphire_math::det::{quat_angle_between, quat_conjugate, quat_mul, quat_normalize, quat_slerp};
 use sapphire_math::{Quat, Vec3};
 
-use crate::event::{GroupEvent, Refusal, What, Who, Why};
-use crate::group::{Group, Standing, has_let_go, key_of};
-use crate::wishes::names;
+use crate::event::{GroupEvent, What, Who, Why};
+use crate::goals::names;
+use crate::group::{Group, Standing, has_let_go};
 
 /// A pose: a frame a segment under its parent's, and the pelvis's in the character's own space.
 pub(crate) type Pose = [Frame; SegmentId::COUNT];
 
-/// How somebody goes who has no time to part.
+/// How somebody goes who has no time to let go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Torn {
     /// Something else moves them now, such as a blow.
@@ -103,8 +103,8 @@ impl Kept {
         self.moved.length() < NOTHING_WAY && self.turn_to(&Self::NOTHING) < NOTHING_TURN
     }
 
-    /// As far from this toward `to` as may be drawn after `ticks`, for a body whose clip has it at `target`. All joints go the
-    /// same share of their way, so a hand goes straight.
+    /// As far from this toward `to` as may be drawn after `ticks`, for a body whose clip has it at `target`. All joints go
+    /// the same share of their way, so a hand goes straight.
     pub(crate) fn toward(&self, to: &Self, ticks: f32, body: &Body, target: &Pose) -> Self {
         let part = |share: f32| Self {
             moved: self.moved.lerp(to.moved, share),
@@ -163,23 +163,12 @@ fn farthest(body: &Body, from: &Pose, to: &Pose) -> f32 {
     ProxyId::ALL.iter().map(of_proxy).fold(0.0, f32::max)
 }
 
-/// Leaving. Whoever is told to part lets go first. Whoever is torn out leaves a ghost, which is a seat that nobody has:
-/// its owner with their last target, for those who held them to let go of. No wish names either from the moment it's told.
+/// Leaving. Whoever no hold names any more goes once they've let go. Whoever is torn out leaves a ghost, which is a seat that
+/// nobody has: its owner with their last target, for those who held them to let go of. Their holds end with that.
 impl Group {
-    /// Tells a member to go, and says what they leave with if nothing holds them. If something does, [`Self::solve`] lets go
-    /// of it with the next tick.
-    pub(crate) fn part(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
-        self.drop_wishes(member);
-        if !self.is_held(member) {
-            return self.leave(member);
-        }
-        self.seat_mut(member)?.standing = Standing::Parting;
-        None
-    }
-
     /// Takes a member out at once, and says what they leave with if they're drawn on from there.
     pub(crate) fn tear(&mut self, member: MemberKey, why: Torn) -> Option<(Who, Kept)> {
-        self.drop_wishes(member);
+        self.end_holds_of(member);
         let now = self.clock.tick();
         let holds_somebody = self.is_held(member);
         let seat = self.seat_mut(member)?;
@@ -197,19 +186,19 @@ impl Group {
         (why.is_drawn_on() && !kept.is_nothing()).then_some((who, kept))
     }
 
-    /// The frame is over: whoever has let go leaves, and so do ghosts. Hands over what each keeps, and says whether
-    /// the group is to go.
+    /// The frame is over: whoever has no hold left and has let go leaves, and so do ghosts. Hands over what each keeps, and
+    /// says whether the group is to go.
     pub(crate) fn end_frame(&mut self, mut kept: impl FnMut((Who, Kept))) -> bool {
         for slot in 0..self.seats.len() {
             let Some(seat) = &self.seats[slot] else { continue };
-            let (member, standing) = (seat.key, seat.standing);
-            if self.is_held(member) {
+            let (member, is_ghost) = (seat.key, seat.is_ghost());
+            if self.is_held(member) || self.holds.name(member) {
                 continue;
             }
-            match standing {
-                Standing::Parting => self.leave(member).into_iter().for_each(&mut kept),
-                Standing::Ghost { .. } => self.empty(member, Why::Torn),
-                Standing::New { .. } | Standing::In => {}
+            if is_ghost {
+                self.empty(member, Why::Torn);
+            } else {
+                self.leave(member).into_iter().for_each(&mut kept);
             }
         }
         // Who was here and is gone took a number.
@@ -229,19 +218,9 @@ impl Group {
     fn leave(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
         let seat = self.seat_mut(member)?;
         let (who, kept) = (seat.who, seat.added.clone());
-        self.drop_wishes(member);
         self.empty(member, Why::Asked);
         self.say(What::Left(member, who, None));
         (!kept.is_nothing()).then_some((who, kept))
-    }
-
-    fn drop_wishes(&mut self, member: MemberKey) {
-        let (group, tick) = (self.key, self.clock.tick());
-        let Self { wishes, events, .. } = self;
-        wishes.drop_on(member, |source, spec| {
-            let what = What::Refused(key_of(group, spec), source, Refusal::NotHere);
-            events.push(GroupEvent { group, tick, what });
-        });
     }
 
     /// Clears a seat. What's still in force on it ends now.

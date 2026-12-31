@@ -88,11 +88,11 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
   - a member's job stops after its pose, and leaves its `FinishInput` with the character. **A group's job solves, puts everyone's joints where they're drawn, and finishes them.** They wait for their own group alone. A job a member would have had to wait for every group;
   - what a leaver keeps is laid on after IK and before a ragdoll, so a fall starts from the pose that was drawn;
   - springs are told when others alone moved the pose. Then the chains still hold the springs' own last result, and that isn't the animation's;
-  - a group off screen isn't posed, and its time goes on all the same, or whoever is told to part there would never be out.
+  - a group off screen isn't posed, and its time goes on all the same, or whoever lets go there would never be out.
 - **What it left open:**
   - a character's level doesn't hear that a group posed it at another's, so after it leaves, its next turn can come one interval early or late;
   - the body of an impact's pair, which the simulation solves, posed and finished in two calls as well, once such bodies may join (CB2).
-- **Bodies the simulation poses** join no group in M7-A (`JoinError::Solved`). Only the scenario `arena-fight` has any. CB2 lifts this.
+- **Bodies the simulation poses** join no group in M7-A (`NotNow::Solved`). Only the scenario `arena-fight` has any. CB2 lifts this.
 
 ### 3. A group
 
@@ -120,7 +120,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 
 **If nobody has a new pose, moves or has time go by, nothing runs,** and what's drawn stays to the bit. If only time goes by, there's no solve once every weight is where it's going and nothing is being counted.
 
-**A failed solve** is one without an answer, or with one that a body can't have: a limb through somebody, a joint more than 10° past its limit, or over 10 mm deep in somebody where the solver had no room for all that keeps them apart. A contact that can't be met is not a failure: the solver comes as near as it can, and the contact is reported with the gap that's left. When a solve does fail, the contacts still commit, because they follow from time and not from the solve, so the set and the clock never part. Without an answer everyone is drawn as far from their target as they last were. After 15 ticks of it every hold is let go, and the group stays. One contact that's more than 20 mm open for 15 ticks is let go alone.
+**A failed solve** is one without an answer, or with one that a body can't have: a limb through somebody, a joint more than 10° past its limit, or over 10 mm deep in somebody where the solver had no room for all that keeps them apart. A contact that can't be met is not a failure: the solver comes as near as it can, and the contact is reported with the gap that's left. When a solve does fail, the contacts still commit, because they follow from time and not from the solve, so the set and the clock never part. Without an answer everyone is drawn as far from their target as they last were. After 15 ticks of it every hold is let go, and the group stays. A hold that requires a contact which is more than 20 mm open for 15 ticks lets go, and is tried again later.
 
 **The same for any number of workers.** A group is one job, and what's split further inside it is joined in a fixed order. So a group's contacts, poses and events are the same bytes with one worker or eight, and a test holds that.
 
@@ -134,7 +134,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 
 | Why | Partners' contacts | The leaver |
 |---|---|---|
-| Asked | Let go first, at the pace of the hands (25 mm a tick), 112 ticks at most. It leaves with the last | Keeps what it was drawn with |
+| No hold names them any more | Let go first, at the pace of the hands (25 mm a tick) or as slowly as the hold says, five seconds at most. It leaves with the last | Keeps what it was drawn with |
 | Forced (a knockback, a forced move), fell | Let go of its **ghost**, its last target, at the pace of the hands, over 18 ticks at most | Is out at once, and keeps what it was drawn with |
 | Gone (despawned, swapped out, another mesh on the same entity) | As with forced | Has nothing left to keep |
 | Moved (a restart, a zone trip, a teleport) | End at once | Keeps nothing |
@@ -147,7 +147,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 
 **Hitstop.** A frozen member's target stands still, and its joined arm goes along with whoever holds it: held stiff, its partner's hand jumped by up to 174 mm in one tick of a ramp. The group goes on by the others' clocks.
 
-**One maker, one event list.** `create_group` is the only way in, for the game and for scenes (Q4). `GroupEvent` has room for every contact's end. Only cosmetic ones can be dropped, and they're counted. Cues, the report (I7) and the game read the same list. Saving and restoring a `ContactSet` stays I5's.
+**One way in.** `Scene::hold` begins a hold and `Scene::let_go` ends it, for the game and for scenes (Q4). Nobody outside `bodies` sees a group, a member, a contact's number or a generation: who is posed with whom follows from the holds. `HoldEvent` says what became of each, and `GroupEvent` what became of single contacts, for the crate's tests and the report (I7). Saving and restoring a `ContactSet` stays I5's.
 
 **Between joints and segments** there is one conversion, in `sapphire_body`, on plain slices. `bodies` calls it, so `sapphire_interaction` never sees a skeleton. Springs get their partners' capsules as they are this frame and were the last, and know nothing of groups.
 

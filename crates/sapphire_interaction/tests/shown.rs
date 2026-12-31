@@ -4,8 +4,10 @@
 use std::f32::consts::PI;
 
 use sapphire_body::{Body, Frame, SegmentId};
-use sapphire_contact::{GroupKey, MemberKey, Request};
-use sapphire_interaction::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Why, Work};
+use sapphire_interaction::{
+    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
+    NoHold, What, Who, Why, Work,
+};
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 
@@ -18,7 +20,7 @@ const DEEP: f32 = 0.010;
 /// What a hand may go in a tick beyond its clip, and a little more: what's added to a joint turns with the clip's own.
 const PACE: f32 = Kept::MOST_WAY * 1.05;
 
-type Hold = [(usize, &'static str); 2];
+type Hands = [(usize, &'static str); 2];
 
 /// What people do meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,10 +32,10 @@ enum Clip {
 
 struct Play {
     stage: Stage,
+    /// What has them in a group from the first frame on.
+    gathered: HoldKey,
     still: Vec<Pose>,
-    group: GroupKey,
-    members: Vec<MemberKey>,
-    holds: Vec<Hold>,
+    holds: Vec<Hands>,
     clip: Clip,
     /// Subticks a frame, and since they came.
     span: u64,
@@ -47,20 +49,19 @@ struct Play {
 }
 
 impl Play {
-    /// Those at `places`, of these sizes, in a group for a few frames.
-    fn new(places: &[(f32, f32, f32)], round: bool, holds: &[Hold], clip: Clip, span: u64) -> Self {
+    /// Those at `places`, in a group for a few frames.
+    fn new(places: &[(f32, f32, f32)], round: bool, holds: &[Hands], clip: Clip, span: u64) -> Self {
         let mut stage = Stage::new(places);
         if round {
             stage.actors.iter_mut().for_each(|actor| arms_round(&mut actor.clip));
         }
+        let gathered = stage.gather();
         let still = stage.actors.iter().map(|actor| actor.clip).collect();
-        let (group, members) = stage.together(&(0..places.len() as u64).collect::<Vec<_>>());
         let added = vec![Vec3::ZERO; holds.len()];
         let mut play = Self {
             stage,
+            gathered,
             still,
-            group,
-            members,
             holds: holds.to_vec(),
             clip,
             span,
@@ -75,21 +76,10 @@ impl Play {
         play
     }
 
-    fn wishes(&self) -> Vec<Request> {
-        let grip = |(number, [a, b]): (u16, &Hold)| {
-            grip(number, (self.members[a.0], a.1), (self.members[b.0], b.1), 0)
-        };
-        (1..).zip(&self.holds).map(grip).collect()
-    }
-
-    fn begin(&mut self) -> Vec<Request> {
-        let wishes = self.wishes();
-        self.stage.want(self.group, &wishes);
-        wishes
-    }
-
-    fn end(&mut self) {
-        self.stage.want(self.group, &[]);
+    /// All of it is one hold.
+    fn begin(&mut self) -> HoldKey {
+        let contacts: Vec<_> = self.holds.iter().map(|[a, b]| grip(*a, *b, 0)).collect();
+        self.stage.hold(&contacts)
     }
 
     fn frame(&mut self) {
@@ -159,7 +149,7 @@ fn facing(far: f32) -> Vec<(f32, f32, f32)> {
 }
 
 /// A name, where they stand, whether their arms are round each other as it begins, and what's held.
-type Scene = (&'static str, Vec<(f32, f32, f32)>, bool, Vec<Hold>);
+type Scene = (&'static str, Vec<(f32, f32, f32)>, bool, Vec<Hands>);
 
 fn scenes() -> Vec<Scene> {
     let ring: Vec<_> = (0..6)
@@ -225,17 +215,17 @@ fn parting_goes_through_nobody() {
     for (name, places, round, holds) in scenes() {
         for clip in [Clip::Still, Clip::Plays, Clip::Walks] {
             let mut play = Play::new(&places, round, &holds, clip, TICK);
-            let wishes = play.begin();
+            let hold = play.begin();
             let mut beside = Play::new(&places, round, &holds, clip, TICK);
             play.close().unwrap_or_else(|| panic!("{name}, {clip:?}: {} m", play.open()));
             play.ticks(20);
-            play.end();
-            let is_over =
-                |play: &Play, wish| play.stage.happened(What::Ended(key(play.group, wish), Why::Asked));
+            play.stage.let_go(hold);
             for _ in 0..12 {
                 play.ticks(10);
             }
-            assert!(wishes.iter().all(|wish| is_over(&play, wish)), "{name}, {clip:?}");
+            let is_over = |event: &&GroupEvent| matches!(event.what, What::Ended(_, Why::Asked));
+            let over = play.stage.events.iter().filter(is_over).count();
+            assert_eq!(over, holds.len(), "{name}, {clip:?}");
             assert!(play.fastest < 1.0 && play.deepest < DEEP, "{name}, {clip:?}: {} deep", play.deepest);
             beside.ticks((play.time - beside.time) / TICK);
             for (actor, other) in play.stage.actors.iter().zip(&beside.stage.actors) {
@@ -307,10 +297,9 @@ fn a_carry_isnt_let_go() {
             }
             play.ticks(1);
             play.fastest = 0.0;
-            let wishes = play.begin();
+            let hold = play.begin();
             play.ticks(180);
-            let is_met = |wish| play.stage.happened(What::Met(key(play.group, wish)));
-            assert!(wishes.iter().all(is_met), "{near}, {high}: {:?}", play.stage.events);
+            assert!(play.stage.is_held(hold), "{near}, {high}: {:?}", play.stage.events);
             assert!(!play.lost() && play.open() < HELD, "{near}, {high}: {} m", play.open());
             assert!(play.fastest < 1.0, "{near}, {high}: {}", play.fastest);
         }
@@ -326,10 +315,9 @@ fn two_who_stand_15_cm_apart_come_to_hold() {
             let holds = [[(0, "palm_r"), (1, "shoulder_top_l")]];
             let mut play = Play::new(&places, false, &holds, clip, TICK);
             play.ticks(60);
-            play.begin();
+            let hold = play.begin();
             play.ticks(150);
-            let is_met = play.stage.happened(What::Met(key(play.group, &play.wishes()[0])));
-            assert!(is_met && !play.lost(), "{clip:?}, {turned}: {:?}", play.stage.events);
+            assert!(play.stage.is_held(hold) && !play.lost(), "{clip:?}, {turned}: {:?}", play.stage.events);
             // Where both face the same way and their clips play, bodies that near push the hand off and on.
             let most = if clip == Clip::Plays { 0.03 } else { HELD };
             for _ in 0..450 {
@@ -343,14 +331,16 @@ fn two_who_stand_15_cm_apart_come_to_hold() {
 
 /// Somebody lies still, or nobody looks: no new clip, and only time goes on.
 #[test]
-fn whoever_is_told_to_part_gets_out_without_a_new_clip() {
+fn whoever_is_let_go_of_gets_out_without_a_new_clip() {
     for goes in [Clip::Still, Clip::Plays] {
-        let mut play = Play::new(&facing(0.5), false, &[[(0, "palm_r"), (1, "shoulder_top_r")]], goes, TICK);
-        play.begin();
+        let holds = [[(0, "palm_r"), (1, "shoulder_top_r")]];
+        let mut play = Play::new(&facing(0.5), false, &holds, goes, TICK);
+        play.stage.let_go(play.gathered);
+        let hold = play.begin();
         play.close().expect("it's held");
         play.stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
         play.clip = Clip::Still;
-        play.stage.groups.part(who(1));
+        play.stage.let_go(hold);
         let took = play.stage.until("out", |stage| stage.groups.seat(who(1)).is_none());
         assert!(took <= 113, "{took} ticks");
         play.stage.frames(2);
@@ -359,23 +349,24 @@ fn whoever_is_told_to_part_gets_out_without_a_new_clip() {
     }
 }
 
-/// A hand with room to slide lies where in it the clip has it, and one that gets that room while it holds slides there.
+/// A hand with room to slide lies where in it the clip has it, and one that another hold gives that room slides there.
 #[test]
 fn a_hand_slides_as_far_as_it_may() {
     let holds = [[(0, "palm_r"), (1, "shoulder_top_l")]];
-    let slides = |request, slide| {
-        but(request, |spec| (spec.slide, spec.kind) = (slide, sapphire_contact::ContactKind::Touch))
+    let touch = |slide| HoldContact {
+        slide,
+        kind: sapphire_contact::ContactKind::Touch,
+        ..grip((0, "palm_r"), (1, "shoulder_top_l"), 0)
     };
     for slide in [0.0, 0.04] {
         for later in [false, true] {
             let mut play = Play::new(&facing(0.45), false, &holds, Clip::Plays, TICK);
-            let wish = play.wishes()[0];
-            let first = slides(wish, if later { 0.0 } else { slide });
-            play.stage.want(play.group, &[first]);
+            let first = play.stage.hold(&[touch(if later { 0.0 } else { slide })]);
             play.ticks(60);
-            play.stage.want(play.group, &[slides(wish, slide)]);
+            play.stage.let_go(first);
+            let hold = play.stage.hold(&[touch(slide)]);
             play.ticks(60);
-            assert!(play.stage.happened(What::Met(key(play.group, &wish))), "{:?}", play.stage.events);
+            assert!(play.stage.is_held(hold), "{:?}", play.stage.news);
             for _ in 0..60 {
                 play.frame();
                 let open = play.open();
@@ -427,13 +418,13 @@ fn a_pair_hand_in_hand_walks_and_turns() {
     }
 }
 
-/// Whoever runs off from under a hand at 6 m/s drags nobody along: it's let go as soon as any hold that's open.
+/// Whoever runs off from under a hand at 6 m/s drags nobody along: it's let go at once.
 #[test]
 fn whoever_runs_past_is_let_go() {
     for span in RATES {
         let mut play =
             Play::new(&facing(0.5), false, &[[(0, "palm_r"), (1, "shoulder_top_l")]], Clip::Still, span);
-        let wishes = play.begin();
+        let hold = play.begin();
         play.close().unwrap_or_else(|| panic!("{span}: {} m", play.open()));
         play.ticks(10);
         play.fastest = 0.0;
@@ -446,10 +437,13 @@ fn whoever_runs_past_is_let_go() {
             let pelvis = play.stage.actors[0].drawn[0].translation;
             leant = leant.max(pelvis.distance(stood[0].translation));
         }
-        let ended = play.stage.when(What::Ended(key(play.group, &wishes[0]), Why::Open));
-        assert_eq!(ended.len(), 1, "{span}: {:?}", play.stage.events);
-        // It's open after a tick or two, for 15, and gone over the ramp that a hand 2 m away has: 112 at most.
+        let opened = play.stage.told(hold, HoldNews::Opened);
+        assert_eq!(opened.len(), 1, "{span}: {:?}", play.stage.news);
+        // It's open after a tick or two, for 15.
         assert!(leant < 0.26 && play.fastest < 1.0, "{span}: {leant} m, {}", play.fastest);
-        assert!(ended[0] - from < 20 + 112, "{span}: after {}", ended[0] - from);
+        assert!(opened[0] - from < 20, "{span}: after {}", opened[0] - from);
+        // Nor is it tried again with whoever is out of reach.
+        let left = people::apart(&play.stage.actors[0].drawn, &play.stage.actors[0].clip);
+        assert!(left < 0.0005, "{span}: {left} m from their clip");
     }
 }

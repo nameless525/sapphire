@@ -874,6 +874,7 @@ pub fn graph_driver_fitted(
     Ok(GraphDriver::new(GraphPlayer::new(Arc::new(binding), pose, look.seed), joints)
         .with_springs(springs)
         .with_face(face_layer_of(look, mesh, rig))
+        .with_mesh_body(content.body_of(kind)?)
         .for_kind(kind))
 }
 

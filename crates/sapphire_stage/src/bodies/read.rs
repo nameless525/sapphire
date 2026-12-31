@@ -71,6 +71,11 @@ impl Finished {
         Some(listed.root)
     }
 
+    /// `entity`'s line: `None` for whoever wasn't in the frame.
+    pub(super) fn of(&self, entity: Entity) -> Option<&Listed> {
+        line_of(&self.0, entity)
+    }
+
     /// Whether `entity` was to be posed at all, rather than to hold the pose it has.
     #[must_use]
     pub fn paced(&self, entity: Entity) -> bool {

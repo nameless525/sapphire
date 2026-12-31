@@ -34,6 +34,9 @@ impl Scene {
         let (plays_clip, plays_graph) = (self.animating, self.graph_show.is_some());
         let clip = if plays_clip { content.clip() } else { None };
         let graphs = plays_graph.then(|| content.character_clips());
+        if plays_graph {
+            self.tell_partner();
+        }
         self.pose_frame(
             show,
             |show, props| show.place_props(alpha, props),

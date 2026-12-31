@@ -4,7 +4,10 @@
 
 use std::f32::consts::PI;
 
-use sapphire_interaction::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Work};
+use sapphire_interaction::{
+    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
+    NoHold, What, Who, Work,
+};
 
 mod common;
 use common::*;
@@ -19,6 +22,8 @@ enum Way {
     /// The arms hang, and the way to the place goes through a body: not found with 200 iterations either. The clip has to
     /// bring the arms round.
     ClipsToSolve,
+    /// The same, but once that try has failed the next ones find a way. It takes nearly two seconds.
+    LaterTries,
 }
 
 /// Arms that hang, or that the clip has round whoever stands in front, the right one high and the left one low, so that
@@ -30,13 +35,13 @@ enum Arms {
 }
 use Arms::Hang;
 
-type Hold = [(usize, &'static str); 2];
+type Hands = [(usize, &'static str); 2];
 
 struct Scene {
     name: &'static str,
     arms: Arms,
     places: Vec<(f32, f32, f32)>,
-    holds: Vec<Hold>,
+    holds: Vec<Hands>,
     then: Way,
     /// After how many ticks all are held, give or take 3. None if they aren't.
     closes: Option<usize>,
@@ -47,20 +52,20 @@ fn scenes() -> Vec<Scene> {
     let facing = |apart| vec![(0.0, 0.0, 0.0), (0.0, apart, PI)];
     let beside = |apart| vec![(0.0, 0.0, 0.0), (apart, 0.0, 0.0)];
     let hands = vec![[(0, "palm_r"), (1, "palm_r")]];
-    let both_arms: Vec<Hold> = vec![
+    let both_arms: Vec<Hands> = vec![
         [(0, "palm_r"), (1, "upper_back")],
         [(0, "palm_l"), (1, "mid_back")],
         [(1, "palm_r"), (0, "upper_back")],
         [(1, "palm_l"), (0, "mid_back")],
     ];
-    let one_arm: Vec<Hold> = vec![[(0, "palm_r"), (1, "mid_back")], [(1, "palm_r"), (0, "mid_back")]];
-    let on_the_back: Vec<Hold> = vec![[(1, "palm_r"), (0, "upper_back")]];
-    let across: Vec<Hold> = vec![[(0, "palm_r"), (1, "shoulder_top_r")]];
+    let one_arm: Vec<Hands> = vec![[(0, "palm_r"), (1, "mid_back")], [(1, "palm_r"), (0, "mid_back")]];
+    let on_the_back: Vec<Hands> = vec![[(1, "palm_r"), (0, "upper_back")]];
+    let across: Vec<Hands> = vec![[(0, "palm_r"), (1, "shoulder_top_r")]];
     let inward = vec![(0.0, 0.0, 0.0), (-0.45, 0.0, PI / 2.0), (0.45, 0.0, -PI / 2.0)];
-    let on_one: Vec<Hold> = vec![[(1, "palm_r"), (0, "mid_back")], [(2, "palm_l"), (0, "upper_back")]];
+    let on_one: Vec<Hands> = vec![[(1, "palm_r"), (0, "mid_back")], [(2, "palm_l"), (0, "upper_back")]];
     let aside = vec![(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.0, 0.0)];
-    let own: Vec<Hold> = vec![[(0, "palm_r"), (1, "palm_r")], [(2, "palm_r"), (2, "sternum")]];
-    let scene = |name, arms, places: &[_], holds: &Vec<Hold>, then, closes| Scene {
+    let own: Vec<Hands> = vec![[(0, "palm_r"), (1, "palm_r")], [(2, "palm_r"), (2, "sternum")]];
+    let scene = |name, arms, places: &[_], holds: &Vec<Hands>, then, closes| Scene {
         name,
         arms,
         places: places.to_vec(),
@@ -81,8 +86,8 @@ fn scenes() -> Vec<Scene> {
         scene("across to the far shoulder, 0.5 m", Hang, &facing(0.5), &across, Round, Some(47)),
         scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Round, Some(32)),
         scene("an embrace from hanging arms, 0.3 m", Hang, &facing(0.3), &both_arms, ClipsToSolve, None),
-        scene("an embrace from hanging arms, 0.4 m", Hang, &facing(0.4), &both_arms, ClipsToSolve, None),
-        scene("an embrace from hanging arms, 0.5 m", Hang, &facing(0.5), &both_arms, ClipsToSolve, None),
+        scene("an embrace from hanging arms, 0.4 m", Hang, &facing(0.4), &both_arms, LaterTries, Some(104)),
+        scene("an embrace from hanging arms, 0.5 m", Hang, &facing(0.5), &both_arms, LaterTries, Some(112)),
         scene("one arm each from hanging, 0.4 m", Hang, &facing(0.4), &one_arm, Round, Some(38)),
     ]
 }
@@ -97,11 +102,10 @@ fn run(scene: &Scene) -> (Option<usize>, f32) {
             actor.drawn = actor.clip;
         }
     }
-    let (group, members) = stage.together(&(0..scene.places.len() as u64).collect::<Vec<_>>());
+    let contacts: Vec<_> = scene.holds.iter().map(|[a, b]| grip(*a, *b, 0)).collect();
+    let hold = stage.hold(&contacts);
+    // In that frame they join.
     stage.frame(TICK);
-    let wish = |(number, [a, b]): (u16, &Hold)| grip(number, (members[a.0], a.1), (members[b.0], b.1), 0);
-    let wishes: Vec<_> = (1..).zip(&scene.holds).map(wish).collect();
-    stage.want(group, &wishes);
     let (mut closed, mut fastest) = (0, 0.0_f32);
     for tick in 1..=150 {
         let hands =
@@ -115,8 +119,7 @@ fn run(scene: &Scene) -> (Option<usize>, f32) {
             closed = tick;
         }
     }
-    let is_met = wishes.iter().all(|wish| stage.happened(What::Met(key(group, wish))));
-    ((is_met && closed < 140).then_some(closed), fastest)
+    ((stage.is_held(hold) && closed < 140).then_some(closed), fastest)
 }
 
 #[test]

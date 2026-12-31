@@ -19,9 +19,9 @@ use std::f32::consts::PI;
 use sapphire_contact::{ContactKey, MemberKey};
 use sapphire_contact_solver::{Report, Unsolved};
 
+use crate::approach::REACH;
 use crate::event::Why;
 use crate::leave::Kept;
-use crate::wishes::REACH;
 
 /// How long something may be bad before it's let go. A quarter of a second: long enough for a clip's stride or a
 /// solver's odd frame, too short for a hand that hangs in the air to be looked at.
@@ -43,8 +43,8 @@ const ON_ITS_WAY: u64 = (REACH / Kept::MOST_WAY) as u64;
 /// stopped, and that parts most who stand in each other: with trunks up to 15 cm in each other, 9 in 10 of those whom the
 /// first try didn't.
 const IN_A_ROW: usize = 5;
-/// How long they wait after each try from the last of those on.
-const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
+/// How long they wait after each try from the last of those on, and a hold after each of its tries.
+pub(crate) const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
 
 /// What a solve came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,10 +255,8 @@ impl Notes {
             return Finding::Open;
         }
         let stays_near = note.near.is_over(tick, !note.met && !is_open);
-        if (gap <= MET.max(tolerance) || stays_near) && !std::mem::replace(&mut note.met, true) {
-            return Finding::Met;
-        }
-        Finding::Nothing
+        let is_met = note.met || gap <= MET.max(tolerance) || stays_near;
+        if is_met && !std::mem::replace(&mut note.met, true) { Finding::Met } else { Finding::Nothing }
     }
 
     /// Another that it hangs together with was let go, so what it was open for is over: it's counted anew.
@@ -271,6 +269,11 @@ impl Notes {
     /// Whether time alone will say something of any: that it's open for too long, or near for long enough.
     pub(crate) fn are_counting(&self) -> bool {
         self.0.iter().any(|note| note.open.is_counting() || note.near.is_counting())
+    }
+
+    /// Whether a contact has been met since it began.
+    pub(crate) fn is_met(&self, key: ContactKey) -> bool {
+        self.0.iter().any(|note| note.key == key && note.met)
     }
 
     /// Notes why the group lets a contact go. The first reason stands.
@@ -468,7 +471,7 @@ mod tests {
             let found = frames(3, per).find(|&tick| judge(tick) != Finding::Nothing);
             assert_eq!(found, Some(3 + 15_u64.next_multiple_of(per)));
             assert!((100..200).all(|tick| judge(tick) == Finding::Nothing), "once");
-            assert!(!notes.are_counting());
+            assert!(notes.is_met(key(1)) && !notes.are_counting());
         }
         // Open once, or under its full weight once, and it's counted anew.
         for between in [Some(0.021), None] {

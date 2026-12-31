@@ -906,7 +906,12 @@ impl FightShow {
             return Err(AppInitError::msg("the enemy isn't loaded"));
         };
         let (motion, body) = (content.character_motion(), content.body_tuning());
-        enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), motion, body)
+        let mesh_body = kind.skeleton.as_ref().map_or(Ok(None), |skeleton| kind.body.body(skeleton, content));
+        mesh_body
+            .and_then(|mesh_body| {
+                let driver = enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), motion, body)?;
+                Ok(driver.with_mesh_body(mesh_body))
+            })
             .map_err(|error| AppInitError::msg(format!("enemy {}: {error}", kind.id)))
     }
 
@@ -4015,7 +4020,7 @@ mod content_tests;
 mod falls_tests;
 #[cfg(all(test, feature = "dev"))]
 mod live_terrain_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev"))]
 #[path = "../../../crates/sapphire_body/tests/plain/mod.rs"]
 mod plain;
 #[cfg(test)]

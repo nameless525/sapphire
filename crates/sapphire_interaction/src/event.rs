@@ -1,8 +1,9 @@
-//! What a group says: what happened in it, and why a call did nothing.
+//! What a group says: what became of its holds, what happened to its contacts and members, and why a call did nothing.
 
-use sapphire_contact::{Cap, ContactId, ContactKey, GroupKey, LeftOut, MemberKey, Source};
+use sapphire_contact::{Cap, ContactKey, GroupKey, MemberKey};
 use thiserror::Error;
 
+use crate::hold::HoldKey;
 use crate::leave::Torn;
 
 /// Who somebody is, as the stage numbers them. A character that swaps its body is somebody else.
@@ -12,13 +13,51 @@ pub struct Who {
     pub body: u32,
 }
 
-/// Something that happened in a group. **The simulation reads none of these:** what's judged by a pose is judged once a
-/// frame, so another frame rate can say it a few ticks sooner or later, or not at all. Nor does it read what hangs on
-/// that: [`Groups::seat`](crate::Groups::seat), [`Groups::next_generation`](crate::Groups::next_generation) and the errors
-/// of [`Groups::add_member`](crate::Groups::add_member). Those are for scenes and the stage.
-///
-/// So the simulation never learns that a hold of its own has ended here, and needn't: a hand that couldn't reach is a matter
-/// of the picture. It takes a new generation when it decides on a new grab, and its wishes reach the stage as data.
+/// Something that happened to a hold. **The simulation reads none of these:** what's judged by a pose is judged once a frame,
+/// so another frame rate can say it a few ticks sooner or later, or not at all. They're for scenes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldEvent {
+    pub hold: HoldKey,
+    /// The group's tick it happened in, or the next one if it happened between two.
+    pub tick: u64,
+    pub what: HoldNews,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldNews {
+    /// It can't be had yet, and is tried again until it can. Said once until it has begun.
+    Waits,
+    /// All that it requires is where it should be. Said again each time that it has opened and closes.
+    Begun,
+    /// It had begun, and has let go: somebody is out of reach, or a hold that goes before it has a hand. It's tried again.
+    Opened,
+    /// Nothing more comes of it. Said once of every hold, when that's decided and not when the last hand is home.
+    Ended(Ending),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Whoever asked for it said so.
+    LetGo,
+    /// One of its people is out of the group: gone, fallen, or somewhere else at once.
+    Left,
+}
+
+/// Why there's no hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum NoHold {
+    #[error("there are as many groups, or people in them, as there may be, or their contacts")]
+    NoRoom,
+    #[error("they're in two groups already")]
+    TwoGroups,
+    #[error("it's a hold for another number of people, or somebody is in it twice")]
+    WrongPeople,
+    #[error("a body has no such anchor, or none that can act")]
+    NoAnchor,
+}
+
+/// Something that happened in a group to one contact or member. It says more than whoever asks for a hold wants to know, and
+/// the simulation reads none of it either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupEvent {
     pub group: GroupKey,
@@ -32,31 +71,17 @@ pub enum What {
     /// Somebody new can't be posed with the others yet, so nothing that's wanted of them begins. It's tried again, and
     /// said once.
     Waits(MemberKey),
-    /// A wish of this source's can't be had.
-    Refused(ContactKey, Source, Refusal),
+    /// There's no room for it, as those that go before it fill a limit, and its hold does without. Said once until there is.
+    NoRoom(ContactKey, Cap),
     /// It's held, and as close as it should be. Said once until it ends.
     Met(ContactKey),
-    /// It was in force, and has let go. For good, but for [`Why::GaveWay`].
+    /// It was in force, and has let go. If its hold comes back it does under another key.
     Ended(ContactKey, Why),
-    /// Out of the group, and free for another. None if they were told to part, and else how they were torn out: by the
-    /// game's word, or by the group itself ([`Torn::Unread`], [`Torn::TooFar`]).
+    /// Out of the group, and free for another. None if no hold names them any more, and else how they were torn out: by the
+    /// stage's word, or by the group itself ([`Torn::Unread`], [`Torn::TooFar`]).
     Left(MemberKey, Who, Option<Torn>),
     /// The last one of the group, whose key names nothing now.
     GroupEnded,
-}
-
-/// Why a wish can't be had.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    /// It's on somebody who isn't in the group, or who's on the way out. It was dropped, and does nothing until it's asked
-    /// for again.
-    NotHere,
-    /// It's mandatory, and other mandatory ones keep it out. It stays on its list, and comes in once it can. Said once
-    /// until then.
-    Mandatory(LeftOut),
-    /// There's no room for it: those that go before it fill a limit. It stays on its list, and comes in once there is. Said
-    /// once until then, and not of one that has [given way](Why::GaveWay).
-    NoRoom(Cap),
 }
 
 /// Why a contact ended.
@@ -64,8 +89,7 @@ pub enum Refusal {
 pub enum Why {
     /// Nobody asks for it any more.
     Asked,
-    /// Another went first, or there was no room, also for the dearer facing that was asked of it. It may come back under the
-    /// same key.
+    /// Another went first, or there was no room, also for the dearer facing that was asked of it. It's asked for again.
     GaveWay,
     /// It stayed open: whoever should hold it can't reach.
     Open,
@@ -73,51 +97,4 @@ pub enum Why {
     Deep,
     /// One of the two was torn out.
     Torn,
-}
-
-/// Why a call did nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub enum GroupError {
-    #[error("the key names no group")]
-    NoGroup,
-    #[error("there are as many groups as there may be")]
-    TooManyGroups,
-    #[error("the group has as many members as it may")]
-    GroupIsFull,
-    #[error("all groups together have as many members as they may")]
-    TooManyMembers,
-    /// Somebody who was told to part is in the group until their last contact has let go.
-    #[error("they're in a group already: {0:?}")]
-    AlreadyInGroup(GroupKey),
-    #[error("the place has had every number there is")]
-    OutOfNumbers,
-    #[error("{0:?} asks for more contacts than a group holds")]
-    TooMany(Source),
-    #[error("one generation of contact {} is asked for twice, differently", .0.number())]
-    AskedTwice(ContactId),
-    /// Whatever the generation. It's free again once the other's list hasn't got it any more.
-    #[error("contact {} is another source's: {of:?}'s", contact.number())]
-    AnothersNumber { contact: ContactId, of: Source },
-    #[error("contact {} can't be asked of a group: {why}", contact.number())]
-    CantHold { contact: ContactId, why: Unfit },
-}
-
-/// What makes a contact one that no group holds, whoever is in it. The first three are still to be built (M7 I5's third
-/// part and I10).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub enum Unfit {
-    #[error("two bodies can't be told to keep apart yet")]
-    KeepOut,
-    #[error("nobody finds a place in the world for it yet")]
-    World,
-    #[error("a group knows no props yet")]
-    Prop,
-    /// Only what's at its full weight is met or found open, so an arm would hang half-way for good. It ramps through a part
-    /// weight, or follows its caller's curve through it.
-    #[error("it would stay at part weight, where nobody judges it")]
-    PartWeight,
-    #[error("it would take over five seconds to come in or to let go")]
-    TooSlow,
-    #[error("the body has no such anchor, or none that can act")]
-    NoAnchor,
 }

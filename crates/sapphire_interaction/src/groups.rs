@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use sapphire_body::Body;
-use sapphire_contact::{Budget, ContactId, ContactSet, GroupKey, MemberKey, Request, Source};
+use sapphire_contact::{Budget, ContactSet, GroupKey, MemberKey, Source};
 use sapphire_contact_solver::Room;
 
-use crate::event::{GroupError, GroupEvent, Who};
+use crate::event::{Ending, GroupEvent, HoldEvent, NoHold, Who};
 use crate::goals;
 use crate::group::Group;
+use crate::hold::{Hold, HoldKey};
 use crate::leave::{Kept, Torn};
 
 /// How large a group may get. All its memory goes by this, and how many contacts it can have.
@@ -76,6 +77,7 @@ pub struct Groups {
     /// What those who have left since the last [`Self::settle`] are drawn on with.
     kept: Vec<(Who, Kept)>,
     events: Vec<GroupEvent>,
+    news: Vec<HoldEvent>,
 }
 
 impl Groups {
@@ -90,81 +92,81 @@ impl Groups {
             generations: vec![0; most],
             kept: Vec::with_capacity(caps.all_members.into()),
             events: Vec::with_capacity(most * ContactSet::MAX_ROWS),
+            news: Vec::with_capacity(most * ContactSet::MAX_ROWS),
         }
     }
 
-    /// A group with nobody in it. It's kept until somebody has been in it and the last one has gone.
-    pub fn create_group(&mut self) -> Result<GroupKey, GroupError> {
+    /// Has people take hold of each other: `who` in the hold's order, each with their body. Whoever is in no group joins the
+    /// one that the others are in, or a new one, and is drawn as their own clip has them until a solve with them is good.
+    ///
+    /// It stays until it's [let go of](Self::let_go) or one of them is torn out, however often it opens meanwhile, and
+    /// [`Self::hold_events`] says what becomes of it. **The newest goes first** where two need one hand, the game's before a
+    /// scene's, and the other comes back.
+    ///
+    /// Each contact comes at least as long as its hands have a way, at about 25 mm a tick, however short the hold says.
+    ///
+    /// With an error nothing has changed: nobody has joined, and no ghost has made room.
+    pub fn hold(&mut self, hold: &Hold, who: &[(Who, &Arc<Body>)], by: Source) -> Result<HoldKey, NoHold> {
+        let is_twice = |place: usize| who[..place].iter().any(|(other, _)| *other == who[place].0);
+        if who.len() != hold.people() || (0..who.len()).any(is_twice) {
+            return Err(NoHold::WrongPeople);
+        }
+        let can_hold = |contact: &crate::HoldContact| {
+            let ends = [contact.from, contact.to];
+            goals::can_hold(ends.map(|(place, _)| &**who[place].1), ends.map(|(_, anchor)| anchor))
+        };
+        if !hold.contacts().iter().all(can_hold) {
+            return Err(NoHold::NoAnchor);
+        }
+        let mut theirs = who.iter().filter_map(|&(one, _)| Some(self.seat(one)?.0));
+        let group = theirs.next();
+        if group.is_some_and(|group| theirs.any(|other| other != group)) {
+            return Err(NoHold::TwoGroups);
+        }
+        let all = self.groups.iter().map(|group| group.members().count()).sum::<usize>();
+        let joining = who.iter().filter(|(one, _)| self.seat(*one).is_none()).count();
+        let Caps { size, all_members, .. } = self.caps;
+        let contacts = hold.contacts().len();
+        let (there, has_room) = group
+            .and_then(|group| self.group(group))
+            .map_or((0, contacts <= ContactSet::MAX_ROWS), |group| {
+                (group.members().count(), group.holds.have_room(contacts))
+            });
+        if !has_room || there + joining > size.members() || all + joining > usize::from(all_members) {
+            return Err(NoHold::NoRoom);
+        }
+        let key = match group {
+            Some(key) => key,
+            None => self.create_group().ok_or(NoHold::NoRoom)?,
+        };
+        let group = self.group(key).expect("it's there or was just made");
+        let members =
+            who.iter().map(|&(one, body)| group.seat_of(one).unwrap_or_else(|| group.add(one, body)));
+        let members = members.collect();
+        Ok(group.hold(hold, members, by))
+    }
+
+    /// Ends a hold, at the pace that it says. Whoever is in no other leaves the group once they've let go, and another hold
+    /// until then finds them there. False if it's over already.
+    pub fn let_go(&mut self, hold: HoldKey) -> bool {
+        self.group(hold.group).is_some_and(|group| group.end_hold(hold, Ending::LetGo))
+    }
+
+    /// A group with nobody in it. None if there are as many as there may be.
+    pub(crate) fn create_group(&mut self) -> Option<GroupKey> {
         let is_free = |slot: &u8| self.groups.iter().all(|group| group.key().slot != *slot);
-        let slot = (0..self.caps.groups).find(is_free).ok_or(GroupError::TooManyGroups)?;
+        let slot = (0..self.caps.groups).find(is_free)?;
         let generation = &mut self.generations[usize::from(slot)];
-        *generation = generation.checked_add(1).ok_or(GroupError::OutOfNumbers)?;
+        *generation = generation.checked_add(1)?;
         let key = GroupKey { run: self.run, slot, generation: *generation };
         let place = self.groups.partition_point(|group| group.key().slot < slot);
         self.groups.insert(place, Group::new(key, self.caps.size));
-        Ok(key)
+        Some(key)
     }
 
-    /// Takes somebody into a group. They're drawn as their own clip has them until a solve with them in it is good, and
-    /// what's wanted of them begins then.
-    pub fn add_member(
-        &mut self,
-        group: GroupKey,
-        who: Who,
-        body: &Arc<Body>,
-    ) -> Result<MemberKey, GroupError> {
-        if let Some((already, _)) = self.seat(who) {
-            return Err(GroupError::AlreadyInGroup(already));
-        }
-        let all = self.groups.iter().map(|group| group.members().count()).sum::<usize>();
-        let Caps { size, all_members, .. } = self.caps;
-        let group = self.group(group)?;
-        if group.members().count() >= size.members() {
-            return Err(GroupError::GroupIsFull);
-        }
-        if all >= usize::from(all_members) {
-            return Err(GroupError::TooManyMembers);
-        }
-        group.add(who, body)
-    }
-
-    /// Everything `source` wants from now on, in place of what it wanted before. What isn't there any more lets go, and
-    /// turns round if it's wanted again before it has. So each source has one writer, who keeps the list, and a contact's
-    /// number is one source's for as long as its list has it.
-    ///
-    /// A ramp takes at least as long as its hands have a way, at about 25 mm a tick, however short it's asked, and also where
-    /// another contact waits for the hand. That one gets it later than its own ramp says. Up to five seconds may be asked.
-    ///
-    /// **A new generation** ([`Self::next_generation`]) is needed for a contact that has ended for any reason but
-    /// [`crate::Why::GaveWay`], and for a number that another source has used. Without one the wish does nothing, and nobody is
-    /// told.
-    ///
-    /// With an error nothing has changed, for the whole list: also where one wish was withdrawn, wanted again, and another
-    /// source has taken its number meanwhile ([`GroupError::AnothersNumber`]). A wish on somebody who isn't there is dropped
-    /// with an event, and the others stand. A mandatory one that others keep out is said to be refused, and comes in once it
-    /// can.
-    pub fn want(&mut self, group: GroupKey, source: Source, contacts: &[Request]) -> Result<(), GroupError> {
-        self.group(group)?.want(source, contacts)
-    }
-
-    /// The first generation of a contact's number that hasn't been in force: see
-    /// [`sapphire_contact::ContactSet::next_generation`].
-    #[must_use]
-    pub fn next_generation(&self, group: GroupKey, contact: ContactId) -> Option<u32> {
-        self.groups.iter().find(|other| other.key() == group)?.next_generation(contact)
-    }
-
-    /// Lets go of somebody, who leaves once the last contact on them has let go. Each goes at the pace of its hands, in two
-    /// seconds at most, however slowly it was asked to. Every wish on them is dropped, and a new one is refused. Whoever is in no group is left alone.
-    pub fn part(&mut self, who: Who) {
-        if let Some((group, member)) = self.find(who) {
-            let left = group.part(member);
-            self.kept.extend(left);
-        }
-    }
-
-    /// Takes somebody out at once, whatever holds them: they may join another group right away. Partners let go of them
-    /// at their hands' pace, over 18 ticks at most, as if whoever is gone still stood there, but for [`Torn::Moved`].
+    /// Takes somebody out at once, whatever holds them: they may join another group right away. Every hold they're in ends,
+    /// and partners let go of them at their hands' pace, over 18 ticks at most, as if whoever is gone still stood there,
+    /// but for [`Torn::Moved`].
     pub fn tear(&mut self, who: Who, why: Torn) {
         if let Some((group, member)) = self.find(who) {
             let left = group.tear(member, why);
@@ -178,7 +180,13 @@ impl Groups {
         self.groups.iter().find_map(|group| Some((group.key(), group.seat_of(who)?)))
     }
 
-    /// What happened in the last frame that was closed, and in the calls before it, group by group.
+    /// What became of holds in the last frame that was closed, and in the calls before it, group by group.
+    #[must_use]
+    pub fn hold_events(&self) -> &[HoldEvent] {
+        &self.news
+    }
+
+    /// What happened to single contacts and members in that time.
     #[must_use]
     pub fn events(&self) -> &[GroupEvent] {
         &self.events
@@ -198,14 +206,16 @@ impl Groups {
         &mut self.groups
     }
 
-    /// All groups have solved, and what's drawn has been read. Whoever has let go leaves, a group without anybody goes, and
-    /// the frame's events are there to read.
+    /// All groups have solved, and what's drawn has been read. Whoever has no hold left and has let go leaves, a group
+    /// without anybody goes, and the frame's events are there to read.
     pub fn close(&mut self) {
-        let Self { groups, kept, events, .. } = self;
+        let Self { groups, kept, events, news, .. } = self;
         events.clear();
+        news.clear();
         groups.retain_mut(|group| {
             let goes = group.end_frame(|left| kept.push(left));
-            events.append(group.events());
+            events.append(&mut group.events);
+            news.append(&mut group.news);
             !goes
         });
     }
@@ -217,14 +227,15 @@ impl Groups {
         self.groups.clear();
         self.kept.clear();
         self.events.clear();
+        self.news.clear();
     }
 
-    fn group(&mut self, key: GroupKey) -> Result<&mut Group, GroupError> {
-        self.groups.iter_mut().find(|group| group.key() == key).ok_or(GroupError::NoGroup)
+    pub(crate) fn group(&mut self, key: GroupKey) -> Option<&mut Group> {
+        self.groups.iter_mut().find(|group| group.key() == key)
     }
 
     fn find(&mut self, who: Who) -> Option<(&mut Group, MemberKey)> {
         let (key, member) = self.seat(who)?;
-        Some((self.group(key).ok()?, member))
+        Some((self.group(key)?, member))
     }
 }

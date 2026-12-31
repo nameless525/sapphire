@@ -64,16 +64,49 @@ fn whereabouts(figure: &Figure<'_>, anchor: AnchorId) -> Option<(SegmentId, Plac
     Some((segment, place))
 }
 
-/// Whether the bodies have what a contact names: every anchor, and a part that moves the one that acts. Whoever isn't
-/// here isn't asked.
-pub(crate) fn can_hold<'a>(spec: &ContactSpec, body_of: impl Fn(MemberKey) -> Option<&'a Body>) -> bool {
-    let acts = |place: usize| place == 0 && spec.effector_end.is_some();
-    in_order(spec).iter().enumerate().all(|(place, end)| {
-        let ContactEnd::Anchor { member, anchor } = *end else { return true };
-        body_of(member).is_none_or(|body| {
-            body.anchor(anchor).is_some() && (!acts(place) || body.effectors().part(anchor).is_some())
-        })
-    })
+/// Whether a contact's bodies have what it names: every anchor, and a part that moves the acting one, which is the first.
+pub(crate) fn can_hold(bodies: [&Body; 2], anchors: [AnchorId; 2]) -> bool {
+    let has_all = bodies.iter().zip(anchors).all(|(body, anchor)| body.anchor(anchor).is_some());
+    has_all && bodies[0].effectors().part(anchors[0]).is_some()
+}
+
+/// Whether an end of the contact is on `member`.
+pub(crate) fn names(spec: &ContactSpec, member: MemberKey) -> bool {
+    [spec.a, spec.b].iter().any(|end| matches!(end, ContactEnd::Anchor { member: m, .. } if *m == member))
+}
+
+/// How far a solve can take somebody as a whole toward what they hold, in metres, and a little more on the whole way, so that
+/// whoever sways at the edge isn't within reach and out of it by turns.
+const LEAN: f32 = 0.25;
+const SWAY: f32 = 0.05;
+
+/// Whether a contact surely can't be met as the clips have everybody stand, with all arms stretched and everybody leaning.
+/// Within that nobody knows without a try. False where an end is on nobody in the solve.
+pub(crate) fn is_out_of_reach(spec: &ContactSpec, figures: &Figures<'_>) -> bool {
+    // Where the limb begins that an end is on, and how far that can reach. A trunk reaches nowhere.
+    let limb = |end: &ContactEnd| {
+        let ContactEnd::Anchor { member, anchor } = *end else { return None };
+        let figure = figure(figures, member)?;
+        let (mut segment, place) = whereabouts(figure, anchor)?;
+        let (mut from, mut length) = (place.point, 0.0);
+        while let Some(parent) = segment.parent().filter(|_| is_of_a_limb(segment)) {
+            let joint = figure.segments[segment.index()].translation;
+            length += from.distance(joint);
+            (from, segment) = (joint, parent);
+        }
+        Some((member, from, length))
+    };
+    let (Some((one, a, a_long)), Some((other, b, b_long))) = (limb(&spec.a), limb(&spec.b)) else {
+        return false;
+    };
+    let leans = if one == other { 0.0 } else { 2.0 * LEAN };
+    a.distance(b) > a_long + b_long + leans + SWAY
+}
+
+/// Whether a segment is of an arm or a leg, from the shoulder and the hip on.
+const fn is_of_a_limb(segment: SegmentId) -> bool {
+    use SegmentId::*;
+    !matches!(segment, Pelvis | Abdomen | Chest | Neck | Head | LeftClavicle | RightClavicle)
 }
 
 /// How far the ends of a contact have to go to meet, as the clips have them: half of what's between two hands, as each
@@ -82,8 +115,8 @@ pub(crate) fn way(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
     between(spec, figures).map_or(0.0, |(way, are_hands)| if are_hands { way / 2.0 } else { way })
 }
 
-/// How far out from its place a contact comes and goes. Two hands meet in the open, with nothing to get round, and a foot goes
-/// down as its clip has it.
+/// How far out from its place a contact comes and goes. Two hands meet in the open, with nothing to get round, and a foot
+/// goes down as its clip has it.
 pub(crate) fn out(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
     let goes_round = |&(_, are_hands): &(f32, bool)| !are_hands && spec.kind != ContactKind::Support;
     between(spec, figures).filter(goes_round).map_or(0.0, |(way, _)| out_of(way))

@@ -423,8 +423,8 @@ impl MeshBody {
         self.body(skeleton, content).map(BodyLimits)
     }
 
-    /// The body on the mesh's skeleton, for a [group](crate::Scene::join) that its character joins, or none if the cook
-    /// made none. A body made for another version of the skeleton is an error. Allocates.
+    /// The body on the mesh's skeleton, for a character that may [take hold](crate::Scene::hold) of others, or none if the
+    /// cook made none. A body made for another version of the skeleton is an error. Allocates.
     pub fn body(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<Option<Arc<Body>>, String> {
         let (Some(body), Some(joints)) =
             (self.0.as_ref().and_then(|body| content.read(body)), content.read(skeleton))

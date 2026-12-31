@@ -138,7 +138,8 @@ pub struct FigureStep {
     pub gravity: [f32; 3],
     /// 2 to 32.
     pub velocity_passes: u32,
-    /// 0 to 32.
+    /// 0 to 32, and at least 12 for everybody who hangs together, by joints and touches, while one joint among them stands
+    /// more than 3° past its limit as the step begins.
     pub position_passes: u32,
     /// By rising number of their part. Every other part falls.
     pub led: *const Led,
@@ -175,7 +176,8 @@ pub struct FigureReport {
     pub contacts: u32,
     /// As [`StepReport::overflow`](crate::StepReport::overflow).
     pub overflow: u32,
-    pub reserved: u32,
+    /// The joints, once for each position pass that one took.
+    pub joint_passes: u32,
     pub temp_peak: u64,
     pub temp_capacity: u64,
 }

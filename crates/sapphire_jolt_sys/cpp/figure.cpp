@@ -76,6 +76,10 @@ constexpr float cJointCorrection = 0.5f;
 // The same of each point of a contact. It has up to four, and Jolt works them all out from where the bodies were before
 // the first: with a larger share they'd put right more than is wrong together, and the limb would hop.
 constexpr float cContactCorrection = 0.25f;
+// A joint this far past its limit gets its people more passes over places: the cosine of half of 3°, and how many. A body's
+// weight can hold an elbow 16° past its own against 3 passes, and lie so for good.
+constexpr float cHalfPast = 0.99965732f;
+constexpr uint32 cPastPasses = 12;
 constexpr float cLeastSwing = 0.01f; // rad: Jolt locks an axis that swings by less than half a degree
 constexpr float cShortest = 1.0e-4f; // m: a capsule with less between its ends is a sphere
 
@@ -247,8 +251,9 @@ public:
     JPH_OVERRIDE_NEW_DELETE
 
     // Of the settings, which could be any joint's, only the passes and the priority are read.
-    explicit FirmJoint(TwoBodyConstraint &joint) :
-        TwoBodyConstraint(*joint.GetBody1(), *joint.GetBody2(), HingeConstraintSettings()), mJoint(joint) { SetEmbedded(); }
+    // It adds each pass it takes over its place to `passes`.
+    FirmJoint(TwoBodyConstraint &joint, uint32 &passes) :
+        TwoBodyConstraint(*joint.GetBody1(), *joint.GetBody2(), HingeConstraintSettings()), mJoint(joint), mPasses(passes) { SetEmbedded(); }
 
     EConstraintSubType GetSubType() const override { return mJoint.GetSubType(); }
     void NotifyShapeChanged(const BodyID &body, Vec3Arg by) override { mJoint.NotifyShapeChanged(body, by); }
@@ -262,6 +267,7 @@ public:
     bool SolveVelocityConstraint(float seconds) override { return mJoint.SolveVelocityConstraint(seconds); }
     bool SolvePositionConstraint(float seconds, float) override
     {
+        ++mPasses;
         FaceSwing();
         return mJoint.SolvePositionConstraint(seconds, cJointCorrection);
     }
@@ -282,6 +288,30 @@ public:
             mSwing[i] = Clamp(std::abs(sides[i]), cLeastSwing, JPH_PI);
     }
 
+    // Whether its parts, as they now stand, have it well past its limit, by the way back that Jolt takes.
+    bool IsPast()
+    {
+        if (GetSubType() == EConstraintSubType::Hinge)
+        {
+            const HingeConstraint &hinge = static_cast<const HingeConstraint &>(mJoint);
+            float angle = hinge.GetCurrentAngle();
+            if (angle >= hinge.GetLimitsMin() && angle <= hinge.GetLimitsMax())
+                return false;
+            return max(abs(Cos(0.5f * (angle - hinge.GetLimitsMin()))), abs(Cos(0.5f * (angle - hinge.GetLimitsMax())))) < cHalfPast;
+        }
+        FaceSwing();
+        const SwingTwistConstraint &joint = static_cast<const SwingTwistConstraint &>(mJoint);
+        float plane = joint.GetPlaneHalfConeAngle(), normal = joint.GetNormalHalfConeAngle();
+        SwingTwistConstraintPart limit;
+        limit.SetSwingType(mBall != nullptr ? ESwingType::Cone : ESwingType::Pyramid);
+        limit.SetLimits(joint.GetTwistMinAngle(), joint.GetTwistMaxAngle(), -plane, plane, -normal, normal);
+        Quat turn = joint.GetRotationInConstraintSpace(), swing, twist;
+        turn.GetSwingTwist(swing, twist);
+        uint clamped;
+        limit.ClampSwingTwist(swing, twist, clamped);
+        return clamped != 0 && abs(turn.Dot(swing * twist)) < cHalfPast;
+    }
+
 private:
     void FaceSwing()
     {
@@ -300,6 +330,7 @@ private:
     }
 
     TwoBodyConstraint &mJoint;
+    uint32 &mPasses;
     SwingTwistConstraint *mBall = nullptr; // it, if it's a ball
     float mSwing[4] = {}; // about its Y, least and most, then its Z
     uint mSide = 4; // none yet
@@ -321,13 +352,13 @@ public:
         mFirm.reset();
         Unmake();
     }
-    TwoBodyConstraint *Get() { return mFirm ? &*mFirm : nullptr; }
+    FirmJoint *Get() { return mFirm ? &*mFirm : nullptr; }
 
-    void Make(const SjJoint &from, Body &parent, Body &child, uint place)
+    void Make(const SjJoint &from, Body &parent, Body &child, uint place, uint32 &passes)
     {
         Clear();
         MakeInside(from, parent, child);
-        mFirm.emplace(*mMade);
+        mFirm.emplace(*mMade, passes);
         // Jolt solves joints by priority and then by their order in its list, and fills a gap there with the last.
         mFirm->SetConstraintPriority(place + 1);
         SetSwing(from);
@@ -668,8 +699,14 @@ public:
         if (tell != nullptr)
             for (uint i = 0; i < mPartPlaces; ++i)
                 stood[i] = { mParts[i].body->GetPosition(), mParts[i].body->GetRotation() };
+        // Jolt gives everybody who hangs together, by joints and touches, the most passes that one of their joints asks for,
+        // and no fewer than the step's.
+        for (Joint &joint : mJoints)
+            if (FirmJoint *firm = joint.Get())
+                firm->SetNumPositionStepsOverride(firm->IsPast() ? cPastPasses : 0);
         std::memset(mTouching, 0, sizeof(mTouching));
         mContacts = 0;
+        mJointPasses = 0;
         SjStepReport stepped;
         world.Step(step.seconds, stepped);
         // One with no room for a contact may have kept an old impulse of it.
@@ -678,7 +715,7 @@ public:
         std::memcpy(out.touching, mTouching, sizeof(mTouching));
         out.contacts = mContacts;
         out.overflow = stepped.overflow;
-        out.reserved = 0;
+        out.joint_passes = mJointPasses;
         out.temp_peak = stepped.temp_peak;
         out.temp_capacity = stepped.temp_capacity;
 
@@ -775,7 +812,7 @@ private:
         any.axis[0][0] = any.axis[1][0] = any.reference[0][1] = any.reference[1][1] = 1.0f;
         for (uint i = 0; i < mJoints.size(); ++i)
         {
-            mJoints[i].Make(any, *mParts[0].body, *mParts[1].body, i);
+            mJoints[i].Make(any, *mParts[0].body, *mParts[1].body, i, mJointPasses);
             mSystem.AddConstraint(mJoints[i].Get());
         }
     }
@@ -842,7 +879,7 @@ private:
             if (!HasJoint(figure, i) || mJoints[i].Get() != nullptr)
                 continue;
             const SjJoint &from = figure.joints[i];
-            mJoints[i].Make(from, *mParts[from.parent].body, *mParts[from.child].body, i);
+            mJoints[i].Make(from, *mParts[from.parent].body, *mParts[from.child].body, i, mJointPasses);
             mSystem.AddConstraint(mJoints[i].Get());
         }
     }
@@ -945,6 +982,7 @@ private:
     float mOverlap = 0.0f;
     uint32 mTouching[SJ_PART_WORDS] = {};
     uint32 mContacts = 0;
+    uint32 mJointPasses = 0;
 };
 
 // Runs `visit` on a world's figure.

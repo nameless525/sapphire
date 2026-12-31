@@ -207,6 +207,10 @@ pub struct FigureStep<'a> {
     pub seconds: f32,
     pub gravity: Vec3,
     /// How many times the solver goes over the velocities, 2 to 32, and then over what's still apart, at most 32.
+    ///
+    /// The second is at least 12 while a joint stands more than 3° past its limit as the step begins, since a body's weight
+    /// can hold one there against fewer. That's for everybody who hangs together with it, by joints and touches, and for
+    /// nobody who lies apart. How they stand decides, and nothing is kept from one step to the next.
     pub velocity_passes: u32,
     pub position_passes: u32,
     /// The parts that are led, by rising number. The others fall.
@@ -276,6 +280,8 @@ pub struct FigureWork {
     pub touching: PartSet,
     /// Pairs of surfaces that met, the figure's own among them.
     pub contacts: u32,
+    /// Its joints, once for each pass over what's still apart that one took.
+    pub joint_passes: u32,
     /// Whether more met than there was room for, and some were left out.
     pub overflowed: bool,
     /// The most of the step's own memory it used, and what there is, in bytes.

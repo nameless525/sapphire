@@ -83,7 +83,7 @@ typedef struct SjBuildInfo
     uint32_t size_hit;
 } SjBuildInfo;
 
-#define SJ_ABI_VERSION 8u
+#define SJ_ABI_VERSION 9u
 
 enum
 {

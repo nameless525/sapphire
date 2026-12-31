@@ -149,7 +149,7 @@ pub struct RagdollWork {
     /// Pairs of surfaces that met, its own limbs' among them, all steps together, and the most in one step.
     pub contacts: u32,
     pub most_contacts: u32,
-    /// Its joints, once for every pass over the velocities.
+    /// Its joints, once for every pass over the velocities and every one over what's still apart.
     pub joint_solves: u32,
     /// Steps in which more met than there was room for.
     pub overflowed: u32,
@@ -468,7 +468,7 @@ impl Ragdoll {
             work.steps += 1;
             work.contacts += done.contacts;
             work.most_contacts = work.most_contacts.max(done.contacts);
-            work.joint_solves += self.limbs.joints.len() as u32 * quality.velocity_passes;
+            work.joint_solves += self.limbs.joints.len() as u32 * quality.velocity_passes + done.joint_passes;
             work.overflowed += u32::from(done.overflowed);
             self.touching = done.touching;
             pushing |= !done.touching.is_empty();

@@ -487,7 +487,7 @@ fn unusably_short_intervals_start_still_and_hold_the_pose() {
 /// them, give each its own value.
 #[test]
 fn a_settled_drop_is_the_same_bytes_everywhere() {
-    const SETTLED: u64 = 0x9877_9572_2b30_06d8;
+    const SETTLED: u64 = 0x6d8c_06d6_663f_d0a4;
 
     let mut dropped = humanoid();
     let slept = settle(&mut dropped, Bed::Step, 60.0, RagdollQuality::DESKTOP_HIGH, 3.0);

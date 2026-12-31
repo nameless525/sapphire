@@ -625,6 +625,51 @@ fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
     }
 }
 
+/// Three falls in which the look-dev character came to lie on an arm that its weight held 8° to 16° past its elbow's limit,
+/// pushed sideways or folded shut: the worst of 10,496, from every clip of every character. The solver's passes for a joint
+/// that's past its limit bring each back, on every tier.
+#[test]
+fn an_elbow_under_a_body_comes_back_to_its_limit() {
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let character = shipped().characters.iter().find(|character| character.name == "character").unwrap();
+    let skeleton = Skeleton::read(&character.skeleton).unwrap();
+    let body = body_of(&character.body, character.rig, skeleton);
+    let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body.clone());
+    let rest = rest_pose(skeleton);
+    let (mut now, mut held) = (rest.clone(), rest.clone());
+    for (named, tick, from) in [
+        ("Rig_Medium_MovementAdvanced.Running_Strafe_Right", 36.0, Vec2::NEG_Y),
+        ("reaction_land", 6.0, Vec2::NEG_X),
+        ("strafe_left", 7.0, Vec2::NEG_Y),
+    ] {
+        // A clip whose name another skeleton's has too is named with its ID, after a dot.
+        let is = |name: &str| name.strip_prefix(named).is_some_and(|id| id.is_empty() || id.starts_with('.'));
+        let (_, clip) = character.clips.iter().find(|(name, _)| is(name)).unwrap();
+        sample(Clip::read(clip).unwrap(), tick, &rest, &mut now);
+        let began = past(&body, &now);
+        for quality in [RagdollQuality::DESKTOP_HIGH, RagdollQuality::DESKTOP_LOW, RagdollQuality::MOBILE_LOW]
+        {
+            ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+            let hit = HitTaken::new(from, None, 2, 0.0).unwrap();
+            let throw = DeathFall::shipped().throw(Some(&hit), &Mat4::IDENTITY);
+            ragdoll.throw(throw.velocity, throw.spin);
+            for _ in 0..240 {
+                ragdoll.update(1.0 / 60.0, &ground, quality);
+            }
+            assert!(ragdoll.is_asleep(), "{named}, {quality:?}");
+            held.copy_from_slice(&now);
+            ragdoll.write_pose(&mut held);
+            let past = past(&body, &held);
+            for elbow in [SegmentId::LeftForearm, SegmentId::RightForearm] {
+                let by = past[elbow.index()] - began[elbow.index()];
+                eprintln!("{named} at {tick}, {quality:?}: {elbow:?} {by:.1}° past");
+                assert!(by < 4.0, "{named}, {quality:?}: {elbow:?} lies {by}° past its limit");
+            }
+        }
+    }
+}
+
 /// Whoever is let go still in the air, from anywhere in any clip on their skeleton, isn't turned by their own joints: each
 /// socket is where the clip has it, past a neck, a clavicle or a helper in the spine, and each limit open as far. One foot
 /// is, by 4°, in a defeat's clip that swings it some 160° by 47°: the solver's ellipse is a little inside the body's there.

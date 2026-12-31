@@ -117,8 +117,8 @@ pub struct AnimStats {
     pub ragdolls_powered_late: u32,
     pub ragdolls_powered_forced: u32,
     /// The bodies of the ragdolls that stepped; their steps, the pairs of surfaces that met and the joints solved
-    /// (each once a pass over the velocities), all ragdolls and steps together; and the most pairs that met in one
-    /// step of one ragdoll.
+    /// (each once a pass, over the velocities or over positions), all ragdolls and steps together; and the most
+    /// pairs that met in one step of one ragdoll.
     pub ragdoll_bodies: u32,
     pub ragdoll_substeps: u32,
     pub ragdoll_contacts: u32,

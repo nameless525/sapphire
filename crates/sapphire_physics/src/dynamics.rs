@@ -45,7 +45,7 @@ pub fn solver_allocations() -> u64 {
 /// One rigid body, its centre of mass at its shape's middle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
-    /// A capsule's half height may be 0.
+    /// A capsule's half height may be 0. A box's edges are rounded by up to 1 cm, its faces staying where they are.
     pub shape: Shape,
     /// kg.
     pub mass: f32,
@@ -193,6 +193,13 @@ pub struct Led {
 /// The least [`FigureStep::reach`], and enough where nothing closes in by more in a step: 2.4 m/s at 120 a second.
 pub const REACH: f32 = 0.02;
 
+/// The [`FigureStep::reach`] for a step in which nothing moves faster than `fastest`, in m/s: what two such close in by,
+/// from [`REACH`] to 0.05 m.
+#[must_use]
+pub fn reach_for(fastest: f32, seconds: f32) -> f32 {
+    (2.0 * fastest * seconds).clamp(REACH, 0.05)
+}
+
 /// One step of a [`Figure`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FigureStep<'a> {
@@ -204,9 +211,11 @@ pub struct FigureStep<'a> {
     pub position_passes: u32,
     /// The parts that are led, by rising number. The others fall.
     pub led: &'a [Led],
-    /// How close two surfaces are whose touch the step foresees, from [`REACH`] to 0.2 m. What closes in by more in a step
-    /// can end it inside, unless it's so fast that it's swept. A larger one takes more contacts, and a heap that rests
-    /// trembles with it, so it's for a step with a blow, or with something fast.
+    /// How close two surfaces are whose touch the step foresees, from [`REACH`] to 0.2 m: [`reach_for`] gives it.
+    ///
+    /// Too small, and what closes in by more in a step ends it inside, unless it's so fast that it's swept, and nothing says
+    /// so: at 0.02 a blow of 6 m/s drives one person 19 mm into another. Too large, and there's no room for all the contacts, so
+    /// the step overflows and has no pushes: six in a heap have 172 at 0.02, 269 at 0.05 and 454 at 0.1.
     pub reach: f32,
 }
 

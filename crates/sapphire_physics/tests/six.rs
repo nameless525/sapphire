@@ -10,7 +10,7 @@ use sapphire_math::det::{exp, quat_conjugate, quat_from_axis_angle, quat_mul, qu
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureRoom, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, Led, MAX_JOINTS,
-    MAX_PARTS, Met, Part, PartState, Pull, Push, REACH, damp_joint, pull, strike,
+    MAX_PARTS, Met, Part, PartState, Pull, Push, damp_joint, pull, reach_for, strike,
 };
 
 const SEATS: usize = 6;
@@ -125,9 +125,8 @@ impl Group {
             .iter()
             .map(|&part| Led { part, position: targets[part].position, rotation: targets[part].rotation })
             .collect();
-        // As far as two at the fastest speed close in by in a step.
         let fastest = states.iter().map(|state| state.velocity.length()).fold(0.0, f32::max);
-        let reach = (2.0 * fastest * SECONDS).clamp(REACH, 0.2);
+        let reach = reach_for(fastest, SECONDS);
         let request = FigureStep { gravity, velocity_passes: 10, position_passes: 2, reach, ..step(&led) };
         let work = self.figure.step(&request, &mut self.states, Some(&mut self.pushes)).unwrap();
         assert!(!work.overflowed, "{work:?}");
@@ -163,6 +162,14 @@ impl Group {
                 let jointed = |joint: &Joint| {
                     [joint.parent, joint.child] == [a, b] || [joint.parent, joint.child] == [b, a]
                 };
+                let [far, near] = [a, b].map(|part| match self.crowd.parts[part].unwrap().shape {
+                    Shape::Box { half_extents } => half_extents.length(),
+                    Shape::Capsule { half_height, radius } => half_height + radius,
+                    Shape::Sphere { radius } => radius,
+                });
+                if self.states[a].position.distance(self.states[b].position) > far + near {
+                    continue;
+                }
                 let are_led = self.led.contains(&a) && self.led.contains(&b);
                 if are_led
                     || self.crowd.joints.iter().flatten().any(jointed)
@@ -193,11 +200,12 @@ impl Group {
         // From there, downhill.
         let mut stride = 0.3;
         while stride > 1e-4 {
-            let sides = [best.any_orthonormal_vector(), best.cross(best.any_orthonormal_vector())];
-            let near = sides
-                .into_iter()
-                .flat_map(|side| [side, -side])
-                .map(|side| (best + side * stride).normalize());
+            // Many ways round, since the least often lies along a crease that few of them follow.
+            let side = best.any_orthonormal_vector();
+            let near = (0..16).map(|index| {
+                let turn = quat_from_axis_angle(best, std::f32::consts::TAU / 16.0 * index as f32);
+                (best + quat_rotate(turn, side) * stride).normalize()
+            });
             let next = near.min_by(|a, b| along(*a).total_cmp(&along(*b))).unwrap();
             if along(next) < along(best) { best = next } else { stride *= 0.5 }
         }
@@ -205,11 +213,14 @@ impl Group {
     }
 }
 
-/// How far a shape reaches from its middle along `way`.
+/// How far a shape reaches from its middle along `way`, as the figure has it: a box with its edges rounded by 1 cm.
 fn reach((shape, state): (Shape, PartState), way: Vec3) -> f32 {
     let own = quat_rotate(quat_conjugate(state.rotation), way).abs();
     match shape {
-        Shape::Box { half_extents } => half_extents.dot(own),
+        Shape::Box { half_extents } => {
+            let round = (0.5 * half_extents.min_element()).min(0.01);
+            (half_extents - round).dot(own) + round
+        }
         Shape::Capsule { half_height, radius } => half_height * own.y + radius,
         Shape::Sphere { radius } => radius,
     }
@@ -419,6 +430,40 @@ fn six_held_still_are_still() {
         );
         assert!(still < 0.002, "{still} m/s, on ground that changes: {changes}");
         assert!(widest < 0.005 && shifted < 0.005, "{widest} m, and {shifted} m once shifted");
+    }
+}
+
+/// A fist or a boot, into six who lie on each other: there's room for the contacts of every step, and nobody stays inside
+/// another.
+#[test]
+fn a_blow_into_a_heap_overflows_nothing_and_leaves_nobody_inside_another() {
+    for speed in [6.0, 12.0] {
+        let mut group = heap(0.12);
+        for _ in 0..seconds(2.0) {
+            group.step(DOWN);
+        }
+        let before = group.depth();
+        let (mut contacts, mut deepest, mut left) = (0, 0.0_f32, 0.0_f32);
+        for blow in 0..2 * SEATS {
+            let part = blow % SEATS * PERSON + [CHEST, HEAD, PELVIS, HAND][blow % 4];
+            let hit = group.crowd.parts[part].unwrap();
+            let way =
+                quat_rotate(quat_from_axis_angle(Vec3::Y, 2.4 * blow as f32), Vec3::new(0.8, -0.6, 0.0));
+            let at = group.states[part].position - way * 0.05;
+            strike(&hit, &mut group.states[part], way * (hit.mass * speed), at);
+            for _ in 0..seconds(2.0) {
+                contacts = contacts.max(group.step(DOWN).contacts);
+                deepest = deepest.max(group.depth());
+            }
+            left = left.max(group.depth());
+        }
+        eprintln!(
+            "{speed} m/s into a heap: {contacts} contacts, {:.2} mm deep, then {:.2} mm, and {:.2} mm before",
+            deepest * 1e3,
+            left * 1e3,
+            before * 1e3
+        );
+        assert!(left < 0.002, "somebody stays {left} m inside another after {speed} m/s");
     }
 }
 

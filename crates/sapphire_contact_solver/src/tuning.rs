@@ -45,6 +45,14 @@ pub(crate) const LEAST_SLIDE: f32 = 1e-3;
 /// How near a place's normal is to its capsule's way out, as the cosine, for the capsule to be its surface: 45°. The
 /// skin of a back or a palm is flatter than its capsule, by up to that.
 pub(crate) const ROUND_ENOUGH: f32 = 0.707;
+/// So near its end a capsule's side counts as round along it too, more and more up to the end's ball, in metres. If that
+/// came all at once, a palm that lies flat right there would go to and fro over the seam for ever. Of 1,500 flat palms
+/// that may slide, this many don't settle in 200 steps:
+///
+/// | At once | 1 cm | 2 cm | 4 cm | 8 cm |
+/// |---|---|---|---|---|
+/// | 24 | 11 | 7 | 5 | 13 |
+pub(crate) const SEAM: f32 = 0.02;
 /// Along a round surface that is less stiff than this, a step needs no holding back: the force over the way, in the unit
 /// in which a pelvis of pose weight 1 has 1.
 pub(crate) const LEAST_STIFFNESS: f32 = 1e-3;

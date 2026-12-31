@@ -14,6 +14,25 @@ use common::*;
 
 const DEGREE: f32 = PI / 180.0;
 
+/// A flat palm comes to rest where a capsule's side goes over into its end, nearly as often as anywhere else: 7 of 1,500
+/// didn't, and 24 while the side turned round all at once.
+#[test]
+fn a_palm_rests_on_the_seam_of_a_capsule() {
+    let (mut dice, mut bench) = (Dice(23), Bench::with(Room::FOUR));
+    let places = ["shoulder", "chest", "breastbone", "waist", "upper arm", "elbow", "upper back"];
+    let mut restless = 0;
+    for draw in 0..1500 {
+        let (x, z, yaw) = (0.5 * dice.next(), 0.5 + 0.3 * dice.next(), PI * dice.next());
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (x, z, yaw)]);
+        let side = if dice.next() > 0.0 { Left } else { Right };
+        let hand = scene.grip((0, "palm", Right), (1, places[draw % places.len()], side));
+        scene.goals[hand].flags = ContactFlags::ALIGN_NORMAL;
+        scene.goals[hand].slide = 0.04 + 0.04 * dice.next();
+        restless += usize::from(!bench.solve(&scene, 200).settled);
+    }
+    assert!(restless <= 12, "{restless} never settle");
+}
+
 /// A palm lies on the skin wherever it may slide to, and more room is never dearer: it goes as far as brings it nearest
 /// to its clip, and stops at the edge.
 #[test]

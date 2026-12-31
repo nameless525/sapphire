@@ -332,7 +332,7 @@ pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
 
 pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
     let (flags, weight) = (ContactFlags::NONE, ContactLoad::FULL);
-    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, pulls: true, key: 0 }
+    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key: 0 }
 }
 
 /// A problem that owns what it's made of.
@@ -827,7 +827,7 @@ impl Bench {
 /// Every bit of an answer.
 pub fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
     let mut bits = vec![report.cost.to_bits(), u32::from(report.iterations), report.past_limit.to_bits()];
-    for frame in (0..scene.targets.len()).flat_map(|m| [bench.out.pose(m), bench.out.offsets(m)].concat()) {
+    for frame in (0..scene.targets.len()).flat_map(|m| bench.out.pose(m)) {
         bits.extend(frame.translation.to_array().map(f32::to_bits));
         bits.extend(frame.rotation.to_array().map(f32::to_bits));
     }

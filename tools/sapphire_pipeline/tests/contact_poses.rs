@@ -244,7 +244,7 @@ impl<'a> Case<'a> {
 
     fn add(&mut self, ends: [Site; 2], kind: ContactKind) {
         let (flags, weight, key) = (ContactFlags::NONE, ContactLoad::FULL, self.goals.len() as u64);
-        self.goals.push(Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, pulls: true, key });
+        self.goals.push(Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key });
     }
 
     /// Lays a palm there, where it may slide by 5 cm.

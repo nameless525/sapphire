@@ -434,7 +434,7 @@ const ROUND_ROWS: usize = 2;
 
 impl Goal {
     /// How many of a [`Room`]'s rows such a goal takes at most, for whoever has to count before there's a problem. One that
-    /// [doesn't pull](Self::pulls) takes none.
+    /// weighs nothing takes none.
     #[must_use]
     pub const fn rows(kind: ContactKind, flags: ContactFlags, slide: f32) -> usize {
         if matches!(kind, ContactKind::KeepOut) {
@@ -483,7 +483,7 @@ impl<R: Real> Aim<R> {
             slides: Slides::new(goal, figures),
             facing: Facing::of(goal.flags),
             hold: hold(goal.kind),
-            weight: if goal.pulls { R::of(goal.weight.share()) } else { R::ZERO },
+            weight: R::of(goal.weight.share()),
             rows: 0..0,
             softness: [R::ZERO; 2],
         }
@@ -492,11 +492,6 @@ impl<R: Real> Aim<R> {
     /// Whose joints its two ends hang from.
     pub fn movers(&self) -> [Option<On>; 2] {
         [self.ends[0].mover, self.ends[1].mover]
-    }
-
-    /// Whose they are, whether they move or not.
-    pub fn members(&self) -> [Option<usize>; 2] {
-        [&self.ends[0], &self.ends[1]].map(|end| end.on.map(On::member))
     }
 
     /// Whether any joint changes it: its ends aren't one rigid part, nor both held.

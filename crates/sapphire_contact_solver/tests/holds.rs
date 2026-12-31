@@ -12,7 +12,7 @@ use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
     Unsolved, check_target, solve,
 };
-use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::det::{cos, quat_from_axis_angle, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 
 mod common;
@@ -123,9 +123,6 @@ fn a_hold_out_of_reach_leaves_the_feet() {
     // A grip pulls with 3 at most, however far it is.
     assert!((bench.out.goal(hands).pull - 3.0).abs() < 1e-2, "{:?}", bench.out.goal(hands));
     assert!(report.past_limit < 2.0 * PI / 180.0, "{report:?}");
-    // Each would have to go farther toward the other than it may.
-    let wants = [0, 1].map(|member| bench.out.root_wants(member));
-    assert!(wants[0].z > 0.5 && wants[1].z < -0.5, "{wants:?}");
 }
 
 /// The most a hold pulls goes by its weight: at a third, one that's far out of reach comes near a third of it and no
@@ -161,8 +158,6 @@ fn a_root_stops_at_its_limit() {
     assert_eq!(report.root_stopped, 1);
     assert!(moved < 0.2515 && lean < 20.5 * PI / 180.0, "{moved} m, {lean} rad");
     assert!(moved > 0.249 || lean > 19.9 * PI / 180.0, "it goes as far as it may: {moved} m, {lean} rad");
-    let wants = bench.out.root_wants(0);
-    assert!(wants.x > 1.0, "and would go on: {wants}");
 }
 
 /// Somebody who may only move and lean as a whole, asked far past both limits, goes round along them to where they are
@@ -407,22 +402,6 @@ fn a_facing_costs_no_more_than_it_pulls() {
         // As the clip has it, with the palm on its place.
         let report = bench.solve(&palm_turned(turn, ContactFlags::ALIGN_FRAME), 0);
         assert!((report.cost - costs).abs() < 1e-2 * costs, "{away}: {report:?}");
-    }
-}
-
-/// What's asked of a hand goes to the hips too, by the pose weights: the offsets say what was added to each target.
-#[test]
-fn offsets_are_what_the_pose_adds_to_its_target() {
-    let scene = handshake(0.75, 1.0);
-    let mut bench = Bench::new();
-    bench.solve(&scene, 8);
-    for (member, target) in scene.targets.iter().enumerate() {
-        let (pose, offsets) = (bench.pose(member), bench.out.offsets(member));
-        for (s, (from, offset)) in target.iter().zip(offsets).enumerate() {
-            let turned = quat_normalize(quat_mul(offset.rotation, from.rotation));
-            assert!(between(turned, pose[s].rotation) < 1e-3, "{member}, {s}");
-            assert!((from.translation + offset.translation).distance(pose[s].translation) < 1e-6);
-        }
     }
 }
 
@@ -726,8 +705,8 @@ fn a_goal_has_as_many_rows_as_it_says() {
             scene.problem(0, |problem| solve(problem, &mut bench.scratch, &mut bench.out)).is_ok()
         };
         assert_eq!([rows - 1, rows].map(|rows| fits(&scene, rows)), [false, true], "{flags:?}, {slide} m");
-        // One that only says who touches whom takes none.
-        scene.goals[hand].pulls = false;
+        // One that asks for nothing takes none.
+        scene.goals[hand].weight = ContactLoad::ZERO;
         assert!(fits(&scene, 0), "{flags:?}, {slide} m");
     }
     assert_eq!(Goal::rows(ContactKind::KeepOut, frame, 0.05), 0);

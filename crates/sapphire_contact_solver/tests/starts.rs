@@ -119,8 +119,9 @@ fn a_start_is_the_same_wherever_the_origin_is() {
         let reports = [here.tick(&mut stays, iterations), there.tick(&mut moves, iterations)];
         assert_eq!(reports[0].iterations, reports[1].iterations, "{name}");
         for m in 0..scene.targets.len() {
-            let added = [&here, &there].map(|b| Pose::try_from(b.out.offsets(m)).expect("a frame a segment"));
-            let off = apart(&added[0], &added[1]);
+            let mut moved = there.pose(m);
+            moved[0].translation -= far;
+            let off = apart(&here.pose(m), &moved);
             assert!(off < 5e-5, "{name}, member {m}: {off} m");
         }
     }

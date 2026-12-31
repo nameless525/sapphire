@@ -4,13 +4,10 @@ use std::fmt;
 
 use sapphire_body::Frame;
 use sapphire_contact::ContactSet;
-use sapphire_math::Vec3;
 
-use crate::figure::SEGMENTS;
-use crate::maths::Vector;
+use crate::figure::{Figure, SEGMENTS};
 use crate::matrix::TOUCH;
 use crate::real::Real;
-use crate::rows::Aim;
 use crate::rows::MEMBERS;
 use crate::solve::{Ended, Work};
 use crate::start::Start;
@@ -21,7 +18,7 @@ use crate::start::Start;
 /// another's three for each earlier row of the two bodies'.
 ///
 /// **Choose the rows by how many move, and the places by how many are there.** A group of four with two more who have just
-/// left, [`Free::NONE`](crate::Free::NONE), takes `Room { members: 6, ..Room::FOUR }`. Each place costs 11.2 KiB and each
+/// left, whose feet stand on nothing, takes `Room { members: 6, ..Room::FOUR }`. Each place costs 10.6 KiB and each
 /// goal 224 bytes ([`Self::bytes`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
@@ -180,8 +177,6 @@ pub struct Met {
 #[derive(Clone, Debug)]
 pub struct Solution {
     poses: Vec<[Frame; SEGMENTS]>,
-    offsets: Vec<[Frame; SEGMENTS]>,
-    root_wants: Vec<Vec3>,
     goals: Vec<Met>,
 }
 
@@ -189,38 +184,18 @@ impl Solution {
     /// An empty one. It never grows within `room`.
     #[must_use]
     pub fn new(room: Room) -> Self {
-        Self {
-            poses: Vec::with_capacity(room.members),
-            offsets: Vec::with_capacity(room.members),
-            root_wants: Vec::with_capacity(room.members),
-            goals: Vec::with_capacity(room.goals),
-        }
+        Self { poses: Vec::with_capacity(room.members), goals: Vec::with_capacity(room.goals) }
     }
 
     /// What [`Self::new`] allocates.
     const fn bytes(room: Room) -> usize {
-        room.members * (2 * size_of::<[Frame; SEGMENTS]>() + size_of::<Vec3>())
-            + room.goals * size_of::<Met>()
+        room.members * size_of::<[Frame; SEGMENTS]>() + room.goals * size_of::<Met>()
     }
 
     /// A member's pose, as its target was given: a frame a segment under its parent, the pelvis's in the group's frame.
     #[must_use]
     pub fn pose(&self, member: usize) -> &[Frame] {
         &self.poses[member]
-    }
-
-    /// What the pose adds to the target: the pelvis's move in its translation, and for each segment the turn that goes
-    /// before the target's own, in the parent's axes. So a caller fades a hold out by these, over whatever its clip does.
-    #[must_use]
-    pub fn offsets(&self, member: usize) -> &[Frame] {
-        &self.offsets[member]
-    }
-
-    /// Where a member's root would go to meet its widest contact, from where its target has it: as far as it has moved,
-    /// and that contact's gap. An estimate, for whoever may move the member by more than the solve does.
-    #[must_use]
-    pub fn root_wants(&self, member: usize) -> Vec3 {
-        self.root_wants[member]
     }
 
     /// How a goal came out, by its place in [`Problem::goals`](crate::Problem::goals).
@@ -233,8 +208,6 @@ impl Solution {
     pub(crate) fn fill<R: Real>(&mut self, work: &Work<R>) {
         let (figures, list) = (&work.figures, &work.rows.list);
         self.poses.clear();
-        self.offsets.clear();
-        self.root_wants.clear();
         self.goals.clear();
         self.goals.resize(work.rows.aims.len() + work.pairs.joins.kept.len(), Met::default());
         for kept in &work.pairs.joins.kept {
@@ -249,28 +222,7 @@ impl Solution {
                 pull: aim.pull(list).get(),
             };
         }
-        for (m, figure) in figures.iter().enumerate() {
-            self.poses.push(figure.frames());
-            self.offsets.push(figure.offsets());
-            let mut widest = (R::ZERO, Vector::default());
-            for aim in work.rows.aims.iter().filter(|aim| aim.weight() > R::ZERO) {
-                let Some(way) = way_for(aim, m, aim.miss(figures).way) else { continue };
-                let gap = way.length();
-                if gap > widest.0 {
-                    widest = (gap, way);
-                }
-            }
-            self.root_wants.push((figure.root_moved() + widest.1).get());
-        }
-    }
-}
-
-/// The way that member `m` would go to close a gap: none where it isn't one of the ends, or is both.
-fn way_for<R: Real>(aim: &Aim<R>, m: usize, way: Vector<R>) -> Option<Vector<R>> {
-    match aim.members().map(|member| member == Some(m)) {
-        [true, false] => Some(-way),
-        [false, true] => Some(way),
-        _ => None,
+        self.poses.extend(figures.iter().map(Figure::frames));
     }
 }
 
@@ -300,7 +252,6 @@ pub struct Report {
     /// wherever the target has a joint.
     pub past_limit: f32,
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
-    /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
     /// Whom their [pace](crate::Member::pace) or that of somebody joined to them stopped on the way, a bit each. What a goal of
     /// theirs leaves open says nothing yet.

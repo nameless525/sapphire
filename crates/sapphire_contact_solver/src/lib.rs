@@ -45,7 +45,6 @@
 //!         gap: 0.0,
 //!         slide: 0.05,
 //!         weight: ContactLoad::FULL,
-//!         pulls: true,
 //!         key: 1,
 //!     };
 //!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None, pace: None }];

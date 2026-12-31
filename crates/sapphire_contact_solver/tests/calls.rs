@@ -158,26 +158,3 @@ fn what_a_blow_tore_open_closes_again() {
         assert!(closed >= 28 && widest < 0.02, "{name}: {closed} of 30, {widest} m left");
     }
 }
-
-/// I5's last call: a pose that's drawn lies between two that were solved, so the feet are off the ground by a little. The hold
-/// only says who touches whom, and the feet pull. In three iterations they stand, and nothing pulled at the hands.
-#[test]
-fn feet_are_put_back_and_a_hold_doesnt_pull() {
-    let mut bench = Bench::new();
-    let mut scene = handshake(0.75, 1.0);
-    bench.solve(&scene, 60);
-    let quiet = bench.poses(&scene);
-    scene.targets = quiet.clone();
-    for (target, lift) in scene.targets.iter_mut().zip([0.012, -0.008]) {
-        target[0].translation.y += lift;
-    }
-    let hands = scene.goals.len() - 1;
-    scene.goals[hands].pulls = false;
-    bench.solve(&scene, 3);
-    for foot in 0..hands {
-        assert!(bench.gap(&scene, foot) < 5e-4, "a foot is {} m off", bench.gap(&scene, foot));
-    }
-    assert_eq!(bench.out.goal(hands).pull, 0.0);
-    // They stand where they stood, so the hands are together again as well.
-    assert!(bench.gap(&scene, hands) < 1e-3, "{}", bench.gap(&scene, hands));
-}

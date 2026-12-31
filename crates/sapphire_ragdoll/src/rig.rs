@@ -25,6 +25,7 @@ use sapphire_body::{Body, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{held, max, min, quat_conjugate, quat_mul, quat_normalize, quat_rotate, spin};
 use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_physics::dynamics::{Hung, carried};
 use sapphire_pose_formats::ragdoll::{
     BodyShape, Frame, MAX_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
 };
@@ -79,26 +80,6 @@ const LEAST_INERTIA: f32 = 0.3;
 /// How far beyond a body's swept box a frame's shapes are looked for, in metres.
 const REACH: f32 = 0.05;
 
-/// Which of a powered ragdoll's drives a body takes (M6 A12), read from where it lies against the root body
-/// as the skeleton rests (a humanoid facing +Z, up +Y): further out to the side than the root's half width,
-/// an arm; else below the root's middle, a leg; else the torso, the root, the spine, the chest and the head.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BodyGroup {
-    Torso,
-    Arms,
-    Legs,
-}
-
-impl BodyGroup {
-    pub const ALL: [Self; 3] = [Self::Torso, Self::Arms, Self::Legs];
-
-    /// Its place in a list of drives by group.
-    #[must_use]
-    pub fn index(self) -> usize {
-        self as usize
-    }
-}
-
 /// No body index: a joint no body drives.
 const NONE: u16 = u16::MAX;
 
@@ -140,8 +121,6 @@ pub(crate) struct RagdollRig {
     origin: Vec3,
     /// The model's frame relative to `origin`.
     place: Frame,
-    /// Each body's drive group (M6 A12), read from the rest pose at [`Self::new`].
-    groups: Vec<BodyGroup>,
 }
 
 impl RagdollRig {
@@ -153,14 +132,10 @@ impl RagdollRig {
         for (index, body) in profile.bodies.iter().enumerate() {
             driven[usize::from(body.joint)] = index as u16;
         }
-        // Each body's group, from where it lies at rest against the root.
         let mut model = vec![Frame::IDENTITY; joints];
         let parents: Vec<u16> =
             (0..joints).map(|joint| pose.parent(joint).map_or(NONE, |parent| parent as u16)).collect();
         walk(&parents, pose.rest(), &mut model);
-        let middle = |body: &RagdollBody| {
-            model[usize::from(body.joint)].compose(&Frame::rigid(body.offset, body.turn)).position
-        };
         // A profile's shapes are in the model's units and a body's scale is its joint's, which a skeleton
         // authored in centimetres scales: each shape goes into its joint's frame, where the scale undoes it.
         // One within rounding of 1, as an exporter leaves, stays as it is, and so does the fall to the bit.
@@ -169,31 +144,6 @@ impl RagdollRig {
             let undo = if scale.is_normal() && (scale - 1.0).abs() > 1e-5 { 1.0 / scale } else { 1.0 };
             RagdollBody { shape: body.shape.scaled(undo), ..*body }
         };
-        let root = &profile.bodies[0];
-        let (root_middle, half_width) = (
-            middle(root),
-            match root.shape {
-                BodyShape::Box { half_extents } => half_extents.x,
-                BodyShape::Capsule { radius, .. } => radius,
-            },
-        );
-        let groups = profile
-            .bodies
-            .iter()
-            .enumerate()
-            .map(|(index, body)| {
-                let at = middle(body) - root_middle;
-                if index == 0 {
-                    BodyGroup::Torso
-                } else if at.x.abs() > half_width {
-                    BodyGroup::Arms
-                } else if at.y < 0.0 {
-                    BodyGroup::Legs
-                } else {
-                    BodyGroup::Torso
-                }
-            })
-            .collect();
         Ok(Self {
             bodies: profile.bodies.iter().map(in_joint).collect(),
             joints: profile.joints.clone(),
@@ -206,7 +156,6 @@ impl RagdollRig {
             before: vec![Frame::IDENTITY; joints],
             origin: Vec3::ZERO,
             place: Frame::IDENTITY,
-            groups,
         })
     }
 
@@ -288,40 +237,22 @@ impl RagdollRig {
 
     /// What each joint's child carries about its anchor, kilogram square metres: every body below it, by its mass and
     /// where `body` says it is. A drive as stiff as this times its angular frequency squared answers at that frequency.
-    pub fn carried(&self, body: impl Fn(usize) -> (Vec3, Quat), carried: &mut [f32]) {
-        // Summed from the leaves up (joints come parent before child). Positions are taken from the
-        // root body's, so a fight a kilometre from the zone's origin sums the same metres as one beside it
-        // (in the world's, the parallel-axis terms cancel in `f32`).
+    pub fn carried(&self, body: impl Fn(usize) -> (Vec3, Quat), to: &mut [f32]) {
+        // Positions are taken from the root body's, so a fight a kilometre from the zone's origin sums the same
+        // metres as one beside it.
         let origin = body(0).0;
-        let mut mass = [0.0_f32; MAX_BODIES];
-        let mut moment = [Vec3::ZERO; MAX_BODIES];
-        let mut square = [0.0_f32; MAX_BODIES];
-        for (index, profile) in self.bodies.iter().enumerate() {
-            let position = body(index).0 - origin;
-            let own = self.masses[index];
-            mass[index] = own;
-            moment[index] = position * own;
-            // A scalar drive represents all axes. Add the mean principal moment
-            // to the point-mass term so a body centred on its anchor still turns.
-            let moments = profile.shape.scaled(self.scales[index]).principal_moments(own);
-            let centered = (moments.x + moments.y + moments.z) / 3.0;
-            square[index] = position.length_squared() * own + centered;
+        let mut parts = [Hung::default(); MAX_BODIES];
+        for (index, (part, profile)) in parts.iter_mut().zip(&self.bodies).enumerate() {
+            let mass = self.masses[index];
+            let moments = profile.shape.scaled(self.scales[index]).principal_moments(mass);
+            *part = Hung::new(mass, moments, body(index).0 - origin);
         }
-        for joint in self.joints.iter().rev() {
-            let (parent, child) = (usize::from(joint.parent), usize::from(joint.child));
-            mass[parent] += mass[child];
-            moment[parent] += moment[child];
-            square[parent] += square[child];
-        }
-        for (index, (inertia, joint)) in carried.iter_mut().zip(&self.joints).enumerate() {
-            let (position, rotation) = body(usize::from(joint.parent));
-            let anchor = position + quat_rotate(rotation, self.anchors(index)[0]) - origin;
-            let child = usize::from(joint.child);
-            *inertia = max(
-                square[child] - 2.0 * anchor.dot(moment[child]) + mass[child] * anchor.length_squared(),
-                1e-4,
-            );
-        }
+        let joints = self.joints.iter().enumerate().map(|(index, joint)| {
+            let [parent, child] = [joint.parent, joint.child].map(usize::from);
+            let (position, rotation) = body(parent);
+            ([parent, child], position + quat_rotate(rotation, self.anchors(index)[0]) - origin)
+        });
+        carried(&mut parts, joints, to);
     }
 
     /// Turns `locals`, a pose of the character it was made for, as `body` says its bodies lie: each bone a body
@@ -394,12 +325,6 @@ impl RagdollRig {
     #[must_use]
     pub fn pose(&self) -> &[Transform] {
         &self.locals
-    }
-
-    /// Each body's drive group.
-    #[must_use]
-    pub fn groups(&self) -> &[BodyGroup] {
-        &self.groups
     }
 
     /// How many joints the skeleton has: the pose it reads and writes.

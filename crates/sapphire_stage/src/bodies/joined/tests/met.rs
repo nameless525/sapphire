@@ -42,7 +42,7 @@ fn whoever_was_struck_takes_the_hand_again() {
     ragdoll.ask_powered(PoweredReaction {
         serial: STRUCK,
         lands: None,
-        strike: RagdollThrow { velocity: Vec3::Z * -reactions.strike[2], spin: Vec3::ZERO },
+        strike: Blow { velocity: Vec3::Z * -reactions.strike[2], spin: Vec3::ZERO },
         reactions,
     });
     assert!(ragdoll.take_slot(&mut stage.slots));

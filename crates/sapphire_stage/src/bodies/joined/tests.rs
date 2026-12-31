@@ -35,7 +35,7 @@ use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, Listed, RenderPose, Spr
 use crate::extract::RenderTransform;
 use crate::ik::{IkControls, IkDriver};
 use crate::lookdev::FigureJoints;
-use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, RagdollThrow};
+use crate::ragdolls::{Blow, RagdollBed, RagdollDriver, RagdollSlots};
 use crate::scene::{Figure, handshake};
 
 mod met;
@@ -503,7 +503,7 @@ fn a_member_who_falls_starts_from_the_drawn_pose() {
         alone.joint(0, hand).w_axis
     };
     let mut ragdoll = fall();
-    ragdoll.ask(RagdollThrow::default());
+    ragdoll.ask(Blow::default());
     assert!(ragdoll.take_slot(&mut stage.slots));
     stage.people[0].fall = Some(ragdoll);
     let drawn = stage.joint(0, hand).w_axis;

@@ -20,7 +20,7 @@ pub enum ResponseLevel { Off, Springs, Bodies }
 pub enum DriveSpace { Parent, World, Carrier }
 pub struct BodyStrength {
     pub mode: BodyMode, pub frequency_hz: f32, pub damping_ratio: f32,
-    pub max_torque: f32, pub space: DriveSpace, pub blend: f32, pub gravity: f32,
+    pub space: DriveSpace, pub blend: f32, pub gravity: f32,
 }
 pub struct StrengthProfile { pub class: PostureClass, pub bodies: Vec<BodyStrength> } // pelvis BodyMode derived canonically from bodies[0].mode
 pub struct ResponseSprings { pub bones: [SpringBone; 12] } // spine, chest, upper_chest, neck, head, 2x(shoulder, upper_arm, upper_leg), hips
@@ -270,7 +270,7 @@ impl Scene {
 
 - Treat collider and pin handles as run- and owner-scoped generations. Retire exhausted slots. Copy queued descriptors from borrowed slices into prepaid storage and reject partial registration. Revalidate command ordinals and handles at activation, including owner migration and a despawn racing the next tick.
 - Script-facing response commands use the checked stage cue route. Resolve the authored member, pin or response profile under the live scene generation. Distinguish durations in ticks from impulse in N·s and reject non-finite or out-of-range values before reservation. A presentation impulse cannot stand in for a gameplay hit.
-- **Strength profile cook defaults:** `I2` seeds `Segment::strength` with 8 Hz (pelvis/spine/chest), 9 Hz (clavicles/upper arms), 10 Hz (neck/head/forearms/thighs/shins), 12 Hz (hands/feet), `ζ = 1`, `max_torque = 3 * m_subtree * g * l_com`, scaled `0.6×` lying and `0.7×` carried upper body per [D7](m7-d7-jolt-physics-core.md) (`<kind>.response.ron` overrides; clamp mass ratios and drive frequencies; verify anchor/slot targets).
+- **Strength profile cook defaults:** the cook writes `Segment::strength`, 4 Hz and 6 Hz for thighs, shins and feet, `ζ = 1`, and no torque limit. It's what the powered reactions were tuned to by eye, and the ragdoll reads it there: at the 8 to 12 Hz that `I2` wrote, a struck ragdoll moves about a third as far. It's scaled `0.6×` lying and `0.7×` carried upper body per [D7](m7-d7-jolt-physics-core.md) (`<kind>.response.ron` overrides; clamp mass ratios and drive frequencies; verify anchor/slot targets).
 - **VRM & cloth validation:** Community VRMs auto-derive chain masks by anchor bone (head -> others `TORSO|ARM|HAND|HEAD|FURNITURE`; hip/leg adds `LEG` + own missing profile proxies; `<3` joints or `<8 cm` -> none). Lattice (`<name>.motion.ron`) refuses `>160` points and warns on mismatched chain lengths. The authoring mesh refuses `>600` particles, degenerate triangles, or untethered islands by name, builds constraints/tethers/render binding/painted `sim_weight` & `max_distance`, and requires a skinned fallback. Enforce the smaller cooked proxy cap (`≤160` live per garment) and the aggregate tier limits independently.
 
 ## 5. Budgets, Thresholds & Qualification

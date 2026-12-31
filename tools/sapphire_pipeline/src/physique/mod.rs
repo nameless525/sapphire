@@ -62,7 +62,7 @@ pub mod skin;
 pub const IMPORTER: Stage = Stage { name: "body document", version: 2 };
 /// The fit and the `.sphysique` writer. Bump it whenever they write other bytes, or another report, for the same
 /// mesh, skeleton, ragdoll, clips and document.
-pub const COOKER: Stage = Stage { name: "sphysique", version: 3 };
+pub const COOKER: Stage = Stage { name: "sphysique", version: 4 };
 
 /// A mesh's body profile, beside it.
 pub const RECIPE: Recipe =
@@ -533,7 +533,7 @@ fn segment(
         parent: id.parent(),
         binding,
         has_solved_translation: id == SegmentId::Pelvis,
-        strength: parts::strength(body, id),
+        strength: parts::strength(id),
         mass: part.mass as f32,
         inertia: inertia.map(|about| about as f32),
         inertia_turn: turn.to_array().map(|part| part as f32),
@@ -614,9 +614,16 @@ mod tests {
         assert!(inertia(SegmentId::Chest)[0] > inertia(SegmentId::LeftForearm)[0] * 5.0);
         let [x, y, z] = inertia(SegmentId::LeftForearm);
         assert!(y < x * 0.5 && y < z * 0.5, "{x} {y} {z}");
-        let holds = |id: SegmentId| read.segments[id.index()].strength.max_torque;
-        assert!(holds(SegmentId::LeftUpperArm) > holds(SegmentId::LeftForearm));
-        assert!(holds(SegmentId::LeftForearm) > holds(SegmentId::LeftHand));
+        // The legs hold their stance harder than the rest of it reels.
+        let pulls = |id: SegmentId| {
+            let strength = read.segments[id.index()].strength;
+            (strength.frequency_hz, strength.damping_ratio)
+        };
+        use SegmentId as S;
+        let legs = [S::LeftThigh, S::RightThigh, S::LeftShin, S::RightShin, S::LeftFoot, S::RightFoot];
+        for &id in SegmentId::ALL {
+            assert_eq!(pulls(id), (if legs.contains(&id) { 6.0 } else { 4.0 }, 1.0), "{id:?}");
+        }
         // Only what has flesh has a region, so a reader takes every other part as hard.
         let gives: Vec<_> = read.soft.iter().map(|region| (region.proxy, region.compression_m)).collect();
         let flesh = [

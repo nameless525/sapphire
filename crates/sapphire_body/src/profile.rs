@@ -49,9 +49,6 @@ pub const LEAST_RADIUS: f32 = 0.012;
 pub const MOST_LENGTH: f32 = 100.0;
 /// The most a segment may weigh, in kilograms, for the same reason: more than a whole body [`MOST_LENGTH`] tall does.
 pub const MOST_MASS: f32 = 1.0e8;
-/// The most torque a segment may hold, in newton metres: three times the weight of [`MOST_MASS`], [`MOST_LENGTH`]
-/// out from its joint.
-pub const MOST_TORQUE: f32 = 3.0e11;
 /// The most a segment's frequency in hertz, its damping ratio and its pose weight may be.
 pub const MOST_FACTOR: f32 = 1000.0;
 /// How far off its forearm's length a hand's limit may have its own: what rounding leaves, and no angle that the sum
@@ -115,14 +112,13 @@ pub enum SegmentBinding {
     FixedParent { translation: [f32; 3], rotation: [f32; 4] },
 }
 
-/// How hard a segment holds its pose: a damped spring about its pivot.
+/// How hard a segment holds its pose: a damped spring about its pivot. It's the one place that says so, for every solver
+/// that pulls a body to a pose.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct SegmentStrength {
     pub frequency_hz: f32,
     pub damping_ratio: f32,
-    /// In newton metres.
-    pub max_torque: f32,
 }
 
 /// One segment of the body.
@@ -245,8 +241,9 @@ pub struct Physique {
 }
 
 impl Versioned for Physique {
-    /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own.
-    const VERSION: u32 = 2;
+    /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own. 3: a segment's strength is
+    /// what a ragdoll pulls it by, with no torque that it stops at. Those cooked before were never tried on one.
+    const VERSION: u32 = 3;
 }
 
 /// A body profile that can't be read.
@@ -350,7 +347,7 @@ impl Physique {
                            parent,
                            binding,
                            has_solved_translation,
-                           strength: SegmentStrength { frequency_hz, damping_ratio, max_torque },
+                           strength,
                            mass,
                            inertia,
                            inertia_turn,
@@ -367,7 +364,7 @@ impl Physique {
                 SegmentBinding::Joint { .. } => binding,
             },
             has_solved_translation,
-            strength: SegmentStrength { frequency_hz, damping_ratio, max_torque: long(max_torque) },
+            strength,
             mass,
             inertia: inertia.map(|about| about * size * size),
             inertia_turn,
@@ -537,11 +534,9 @@ impl Physique {
             if segment.has_solved_translation != (name == SegmentId::Pelvis) {
                 return Err(format!("the pelvis moves and nothing else does, not {name:?}"));
             }
-            let SegmentStrength { frequency_hz, damping_ratio, max_torque } = segment.strength;
+            let SegmentStrength { frequency_hz, damping_ratio } = segment.strength;
             let factors = [frequency_hz, damping_ratio, segment.pose_weight];
-            if !(factors.into_iter().all(|factor| within(factor, MOST_FACTOR))
-                && within(max_torque, MOST_TORQUE))
-            {
+            if !factors.into_iter().all(|factor| within(factor, MOST_FACTOR)) {
                 return Err(format!("{name:?}'s strength or weight isn't above zero, or is absurd"));
             }
             let [x, y, z] = segment.inertia;
@@ -802,7 +797,7 @@ pub(crate) mod tests {
 
     #[test]
     fn damage_is_refused() {
-        let damages: [Damage; 55] = [
+        let damages: [Damage; 54] = [
             ("19", |p| p.segments.truncate(18)),
             ("19", |p| p.segments.swap(3, 4)),
             ("wrong segment", |p| p.segments[4].parent = None),
@@ -819,7 +814,6 @@ pub(crate) mod tests {
             ("pelvis moves", |p| p.segments[2].has_solved_translation = true),
             ("mass", |p| p.segments[2].mass = f32::NAN),
             ("mass", |p| p.segments[2].mass = 1.1e8),
-            ("Chest's strength", |p| p.segments[2].strength.max_torque = 3.1e11),
             ("Chest's strength", |p| p.segments[2].strength.frequency_hz = 1000.1),
             ("Chest's strength", |p| p.segments[2].strength.damping_ratio = 1000.1),
             ("Chest's strength", |p| p.segments[2].pose_weight = 1000.1),

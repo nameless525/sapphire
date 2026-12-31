@@ -6,7 +6,7 @@ use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_from_rot
 use sapphire_math::{Mat4, Vec3};
 use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{
-    Ragdoll, RagdollGround, RagdollMakeError, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
+    Ragdoll, RagdollGround, RagdollMakeError, RagdollProfile, RagdollQuality, RagdollShape,
 };
 
 mod held;
@@ -51,7 +51,7 @@ fn turned(local: &Transform, axis: Vec3, radians: f32) -> Transform {
 
 fn powered(ragdoll: &mut Ragdoll, pose: &[Transform]) {
     let still = Mat4::IDENTITY;
-    ragdoll.start_powered((pose, pose, 1.0 / 60.0), &still, &still, RagdollReactions::shipped().drives());
+    ragdoll.start_powered((pose, pose, 1.0 / 60.0), &still, &still);
 }
 
 /// Drives it to `target` for a frame: the joints made anew.

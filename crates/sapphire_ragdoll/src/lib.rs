@@ -46,8 +46,11 @@
 //!
 //! While powered, every body but the root is pulled toward its target's turn in the world's space, on the body alone
 //! and not on its parent too as a joint's torque would: a pull that turned the parent back set the chain swinging,
-//! and nothing in a reaction needs the momentum kept. The root is held on the target's root. There is no gravity: its
-//! muscles carry its weight. Contacts still hold, and it never settles or sleeps.
+//! and nothing in a reaction needs the momentum kept. How hard is its segment's own ([`Segment::strength`]), whatever
+//! else pulls that body to a pose. The root is held on the target's root. There is no gravity: its muscles carry its
+//! weight. Contacts still hold, and it never settles or sleeps.
+//!
+//! [`Segment::strength`]: sapphire_body::Segment::strength
 //!
 //! # The same bits
 //!
@@ -63,31 +66,30 @@ mod maths;
 mod reactions;
 mod rig;
 
-use sapphire_body::{Body, Frame, JointLimit, SegmentBinding, SegmentId};
+use sapphire_body::{Blow, Body, Frame, JointLimit, Link, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{
-    held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
-    spin,
+    held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_rotate, spin,
 };
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, Led, MAX_GROUND_PIECES,
-    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState, Pull, REACH, damp_joint, pull,
+    MAX_PARTS, MOST_SLACK, Near, Part, PartSet, PartState, Pull, REACH, damp_joints, is_back, off_target,
+    pull,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
 
-pub use fall::{DeathFall, DeathFallError, RagdollThrow};
+pub use fall::{DeathFall, DeathFallError};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
-use maths::turned;
-pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
+pub use reactions::{RagdollReactions, RagdollReactionsError, ReactionTiming};
+pub use rig::MAX_FRAME_SECONDS;
 use rig::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
     MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig, swept_box,
 };
-pub use rig::{BodyGroup, MAX_FRAME_SECONDS};
 
 const _: () = assert!(MAX_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND_PIECES);
 
@@ -187,8 +189,7 @@ pub struct Ragdoll {
     ground: Vec<RagdollShape>,
     ground_holds: bool,
     started: bool,
-    /// While powered, the drives by group.
-    powered: Option<[RagdollDrive; 3]>,
+    powered: bool,
     /// Each body's target relative to the origin, as the last [`Self::drive_toward`] set it, and as the frame before
     /// consumed it.
     targets: Vec<(Vec3, Quat)>,
@@ -220,7 +221,7 @@ impl Ragdoll {
             ground: Vec::with_capacity(MAX_GROUND_SHAPES),
             ground_holds: false,
             started: false,
-            powered: None,
+            powered: false,
             targets: vec![(Vec3::ZERO, Quat::IDENTITY); count],
             targets_from: vec![(Vec3::ZERO, Quat::IDENTITY); count],
             targets_move: vec![(Vec3::ZERO, Vec3::ZERO); count],
@@ -259,23 +260,22 @@ impl Ragdoll {
         self.started = self.figure.start(&self.limbs.desc(&self.limbs.placed()), &self.limbs.states).is_ok();
         self.ground_holds = false;
         self.touching = PartSet::default();
-        self.powered = None;
+        self.powered = false;
         self.joints_moved = 0;
         self.rest.wake(self.limbs.places());
     }
 
     /// [`Self::start_moving`], powered (M6 A12): from now on each joint pulls toward the pose the last
-    /// [`Self::drive_toward`] gave by `drives` (by [`BodyGroup`]), and the root body is held on that pose's
-    /// root; until a target is given, the pose it starts from is the target. Allocates nothing.
+    /// [`Self::drive_toward`] gave, as hard as its segment does, and the root body is held on that pose's root; until a
+    /// target is given, the pose it starts from is the target. Allocates nothing.
     pub fn start_powered(
         &mut self,
         (now, before, seconds): (&[Transform], &[Transform], f32),
         world_from_model: &Mat4,
         before_world_from_model: &Mat4,
-        drives: [RagdollDrive; 3],
     ) {
         self.start_moving(now, before, seconds, world_from_model, before_world_from_model);
-        self.powered = Some(drives);
+        self.powered = true;
         self.targets.iter_mut().zip(self.limbs.places()).for_each(|(target, place)| *target = place);
         self.targets_from.copy_from_slice(&self.targets);
         self.targets_move.fill((Vec3::ZERO, Vec3::ZERO));
@@ -286,7 +286,7 @@ impl Ragdoll {
     /// Whether it is powered: started by [`Self::start_powered`] and not let loose since.
     #[must_use]
     pub fn is_powered(&self) -> bool {
-        self.started && self.powered.is_some()
+        self.started && self.powered
     }
 
     /// The pose a powered ragdoll's drives pull toward from its next frame: `target`, the locals of a pose
@@ -320,15 +320,13 @@ impl Ragdoll {
         }
     }
 
-    /// A blow on a powered ragdoll: every torso body but the root (the spine, the chest, the head) moves at
-    /// `velocity` more and turns at `spin` more, about the root, so the upper body reels from it and the
-    /// arms follow on their joints. Allocates nothing.
+    /// A blow on a powered ragdoll: every body that one reaches ([`Blow::strikes`]) moves at `velocity` more and turns at
+    /// `spin` more, about the root. Allocates nothing.
     pub fn strike(&mut self, velocity: Vec3, spin: Vec3) {
         let pivot = self.limbs.states[0].position;
-        let bodies = self.limbs.states.iter_mut().zip(self.rig.groups()).skip(1);
-        for (body, _) in bodies.filter(|(_, group)| **group == BodyGroup::Torso) {
-            body.velocity = held(body.velocity + velocity + spin.cross(body.position - pivot), MAX_SPEED);
-            body.spin = held(body.spin + spin, MAX_SPIN);
+        let bodies = self.limbs.states.iter_mut().zip(&self.limbs.held.segments);
+        for (body, _) in bodies.filter(|&(_, &segment)| Blow::strikes(segment)) {
+            take(body, &Blow { velocity, spin }, pivot);
         }
     }
 
@@ -336,7 +334,7 @@ impl Ragdoll {
     /// its drives stop, its root has its mass again, and its limits open as far as its bodies stand. Wakes it. Allocates
     /// nothing.
     pub fn let_loose(&mut self) {
-        if self.powered.take().is_none() {
+        if !std::mem::take(&mut self.powered) {
             return;
         }
         if self.started {
@@ -358,38 +356,35 @@ impl Ragdoll {
     /// both go on as they move at the end of the last frame: in the profile's order. By 0 it's how far each is. None before a
     /// start.
     pub fn off_targets(&self, ahead: f32) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.aimed().map(move |(body, target)| off_target(body, &target, ahead))
+    }
+
+    /// Each body, and its target as both are and move at the end of the last frame. None before a start.
+    fn aimed(&self) -> impl Iterator<Item = (&PartState, PartState)> + '_ {
         let targets = if self.started { &self.targets[..] } else { &[] };
-        self.limbs.states.iter().zip(targets).zip(&self.targets_move).map(move |((body, target), moving)| {
-            let position = body.position + body.velocity * ahead;
-            let place = target.0 + moving.0 * ahead;
-            let rotation = turned(body.rotation, body.spin * ahead);
-            ((position - place).length(), quat_angle_between(rotation, turned(target.1, moving.1 * ahead)))
+        self.limbs.states.iter().zip(targets).zip(&self.targets_move).map(|((body, target), moving)| {
+            let ((position, rotation), (velocity, spin)) = (*target, *moving);
+            (body, PartState { position, rotation, velocity, spin })
         })
     }
 
     /// Whether a powered one is back on the pose it's driven to, for whoever then hands the pose back: near it, as
-    /// `reactions` has near, and staying so. Never once it's loose.
-    ///
-    /// Being near its pose isn't enough: a body struck away from it is near on its way out too, and may pass it. So each of
-    /// its bodies has to be near, and as it moves against its target still near a tick on, by when the hand-back has begun
-    /// to take off what's left. An arm on its way out doesn't hide behind a leg coming home. No further ahead than a tick,
-    /// since the drives slow a body all the while: at 4 Hz one is carried on by what it covers in 0.9 of a tick, and at 6 Hz
-    /// in 0.6.
+    /// `reactions` has near, and by [`is_back`] still near a tick on, when the hand-back has begun to take off what's left.
+    /// Never once it's loose.
     ///
     /// The speeds are the solver's own at the last frame's end, whatever its length. So ask after a frame that
     /// [stepped](RagdollWork::stepped), and not on one that no time passed on: a blow or a new target since then has moved
     /// nothing yet. Allocates nothing.
     #[must_use]
     pub fn is_back(&self, reactions: &RagdollReactions) -> bool {
-        let turned = reactions.near_degrees.to_radians();
-        let near = |ahead| self.off_targets(ahead).all(|off| off.0 <= reactions.near && off.1 <= turned);
-        self.is_powered() && near(0.0) && near(TICK)
+        let near = Near { metres: reactions.near, radians: reactions.near_degrees.to_radians() };
+        self.is_powered() && is_back(self.aimed(), near, TICK)
     }
 
-    /// Each body's drive group, in the profile's order.
+    /// The segment that each body moves, in the profile's order.
     #[must_use]
-    pub fn groups(&self) -> &[BodyGroup] {
-        self.rig.groups()
+    pub fn segments(&self) -> &[SegmentId] {
+        &self.limbs.held.segments
     }
 
     /// Adds a blow's `velocity` and `spin` to the whole ragdoll as one rigid thing: each body moves at
@@ -404,8 +399,7 @@ impl Ragdoll {
             });
         let middle = weighted / mass;
         for body in states {
-            body.velocity = held(body.velocity + velocity + spin.cross(body.position - middle), MAX_SPEED);
-            body.spin = held(body.spin + spin, MAX_SPIN);
+            take(body, &Blow { velocity, spin }, middle);
         }
         self.rest.wake(self.limbs.places());
     }
@@ -431,13 +425,13 @@ impl Ragdoll {
         work.shapes_dropped = ground.dropped();
         work.shapes_dropped += self.stand_on(ground);
         let seconds = min(seconds, MAX_FRAME_SECONDS);
-        let settling = if self.powered.is_none() { self.rest.settling() } else { 0.0 };
+        let settling = if self.powered { 0.0 } else { self.rest.settling() };
         // Just under, so that a sixtieth's rounding doesn't add one.
         let wanted = max((seconds * 120.0 - 1e-3).ceil(), 1.0) as u32;
         let quality = if wanted > 4 { RagdollQuality::LONG_FRAME } else { quality };
         let steps = wanted.min(MAX_STEPS);
         let step = seconds / steps as f32;
-        if self.powered.is_some() {
+        if self.powered {
             for ((from, to), moving) in
                 self.targets_from.iter().zip(&self.targets).zip(&mut self.targets_move)
             {
@@ -447,9 +441,9 @@ impl Ragdoll {
         }
         let mut pushing = false;
         for count in 1..=steps {
-            self.limbs.damp(step, settling, self.touching, self.powered.is_some());
-            let hold = self.powered.map(|drives| {
-                let (position, rotation) = self.drive(&drives, step, count as f32 / steps as f32);
+            self.limbs.damp(step, settling, self.touching, self.powered);
+            let hold = self.powered.then(|| {
+                let (position, rotation) = self.drive(step, count as f32 / steps as f32);
                 Led { part: 0, position, rotation }
             });
             for body in &mut self.limbs.states {
@@ -479,7 +473,7 @@ impl Ragdoll {
             self.touching = done.touching;
             pushing |= !done.touching.is_empty();
         }
-        if self.powered.is_some() {
+        if self.powered {
             // It follows its target, frame by frame, and never settles or sleeps.
             self.targets_from.copy_from_slice(&self.targets);
             return work;
@@ -517,22 +511,18 @@ impl Ragdoll {
         if taken { left_out } else { self.ground.len() as u32 }
     }
 
-    /// Pulls every body but the root toward where its target is `along` the frame, by its group's drive, and returns
+    /// Pulls every body but the root toward where its target is `along` the frame, as hard as its segment does, and returns
     /// where the root is held.
-    fn drive(&mut self, drives: &[RagdollDrive; 3], step: f32, along: f32) -> (Vec3, Quat) {
+    fn drive(&mut self, step: f32, along: f32) -> (Vec3, Quat) {
+        let Held { body, segments, .. } = &self.limbs.held;
         for (joint, &carried) in self.limbs.joints.iter().zip(&self.carried) {
             let child = joint.child;
-            let drive = drives[self.rig.groups()[child].index()];
+            let strength = body.segment(segments[child]).strength;
             let (from, to) = (self.targets_from[child], self.targets[child]);
             let (velocity, spin) = self.targets_move[child];
             let target =
                 PartState { position: to.0, rotation: quat_nlerp(from.1, to.1, along), velocity, spin };
-            let by = Pull {
-                frequency: drive.frequency,
-                share: drive.damping_share(step),
-                carried,
-                most: f32::INFINITY,
-            };
+            let by = Pull::damped(strength.frequency_hz, strength.damping_ratio, carried, step);
             pull(&self.limbs.parts[child], &mut self.limbs.states[child], &target, &by, step);
         }
         let (from, to) = (self.targets_from[0], self.targets[0]);
@@ -647,6 +637,8 @@ struct Placed {
 #[derive(Debug)]
 struct Held {
     body: Arc<Body>,
+    /// The segment that each of the ragdoll's bodies moves.
+    segments: Vec<SegmentId>,
     /// One for each of [`Limbs::joints`].
     joints: Vec<HeldJoint>,
 }
@@ -654,13 +646,7 @@ struct Held {
 /// A joint as the body has it: a segment's, in the frame of the nearest segment above it that the ragdoll has a body for.
 #[derive(Debug)]
 struct HeldJoint {
-    id: SegmentId,
-    /// The segments between the two, the uppermost first: a clavicle, a neck. No ragdoll has a body for one.
-    between: Vec<SegmentId>,
-    /// Whether a pose can move the child's socket in the parent: a joint lies between the two bodies' own, a segment's or
-    /// a helper. A clip that slides the child's own joint, for squash or stretch, with nothing between isn't seen: no
-    /// shipped clip does.
-    moves: bool,
+    link: Link,
     /// Where what's between puts the child's segment in the parent's, unturned itself, as the pose last given has it.
     seat: Frame,
     /// The parent body's turn in its segment, and the child's.
@@ -680,38 +666,28 @@ impl Held {
             a.translation.distance(b.translation) < SAME_PLACE
                 && quat_angle_between(a.rotation, b.rotation) < SAME_TURN
         });
-        // A segment the ragdoll has a body for: its joint moves both.
-        let own = |id: SegmentId| Some(body.ride(id)).filter(|ride| ride.on == id).map(|ride| ride.joint);
+        // The segment whose own joint it is.
+        let own = |joint| body.segment_of_joint(joint).filter(|&id| body.ride(id).joint == joint);
         let held = |joint: &RagdollJoint| {
             let [parent, child] = [joint.parent, joint.child].map(|body| &rig.bodies()[usize::from(body)]);
-            let id = SegmentId::ALL.iter().copied().find(|&id| own(id) == Some(child.joint))?;
-            let mut between = Vec::new();
-            let mut above = id.parent()?;
-            while own(above) != Some(parent.joint) {
-                between.insert(0, above);
-                above = above.parent()?;
-            }
-            limit_of(&body.segment(id).limit)?;
-            let of_a_joint = |id: SegmentId| match body.segment(id).binding {
-                SegmentBinding::Joint { helpers, .. } => Some(helpers.count),
-                SegmentBinding::FixedParent { .. } => None,
-            };
-            let moves =
-                of_a_joint(id) > Some(0) || between.iter().any(|&between| of_a_joint(between).is_some());
-            let seat = seat(&segments, &between, id);
-            Some(HeldJoint { id, between, moves, seat, turns: [parent.turn, child.turn] })
+            let link = body.link(own(parent.joint)?, own(child.joint)?)?;
+            limit_of(&body.segment(link.segment()).limit)?;
+            Some(HeldJoint { link, seat: link.seat(&segments), turns: [parent.turn, child.turn] })
         };
         let same = same && rig.weighed();
         let joints = same.then(|| rig.joints().iter().map(held).collect::<Option<Vec<_>>>()).flatten();
-        Ok(Self { joints: joints.ok_or(RagdollMakeError::OtherSkeleton)?, body })
+        let segments = rig.bodies().iter().map(|part| own(part.joint)).collect::<Option<_>>();
+        let (Some(joints), Some(segments)) = (joints, segments) else {
+            return Err(RagdollMakeError::OtherSkeleton);
+        };
+        Ok(Self { segments, joints, body })
     }
 }
 
-/// Where the pose `segments` puts `id` in the segment over `between`, but for its own turn. A helper over any of them
-/// counts, since it's in the frame of the segment it leads to.
-fn seat(segments: &[Frame; SegmentId::COUNT], between: &[SegmentId], id: SegmentId) -> Frame {
-    let hangs = Frame { rotation: Quat::IDENTITY, ..segments[id.index()] };
-    between.iter().map(|id| segments[id.index()]).chain([hangs]).fold(Frame::IDENTITY, Frame::then)
+/// Adds `blow` to how a body moves, turning it about `from`, and holds what comes of it to what a step takes.
+fn take(body: &mut PartState, blow: &Blow, from: Vec3) {
+    let [velocity, spin] = blow.on([body.velocity, body.spin], body.position - from);
+    (body.velocity, body.spin) = (held(velocity, MAX_SPEED), held(spin, MAX_SPIN));
 }
 
 /// `limit` as a figure takes it, or `None` for a kind no joint of a ragdoll has.
@@ -722,25 +698,6 @@ fn limit_of(limit: &JointLimit) -> Option<Limit> {
             Some(Limit::LooseHinge { min, max, slack: slack.clamp(LEAST_SLACK, MOST_SLACK), turn })
         }
         JointLimit::Wrist { .. } | JointLimit::Free => None,
-    }
-}
-
-/// A limit that lets a joint go wherever either of the two does. They're one joint's, so of one kind.
-fn either(a: Limit, b: Limit) -> Limit {
-    let wider = |a: [f32; 2], b: [f32; 2]| [min(a[0], b[0]), max(a[1], b[1])];
-    match (a, b) {
-        (Limit::Ball { swing: [a, b, c, d], twist }, Limit::Ball { swing: [e, f, g, h], twist: other }) => {
-            let ([a, b], [c, d]) = (wider([a, b], [e, f]), wider([c, d], [g, h]));
-            Limit::Ball { swing: [a, b, c, d], twist: wider(twist, other) }
-        }
-        (
-            Limit::LooseHinge { min: least, max: most, slack, turn },
-            Limit::LooseHinge { min: low, max: high, slack: other, turn: about },
-        ) => {
-            let [least, most] = wider([least, most], [low, high]);
-            Limit::LooseHinge { min: least, max: most, slack: max(slack, other), turn: wider(turn, about) }
-        }
-        _ => a,
     }
 }
 
@@ -775,17 +732,17 @@ impl Limbs {
     /// bit each: a joint between any others keeps what it had. So does one whose seat is as it was, to the bit, but at a
     /// start, which takes them all.
     fn carry(&mut self, locals: &[Transform], places: &[(Vec3, Quat)], taken: Option<u32>) {
-        let Held { body, joints } = &mut self.held;
-        if !joints.iter().any(|held| held.moves) {
+        let Held { body, joints, .. } = &mut self.held;
+        if !joints.iter().any(|held| held.link.moves()) {
             return;
         }
         let segments = body.segments_from_joints(locals);
-        for (held, joint) in joints.iter_mut().zip(&mut self.joints).filter(|(held, _)| held.moves) {
+        for (held, joint) in joints.iter_mut().zip(&mut self.joints).filter(|(held, _)| held.link.moves()) {
             let both = (1 << joint.parent) | (1 << joint.child);
             if taken.is_some_and(|taken| taken & both != both) {
                 continue;
             }
-            let seat = seat(&segments, &held.between, held.id);
+            let seat = held.link.seat(&segments);
             if taken.is_some() && seat == held.seat {
                 continue;
             }
@@ -798,35 +755,28 @@ impl Limbs {
 
     /// Opens the limits as far as the bodies at each of `ways`.
     fn open_to<const N: usize>(&mut self, ways: [&[(Vec3, Quat)]; N]) {
-        let Held { body, joints } = &self.held;
+        let Held { body, joints, .. } = &self.held;
         let widened = ways.map(|places| {
             // What no joint of the ragdoll moves stays at rest, where nothing reads it.
             let mut segments = *body.rest();
             for (held, joint) in joints.iter().zip(&self.joints) {
-                let [parent, child] = [(joint.parent, held.turns[0]), (joint.child, held.turns[1])]
+                let turns = [(joint.parent, held.turns[0]), (joint.child, held.turns[1])]
                     .map(|(body, turn)| quat_mul(places[body].1, quat_conjugate(turn)));
-                let above = quat_mul(parent, held.seat.rotation);
-                segments[held.id.index()].rotation = quat_normalize(quat_mul(quat_conjugate(above), child));
+                segments[held.link.segment().index()].rotation = Link::turn(held.seat.rotation, turns);
             }
             body.limits_widened_to(&segments)
         });
         for (held, joint) in joints.iter().zip(&mut self.joints) {
-            let own = &body.segment(held.id).limit;
-            let (JointLimit::SwingTwist { twist_axis: axis, swing_axis: reference, reference: rest, .. }
-            | JointLimit::Hinge { axis, along: reference, reference: rest, .. }) = *own
-            else {
-                continue;
-            };
-            // As the parent has it and as the child does, which lie together where the joint reads 0.
-            let above = quat_normalize(quat_mul(held.seat.rotation, Quat::from_array(rest)));
-            let of_both = |v: [f32; 3]| {
-                let v = Vec3::from(v);
-                let [parent, child] = held.turns.map(quat_conjugate);
-                [quat_rotate(parent, quat_rotate(above, v)).normalize(), quat_rotate(child, v).normalize()]
-            };
-            (joint.axis, joint.reference) = (of_both(axis), of_both(reference));
-            let limits = widened.iter().filter_map(|widened| limit_of(&widened[held.id.index()]));
-            joint.limit = limits.reduce(either).unwrap_or(joint.limit);
+            let id = held.link.segment();
+            let Some(axes) = body.segment(id).limit.axes(held.seat.rotation) else { continue };
+            // From the segments' frames into the bodies'.
+            let [parent, child] = held.turns.map(quat_conjugate);
+            [joint.axis, joint.reference] = axes.map(|[above, own]| {
+                [quat_rotate(parent, above).normalize(), quat_rotate(child, own).normalize()]
+            });
+            let limits = widened.iter().map(|widened| widened[id.index()]);
+            let limit = limits.reduce(|one, other| one.either(&other));
+            joint.limit = limit.as_ref().and_then(limit_of).unwrap_or(joint.limit);
         }
     }
 
@@ -892,16 +842,6 @@ impl Limbs {
         }
     }
 
-    /// A body as its joints feel it. Nothing moves a root that's led but its target.
-    fn felt(&self, index: usize, is_root_led: bool) -> Part {
-        let part = self.parts[index];
-        if index == 0 && is_root_led {
-            Part { mass: f32::INFINITY, inertia: Vec3::INFINITY, ..part }
-        } else {
-            part
-        }
-    }
-
     fn places(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
         self.states.iter().map(|body| (body.position, body.rotation))
     }
@@ -909,12 +849,8 @@ impl Limbs {
     /// Slows how each joint's two bodies turn against each other, and every body. A powered one's root is led.
     fn damp(&mut self, step: f32, settling: f32, touching: PartSet, is_root_led: bool) {
         let share = min(JOINT_DAMPING * step, 1.0);
-        for index in 0..self.joints.len() {
-            let Joint { parent, child, .. } = self.joints[index];
-            let parts = [parent, child].map(|index| self.felt(index, is_root_led));
-            let states = self.states.get_disjoint_mut([parent, child]);
-            damp_joint([&parts[0], &parts[1]], states.expect("a joint is between two bodies"), share);
-        }
+        let joints = self.joints.iter().map(|joint| [joint.parent, joint.child]);
+        damp_joints(&self.parts, joints, &mut self.states, share, |body| body == 0 && is_root_led);
         let damped = |rate: f32| 1.0 / (1.0 + (rate + settling) * step);
         let (linear, angular, rolling) =
             (damped(LINEAR_DAMPING), damped(ANGULAR_DAMPING), damped(ROLLING_DAMPING));

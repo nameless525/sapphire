@@ -9,8 +9,8 @@ use people::{Crowd, FLOOR, JOINTS, PERSON, step};
 use sapphire_math::det::{exp, quat_conjugate, quat_from_axis_angle, quat_mul, quat_rotate, sin_cos};
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    Figure, FigureDesc, FigureRoom, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, Led, MAX_JOINTS,
-    MAX_PARTS, Met, Part, PartState, Pull, Push, damp_joint, pull, reach_for, strike,
+    self, Figure, FigureDesc, FigureRoom, FigureStep, FigureWork, GroundPiece, Hung, Joint, JointLimit, Led,
+    MAX_JOINTS, MAX_PARTS, Met, Part, PartState, Pull, Push, damp_joint, pull, reach_for, strike,
 };
 
 const SEATS: usize = 6;
@@ -54,21 +54,23 @@ fn grip(parent: (usize, Vec3), child: (usize, Vec3)) -> Joint {
     }
 }
 
-/// The turning mass behind each part's drive: its own and that of all that hangs from it, about its joint.
+/// The turning mass behind each part's drive: its own and that of all that hangs from it, about its joint. A pelvis has no
+/// joint, so it gets one at its middle, with a part beyond the last that weighs nothing.
 fn carried(crowd: &Crowd) -> Vec<f32> {
-    let mut carried = vec![0.0; crowd.parts.len()];
-    for part in (0..crowd.parts.len()).filter(|&part| crowd.parts[part].is_some()) {
-        let of = |child: usize| crowd.joints.iter().flatten().find(|joint| joint.child == child);
-        let at = |part: usize| crowd.rest[part].position;
-        let hinge = of(part).map_or(at(part), |joint| at(part) + joint.anchor[1]);
-        let mut hangs = vec![part];
-        while let Some(next) = hangs.pop() {
-            let Part { mass, inertia, .. } = crowd.parts[next].unwrap();
-            carried[part] += inertia.max_element() + mass * (at(next) - hinge).length_squared();
-            let below = crowd.joints[..crowd.joints.len().min(SEATS * JOINTS)].iter().flatten();
-            hangs.extend(below.filter(|joint| joint.parent == next).map(|joint| joint.child));
-        }
-    }
+    let world = crowd.parts.len();
+    let hung = crowd.parts.iter().zip(&crowd.rest).map(|(part, state)| {
+        part.map_or(Hung::default(), |part| Hung::new(part.mass, part.inertia, state.position))
+    });
+    let mut hung: Vec<_> = hung.chain([Hung::default()]).collect();
+    let pelvises = (0..SEATS).map(|seat| ([world, seat * PERSON], crowd.rest[seat * PERSON].position));
+    let joints = crowd.joints[..crowd.joints.len().min(SEATS * JOINTS)].iter().flatten();
+    let joints =
+        joints.map(|joint| ([joint.parent, joint.child], crowd.rest[joint.child].position + joint.anchor[1]));
+    let joints: Vec<_> = pelvises.chain(joints).collect();
+    let mut of_each = vec![0.0; joints.len()];
+    dynamics::carried(&mut hung, joints.iter().copied(), &mut of_each);
+    let mut carried = vec![0.0; world];
+    joints.iter().zip(of_each).for_each(|(([_, child], _), of)| carried[*child] = of);
     carried
 }
 

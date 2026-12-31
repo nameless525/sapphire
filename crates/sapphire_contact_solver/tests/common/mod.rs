@@ -159,7 +159,7 @@ pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
         parent: id.parent(),
         binding: SegmentBinding::Joint { joint: id.index() as u16, helpers: Span::default() },
         has_solved_translation: id == SegmentId::Pelvis,
-        strength: SegmentStrength { frequency_hz: 8.0, damping_ratio: 1.0, max_torque: 90.0 },
+        strength: SegmentStrength { frequency_hz: 4.0, damping_ratio: 1.0 },
         mass: 3.0,
         inertia: [0.02, 0.01, 0.02],
         inertia_turn: [0.0, 0.0, 0.0, 1.0],

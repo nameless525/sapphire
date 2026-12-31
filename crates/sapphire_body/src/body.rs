@@ -374,7 +374,7 @@ pub fn segments_by_joint(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::alloc::System;
 
     use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -388,7 +388,7 @@ mod tests {
     static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
 
     /// A pose of `count` joints that all turn and move, a different one for each `seed`.
-    fn pose(count: usize, seed: u32) -> Vec<Transform> {
+    pub(crate) fn pose(count: usize, seed: u32) -> Vec<Transform> {
         (0..count as u32)
             .map(|joint| {
                 let part = |by: u32| ((joint * 31 + seed * 17 + 5) * by % 101) as f32 / 101.0 - 0.5;
@@ -402,7 +402,7 @@ mod tests {
             .collect()
     }
 
-    fn worn() -> (Body, Vec<Option<u16>>) {
+    pub(crate) fn worn() -> (Body, Vec<Option<u16>>) {
         let (profile, parents) = body();
         let rest = pose(parents.len(), 0);
         let joints = Joints { parents: &parents, rest: &rest };
@@ -615,9 +615,8 @@ mod tests {
         }
         for &id in SegmentId::ALL {
             let (near, far) = (small.segment(id), body.segment(id));
-            assert_eq!((near.mass, near.limit), (far.mass, far.limit));
+            assert_eq!((near.mass, near.limit, near.strength), (far.mass, far.limit, far.strength));
             assert_eq!(near.inertia, far.inertia.map(|about| about * 0.25));
-            assert_eq!(near.strength.max_torque, far.strength.max_torque * 0.5);
             assert_eq!(near.com_offset, far.com_offset.map(|along| along * 0.5));
         }
         let (near, far) = (small.soft()[0], body.soft()[0]);

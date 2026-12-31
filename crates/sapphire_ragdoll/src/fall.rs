@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use bevy_reflect::TypePath;
+use sapphire_body::Blow;
 use sapphire_body_pose::HitTaken;
 use sapphire_math::det::quat_rotate;
 use sapphire_math::{Mat4, Vec3};
@@ -55,13 +56,6 @@ pub enum DeathFallError {
     OutOfRange { field: &'static str, value: f32 },
 }
 
-/// How a ragdoll starts moving: a blow's velocity and spin, in the world's space.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RagdollThrow {
-    pub velocity: Vec3,
-    pub spin: Vec3,
-}
-
 impl DeathFall {
     /// Sapphire's numbers (`default_death_fall.ron` beside this crate's manifest), compiled in.
     #[must_use]
@@ -89,18 +83,18 @@ impl DeathFall {
         Ok(())
     }
 
-    /// The throw `hit` gives a body standing at `world_from_model` (facing its +Z, its left +X) as it falls:
+    /// The throw `hit` gives a body standing at `world_from_model` (facing its +Z, its left +X) as it falls, in the world:
     /// along the blow's push, turned into the world, and up, by its weight; tipped over the way it pushes;
     /// turned away from a blow from either side. A fall with no blow known (`None`) is a light one from in
     /// front. Allocates nothing.
     #[must_use]
-    pub fn throw(&self, hit: Option<&HitTaken>, world_from_model: &Mat4) -> RagdollThrow {
+    pub fn throw(&self, hit: Option<&HitTaken>, world_from_model: &Mat4) -> Blow {
         let (push, weight, side) = match hit {
             Some(hit) => (Vec3::new(hit.push.x, 0.0, hit.push.y), usize::from(hit.weight.min(2)), hit.side),
             None => (Vec3::NEG_Z, 0, Side::Front),
         };
         let (along, twist) = blow_in_world(push, side, world_from_model, self.twist);
-        RagdollThrow {
+        Blow {
             velocity: along * self.push[weight] + Vec3::Y * self.lift[weight],
             spin: Vec3::Y.cross(along) * self.tip[weight] + Vec3::Y * twist,
         }

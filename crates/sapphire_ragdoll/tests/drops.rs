@@ -977,7 +977,7 @@ fn a_skeleton_scaled_at_its_root_falls_as_one_in_metres() {
         start(&mut dropped, Bed::Floor, 60.0);
         let scaled_above = dropped.ragdoll.clearance(&FLOOR);
         assert!((scaled_above - above).abs() < 1e-3, "scaled by {scale}: {scaled_above} m up, not {above}");
-        assert_eq!(dropped.ragdoll.groups(), metres.ragdoll.groups(), "scaled by {scale}");
+        assert_eq!(dropped.ragdoll.segments(), metres.ragdoll.segments(), "scaled by {scale}");
         let slept = settle(&mut dropped, Bed::Floor, 60.0, RagdollQuality::DESKTOP_HIGH, 3.0);
         assert!(slept.is_some(), "scaled by {scale}, it never settled");
         let scaled_lying = middle_height(&dropped.ragdoll);

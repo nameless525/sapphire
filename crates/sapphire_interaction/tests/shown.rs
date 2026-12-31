@@ -447,3 +447,53 @@ fn whoever_runs_past_is_let_go() {
         assert!(left < 0.0005, "{span}: {left} m from their clip");
     }
 }
+
+/// For how many ticks a hand is still out from when its hold is let go of, or opens, and how fast anybody was. One of the two
+/// goes off at `speed` metres a second, and the hold is let go of `let_go` ticks after that.
+fn out_after(hands: Hands, far: f32, way: Vec3, speed: f32, span: u64, let_go: Option<u64>) -> (u64, f32) {
+    let mut play = Play::new(&facing(far), false, &[hands], Clip::Still, span);
+    let hold = play.begin();
+    play.close().unwrap_or_else(|| panic!("{hands:?}: {} m", play.open()));
+    play.ticks(10);
+    play.fastest = 0.0;
+    let from = play.time / TICK;
+    let mut last = 0;
+    for _ in 0..200 * TICK / span {
+        let now = play.time / TICK - from;
+        if let_go.is_some_and(|at| now >= at) && !play.stage.news.iter().any(|event| is_over(event, hold)) {
+            play.stage.groups.let_go(hold);
+        }
+        play.stage.actors[1].root.translation += way * (speed * span as f32 / TICK as f32 / 60.0);
+        play.frame();
+        if people::apart(&play.stage.actors[0].drawn, &play.stage.actors[0].clip) > 0.02 {
+            last = play.time / TICK;
+        }
+    }
+    let began = let_go.map_or_else(|| play.stage.told(hold, HoldNews::Opened)[0], |at| from + at);
+    (last - began, play.fastest)
+}
+
+fn is_over(event: &HoldEvent, hold: HoldKey) -> bool {
+    event.hold == hold && matches!(event.what, HoldNews::Ended(_))
+}
+
+/// Whoever goes away while a hand lets go of them draws it no farther after them: it's home in as many ticks as its way
+/// needs. That's so if they ran out of it, and if somebody let go because they left.
+#[test]
+fn no_hand_is_drawn_after_whoever_goes() {
+    for span in RATES {
+        for (hands, far) in [
+            ([(0, "palm_r"), (1, "shoulder_top_l")], 0.5),
+            ([(0, "palm_r"), (1, "palm_r")], 0.75),
+            ([(0, "palm_r"), (1, "upper_back")], 0.45),
+        ] {
+            for way in [Vec3::X, Vec3::Z] {
+                for (speed, let_go) in [(6.0, None), (3.0, Some(10)), (1.5, Some(15))] {
+                    let (ticks, fastest) = out_after(hands, far, way, speed, span, let_go);
+                    let what = format!("{hands:?}, {way} at {speed} m/s, let go {let_go:?}, {span}");
+                    assert!(ticks <= 42 && fastest < 1.0, "{what}: {ticks} ticks, {fastest}");
+                }
+            }
+        }
+    }
+}

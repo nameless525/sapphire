@@ -405,7 +405,12 @@ impl Group {
             self.tick(work, tick);
             let Self { seats, contacts, before, approaches, .. } = &mut *self;
             let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
-            approaches.step([before, contacts.rows()], |spec| goals::out(spec, &figures));
+            let far = |spec: &ContactSpec| goals::far(spec, &figures);
+            let run_off = approaches.step([before, contacts.rows()], far, |spec| goals::out(spec, &figures));
+            for key in run_off.into_iter().flatten() {
+                // One that has let go is still listed. It takes whichever ends sooner.
+                let _ = contacts.release(key, DEFAULT_RAMP_TICKS);
+            }
         }
         self.clock = interval.end();
     }

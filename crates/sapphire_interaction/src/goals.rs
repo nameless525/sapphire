@@ -115,6 +115,11 @@ pub(crate) fn way(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
     between(spec, figures).map_or(0.0, |(way, are_hands)| if are_hands { way / 2.0 } else { way })
 }
 
+/// How far apart the ends of a contact are in the clips. 0 where an end is on nobody in the solve.
+pub(crate) fn far(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
+    between(spec, figures).map_or(0.0, |(way, _)| way)
+}
+
 /// How far out from its place a contact comes and goes. Two hands meet in the open, with nothing to get round, and a foot
 /// goes down as its clip has it.
 pub(crate) fn out(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {

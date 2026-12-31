@@ -1,0 +1,527 @@
+//! Somebody is hit in a handshake: they give way and come back, their hand stays in the other's, and nothing else is
+//! otherwise than if nobody had hit them.
+
+use std::f32::consts::PI;
+
+use sapphire_body::Blow;
+use sapphire_math::Vec3;
+
+use super::common::people::{apart, sway};
+use super::*;
+
+/// What a light, a medium and a heavy blow of the game give, in metres a second.
+const WEIGHTS: [f32; 3] = [2.1, 3.35, 5.0];
+/// From in front of the first, from behind, and from their left with the turn that goes with it.
+const WAYS: [(Vec3, f32); 3] = [(Vec3::NEG_Z, 0.0), (Vec3::Z, 0.0), (Vec3::NEG_X, -3.0)];
+
+/// How close a hold is, in metres.
+const HELD: f32 = 0.005;
+
+fn blow(weight: usize, way: usize) -> Blow {
+    let (along, twist) = WAYS[way];
+    Blow { velocity: along * WEIGHTS[weight], spin: Vec3::Y * twist }
+}
+
+/// Two whose hands have met, and as many responses as said.
+fn shaking(responses: u8) -> (Stage, HoldKey) {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
+    if responses != CAPS.responses {
+        stage.groups = Groups::new(7, Caps { responses, ..CAPS });
+    }
+    stage.together(&[0, 1]);
+    stage.frame(TICK);
+    let hold = stage.hold(&[handshake()]);
+    stage.frames(40);
+    assert!(stage.hands() < 0.001, "{} m", stage.hands());
+    (stage, hold)
+}
+
+fn drawn(stage: &Stage) -> [Pose; 2] {
+    [stage.actors[0].drawn, stage.actors[1].drawn]
+}
+
+fn is_same(one: &Pose, other: &Pose) -> bool {
+    let bits = |pose: &Pose| {
+        pose.map(|f| (f.translation.to_array().map(f32::to_bits), f.rotation.to_array().map(f32::to_bits)))
+    };
+    bits(one) == bits(other)
+}
+
+/// How far each of the two is drawn in every frame from where they are in a run in which nobody's struck. `strike` is called
+/// before each frame, of which there are `many` in `of` ticks, with its number.
+fn against_nobody_struck(
+    responses: u8,
+    [many, of]: [u64; 2],
+    frames: usize,
+    mut each: impl FnMut(&mut Stage, usize),
+    mut strike: impl FnMut(&mut Stage, usize),
+) -> Vec<[f32; 2]> {
+    let ((mut stage, ..), (mut quiet, ..)) = (shaking(responses), shaking(0));
+    let mut off = Vec::new();
+    for frame in 0..frames {
+        for stage in [&mut stage, &mut quiet] {
+            each(stage, frame);
+        }
+        strike(&mut stage, frame);
+        let begins = |frame: usize| frame as u64 * TICK * of / many;
+        let before = drawn(&stage);
+        for stage in [&mut stage, &mut quiet] {
+            stage.frame(begins(frame + 1) - begins(frame));
+        }
+        let is_other = drawn(&stage).iter().zip(&before).any(|(now, before)| !is_same(now, before));
+        assert!(!is_other || stage.groups.groups()[0].is_drawn_anew(), "frame {frame}: nobody is told");
+        let hands = [&stage, &quiet].map(Stage::hands);
+        // An offset of the tick before is laid on this frame's pose, so a hand is off by what the clip did since.
+        assert!((hands[0] - hands[1]).abs() < 0.0025, "frame {frame}: the hands are {hands:?} m apart");
+        let [now, without] = [&stage, &quiet].map(drawn);
+        for (now, without) in now.iter().zip(&without) {
+            assert!(apart(now, without) > 0.0 || is_same(now, without));
+        }
+        off.push([apart(&now[0], &without[0]), apart(&now[1], &without[1])]);
+    }
+    assert_eq!(stage.events, quiet.events, "a blow is nothing to the contacts");
+    assert_eq!(stage.news, quiet.news, "nor to the holds");
+    off
+}
+
+/// Both sway as people do who stand and talk. `seconds` since they met.
+fn talk(stage: &mut Stage, seconds: f32) {
+    for (number, actor) in stage.actors.iter_mut().enumerate() {
+        actor.clip = standing(1.0);
+        sway(&mut actor.clip, number, seconds);
+    }
+}
+
+/// From three sides, light to heavy: how far they go, how long it takes, and that the other's bits and the hands stay.
+#[test]
+fn whoever_is_struck_in_a_handshake_gives_way_and_comes_back() {
+    for weight in 0..3 {
+        for way in 0..3 {
+            let off = against_nobody_struck(
+                1,
+                [1, 1],
+                60,
+                |stage, frame| talk(stage, frame as f32 / 60.0),
+                |stage, frame| {
+                    if frame == 10 {
+                        assert!(stage.groups.strike(who(0), blow(weight, way)));
+                    }
+                },
+            );
+            let far = off.iter().map(|off| off[0]).fold(0.0, f32::max);
+            let back = 1 + off.iter().rposition(|off| off[0] > 0.005).expect("they went somewhere") - 10;
+            let (least, most, ticks) = [(0.012, 0.03, 26), (0.022, 0.045, 32), (0.035, 0.065, 38)][weight];
+            assert!((least..most).contains(&far) && back <= ticks, "{weight} {way}: {far} m, {back} ticks");
+            assert!(off[..10].iter().chain(&off[58..]).all(|off| off[0] == 0.0), "the bits of the answer");
+            assert!(off.iter().all(|off| off[1] == 0.0), "nobody feels what their partner takes");
+        }
+    }
+}
+
+/// The same blow at 30, 60 and 144 frames a second, while both sway.
+#[test]
+fn it_looks_the_same_at_any_frame_rate() {
+    // `many` frames in `of` ticks: how far they're off at the end of every tick at which a frame ends too.
+    let run = |many: u64, of: u64| {
+        let at = |tick: u64| (tick * many / of) as usize;
+        let off = against_nobody_struck(
+            1,
+            [many, of],
+            at(60),
+            |stage, frame| talk(stage, (frame as u64 * of) as f32 / (60 * many) as f32),
+            |stage, frame| {
+                if frame == at(10) {
+                    assert!(stage.groups.strike(who(0), blow(1, 0)));
+                }
+            },
+        );
+        (1..=60).map(|tick| (tick % of == 0).then(|| off[at(tick) - 1][0])).collect::<Vec<_>>()
+    };
+    let at_60 = run(1, 1);
+    for other in [run(1, 2), run(12, 5)] {
+        for (tick, (at_60, other)) in at_60.iter().zip(&other).enumerate() {
+            let (Some(at_60), Some(other)) = (at_60, other) else { continue };
+            assert!((at_60 - other).abs() < 3e-4, "tick {}: {other} and {at_60} m", tick + 1);
+        }
+    }
+}
+
+/// Nobody has a new pose, so nothing would be solved or drawn.
+#[test]
+fn whoever_stands_still_gives_way() {
+    let still = |stage: &mut Stage, _: usize| stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    let off = against_nobody_struck(1, [1, 1], 70, still, |stage, frame| {
+        if frame == 20 {
+            assert!(!stage.groups.groups()[0].is_drawn_anew());
+            assert!(stage.groups.strike(who(0), blow(1, 0)));
+        }
+        if (21..40).contains(&frame) {
+            assert!(stage.groups.groups()[0].is_drawn_anew(), "frame {frame}");
+        }
+    });
+    let far = off.iter().map(|off| off[0]).fold(0.0, f32::max);
+    assert!((0.022..0.045).contains(&far), "{far} m");
+    assert_eq!(off[69], [0.0; 2]);
+}
+
+/// Somebody hits whom they hold: a hit stops both, and so the group's clock, but not the world's.
+#[test]
+fn a_hit_that_stops_everybody_still_bends_them() {
+    let clocks = |stage: &mut Stage, frame: usize| {
+        let goes_on = !(10..18).contains(&frame);
+        stage.actors.iter_mut().for_each(|actor| actor.plays = goes_on);
+    };
+    let off = against_nobody_struck(1, [1, 1], 70, clocks, |stage, frame| {
+        if frame == 10 {
+            assert!(stage.groups.strike(who(0), blow(1, 0)));
+        }
+    });
+    let held = off[12][0];
+    assert!(held > 0.02, "bent by {held} m");
+    assert!(off[12..18].iter().all(|off| off[0] == held), "and held there");
+    assert!(off[45..].iter().all(|off| off[0] < 0.005) && off[69] == [0.0; 2]);
+
+    // Only the one who's struck stands still, and the other goes on.
+    let theirs = |stage: &mut Stage, frame: usize| stage.actors[0].plays = !(10..18).contains(&frame);
+    let alone = against_nobody_struck(1, [1, 1], 70, theirs, |stage, frame| {
+        if frame == 10 {
+            assert!(stage.groups.strike(who(0), blow(1, 0)));
+        }
+    });
+    assert!(alone.iter().zip(&off).all(|(one, other)| (one[0] - other[0]).abs() < 1e-5));
+}
+
+/// Nor does anybody go on twice in a frame, whether the group's clock moves them or the world's.
+#[test]
+fn a_frame_solved_twice_is_one_frame() {
+    for plays in [true, false] {
+        let run = |times: usize| {
+            let (mut stage, ..) = shaking(1);
+            assert!(stage.groups.strike(who(0), blow(2, 0)));
+            stage.actors.iter_mut().for_each(|actor| actor.plays = plays);
+            let begins = drawn(&stage)[0];
+            let mut seen = Vec::new();
+            for _ in 0..12 {
+                stage.frame_solved(TICK, times);
+                seen.push(drawn(&stage));
+            }
+            let far = seen.iter().map(|now| apart(&now[0], &begins)).fold(0.0, f32::max);
+            assert!(far > 0.03, "{far} m, or this shows nothing");
+            seen
+        };
+        for (frame, (once, twice)) in run(1).iter().zip(&run(2)).enumerate() {
+            assert!((0..2).all(|who| is_same(&once[who], &twice[who])), "clocks run: {plays}, frame {frame}");
+        }
+    }
+}
+
+/// A game that's paused draws what it drew.
+#[test]
+fn a_pause_holds_everything() {
+    let (mut stage, ..) = shaking(1);
+    assert!(stage.groups.strike(who(0), blow(2, 0)));
+    stage.frames(4);
+    stage.frame(TICK / 3);
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    let paused = drawn(&stage);
+    for _ in 0..5 {
+        stage.frame(0);
+        let now = drawn(&stage);
+        assert!(is_same(&now[0], &paused[0]) && is_same(&now[1], &paused[1]));
+    }
+    // One who turns while nothing goes by takes the push along.
+    let before = stage.at(0, "sternum").point;
+    stage.actors[0].root.translation.x += 0.01;
+    stage.frame(0);
+    let way = stage.at(0, "sternum").point - before;
+    assert!(way.distance(Vec3::X * 0.01) < 0.003, "{way}");
+}
+
+/// Two within one tick are one, whatever frames they came in.
+#[test]
+fn blows_before_a_tick_add_up() {
+    let run = |frames: &[(usize, Blow)]| {
+        against_nobody_struck(
+            1,
+            [4, 1],
+            200,
+            |_, _| (),
+            |stage, frame| {
+                for (_, blow) in frames.iter().filter(|(at, _)| *at == frame) {
+                    assert!(stage.groups.strike(who(0), *blow));
+                }
+            },
+        )
+    };
+    let (one, other) = (blow(0, 0), blow(0, 2));
+    let both = Blow { velocity: one.velocity + other.velocity, spin: one.spin + other.spin };
+    assert_eq!(run(&[(41, one), (42, other)]), run(&[(43, both)]));
+}
+
+#[test]
+fn a_blow_that_nobody_answers_is_said_to_be_none() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (3.0, 0.0, 0.0), (3.0, 0.75, PI)]);
+    let hit = blow(1, 0);
+    assert!(!stage.groups.strike(who(0), hit), "in no group");
+    let (one, _) = stage.together(&[0, 1]);
+    let (other, _) = stage.together(&[2, 3]);
+    assert!(!stage.groups.strike(who(0), hit), "not posed yet");
+    stage.frames(2);
+    assert!(stage.groups.strike(who(0), hit));
+    assert!(stage.groups.strike(who(1), hit), "a group's others have the same");
+    assert!(!stage.groups.strike(who(2), hit), "there is one alone");
+    stage.frames(60);
+    assert!(stage.groups.strike(who(2), hit), "the first are home");
+    assert!(!stage.groups.strike(who(0), hit));
+
+    // A group that ends in the middle of it leaves it to the next, and so does a restart.
+    stage.frames(3);
+    stage.groups.tear(who(2), Torn::Gone);
+    stage.groups.tear(who(3), Torn::Gone);
+    stage.frame(TICK);
+    assert!(stage.groups.groups().iter().all(|group| group.key() != other));
+    let before = drawn(&stage);
+    // Who has the same place in the first group as the one who was struck had in theirs.
+    assert!(stage.groups.strike(who(1), hit));
+    stage.frames(3);
+    assert!(apart(&drawn(&stage)[1], &before[1]) > 0.01);
+    assert!(apart(&drawn(&stage)[0], &before[0]) < 1e-5, "nothing of it is left on them");
+    stage.groups.restart(8);
+    let (again, _) = stage.together(&[0, 1]);
+    assert_ne!(again, one);
+    stage.frame(TICK);
+    let before = drawn(&stage);
+    assert!(stage.groups.strike(who(0), hit));
+    stage.frames(3);
+    assert!(apart(&drawn(&stage)[1], &before[1]) < 1e-5);
+
+    // Without any nobody gives way.
+    let (mut stage, ..) = shaking(0);
+    assert!(!stage.groups.strike(who(0), hit));
+}
+
+/// Whoever is torn out in the middle of a recoil is drawn on from where it had them.
+#[test]
+fn whoever_leaves_takes_the_push_along() {
+    let ((mut stage, ..), (mut quiet, ..)) = (shaking(1), shaking(0));
+    assert!(stage.groups.strike(who(0), blow(2, 0)));
+    for stage in [&mut stage, &mut quiet] {
+        stage.frames(5);
+    }
+    let [was, partner] = drawn(&stage);
+    let pushed = apart(&was, &drawn(&quiet)[0]);
+    assert!(pushed > 0.02, "{pushed} m");
+    stage.groups.tear(who(0), Torn::Forced);
+    stage.frame(TICK);
+    let [(gone, kept)] = &mut stage.kept[..] else { panic!("they keep something") };
+    assert_eq!(*gone, who(0));
+    let mut pose = stage.actors[0].clip;
+    assert!(kept.lay_on(&stage.body, &mut pose, 0));
+    assert!(apart(&pose, &was) < 1e-5, "{} m", apart(&pose, &was));
+    assert!(apart(&drawn(&stage)[1], &partner) < 0.03, "whoever stays lets go at the pace of a hand");
+
+    // So is whoever goes by themselves, once nothing holds them, from where that frame had them.
+    let recoil = |leaves: bool| {
+        let (mut stage, hold) = shaking(1);
+        stage.let_go(hold);
+        stage.frames(40);
+        assert!(stage.groups.strike(who(0), blow(1, 0)));
+        stage.frames(4);
+        if leaves {
+            stage.leave(0);
+        }
+        stage.frame(TICK);
+        stage
+    };
+    let (mut stage, was) = (recoil(true), recoil(false).actors[0].drawn);
+    stage.frame(TICK);
+    let [(_, kept)] = &mut stage.kept[..] else { panic!("they keep something") };
+    let mut pose = stage.actors[0].clip;
+    assert!(kept.lay_on(&stage.body, &mut pose, 0) && apart(&pose, &stage.actors[0].clip) > 0.02);
+    assert!(apart(&pose, &was) < 1e-5, "{} m", apart(&pose, &was));
+
+    // The other way round: the partner goes, and the recoil goes on.
+    let run = |tears: bool| {
+        let (mut stage, hold) = shaking(1);
+        let hands = stage.key(hold);
+        assert!(stage.groups.strike(who(0), blow(1, 0)));
+        stage.frames(4);
+        if tears {
+            stage.groups.tear(who(1), Torn::Gone);
+        } else {
+            stage.let_go(hold);
+        }
+        let held = What::Ended(hands, Why::Torn);
+        let sternum: Vec<_> = (0..30)
+            .map(|_| {
+                stage.frame(TICK);
+                stage.at(0, "sternum").point
+            })
+            .collect();
+        assert_eq!(stage.happened(held), tears);
+        sternum
+    };
+    let most = run(true).iter().zip(run(false)).map(|(one, other)| one.distance(other)).fold(0.0, f32::max);
+    assert!(most < 0.004, "{most} m");
+}
+
+/// Struck and gone before the next tick: nothing of the blow is seen on them or on whoever stays, and the bodies are there
+/// for somebody else. Struck once they're gone, they're told.
+#[test]
+fn whoever_leaves_before_the_tick_takes_no_blow_along() {
+    let leave = |strikes: bool, tears: bool| {
+        let (mut stage, hold) = shaking(1);
+        if !tears {
+            // Nothing holds them any more, so they're out once no hold names them.
+            stage.let_go(hold);
+            stage.frames(40);
+        }
+        assert!(!strikes || stage.groups.strike(who(0), blow(2, 0)));
+        if tears {
+            stage.groups.tear(who(0), Torn::Forced);
+        } else {
+            // They go with the next frame, in which no tick comes.
+            stage.leave(0);
+            stage.frame(TICK / 4);
+        }
+        assert!(!stage.groups.strike(who(0), blow(2, 0)), "they're out");
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            stage.frame(TICK);
+            seen.push(drawn(&stage)[1]);
+        }
+        let mut pose = stage.actors[0].clip;
+        if let Some((_, kept)) = stage.kept.first_mut() {
+            kept.lay_on(&stage.body, &mut pose, 0);
+        }
+        seen.push(pose);
+        (stage, seen)
+    };
+    for tears in [true, false] {
+        let ((mut stage, struck), (_, quiet)) = (leave(true, tears), leave(false, tears));
+        assert!(struck.iter().zip(&quiet).all(|(one, other)| is_same(one, other)), "torn: {tears}");
+        assert!(stage.groups.strike(who(1), blow(1, 0)), "torn: {tears}, and the bodies are free");
+    }
+
+    // Whoever still has to let go is there for the tick, and gives way until they're out.
+    let (mut stage, hold) = shaking(1);
+    stage.let_go(hold);
+    stage.leave(0);
+    let before = drawn(&stage)[0];
+    assert!(stage.groups.strike(who(0), blow(2, 0)));
+    stage.frames(2);
+    assert!(apart(&drawn(&stage)[0], &before) > 0.03);
+}
+
+/// A trunk goes with a blow, whoever's hand is on it, and the hand stays where it was.
+#[test]
+fn a_hand_on_a_chest_holds_nobody_up() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.55, PI)]);
+    stage.together(&[0, 1]);
+    stage.frame(TICK);
+    stage.hold(&[grip((1, "palm_r"), (0, "sternum"), 0)]);
+    stage.frames(60);
+    let (chest, hand) = (stage.at(0, "sternum").point, stage.at(1, "palm_r").point);
+    assert!(chest.distance(hand) < HELD);
+    assert!(stage.groups.strike(who(0), blow(1, 0)));
+    let mut far = 0.0_f32;
+    for _ in 0..50 {
+        stage.frame(TICK);
+        far = far.max(stage.at(0, "sternum").point.distance(chest));
+        assert!(stage.at(1, "palm_r").point.distance(hand) < 1e-4);
+    }
+    assert!(far > 0.012, "{far} m");
+    assert!(stage.at(0, "sternum").point.distance(chest) < 1e-4);
+    assert!(
+        !stage.events.iter().any(|event| matches!(event.what, What::Ended(..))),
+        "nor does it end the hold"
+    );
+}
+
+/// A foot that stands stays where it is, on its heel or its toes alone too, and one that's lifted goes along.
+#[test]
+fn a_foot_that_stands_isnt_moved() {
+    for left in [[1.0, 0.6], [1.0, 0.0], [0.0, 1.0]] {
+        stays_on(left);
+    }
+}
+
+/// Strikes somebody whose left heel and ball stand so firmly, and whose right foot is all but lifted.
+fn stays_on([heel, ball]: [f32; 2]) {
+    let (mut stage, ..) = shaking(1);
+    stage.actors[0].stands = [heel, ball, 0.3, 0.0];
+    stage.frames(2);
+    let feet = |stage: &Stage| ["heel_l", "heel_r"].map(|heel| stage.at(0, heel).point);
+    let stood = feet(&stage);
+    assert!(stage.groups.strike(who(0), blow(2, 0)));
+    let mut most = [0.0_f32; 2];
+    for _ in 0..50 {
+        stage.frame(TICK);
+        for (most, (now, stood)) in most.iter_mut().zip(feet(&stage).iter().zip(&stood)) {
+            *most = most.max(now.distance(*stood));
+        }
+    }
+    // Turns are all that's drawn, so what the solver leaves open in a knee is in the foot.
+    assert!(most[0] < 5e-4 && most[1] > 0.005, "on {heel} and {ball}: {most:?} m");
+}
+
+/// Over four ticks owed the clock is cut, and nobody's body can go on from where it was: what's left of a blow fades.
+#[test]
+fn a_frame_that_took_too_long_ends_a_push() {
+    let run = |ticks: u64| {
+        let (mut stage, ..) = shaking(1);
+        let quiet = drawn(&stage);
+        assert!(stage.groups.strike(who(0), blow(2, 0)));
+        stage.frames(3);
+        stage.frame(ticks * TICK);
+        let left = apart(&drawn(&stage)[0], &quiet[0]);
+        stage.frames(9);
+        (left, apart(&drawn(&stage)[0], &quiet[0]))
+    };
+    let ((goes_on, still), (faded, gone)) = (run(4), run(9));
+    assert!(goes_on > 0.01 && still > 0.003, "{goes_on} and {still} m");
+    assert!(faded > 0.01 && gone < 1e-4, "{faded} and {gone} m");
+}
+
+/// People who run hand in hand for so long that the group's space begins elsewhere twice.
+#[test]
+fn whoever_runs_gives_way_as_whoever_stands() {
+    // At 30 frames a second, so that a tick is in the middle of a frame.
+    let run = |speed: f32| {
+        let step = move |stage: &mut Stage, _: usize| {
+            for actor in &mut stage.actors {
+                actor.root.translation.x += speed / 30.0;
+            }
+        };
+        against_nobody_struck(1, [1, 2], 200, step, |stage, frame| {
+            // One is under way as the space moves, after 16 m.
+            if frame % 20 == 15 {
+                assert!(stage.groups.strike(who(0), blow(1, frame / 20 % 3)));
+            }
+        })
+    };
+    let (stands, runs) = (run(0.0), run(6.0));
+    for (frame, (one, other)) in stands.iter().zip(&runs).enumerate() {
+        assert!((one[0] - other[0]).abs() < 5e-4, "frame {frame}: {} and {} m", one[0], other[0]);
+    }
+}
+
+/// At 15 frames a second somebody who spins round turns by 60° in one. Their bodies follow a tick at a time.
+#[test]
+fn whoever_spins_gives_way_at_few_frames_too() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0)]);
+    let _ = stage.together(&[0]);
+    let mut turned = 0.0;
+    let mut far = Vec::new();
+    for frame in 0..26 {
+        turned += PI / 3.0;
+        stage.actors[0].root = root(0.0, 0.0, turned);
+        if frame == 5 {
+            assert!(stage.groups.strike(who(0), blow(2, 0)));
+        }
+        stage.frame(4 * TICK);
+        far.push(apart(&stage.actors[0].drawn, &stage.actors[0].clip));
+    }
+    // So fast they trail by some 5 mm, and so it ends 60 ticks after the blow, and 12 more.
+    assert!(far[5] > 0.03 && far[8] > 0.005 && far[17] < 0.01 && far[25] < 1e-6, "{far:?}");
+}

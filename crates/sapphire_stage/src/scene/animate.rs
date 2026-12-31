@@ -38,10 +38,12 @@ impl Scene {
         if plays_graph {
             self.tell_partner();
         }
+        let world_ticks = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha);
         self.pose_frame(
             show,
             |show, zone, props| show.place_props(alpha, zone, props),
             |scene, show, list| {
+                list.set_world_ticks(world_ticks);
                 if plays_clip || plays_graph {
                     scene.list_own(list, clip, plays_graph, alpha);
                 }

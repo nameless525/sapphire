@@ -1,11 +1,12 @@
 //! Once a group is made and its members are in, a frame allocates nothing: posing, taking and letting go, waiting, leaving,
-//! and reading what happened.
+//! giving way to a blow, and reading what happened.
 //! Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
+use sapphire_body::Blow;
 use sapphire_contact::Source;
 use sapphire_contact_solver::{Scratch, Solution, Start};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -27,6 +28,7 @@ fn no_frame_allocates() {
         return;
     }
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (0.2, -0.5, 0.0)]);
+    stage.groups = Groups::new(7, Caps { responses: 1, ..CAPS });
     let shoulder = grip((2, "palm_l"), (0, "shoulder_top_l"), 0);
     let holds = [shoulder, handshake()].map(|contact| stage.hold(&[contact]));
     // The last wants a hand of each, so that it has to wait and comes back.
@@ -37,7 +39,7 @@ fn no_frame_allocates() {
     let Stage { groups, work, .. } = &mut stage;
     let mut frame = |groups: &mut Groups, is_read: bool| {
         let (mut begun, mut opened) = (0, 0);
-        groups.settle(|_, _| ());
+        groups.settle(TICK, |_, _| ());
         for group in groups.groups() {
             for actor in &actors {
                 let (member, _) = group.members().find(|(_, who)| *who == actor.who).expect("they're in");
@@ -55,9 +57,15 @@ fn no_frame_allocates() {
         }
         (begun, opened)
     };
+    let solver = sapphire_physics::dynamics::solver_allocations();
     let ((begun, opened), counts) = alloc::count_in_scope(|| {
         let mut all = (0, 0);
         for tick in 0..300 {
+            // Two at once, and again once they're home.
+            if tick == 50 || tick == 150 {
+                let blow = Blow { velocity: sapphire_math::Vec3::X * 3.0, ..Blow::default() };
+                assert!(actors[..2].iter().all(|actor| groups.strike(actor.who, blow)));
+            }
             if tick == 100 {
                 assert!(groups.let_go(holds[1]));
             }
@@ -65,12 +73,13 @@ fn no_frame_allocates() {
             all = (all.0 + begun, all.1 + opened);
         }
         groups.tear(actors[0].who, Torn::Fell);
-        groups.settle(|_, _| ());
+        groups.settle(TICK, |_, _| ());
         all
     });
     assert!(!stage.groups.let_go(waits), "it ended with the first of its people");
     assert_eq!((begun, opened), (3, 0), "all were held, and the last once the hands had let go");
     assert_eq!(counts.allocations, 0, "a frame allocated");
+    assert_eq!(sapphire_physics::dynamics::solver_allocations(), solver, "and so did the solver of blows");
 }
 
 /// What `docs/m7/designs/m7-capacity.md` counts for the largest group of a phone and of a desktop: the solver's part, this
@@ -85,7 +94,7 @@ fn the_work_for_a_group_is_as_large_as_planned() {
     // The next rows, what's asked for of each source and kept for others, and what's left out.
     let deciding = 87_552;
     for (size, solver, lists, region) in
-        [(GroupSize::Four, 167_660, 27_520, 232 * 1024), (GroupSize::Six, 210_148, 28_352, 288 * 1024)]
+        [(GroupSize::Four, 167_660, 27_720, 232 * 1024), (GroupSize::Six, 210_148, 28_552, 288 * 1024)]
     {
         let (work, used) = alloc::count_in_scope(|| Work::new(size));
         let made = used.bytes as usize;
@@ -96,8 +105,9 @@ fn the_work_for_a_group_is_as_large_as_planned() {
     }
 }
 
-/// What the same page says a group keeps between two frames at most: its members' starts of 1,008 bytes, their poses,
-/// what's in force and noted, and as many holds as it takes, of all its members and with a contact each.
+/// What the same page says a group keeps between two frames at most: its members' starts of 1,008 bytes, their poses
+/// without a push and with one, what's in force and noted, and as many holds as it takes, of all its members and with a
+/// contact each.
 #[test]
 fn a_group_keeps_as_much_as_planned() {
     assert!(alloc::is_installed());
@@ -106,10 +116,10 @@ fn a_group_keeps_as_much_as_planned() {
     }
     assert_eq!(size_of::<Start>(), 1008);
     let body = Arc::new(people::person(1.0));
-    for (size, keeps) in [(GroupSize::Four, 150_352), (GroupSize::Six, 151_888)] {
+    for (size, keeps) in [(GroupSize::Four, 156_016), (GroupSize::Six, 157_552)] {
         let everybody: Vec<_> = (0..size.members() as u64).map(|number| (who(number), &body)).collect();
         let hold = Hold::new(everybody.len(), vec![handshake()]).expect("a hold");
-        let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size });
+        let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size, responses: 0 });
         let (holds, used) = alloc::count_in_scope(|| {
             (0..1000).take_while(|_| groups.hold(&hold, &everybody, Source::Authored).is_ok()).count()
         });

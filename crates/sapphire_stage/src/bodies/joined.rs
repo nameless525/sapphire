@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use bevy_ecs::change_detection::Tick;
 use sapphire_anim::{evaluate_all, reuse_list};
-use sapphire_body::Body;
+use sapphire_body::{Blow, Body};
 use sapphire_contact::{MemberKey, Source};
 use sapphire_ecs::prelude::*;
 use sapphire_ground::Ground;
@@ -58,15 +58,16 @@ struct TierCaps {
     works: usize,
 }
 
-/// How many groups a tier has, how large, how many characters in all of them, and how many groups are solved at once.
+/// How many groups a tier has, how large, how many characters in all of them, in how many somebody can give way to a blow at
+/// once, and how many groups are solved at once. Phones have no bodies for blows yet: nobody has measured it there.
 const fn caps(tier: TierId) -> TierCaps {
-    let (groups, size, all_members, works) = match tier {
-        TierId::DesktopHigh => (4, GroupSize::Six, 12, 1),
-        TierId::DesktopLow => (2, GroupSize::Six, 6, 1),
-        TierId::MobileHigh => (2, GroupSize::Four, 4, 1),
-        TierId::MobileLow => (1, GroupSize::Four, 4, 1),
+    let (groups, size, all_members, responses, works) = match tier {
+        TierId::DesktopHigh => (4, GroupSize::Six, 12, 1, 1),
+        TierId::DesktopLow => (2, GroupSize::Six, 6, 1, 1),
+        TierId::MobileHigh => (2, GroupSize::Four, 4, 0, 1),
+        TierId::MobileLow => (1, GroupSize::Four, 4, 0, 1),
     };
-    TierCaps { groups: Caps { groups, size, all_members }, works }
+    TierCaps { groups: Caps { groups, size, all_members, responses }, works }
 }
 
 /// Why there's no hold.
@@ -174,6 +175,8 @@ pub(crate) struct Joins {
     run: u64,
     caps: TierCaps,
     groups: Groups,
+    /// The world's time as the last frame began, in subticks.
+    world_at: Option<u64>,
     /// As many as there have been jobs at once.
     works: Vec<Work>,
     seats: Vec<Seat>,
@@ -184,11 +187,16 @@ pub(crate) struct Joins {
 
 impl Joins {
     pub(crate) fn new(tier: TierId) -> Self {
+        Self::of_run(0, tier)
+    }
+
+    fn of_run(run: u64, tier: TierId) -> Self {
         let caps = caps(tier);
         Self {
-            run: 0,
+            run,
             caps,
-            groups: Groups::new(0, caps.groups),
+            groups: Groups::new(run, caps.groups),
+            world_at: None,
             works: Vec::new(),
             seats: Vec::new(),
             members: None,
@@ -210,10 +218,9 @@ impl Joins {
     fn follow_tier(&mut self, tier: TierId) {
         let has_said_all = self.groups.events().is_empty() && self.groups.hold_events().is_empty();
         if self.caps != caps(tier) && self.groups.groups().is_empty() && has_said_all {
-            let run = self.run + 1;
             // Whoever was in a group learns by their seat that they're out, as the next frame begins.
-            let seats = std::mem::take(&mut self.seats);
-            *self = Self { run, groups: Groups::new(run, caps(tier).groups), seats, ..Self::new(tier) };
+            let (seats, world_at) = (std::mem::take(&mut self.seats), self.world_at);
+            *self = Self { seats, world_at, ..Self::of_run(self.run + 1, tier) };
         }
     }
 
@@ -255,6 +262,12 @@ impl Joins {
         self.groups.let_go(hold)
     }
 
+    /// A blow for whoever `entity` is in a group, if a body answers for them.
+    pub(crate) fn strike(&mut self, world: &World, entity: Entity, blow: Blow) -> bool {
+        let who = world.get::<GraphDriver>(entity).and_then(|driver| driver.membership.who());
+        who.is_some_and(|who| self.groups.strike(who, blow))
+    }
+
     /// Whoever is in a group now, by group.
     fn seat_everyone(&mut self) {
         self.seats.clear();
@@ -284,7 +297,10 @@ impl Joins {
                 self.groups.tear(seat.who, why);
             }
         }
-        self.groups.settle(|who, kept| {
+        let now = list.world_ticks().map(member::subticks);
+        let before = std::mem::replace(&mut self.world_at, now);
+        let span = now.zip(before).map_or(0, |(now, before)| now.saturating_sub(before));
+        self.groups.settle(span, |who, kept| {
             let driver =
                 Entity::try_from_bits(who.number).and_then(|entity| world.get_mut::<GraphDriver>(entity));
             if let Some(mut driver) = driver.filter(|driver| driver.membership.who() == Some(who)) {

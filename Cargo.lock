@@ -4647,6 +4647,8 @@ dependencies = [
  "sapphire_contact_solver",
  "sapphire_core",
  "sapphire_math",
+ "sapphire_physics",
+ "sapphire_response",
  "sapphire_serialize",
  "thiserror 2.0.21",
 ]
@@ -4847,6 +4849,7 @@ dependencies = [
  "sapphire_document",
  "sapphire_ecs",
  "sapphire_gameplay",
+ "sapphire_interaction",
  "sapphire_loc",
  "sapphire_look",
  "sapphire_math",
@@ -5007,6 +5010,19 @@ dependencies = [
  "sapphire_playtest",
  "sapphire_script",
  "sapphire_synthetic_zone",
+]
+
+[[package]]
+name = "sapphire_response"
+version = "0.3.0"
+dependencies = [
+ "sapphire_body",
+ "sapphire_contact",
+ "sapphire_contact_solver",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_physics",
+ "sapphire_serialize",
 ]
 
 [[package]]

@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use sapphire_body::Body;
+use sapphire_body::{Blow, Body};
 use sapphire_contact::{Budget, ContactSet, GroupKey, MemberKey, Source};
 use sapphire_contact_solver::Room;
+use sapphire_response::Response;
 
 use crate::event::{Ending, GroupEvent, HoldEvent, NoHold, Who};
 use crate::goals;
@@ -63,6 +64,8 @@ pub struct Caps {
     pub size: GroupSize,
     /// In all groups together.
     pub all_members: u8,
+    /// In how many groups at once somebody can be off their pose from a blow ([`Groups::strike`]).
+    pub responses: u8,
 }
 
 /// Every group of characters, by its key. The crate's page has the order of a frame.
@@ -74,6 +77,8 @@ pub struct Groups {
     groups: Vec<Group>,
     /// How often each slot has been taken, in every run.
     generations: Vec<u32>,
+    /// Those that no group has.
+    pub(crate) responses: Vec<Response>,
     /// What those who have left since the last [`Self::settle`] are drawn on with.
     kept: Vec<(Who, Kept)>,
     events: Vec<GroupEvent>,
@@ -85,11 +90,14 @@ impl Groups {
     #[must_use]
     pub fn new(run: u64, caps: Caps) -> Self {
         let most = usize::from(caps.groups);
+        // Where this machine has no solver there are none, and nobody gives way.
+        let response = |_| Response::new(caps.size.members()).ok();
         Self {
             run,
             caps,
             groups: Vec::with_capacity(most),
             generations: vec![0; most],
+            responses: (0..caps.responses).filter_map(response).collect(),
             kept: Vec::with_capacity(caps.all_members.into()),
             events: Vec::with_capacity(most * ContactSet::MAX_ROWS),
             news: Vec::with_capacity(most * ContactSet::MAX_ROWS),
@@ -175,6 +183,20 @@ impl Groups {
         }
     }
 
+    /// Somebody was hit, and stands through it: with their group's next tick `blow`, along the world's axes, goes into their
+    /// bodies. They give way, what they hold stays held, and they come back. Several before that tick add up. False if they're
+    /// drawn as if nothing had hit them: they're in no group, they still wait to come in, or as many groups as may be are at
+    /// it ([`Caps::responses`]).
+    ///
+    /// **True is said of that tick, and only whoever is still there takes the blow.** If they're out before it, by
+    /// [`Self::tear`] or with their last hold, it's gone, and what they keep has nothing of it.
+    pub fn strike(&mut self, who: Who, blow: Blow) -> bool {
+        let Some((key, member)) = self.seat(who) else { return false };
+        let Self { groups, responses, .. } = self;
+        let group = groups.iter_mut().find(|group| group.key() == key);
+        group.is_some_and(|group| group.strike(member, blow, responses))
+    }
+
     /// Which group somebody is in, and the key that its contacts name them by.
     #[must_use]
     pub fn seat(&self, who: Who) -> Option<(GroupKey, MemberKey)> {
@@ -193,12 +215,16 @@ impl Groups {
         &self.events
     }
 
-    /// A frame begins. Hands over what those keep who have left since the last one and were drawn away from their clip.
-    pub fn settle(&mut self, mut kept: impl FnMut(Who, Kept)) {
+    /// A frame begins, `span` subticks of the world's clock after the last ([`Group::pose`] has each member's own). Hands over
+    /// what those keep who have left since then and were drawn away from their clip.
+    pub fn settle(&mut self, span: u64, mut kept: impl FnMut(Who, Kept)) {
         for (who, left) in self.kept.drain(..) {
             kept(who, left);
         }
-        self.groups.iter_mut().for_each(Group::begin);
+        for group in &mut self.groups {
+            self.responses.extend(group.done_with());
+            group.begin(span);
+        }
     }
 
     /// The groups, by slot. They share nothing, so each may be solved on a thread of its own.
@@ -210,13 +236,16 @@ impl Groups {
     /// All groups have solved, and what's drawn has been read. Whoever has no hold left and has let go leaves, a group
     /// without anybody goes, and the frame's events are there to read.
     pub fn close(&mut self) {
-        let Self { groups, kept, events, news, .. } = self;
+        let Self { groups, responses, kept, events, news, .. } = self;
         events.clear();
         news.clear();
         groups.retain_mut(|group| {
             let goes = group.end_frame(|left| kept.push(left));
             events.append(&mut group.events);
             news.append(&mut group.news);
+            if goes {
+                responses.extend(group.give_back());
+            }
             !goes
         });
     }
@@ -225,6 +254,7 @@ impl Groups {
     /// `run` is what it was.
     pub fn restart(&mut self, run: u64) {
         self.run = run;
+        self.responses.extend(self.groups.iter_mut().filter_map(Group::give_back));
         self.groups.clear();
         self.kept.clear();
         self.events.clear();

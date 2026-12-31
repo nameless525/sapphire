@@ -4,6 +4,7 @@
 
 use std::f32::consts::PI;
 
+use sapphire_body::Offset;
 use sapphire_interaction::{
     Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
     NoHold, What, Who, Work,
@@ -143,7 +144,7 @@ fn what_can_be_held_round_somebody() {
     let mut wrong = Vec::new();
     for scene in scenes() {
         let (closed, fastest) = run(&scene);
-        let most = if scene.then == Way::Straight { 25.0 } else { 1000.0 * Kept::MOST_WAY };
+        let most = if scene.then == Way::Straight { 25.0 } else { 1000.0 * Offset::MOST_WAY };
         let is_as_said = match (scene.closes, closed) {
             (Some(said), Some(closed)) => closed.abs_diff(said) <= 3 && fastest < most,
             (said, closed) => said.is_none() && closed.is_none(),

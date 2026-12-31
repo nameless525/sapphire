@@ -1,24 +1,27 @@
 [package]
 name = "sapphire_interaction"
-description = "Groups of characters in contact: who is in one, its clock, what's wanted of it, what's let go, and what's drawn of it. No ECS, no ground, no physics, no skeleton."
+description = "Groups of characters in contact: who is in one, its clock, what's wanted of it, what's let go, and what's drawn of it. No ECS, no ground, no skeleton."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# [names] in xtask/layers.toml holds the workspace's crates to these four: what a group needs of the ground, of props
+# [names] in xtask/layers.toml holds the workspace's crates to these five: what a group needs of the ground, of props
 # or of a skeleton, the stage hands it as plain data.
 [dependencies]
 sapphire_body.workspace = true
 sapphire_contact.workspace = true
 sapphire_contact_solver.workspace = true
 sapphire_math.workspace = true
+sapphire_response.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 # The allocation test's counting allocator.
 sapphire_core.workspace = true
+# And how often its solver allocated, which counts for itself.
+sapphire_physics.workspace = true
 # The IDs that a made-up body's profile carries.
 sapphire_serialize.workspace = true
 

@@ -25,12 +25,12 @@
 //! - **Poses from clips, roots, joints and the ground:** the stage's. It gives each member's segments
 //!   ([`Group::pose`]) and writes what's drawn back to the joints.
 //! - **Why people hold each other,** and which holds there are by name. The game and scenes ask for them.
-//! - **Pushes, blows and breaking grips:** `sapphire_response`, to come.
+//! - **What a hit is worth as a blow:** the game's. How somebody gives way to one: `sapphire_response`'s ([`Groups::strike`]).
 //!
 //! # A frame
 //!
 //! ```text
-//!  the game and scenes   Groups::hold, let_go, tear
+//!  the game and scenes   Groups::hold, let_go, tear, strike
 //!  the stage   settle    who has left is drawn on from where they were (Kept)
 //!              pose      each member's clip, then Group::pose
 //!              solve     Group::solve, in jobs or one after the other:
@@ -39,6 +39,7 @@
 //!                          3 pose    one solve, for the moment drawn, that goes on from the last
 //!                          4 judge   who's in, what's met, what's let go from the next tick on
 //!                          5 show    each member's pose against their own root
+//!                          6 respond what blows add to that, for whoever isn't home from one
 //!              finish    Group::drawn to the joints
 //!              close     who has let go leaves; events
 //! ```
@@ -57,14 +58,18 @@
 //! clip is cut to another place is to be [torn out](Groups::tear):** nothing in the poses tells a cut from a fast move, and
 //! what the last answer added to the old clip would be laid on the new one.
 //!
-//! **What's drawn is the answer, and nobody jumps,** since a solve takes nobody farther than [`Kept::MOST_WAY`] a tick
-//! beyond what their clip does. That's a way that a body can go, past whoever is in between, and it's by time: a hold closes
-//! in as many ticks at 30 frames a second as at 144. Only what no solve did fades like a [`Kept`]: a try moves somebody
-//! new as far as it takes, and those within a metre of them, who make room; and a hold's next try may begin at
-//! the clips again.
+//! **What's drawn is the answer, and nobody jumps,** since a solve takes nobody farther than 50 mm a tick beyond what their
+//! clip does ([`Offset::MOST_WAY`](sapphire_body::Offset::MOST_WAY)). That's a way that a body can go, past whoever is in
+//! between, and it's by time: a hold closes in as many ticks at 30 frames a second as at 144. Only what no solve did fades
+//! like a [`Kept`]: a try moves somebody new as far as it takes, and those within a metre of them, who make room; and
+//! a hold's next try may begin at the clips again.
 //!
 //! **A hand comes to its place from in front of the skin** and leaves it that way, so it gets round somebody
 //! (`approach`). Bodies keep out of each other all the while, but for a ghost, of whom nobody does.
+//!
+//! **A blow is laid on the answer and never in it** (`push`): what's solved, judged and gone on from is how everybody would
+//! stand if nobody had been hit. So hands stay together, contacts are the same with blows as without, and once a blow is over
+//! what's drawn is the answer again, to the bit.
 //!
 //! # Coming and going
 //!
@@ -112,7 +117,7 @@
 //!     clip: impl Fn(u64) -> (Frame, [Frame; 19]),
 //!     mut draw: impl FnMut(u64, &[Frame; 19]),
 //! ) {
-//!     groups.settle(|_who, _kept| { /* lay it on their next poses */ });
+//!     groups.settle(16_384_000, |_who, _kept| { /* lay it on their next poses */ });
 //!     for group in groups.groups() {
 //!         let members: Vec<_> = group.members().collect();
 //!         for &(member, who) in &members {
@@ -143,7 +148,8 @@
 //!
 //! # Not built yet
 //!
-//! Nothing in the world is in anybody's way. The page of `group` says where that goes.
+//! Nothing in the world is in anybody's way. The page of `group` says where that goes. Whoever holds somebody who's struck
+//! doesn't give way with them, no grip breaks, and nobody goes limp.
 
 #![forbid(unsafe_code)]
 
@@ -156,6 +162,7 @@ mod hold;
 mod holds;
 mod judge;
 mod leave;
+mod push;
 
 #[cfg(test)]
 mod tests;

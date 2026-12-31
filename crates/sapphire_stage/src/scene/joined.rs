@@ -22,6 +22,7 @@ pub use sapphire_contact::Source;
 pub use sapphire_interaction::{Ending, HoldEvent, HoldKey, HoldNews};
 
 pub use crate::bodies::{HoldError, Never, NotNow};
+use crate::ragdolls::Blow;
 
 /// Right palm to right palm.
 pub const HANDSHAKE: Name = Name::new("handshake");
@@ -116,6 +117,15 @@ impl Scene {
     pub fn let_go(&mut self, hold: HoldKey) -> bool {
         assert_settled(ENDED_MIDWAY);
         self.joined.here().is_some_and(|joins| joins.let_go(hold))
+    }
+
+    /// Somebody in a hold is hit, `blow` in the world's space, and from the next frame on they give way to it and come back,
+    /// still holding whom they hold. False if no body answers for them: they're in no hold, aren't posed with the others
+    /// yet, the tier has no bodies to spare ([`Groups::strike`](sapphire_interaction::Groups::strike)), or others are being
+    /// posed. Then a hit is what it is for anybody else. So it is after a true one too, for whoever is out before their next
+    /// tick.
+    pub fn hit(&mut self, entity: Entity, blow: Blow) -> bool {
+        self.joined.here().is_some_and(|joins| joins.strike(self.ecs.world(), entity, blow))
     }
 
     /// What became of the holds in the last frame, and in the calls before it. It's to be read once a frame: whoever reads it

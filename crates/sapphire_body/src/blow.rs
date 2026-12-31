@@ -1,7 +1,5 @@
-//! A blow's mark on a body, for every solver that shows one.
-//!
-//! How far it's pushed off its pose isn't here yet: the group's world has that as it hands a character on, and it moves in
-//! beside [`Blow`] once both are in one place.
+//! A blow's mark on a body, for every solver that shows one. How far it has a body off its pose is an
+//! [`Offset`](crate::Offset).
 
 use sapphire_math::Vec3;
 

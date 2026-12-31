@@ -701,7 +701,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             }
             scene.set_powered_reactions(!options.powered_reactions_off);
             set_motion_tier(scene, quality.active().id, options);
-            if script == sapphire_stage::anim_graph::GraphScript::Handshake {
+            if script.has_partner() {
                 scene
                     .stand_partner(content, playable.kind, options.springs != Some(false))
                     .map_err(AppInitError::msg)?;

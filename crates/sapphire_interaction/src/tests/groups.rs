@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use sapphire_body::{AnchorId, Body, Frame, ProxyId, SegmentId};
+use sapphire_body::{AnchorId, Body, Frame, Offset, ProxyId, SegmentId};
 use sapphire_contact::{ContactId, ContactKey, ContactKind, GroupKey, MemberKey, Source};
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_angle_between, sin_cos};
@@ -198,7 +198,7 @@ fn what_is_counted_goes_on_at_rest() {
 /// By time alone, no faster than anybody may go, and then the group is at rest.
 fn goes_home(stage: &mut Stage, way: f32) {
     let solved = solved_by_time_alone(stage, 20);
-    assert!(solved <= (way / Kept::MOST_WAY) as usize + 3, "{solved} solves for {way} m");
+    assert!(solved <= (way / Offset::MOST_WAY) as usize + 3, "{solved} solves for {way} m");
     let left = apart(&stage.actors[0].drawn, &stage.actors[0].clip);
     assert!(left < 0.0005, "{left} m");
 }
@@ -417,7 +417,7 @@ fn a_hold_comes_in_by_time_alone() {
     stage.hold(&[handshake()]);
     let Stage { groups, work, actors, .. } = &mut stage;
     for _ in 0..40 {
-        groups.settle(|_, _| ());
+        groups.settle(TICK, |_, _| ());
         for group in groups.groups() {
             for (member, actor) in members.into_iter().zip(&*actors) {
                 group.pose(member, actor.root, None, TICK);
@@ -1543,7 +1543,7 @@ fn a_ghost_is_where_they_were_solved_last_and_not_where_they_were_posed_since() 
             let hand = stage.at(torn, "palm_r").point;
             stage.actors[torn].root.translation.x += away;
             let Stage { groups, work, actors, .. } = &mut stage;
-            groups.settle(|_, _| ());
+            groups.settle(TICK, |_, _| ());
             groups.groups().iter_mut().for_each(|group| pose(group, actors, TICK));
             // The frame's poses are in, and nobody has solved.
             groups.tear(who(torn as u64), Torn::Fell);
@@ -1654,7 +1654,7 @@ fn what_a_leaver_keeps_fades() {
 /// far each went.
 fn frame_with_kept(stage: &mut Stage, clips: &[Pose], kept: &mut Vec<(Who, Kept)>) -> Vec<f32> {
     let before: Vec<_> = stage.actors.iter().map(|actor| actor.drawn).collect();
-    stage.groups.settle(|who, left| kept.push((who, left)));
+    stage.groups.settle(TICK, |who, left| kept.push((who, left)));
     kept.retain_mut(|(who, kept)| {
         let actor = &mut stage.actors[who.number as usize];
         actor.clip = clips[who.number as usize];
@@ -1752,7 +1752,10 @@ fn nobody_jumps_when_a_ghost_goes_early() {
                 _ => (places.len(), 1.05),
             };
             let fastest = went.iter().flat_map(|went| &went[..watched]).copied().fold(0.0, f32::max);
-            assert!(fastest < paces * Kept::MOST_WAY, "{goes:?}, {far} m, after {after}: {fastest} m a tick");
+            assert!(
+                fastest < paces * Offset::MOST_WAY,
+                "{goes:?}, {far} m, after {after}: {fastest} m a tick"
+            );
         }
     }
 }
@@ -1809,7 +1812,7 @@ fn two_pairs(alone: Option<usize>, solve: impl Fn(&mut [Group], &mut Work)) -> V
             }
         }
         let Stage { groups, work, actors, .. } = &mut stage;
-        groups.settle(|_, _| ());
+        groups.settle(TICK, |_, _| ());
         groups.groups().iter_mut().for_each(|group| pose(group, actors, TICK));
         solve(groups.groups(), work);
         groups.groups().iter().for_each(|group| read(group, actors));
@@ -1944,7 +1947,8 @@ fn with_an_error_nobody_is_taken_in_and_no_ghost_is_gone() {
 #[test]
 fn past_a_cap_nobody_joins_and_nobody_is_dropped() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0); 8]);
-    stage.groups = Groups::new(1, Caps { groups: 2, size: GroupSize::Four, all_members: 6 });
+    let caps = Caps { groups: 2, size: GroupSize::Four, all_members: 6, responses: 0 };
+    stage.groups = Groups::new(1, caps);
     let (first, _) = stage.together(&[0, 1, 2, 3]);
     let (second, _) = stage.together(&[4, 5]);
     // The group of four is full, there are six in all, and there's no third group.
@@ -2102,7 +2106,7 @@ fn whoever_joins_comes_from_their_clip() {
             stage.frame(TICK);
             for (actor, before) in stage.actors.iter().zip(&before) {
                 let went = farthest(&stage, before, &actor.drawn);
-                assert!(went < 1.05 * Kept::MOST_WAY, "{turn}: {went} m in a tick");
+                assert!(went < 1.05 * Offset::MOST_WAY, "{turn}: {went} m in a tick");
             }
         }
         came_in += usize::from(stage.actors.iter().any(|actor| apart(&actor.drawn, &actor.clip) > 0.05));

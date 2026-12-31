@@ -178,6 +178,7 @@ impl Scene {
         let input = show.frame(alpha);
         let (hits, powered) = (show.hits(), show.powered());
         let (place, travel) = (show.transform(alpha), show.travel(alpha));
+        let held_hit = show.take_held_hit();
         let world = self.ecs.world_mut();
         let Ok((mut driver, render, _, _, mut transform)) = self.graph_players.get_mut(world, self.character)
         else {
@@ -221,6 +222,9 @@ impl Scene {
             listed.falls = self.graph_fall.as_ref().is_some_and(|fall| fall.is_active() || fall.waits());
         }
         list.add(listed);
+        if let Some(hit) = held_hit {
+            self.hit(self.character, RagdollReactions::shipped().strike(&hit, &listed.root));
+        }
         self.list_partner(list, listed.root, input);
     }
 

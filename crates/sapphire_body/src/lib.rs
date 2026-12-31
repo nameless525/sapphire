@@ -12,6 +12,7 @@
 //! - **How far a joint may turn, and how a turn is read against that** ([`JointLimit`], [`Body::read_limits`]): the
 //!   cook reads its clips by it and a solver its poses.
 //! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by.
+//! - **How far somebody is drawn from their pose, and how that dies away** ([`Offset`]).
 //!
 //! # Does not own
 //!
@@ -39,6 +40,7 @@
 //! | | What a blow does to a body, and which segments it reaches | [`Blow`] |
 //! | A group's settle (M7 I5) | The body of whoever is drawn larger or smaller than they were made, and where their root has them | [`Body::at_size`], [`Body::placed`] |
 //! | | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
+//! | A group, and what a blow does in one (M7 D5) | What's left on whoever leaves, and what a push adds | [`Offset`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
 //! | The cook | The same reading of a limit, a capsule and a joint's segment | [`Turn`], [`Capsule`], [`segments_by_joint`] |
@@ -82,7 +84,9 @@ mod frame;
 mod id;
 mod limit;
 mod link;
+mod offset;
 mod profile;
+mod segments;
 
 /// The tests' plain body, which names this crate as every other's tests do.
 #[cfg(test)]
@@ -100,9 +104,11 @@ pub use frame::Frame;
 pub use id::{ProxyId, SegmentId};
 pub use limit::{JointLimit, LimitReading, Turn, across, swing_excess, swing_sides};
 pub use link::Link;
+pub use offset::Offset;
 pub use profile::{
     ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, JointRest, LEAST_RADIUS,
     MAX_SELF_PAIRS, MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_STIFFNESS,
     PHYSIQUE_SUB_ASSET, Physique, PhysiqueError, Segment, SegmentBinding, SegmentStrength, SelfPair,
     SoftRegion, Span,
 };
+pub use segments::Segments;

@@ -89,13 +89,14 @@ pub struct List {
     lines: Vec<Listed>,
     /// The scene's own, shared for as long as anyone's listed or posed: it can't change under them.
     ground: Arc<Ground>,
+    world_ticks: Option<f64>,
 }
 
 impl List {
     /// Starts a frame on `ground` with nobody listed, in the room `lines` has.
     pub(crate) fn new(mut lines: Vec<Listed>, ground: Arc<Ground>) -> Self {
         lines.clear();
-        Self { lines, ground }
+        Self { lines, ground, world_ticks: None }
     }
 
     /// Everyone's lines, once they're posed: the ground is the scene's alone again.
@@ -112,6 +113,17 @@ impl List {
     #[must_use]
     pub fn ground(&self) -> &Ground {
         &self.ground
+    }
+
+    /// Says what the world's clock presents this frame, in ticks, as each line has its character's own: what goes on where
+    /// everybody's stands still goes by it.
+    pub fn set_world_ticks(&mut self, ticks: f64) {
+        self.world_ticks = Some(ticks);
+    }
+
+    /// The world's time this frame. None if nobody said it, and then none goes by.
+    pub(super) fn world_ticks(&self) -> Option<f64> {
+        self.world_ticks
     }
 
     /// Lists a character, by the pass that poses it. Nobody has two: the first stands, since a second would drop

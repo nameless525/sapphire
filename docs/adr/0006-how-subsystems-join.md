@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits and masses from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, [props](#6-props) in the simulation, on the ground that presentation asks, drawn and heard, the contact solver, and groups with posing and no response, which a handshake in the look-dev scene uses. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits and masses from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, [props](#6-props) in the simulation, on the ground that presentation asks, drawn and heard, the contact solver, groups with posing, which a handshake in the look-dev scene uses, and a response that has whoever is struck give way and come back, alone. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -117,7 +117,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 1. **Contacts,** for each tick owed: `ContactSet::propose` says which are in force and how firm each is, and that's committed, with its events.
 2. **Pose** (`contact_solver`), once: from the targets and the rows to segments. A frame in which no tick fell due is solved too.
 3. **Judge:** what the answer means for the contacts from the next tick on.
-4. **Response** (`response`), for each tick owed, between the last two quiet poses, which are the solver's without the response's part. **Repair and fingers** (`contact_solver`), once: the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit. Neither is built.
+4. **Response** (`response`), for each tick owed, between the last two quiet poses, which are the solver's without the response's part. **Repair and fingers** (`contact_solver`), once: the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit. The response is built for whoever is struck, and passes nothing on to anybody else yet. Repair and fingers aren't built.
 
 **If nobody has a new pose, moves or has time go by, nothing runs,** and what's drawn stays to the bit. If only time goes by, there's no solve once every weight is where it's going and nothing is being counted.
 
@@ -146,7 +146,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 
 **Hits.** A light hit is the response's. One that forces a move is a leave. A member never has a ragdoll, so two things never answer one blow.
 
-**Hitstop.** A frozen member's target stands still, and its joined arm goes along with whoever holds it: held stiff, its partner's hand jumped by up to 174 mm in one tick of a ramp. The group goes on by the others' clocks.
+**Hitstop.** A frozen member's target stands still, and its joined arm goes along with whoever holds it: held stiff, its partner's hand jumped by up to 174 mm in one tick of a ramp. The group goes on by the others' clocks. If all of them stand still, a blow alone goes on, by the world's: whoever took it is bent by it in its first two ticks and held there.
 
 **One way in.** `Scene::hold` begins a hold and `Scene::let_go` ends it, for the game and for scenes (Q4). Nobody outside `bodies` sees a group, a member, a contact's number or a generation: who is posed with whom follows from the holds. `HoldEvent` says what became of each, and `GroupEvent` what became of single contacts, for the crate's tests and the report (I7). Saving and restoring a `ContactSet` stays I5's.
 
@@ -249,7 +249,7 @@ Each step is a pull request of its own. The first four move no picture and no ch
 7. **The group's three crates,** in the order the plan's edges give:
    1. I4 makes `sapphire_contact_solver`, on I2 and I3. It's built, and I8's repair calls the same solve.
    2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`. Both are built, and a handshake is what's shown. Props, keep-outs and what stands around aren't.
-   3. D5 makes `sapphire_response` and gives the group its second solver. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
+   3. D5 makes `sapphire_response` and gives the group its second solver. Its first part is built: whoever is struck gives way, and nobody else. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
    4. D6 comes last, on D5, I6, I8 and I9.
 
 ## What it changes in M7's plan

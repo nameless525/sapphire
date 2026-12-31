@@ -76,11 +76,11 @@ class CapacityIntegrationTests(unittest.TestCase):
     def test_presentation_sharing(self):
         # The contact solver's room for one group and two ghosts and its caller's lists, as measured, and of the persistent
         # prefix what it keeps.
-        four, six = 167_660 + 27_520, 210_148 + 28_352
+        four, six = 167_660 + 27_720, 210_148 + 28_552
         regions = ((304, 34_560, six), (288, 25_216, six), (240, 20_224, four), (232, 16_128, four))
         left = [region * KIB - (prefix - 9_728) - room for region, prefix, room in regions]
-        self.assertEqual(left, [47_964, 40_924, 40_084, 35_988])
-        self.assertIn("`47,964 / 40,924 / 40,084 / 35,988 B`", CAPACITY)
+        self.assertEqual(left, [47_764, 40_724, 39_884, 35_788])
+        self.assertIn("`47,764 / 40,724 / 39,884 / 35,788 B`", CAPACITY)
         for size in (167_660, 210_148):
             self.check_bytes(size)
         tail = left[-1]
@@ -101,7 +101,7 @@ class CapacityIntegrationTests(unittest.TestCase):
         self.check_bytes(4 * one_batch - tail)
         # What deciding the ticks takes doesn't fit beside those, so the persistent region has it, with what the groups keep.
         solve_of_six = six
-        deciding, six, four = 87_552, 151_888, 150_352
+        deciding, six, four = 87_552, 157_552, 156_016
         self.assertGreater(deciding, rest[-1])
         paid = [deciding + scenes * keeps for scenes, keeps in ((4, six), (2, six), (2, four), (1, four))]
         self.assertIn("`" + " / ".join(f"{size:,}" for size in paid) + " B`", CAPACITY)

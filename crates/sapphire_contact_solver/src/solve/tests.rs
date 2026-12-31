@@ -241,7 +241,7 @@ fn the_matrix_solves_its_rows() {
             // Every row in force, pressed or not.
             work.rows.list.iter_mut().for_each(|row| row.on = row.can_change());
             work.rows.make_fit();
-            work.matrix.solve(&work.figures, &work.eases, &mut work.rows, &work.wanted);
+            work.matrix.solve(&work.figures, &work.eases, &mut work.rows, Wanted::Listed(&work.wanted));
             let (motion, moves) = moved_by(&work, &work.rows.list);
             let strongest = work.rows.list.iter().fold(0.0f64, |most, row| most.max(row.pull.abs()));
             for (at, (row, wanted)) in work.rows.list.iter().zip(&work.wanted).enumerate() {

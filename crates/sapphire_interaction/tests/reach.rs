@@ -126,7 +126,7 @@ fn a_hold_that_rests_is_tried_again_once_the_clips_reach_round() {
     for (late, most) in [(120, 60), (300, 150), (330, 150), (600, 60)] {
         let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.22, PI)]);
         let both =
-            |a, b| [grip((a, "palm_r"), (b, "upper_back"), 0), grip((a, "palm_l"), (b, "lower_back"), 0)];
+            |a, b| [grip((a, "palm_r"), (b, "mid_back"), 0), grip((a, "palm_l"), (b, "lower_back"), 0)];
         let hold = stage.hold(&[both(0, 1), both(1, 0)].concat());
         (0..late).for_each(|_| stage.frame(TICK));
         assert!(!stage.is_held(hold) && stage.told(hold, HoldNews::Begun).is_empty(), "{late}");

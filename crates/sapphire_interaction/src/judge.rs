@@ -8,7 +8,7 @@
 //! | A member's pose can't be read | 15 for which it was new | The last that could be stands, then they're torn out |
 //! | A member is over 256 m from most others | 15 | As above |
 //! | A contact at full weight, over 20 mm open | 15, and up to 40 more while its answer is on the way | It's let go ([`Notes`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
-//! | One that was met, and is over 10 cm open | | It's let go at once, as above |
+//! | One that was met, and is over 10 cm open, in the answer and as it was drawn last | | It's let go at once, as above |
 //! | A contact at full weight, within 5 mm | | It's met |
 //! | A contact at full weight, neither that near nor open | 15 | It's met too: it looks held, and gets no nearer |
 //!
@@ -38,7 +38,7 @@ const OPEN: f32 = 0.020;
 const MET: f32 = 0.005;
 /// What was held and is this far open isn't any more. A hand would reach after somebody who runs off, for as long as
 /// [`PATIENCE`] has it.
-const GONE: f32 = 0.10;
+pub(crate) const GONE: f32 = 0.10;
 /// How long a hold that's open may be on its way before that counts. An answer goes no farther a tick than
 /// [`Offset::MOST_WAY`], and the longest way takes this long. It's on its way only while it comes nearer than it ever was: a
 /// hand on somebody who runs off isn't.
@@ -178,6 +178,8 @@ pub(crate) enum Finding {
     Nothing,
     Met,
     Open,
+    /// It was held, and the answer has it farther open than [`GONE`]. After a jump that says nothing of what's seen yet.
+    Gone,
 }
 
 /// What was noted of one contact, for as long as it's in force.
@@ -258,8 +260,11 @@ impl Notes {
             note.on_its_way += ticks;
             note.open.pause(ticks);
         }
-        if (note.is_held && gap > GONE.max(tolerance)) || note.open.is_over(tick, is_open) {
+        if note.open.is_over(tick, is_open) {
             return Finding::Open;
+        }
+        if note.is_held && gap > GONE.max(tolerance) {
+            return Finding::Gone;
         }
         let stays_near = note.near.is_over(tick, !note.met && !is_open);
         let is_met = note.met || gap <= MET.max(tolerance) || stays_near;
@@ -284,6 +289,11 @@ impl Notes {
     /// Whether a contact has been met since it began.
     pub(crate) fn is_met(&self, key: ContactKey) -> bool {
         self.0.iter().any(|note| note.key == key && note.met)
+    }
+
+    /// Whether a contact has closed since it's there, and nobody lets it go.
+    pub(crate) fn have_met(&self, key: ContactKey) -> bool {
+        self.0.iter().any(|note| note.key == key && note.met && note.because.is_none())
     }
 
     /// Notes why the group lets a contact go. The first reason stands.
@@ -480,14 +490,14 @@ mod tests {
         assert_eq!(judge(0, 0.3), Finding::Nothing, "it has never been held");
         assert_eq!(
             (judge(1, 0.004), judge(2, 0.099), judge(3, 0.101)),
-            (Finding::Met, Finding::Nothing, Finding::Open)
+            (Finding::Met, Finding::Nothing, Finding::Gone)
         );
         // Unless what kept it open is gone. Once it's near again it's as before.
         notes.begin_afresh(key(1));
         let mut judge = |tick, gap| notes.judge(key(1), tick, Some(gap), 0.0, true);
         assert_eq!(
             (judge(4, 0.101), judge(5, 0.015), judge(6, 0.101)),
-            (Finding::Nothing, Finding::Nothing, Finding::Open)
+            (Finding::Nothing, Finding::Nothing, Finding::Gone)
         );
         // By its own tolerance if that's wider.
         assert_eq!(notes.judge(key(2), 0, Some(0.1), 0.2, true), Finding::Met);

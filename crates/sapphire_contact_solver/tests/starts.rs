@@ -384,6 +384,48 @@ fn nobody_goes_farther_in_a_solve_than_they_may() {
     }
 }
 
+/// Two hold hands while their clips play, and somebody comes to stand in one of them who can only get out at a pace. Whoever
+/// has gone as far as they may stops the others too, but not so that hands open: those are closed first. Without that they
+/// open by more than 3 cm in 17 of these 40, and with it in the 6 where the third is hemmed in and finds no way out.
+#[test]
+fn a_pace_seldom_opens_a_hand_that_holds() {
+    const PACE: f32 = 0.05;
+    let mut bench = Bench::new();
+    let pair = [(0.0, 0.0, 0.0), (0.75, 0.0, 0.0)];
+    let mut dice = Dice(5);
+    let (mut stopped, mut wide) = (0, 0);
+    for _ in 0..40 {
+        let third = (0.3 * dice.next(), 0.3 * dice.next(), PI * dice.next());
+        let mut scene = Scene::standing(&pair);
+        let mut hands = scene.grip((0, "palm", Left), (1, "palm", Right));
+        let (mut widest, mut fastest) = (0.0_f32, 0.0_f32);
+        for tick in 0..80 {
+            if tick == 40 {
+                let starts = std::mem::take(&mut scene.starts);
+                scene = Scene::standing(&[pair[0], pair[1], third]);
+                hands = scene.grip((0, "palm", Left), (1, "palm", Right));
+                scene.starts = starts.into_iter().chain([None]).collect();
+            }
+            scene.pace = Some(PACE);
+            let mut now = playing(&scene, tick);
+            // Without a step they stand where the last tick left them against their clips.
+            bench.solve(&now, 0);
+            let before = bench.poses(&now);
+            let report = bench.tick(&mut now, 8);
+            if tick >= 40 {
+                stopped += usize::from(report.held_back != 0);
+                widest = widest.max(bench.gap(&now, hands));
+                fastest = fastest.max(went(&now, &before, &bench.poses(&now)));
+            }
+            scene.starts = now.starts;
+        }
+        wide += usize::from(widest > 0.03);
+        assert!(fastest < PACE * 1.01, "{third:?}: {fastest} m in a solve");
+    }
+    assert!(stopped > 300, "the pace stopped them in {stopped} solves only");
+    assert!(wide < 10, "hands came open in {wide} of 40");
+}
+
 /// The first step of a solve often goes farther than its answer is. That ends nothing: with a pace a twentieth longer
 /// than the way to the answer it's reached at once. Whoever's foot looks for low ground swings out farther on their way.
 #[test]

@@ -80,6 +80,8 @@ const COST_NEAR: f32 = 1e-3;
 /// (`arms.rs` there). Run on in `f64` until nothing moves, every case that the file has from the prototype ended within
 /// 0.01 mm then. Those whose most is over [`NEAR`] are here, wherever they end now. One that ends where the file has it
 /// ([`SAME`]) was recorded from the crate since, and leaves this list.
+///
+/// Nothing says so when a case gets better: it keeps the most it's given here until the 400 tries are run again.
 const STOPS_SHORT: &[(&str, f32)] = &[
     ("hero wren: a handshake out of reach", 0.11),
     ("hero wren: five hold one", 0.21),

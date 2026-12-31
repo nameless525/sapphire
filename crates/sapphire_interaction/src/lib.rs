@@ -163,6 +163,7 @@ mod holds;
 mod judge;
 mod leave;
 mod push;
+mod walk;
 
 #[cfg(test)]
 mod tests;

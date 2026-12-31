@@ -2115,6 +2115,9 @@ fn whoever_joins_comes_from_their_clip() {
 }
 
 /// The same with no new clip after the first frame: the group doesn't rest before what's drawn is where the answer is.
+///
+/// A solve stops with about a millimetre to go, so two ways there end up to 2.5 mm apart, by changes that mean nothing. A
+/// group that rests while what's drawn is behind ends 57 mm off, and one that rests before its solves do 30 cm.
 #[test]
 fn whoever_joins_arrives_without_a_new_clip() {
     for turn in 0..12_u8 {
@@ -2128,7 +2131,7 @@ fn whoever_joins_arrives_without_a_new_clip() {
         };
         let (still, anew) = (run(true), run(false));
         for (one, other) in still.iter().zip(&anew) {
-            assert!(apart(one, other) < 2e-3, "{turn}: {} m from there", apart(one, other));
+            assert!(apart(one, other) < 5e-3, "{turn}: {} m from there", apart(one, other));
         }
     }
 }
@@ -2190,6 +2193,59 @@ fn a_heap_costs_nobody_beside_it_their_hold() {
         assert!(stage.hands() < HELD, "{run}: {:?}", stage.events);
     }
     assert!(trouble > 5, "only {trouble} heaps were any");
+}
+
+/// Somebody joins 10 to 60 cm from one of three who stand hand in hand. Those near make room and take the others along by the
+/// hand, and those stay closed on the way, with clips that stand still and that play. Everybody gets there too: no two stay
+/// on the wrong side of their hands.
+#[test]
+fn hands_stay_together_while_somebody_is_made_room_for() {
+    let mut dice = people::Dice(21);
+    let (mut moved, mut widest) = (0, 0.0_f32);
+    // Of these somebody comes to rest on the other side of their hands.
+    let turns_back = (true, 2.694_476_6, 0.117_584_586, -1.696_452_1);
+    let drawn = (0..80).map(|run| {
+        let (round, share) = (PI * dice.next(), dice.next());
+        (run % 2 == 1, round, 0.10 + 0.50 * share * share, PI * dice.next())
+    });
+    for (run, (plays, round, far, yaw)) in std::iter::once(turns_back).chain(drawn).enumerate() {
+        let (sine, cosine) = sin_cos(round);
+        let newcomer = (far * sine, far * cosine, yaw);
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.75, 0.0, 0.0), (1.5, 0.0, 0.0), newcomer]);
+        let still: Vec<Pose> = stage.actors.iter().map(|actor| actor.clip).collect();
+        let mut time = 0.0;
+        let mut frame = |stage: &mut Stage| {
+            time += 1.0 / 60.0;
+            if plays {
+                for (member, (actor, still)) in stage.actors.iter_mut().zip(&still).enumerate() {
+                    actor.clip = *still;
+                    people::sway(&mut actor.clip, member, time);
+                }
+            }
+            stage.frame(TICK);
+        };
+        let (group, _) = stage.together(&[0, 1, 2]);
+        stage.frames(3);
+        for one in [0, 1] {
+            stage.hold(&[grip((one, "palm_l"), (one + 1, "palm_r"), 0)]);
+        }
+        (0..90).for_each(|_| frame(&mut stage));
+        let before = stage.actors[0].drawn;
+        let joins = stage.join(group, 3);
+        for tick in 0..90 {
+            frame(&mut stage);
+            let gap = |one: usize| stage.gap((one, "palm_l"), (one + 1, "palm_r"));
+            let open = gap(0).max(gap(1));
+            assert!(open < 0.02, "{run}, {far} m away, {tick}: {open} m");
+            widest = widest.max(open);
+        }
+        moved += usize::from(apart(&stage.actors[0].drawn, &before) > 0.05);
+        if !plays && !stage.happened(What::Waits(joins)) {
+            let deep = (0..3).map(|member| stage.depth(member, 3)).fold(0.0, f32::max);
+            assert!(deep < 0.005, "{run}, {far} m away: still {deep} m deep");
+        }
+    }
+    assert!(moved > 30, "only {moved} made room, and hands opened by {widest} m");
 }
 
 /// Two holds of one member are open, one a few ticks longer. The oldest goes first, though it's open no farther, and the

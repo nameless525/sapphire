@@ -173,7 +173,7 @@ class CrossingTests(unittest.TestCase):
 
     def test_independent_desktop_sensitivity(self):
         for scratch, nav, workers, gpu, ceiling in ((388, 112, 4, 3072, 6144),
-                                                     (513, 384, 8, 6144, 10240)):
+                                                     (514, 384, 8, 6144, 10240)):
             network = 6 + (1_490_944 + 1_703_936) // PAGE  # rollback ring, desktop pool extension, restore image
             self.assertEqual(network, 201)
             host = (8 + 24 + 128 + 4 + 2 + 4) * MIB + (scratch + nav + 348 + network + 48 + 40) * PAGE

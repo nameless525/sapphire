@@ -10,7 +10,7 @@ use sapphire_contact::{
     GroupClock, GroupKey, MemberKey, Motion, Request, SupportMode,
 };
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate};

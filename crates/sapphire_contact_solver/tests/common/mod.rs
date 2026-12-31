@@ -17,7 +17,7 @@ use sapphire_math::{Quat, Transform, Vec3};
 use sapphire_serialize::AssetId;
 
 use super::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 
 pub const SEGMENTS: usize = SegmentId::COUNT;
@@ -332,7 +332,7 @@ pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
 
 pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
     let (flags, weight) = (ContactFlags::NONE, ContactLoad::FULL);
-    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key: 0 }
+    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, pulls: true, key: 0 }
 }
 
 /// A problem that owns what it's made of.
@@ -342,9 +342,13 @@ pub struct Scene {
     pub scale: f32,
     pub targets: Vec<Pose>,
     pub free: Vec<Free>,
+    /// Whose bodies nobody keeps out of: a bit each.
+    pub gone: u8,
     pub goals: Vec<Goal>,
     pub obstacles: Vec<Obstacle>,
     pub keep_out: bool,
+    /// Where each member's last solve left them. Those past its end have none.
+    pub starts: Vec<Option<Start>>,
 }
 
 impl Scene {
@@ -358,9 +362,11 @@ impl Scene {
             scale: 1.0,
             targets,
             free,
+            gone: 0,
             goals: Vec::new(),
             obstacles: Vec::new(),
             keep_out: true,
+            starts: Vec::new(),
         };
         for member in 0..places.len() {
             scene.plant(member, [0.0; 2]);
@@ -396,8 +402,10 @@ impl Scene {
 
     /// Calls `with` with the whole problem.
     pub fn problem<T>(&self, iterations: u8, with: impl FnOnce(&Problem<'_>) -> T) -> T {
-        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free))
-            .map(|(target, &free)| Member { body: &self.body, target, free })
+        let starts = self.starts.iter().map(Option::as_ref).chain(std::iter::repeat(None));
+        let solid = (0..).map(|m| self.gone >> m & 1 == 0);
+        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(solid).zip(starts))
+            .map(|(((target, &free), solid), start)| Member { body: &self.body, target, free, solid, start })
             .collect();
         let Self { goals, obstacles, keep_out, .. } = self;
         with(&Problem { members: &members, goals, obstacles, keep_out: *keep_out, iterations })
@@ -756,6 +764,13 @@ impl Bench {
 
     pub fn solve(&mut self, scene: &Scene, iterations: u8) -> Report {
         scene.problem(iterations, |problem| solve(problem, &mut self.scratch, &mut self.out)).expect("solved")
+    }
+
+    /// A tick: solves from the starts that `scene` has, and leaves it with those for the next.
+    pub fn tick(&mut self, scene: &mut Scene, iterations: u8) -> Report {
+        let report = self.solve(scene, iterations);
+        scene.starts = (0..scene.targets.len()).map(|member| Some(self.scratch.start(member))).collect();
+        report
     }
 
     pub fn pose(&self, member: usize) -> Pose {

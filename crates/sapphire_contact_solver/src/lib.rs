@@ -45,9 +45,10 @@
 //!         gap: 0.0,
 //!         slide: 0.05,
 //!         weight: ContactLoad::FULL,
+//!         pulls: true,
 //!         key: 1,
 //!     };
-//!     let members = [Member { body, target: clip, free: Free::ALL }];
+//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None }];
 //!     let problem = Problem { members: &members, goals: &[goal], obstacles: &[], keep_out: true, iterations: 8 };
 //!
 //!     // A caller that solves each tick keeps these two.
@@ -62,6 +63,12 @@
 //!
 //! A goal that can't be met is no error: the pose goes as near as it may, and [`Met::gap`] says how near. Only a
 //! question that can't be read is refused ([`Unsolved`]), and then the last answer stays.
+//!
+//! **From tick to tick** a group's clips move by a few millimetres, and the last answer is nearly the next. So a caller
+//! takes each member's [`Start`] out of the scratch after a solve ([`Scratch::start`]) and hands it in with the next
+//! ([`Member::start`]). That takes fewer iterations, and where a hold has several answers it stays with the one it had. A
+//! start is laid on whatever the clip does now, wherever the group's origin is, and whoever else is there. A member
+//! without one begins at the clip, among others who go on.
 //!
 //! # How it works
 //!
@@ -86,16 +93,16 @@
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
 //! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
-//! ([`Report::gave_up`]). Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a
-//! length of nothing from being divided by stands beside the shapes that need it. Everything is written over a number
-//! type (`real`), so that a test can count what a solve costs with the code that runs.
+//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]).
+//!
+//! Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a length of nothing from
+//! being divided by stands beside the shapes that need it. Everything is written over a number type (`real`), so that a
+//! test can count what a solve costs with the code that runs.
 //!
 //! **To add a kind of row,** see the page of `rows`.
 //!
 //! # Not built yet (M7 I4's next steps)
 //!
-//! - **Every solve begins at the clips.** A group's tick will go on from the last one's pose, which takes fewer
-//!   iterations.
 //! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight
 //!   partial sums.
 //!
@@ -111,6 +118,7 @@ mod capsule;
 mod curvature;
 mod factor;
 mod figure;
+mod joins;
 mod limits;
 mod maths;
 mod matrix;
@@ -123,6 +131,7 @@ mod rows;
 mod slide;
 mod solve;
 mod spread;
+mod start;
 mod straight;
 mod sweeps;
 mod tuning;
@@ -136,6 +145,7 @@ mod operations;
 pub use problem::{Free, Goal, Member, Obstacle, Place, Problem, Site, Solid};
 pub use report::{Met, Report, Room, Scratch, Solution, Unsolved};
 pub use solve::check_target;
+pub use start::Start;
 
 /// Solves `problem` and writes the poses to `out`. It allocates nothing.
 ///
@@ -143,6 +153,16 @@ pub use solve::check_target;
 pub fn solve(problem: &Problem<'_>, scratch: &mut Scratch, out: &mut Solution) -> Result<Report, Unsolved> {
     let work = &mut scratch.work;
     let ended = work.solve(problem)?;
+    // The step that it gave up in comes from no solution, so of the poses round it the less deep one is given. The next
+    // solve goes on from the step all the same: a few more come apart from there than from before it.
+    let deeper = work.ended_deeper(&ended);
+    if deeper {
+        work.swap_back();
+    }
     out.fill(work);
-    Ok(Report::of(&ended, work))
+    let report = Report::of(&ended, work);
+    if deeper {
+        work.swap_back();
+    }
+    Ok(report)
 }

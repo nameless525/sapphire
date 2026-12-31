@@ -9,8 +9,8 @@ use std::thread;
 use sapphire_body::{Body, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
-    check_target, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
+    Unsolved, check_target, solve,
 };
 use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Quat, Vec3};
@@ -426,7 +426,8 @@ fn offsets_are_what_the_pose_adds_to_its_target() {
     }
 }
 
-/// Arms and legs within 5° of straight that are asked 15 cm back along themselves, all of one body or one limb alone.
+/// Arms and legs within 5° of straight that are asked 15 cm back along themselves, all of one body or one limb alone. They're
+/// asked from the start, or only once a solve goes on from another.
 #[test]
 fn a_straight_limb_bends() {
     let mut bench = Bench::new();
@@ -466,16 +467,23 @@ fn a_straight_limb_bends() {
                     }
                     let wanted = Site::At(Place { point: asked, ..place });
                     let asked = scene.add(goal(ContactKind::Grip, [acting, wanted]));
-                    bench.solve(&scene, 8);
-                    let gap = bench.gap(&scene, asked);
-                    (met, count) = (met + usize::from(gap < 5e-3), count + 1);
-                    worst = worst.max(gap);
+                    for later in [false, true] {
+                        if later {
+                            scene.goals[asked].weight = ContactLoad::ZERO;
+                            bench.tick(&mut scene, 8);
+                            scene.goals[asked].weight = ContactLoad::FULL;
+                        }
+                        bench.solve(&scene, 8);
+                        let gap = bench.gap(&scene, asked);
+                        (met, count) = (met + usize::from(gap < 5e-3), count + 1);
+                        worst = worst.max(gap);
+                    }
                 }
             }
         }
     }
     eprintln!("{met} of {count} within 5 mm, the worst {:.2} mm off", worst * 1e3);
-    assert_eq!(count, 120);
+    assert_eq!(count, 240);
     assert_eq!(met, count, "{met} of {count} within 5 mm, the worst {worst} m off");
 }
 
@@ -592,7 +600,15 @@ fn a_full_room_leaves_out_the_farthest_limits() {
     let whole = bench.solve(&scene, 200);
     assert_eq!(whole.left_out, 0);
     // The feet's four places are twelve rows, six of each leg's own.
-    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15, obstacles: 0, pairs: 200 };
+    let goals = Room {
+        members: 1,
+        goals: 4,
+        rows: 12,
+        numbers: 2 * 15,
+        obstacles: 0,
+        pairs: 200,
+        work: Room::FOUR.work,
+    };
     let mut last = usize::from(u16::MAX);
     for more in [0, 3, 8] {
         let mut small = Bench::with(Room { rows: goals.rows + more, ..Room { numbers: 400, ..goals } });
@@ -705,11 +721,14 @@ fn a_goal_has_as_many_rows_as_it_says() {
         scene.goals.clear();
         let hand = scene.grip((0, "palm", Right), (1, "chest", Right));
         (scene.goals[hand].flags, scene.goals[hand].slide) = (flags, slide);
-        let fits = |rows| {
+        let fits = |scene: &Scene, rows| {
             let mut bench = Bench::with(Room { rows, ..Room::EIGHT });
             scene.problem(0, |problem| solve(problem, &mut bench.scratch, &mut bench.out)).is_ok()
         };
-        assert_eq!([rows - 1, rows].map(fits), [false, true], "{flags:?}, {slide} m");
+        assert_eq!([rows - 1, rows].map(|rows| fits(&scene, rows)), [false, true], "{flags:?}, {slide} m");
+        // One that only says who touches whom takes none.
+        scene.goals[hand].pulls = false;
+        assert!(fits(&scene, 0), "{flags:?}, {slide} m");
     }
     assert_eq!(Goal::rows(ContactKind::KeepOut, frame, 0.05), 0);
     // What a group's budget counts on: a pin costs what no slide does, and more is never cheaper.
@@ -790,7 +809,7 @@ fn a_bad_problem_moves_nothing() {
     });
 
     let target = &scene.targets[0][..18];
-    let members = [Member { body: &scene.body, target, free: Free::ALL }];
+    let members = [Member { body: &scene.body, target, free: Free::ALL, solid: true, start: None }];
     let problem = Problem { members: &members, goals: &[], obstacles: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }

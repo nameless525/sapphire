@@ -429,7 +429,8 @@ impl Group {
         let mut members = [None; MemberKey::SLOTS];
         for figure in figures.iter().flatten() {
             let target = &poses[figure.key.slot()][..];
-            members[count] = Some(Member { body: figure.body, target, free: Free::ALL });
+            members[count] =
+                Some(Member { body: figure.body, target, free: Free::ALL, solid: true, start: None });
             count += 1;
         }
         let lanes = figures.map(|figure| figure.map(|figure| figure.lane));

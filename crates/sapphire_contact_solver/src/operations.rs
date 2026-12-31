@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::common::{Dice, Scene, cases, heap};
+use crate::common::{Dice, Scene, cases, heap, playing};
 use crate::real::Real;
 use crate::report::Room;
 use crate::solve::{Ended, Work};
@@ -106,8 +106,8 @@ impl Real for Counted {
 }
 
 /// How many operations and comparisons `scene` takes, and how many iterations.
-fn price(scene: &Scene, iterations: u8) -> ([u64; 2], Ended) {
-    let mut work = Work::<Counted>::new(Room::EIGHT);
+fn price(scene: &Scene, iterations: u8, room: Room) -> ([u64; 2], Ended) {
+    let mut work = Work::<Counted>::new(room);
     DONE.set(0);
     COMPARED.set(0);
     let ended = scene.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
@@ -142,7 +142,7 @@ const CEILINGS: [(&str, [u64; 2]); 10] = [
 fn no_case_costs_more_than_it_did() {
     for ((name, iterations, scene), (named, most)) in cases().iter().zip(CEILINGS) {
         assert_eq!(*name, named);
-        let (counts, ended) = price(scene, *iterations);
+        let (counts, ended) = price(scene, *iterations, Room::EIGHT);
         let each = counts.map(|count| count.div_ceil(scene.targets.len() as u64).div_ceil(1000));
         let [operations, compared] = each;
         eprintln!(
@@ -154,20 +154,72 @@ fn no_case_costs_more_than_it_did() {
     }
 }
 
+/// The most that each may cost with its clips playing, once it goes on from tick to tick: in the middle one of 60 ticks and
+/// in the dearest, in thousands of operations a member, and what's kept for the next tick with it.
+const PLAYING: [(&str, [u64; 2]); 10] = [
+    ("a handshake", [104, 124]),
+    ("a handshake at half weight", [116, 119]),
+    ("a handshake out of reach", [183, 185]),
+    ("a palm on their own chest", [202, 233]),
+    ("one alone on low ground", [139, 142]),
+    ("palms on a table", [143, 168]),
+    ("two back to back", [117, 135]),
+    ("a ring of six", [186, 201]),
+    ("five hold one", [118, 128]),
+    ("seven hold one", [210, 230]),
+];
+
+#[test]
+fn no_tick_costs_more_than_it_did() {
+    for ((name, iterations, scene), (named, most)) in cases().iter().zip(PLAYING) {
+        assert_eq!(*name, named);
+        let mut work = Work::<Counted>::new(Room::EIGHT);
+        let people = scene.targets.len();
+        let mut starts = Vec::new();
+        let (mut costs, mut took) = (Vec::new(), 0);
+        for tick in 0..70 {
+            let now = Scene { starts, ..playing(scene, tick) };
+            DONE.set(0);
+            let ended = now.problem(*iterations, |problem| work.solve(problem)).expect("it's solved");
+            starts = (0..people).map(|member| Some(work.start(member))).collect();
+            // The first few come from the clips.
+            if tick >= 10 {
+                costs.push(DONE.get().div_ceil(people as u64).div_ceil(1000));
+                took += u32::from(ended.iterations);
+            }
+        }
+        costs.sort_unstable();
+        let [middle, dearest] = [costs[costs.len() / 2], costs[costs.len() - 1]];
+        let mean = f64::from(took) / costs.len() as f64;
+        eprintln!("{name}: {middle} thousand a member and tick, {dearest} at most, {mean:.1} iterations");
+        assert!(middle <= most[0], "{name}: {middle} thousand operations a member, over {}", most[0]);
+        assert!(dearest <= most[1], "{name}: {dearest} thousand operations a member, over {}", most[1]);
+    }
+}
+
 /// The dearest solve that a caller can ask for has an end: people who stand in one place, all eight iterations. What it can't
-/// go past is a number of rounds, not of operations: eight people share 192, and each try of a step is one solve of its rows
-/// more, so 264 at most. Of 13,000 such heaps the dearest took 101 million operations, one of two people 10, and most of them
-/// go into matrices as large as the room has. For six in a room of their own it was 81 million and for four 28. Without a
-/// stock of rounds for the whole solve one took 248 million, in a room two thirds as large.
+/// go past is [`Room::work`], and what comes on top of that is for its rounds and its pairs. Of 20,000 such heaps, each in
+/// the room for its size, the dearest took 40 million operations in [`Room::EIGHT`], 23 in [`Room::SIX`] and 15 in
+/// [`Room::FOUR`]. With a stock of rounds alone it was 101, 81 and 28 million: that holds 264 solves of the matrix at most,
+/// and one is anything from 20 thousand operations to over a million.
+///
+/// These are drawn, and a search finds dearer ones: with whole frames asked for in every row, and then changed little by
+/// little for the worse, 73 million, 39 and 18.
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;
-    for (people, heaps, most) in [(2, 30, [10, 1]), (3, 20, [22, 1]), (5, 4, [50, 4]), (8, 3, [75, 11])] {
+    let rooms = [
+        (2, 30, Room::FOUR, [8, 1]),
+        (4, 12, Room::FOUR, [14, 2]),
+        (6, 6, Room::SIX, [20, 3]),
+        (8, 4, Room::EIGHT, [36, 5]),
+    ];
+    for (people, heaps, room, most) in rooms {
         let mut dearest = [0; 2];
         for (wide, bent) in [(0.02, 0.0), (0.2, 0.3)] {
             let mut dice = Dice(5);
             for _ in 0..heaps {
-                let (counts, ended) = price(&heap(&mut dice, people, wide, bent), 8);
+                let (counts, ended) = price(&heap(&mut dice, people, wide, bent), 8, room);
                 gave_up += usize::from(ended.gave_up);
                 dearest = [0, 1].map(|at| counts[at].max(dearest[at]));
             }
@@ -177,5 +229,5 @@ fn nobody_can_ask_for_an_endless_solve() {
         assert!(operations < most[0].into(), "{people} in a heap: {operations} million operations");
         assert!(compared < most[1].into(), "{people} in a heap: {compared} million comparisons");
     }
-    assert!(gave_up > 10, "only {gave_up} ran out of rounds, so nothing is shown");
+    assert!(gave_up > 10, "only {gave_up} gave up, so nothing is shown");
 }

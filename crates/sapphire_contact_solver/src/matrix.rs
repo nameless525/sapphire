@@ -171,10 +171,23 @@ impl<R: Real> Matrix<R> {
         }
     }
 
-    /// Makes ready for that many members.
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(members: usize, rows: usize, numbers: usize) -> usize {
+        Factor::<R>::bytes(rows, numbers)
+            + rows * (size_of::<u16>() + size_of::<Motion<R>>() + size_of::<R>())
+            + members * size_of::<[Spread<R>; SEGMENTS]>()
+    }
+
+    /// Makes ready for a solve of that many members.
     pub fn make_room(&mut self, members: usize) {
+        self.factor.work = 0;
         self.spreads.clear();
         self.spreads.resize(members, [Spread::default(); SEGMENTS]);
+    }
+
+    /// How much taking it apart has cost this solve so far: see [`Room::work`](crate::Room::work).
+    pub fn work(&self) -> usize {
+        self.factor.work
     }
 
     /// Everybody stands elsewhere, or is as stiff as they weren't: nothing in it holds any more.

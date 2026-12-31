@@ -11,7 +11,7 @@ use sapphire_math::det::quat_from_axis_angle;
 use super::*;
 use crate::common::{
     Dice, Scene, Side, apart, cases, fingers, foot_under_way, goal, hand_on_a_shin, hand_slides, hand_turned,
-    handshake, heap, mirrored, on, palm_turned, ring_of_six, turn,
+    handshake, heap, huddle, mirrored, on, palm_turned, playing, ring_of_six, turn,
 };
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit, Why};
@@ -66,12 +66,12 @@ fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
 
 /// `work` after `iterations` more, whether it had settled or not. Gives how far the last step went, in metres.
 fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
-    let (mut omega, mut ended) = (1.0, Ended::default());
+    let mut ended = Ended::default();
     work.spare = usize::MAX;
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
-        (omega, _) = work.go(omega, 0, &mut ended).expect("a step");
+        work.go(0, &mut ended).expect("a step");
         assert!(!ended.gave_up, "{ended:?}");
     }
     work.length(SETTLED_ARM.into())
@@ -364,12 +364,13 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
         moves
     };
     let [least, most] = RELAXATION.map(f64::from);
-    work.last = first.clone();
+    let last = |step: &[Moves<f64>], taken| step.iter().map(|moves| Some((*moves, taken))).collect();
+    work.last = last(&first, 1.0);
     for (next, wanted) in
         [(3.0, most), (1.2, most), (0.8, most), (-0.5, 1.0 / 1.5), (-1.0, 0.5), (-9.0, least)]
     {
         work.step = scaled(next);
-        let taken = work.relaxation(1.0);
+        let taken = work.relaxation();
         assert!((taken - wanted).abs() < 1e-6, "{next} times the last: {taken}, not {wanted}");
     }
 
@@ -378,10 +379,10 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     let long = 2.0 * f64::from(STEP_MOVE) / work.length((STEP_MOVE / STEP_TURN).into());
     work.step = scaled(long);
     let taken = work.take_step(1.0);
-    work.last = work.step.clone();
+    work.last = last(&work.step, taken);
     assert!((taken - 0.5).abs() < 1e-6, "{taken}");
     work.step = scaled(-long);
-    let back = work.relaxation(taken);
+    let back = work.relaxation();
     assert!((back - 0.25).abs() < 1e-6, "{back}");
 }
 
@@ -423,6 +424,35 @@ fn what_makes_way_for_a_crossed_pair_is_counted() {
     let rows = after(&scene, 0).rows.list.len();
     let [wide, tight] = [rows + 250, rows].map(|rows| with_rows(&scene, rows, 1).1);
     assert!(wide.left_out == 0 && tight.left_out > 0, "{wide:?} and {tight:?}");
+}
+
+/// Whoever goes on is as stiff in the first step as at the end of the last solve, also when that step is taken back for what
+/// it would take through each other. Only where somebody comes from their clip is it worked out anew by then.
+#[test]
+fn a_first_step_taken_back_leaves_who_goes_on_as_stiff() {
+    let scene = huddle(4, 0.6, 0.3);
+    let stiff = |work: &Work<f64>| -> Vec<_> {
+        work.eases.iter().map(|eases| (eases.root.to_bits(), eases.turns.map(f64::to_bits))).collect()
+    };
+    let mut taken_back = 0;
+    for tick in (0..60).step_by(5) {
+        let mut work = after(&scene, 8);
+        let starts = (0..4).map(|m| Some(work.start(m))).collect();
+        // Clips that go so far in one tick make for a long step.
+        Scene { starts, ..playing(&scene, tick) }.problem(1, |problem| {
+            work.take(problem).expect("it's taken in");
+            let before = stiff(&work);
+            work.run(0);
+            let listed = work.rows.list.len();
+            work.take(problem).expect("it's taken in");
+            work.run(1);
+            assert_eq!(stiff(&work), before, "{tick}");
+            // What it would take through each other got rows, and what those want was then worked out as well. The list
+            // of rows itself is made anew after the step.
+            taken_back += usize::from(work.wanted.len() > listed);
+        });
+    }
+    assert!(taken_back > 2, "only {taken_back} were taken back");
 }
 
 /// The list of pairs is made anew as bodies go: two who come together half a centimetre at a time from beyond it are found,

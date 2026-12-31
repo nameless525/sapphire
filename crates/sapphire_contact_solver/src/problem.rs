@@ -4,6 +4,8 @@ use sapphire_body::{Body, Frame, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::Vec3;
 
+use crate::start::Start;
+
 /// A point with its outward normal and a direction along the surface, in metres. The two directions are unit vectors
 /// at right angles.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +62,11 @@ pub struct Goal {
     /// have two poses at one weight, and one asked from over a metre away and far askew can circle and never settle. At
     /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
     pub weight: ContactLoad,
+    /// Whether it pulls. False only says who touches whom: it asks nothing, as at [`ContactLoad::ZERO`], and nothing keeps
+    /// apart what it joins, as far as its weight goes. So a second solve can put right what a pose that's drawn has got
+    /// wrong, feet off the ground or an arm in somebody, and leave a hand that holds where it is. It says nothing about a
+    /// keep-out, which never pulls.
+    pub pulls: bool,
     /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.
     pub key: u64,
 }
@@ -109,6 +116,18 @@ pub struct Member<'a> {
     /// pelvis's in the group's frame.
     pub target: &'a [Frame],
     pub free: Free,
+    /// Whether there's a body to keep out of, where the [problem](Problem::keep_out) keeps any apart. False for somebody
+    /// who's drawn elsewhere already, while a hand still lets go of where they were: then nobody keeps out of them nor they
+    /// of anybody, of an obstacle or of themselves, whatever a keep-out asks. Goals pull at them as at anybody.
+    pub solid: bool,
+    /// Where the last solve left it, for this one to go on from. None where there was none, and where there's nothing to go
+    /// on from: when it has just been moved, or its clip was cut. It's then looked for from the target.
+    ///
+    /// The solver can't tell a start that's out of date, but for one of another body. The group's origin may have moved
+    /// since, and its axes may not have turned. A start also stays with the answer it had: where a hold can't close from
+    /// there, a solve of the same problem without it may, and [`Report::cost`](crate::Report::cost) says which is better.
+    /// Look for that at full weight and with 16 iterations: at a smaller weight the arm goes back to its clip.
+    pub start: Option<&'a Start>,
 }
 
 /// Something in the world that bodies keep out of. Nothing pushes it.
@@ -145,9 +164,9 @@ pub struct Problem<'a> {
     /// contact joins doesn't, as far as its weight goes: what acts, and the surface with all within 2 cm of its place. One
     /// body's own capsules may be as deep in each other as its target has them. Off only to look for a better start.
     pub keep_out: bool,
-    /// The most iterations. Eight are enough for a frame's solve, 12 for a repair, and up to 200 for a cold start that has
-    /// the time. With four, a hand that has a way to go can stop short of what it could reach, as the groups' crate
-    /// found when this kept nobody apart yet. With none the targets come back as they are, and how far off each goal is
-    /// there.
+    /// The most iterations. With starts eight are enough for one or two members in a tick, and four from three members on.
+    /// From the clips take eight for any number: with four, a hand that has a way to go can stop short of what it could
+    /// reach. 12 do for a repair, and up to 200 for a cold start that has the time. With none everybody stays where the
+    /// solve begins, and it says how far off each goal is there.
     pub iterations: u8,
 }

@@ -177,8 +177,8 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertEqual(len(exp), 171)
         self.assertEqual(len({p["track"] for p in self.packages.values()}), 42)
         self.assertAlmostEqual(sum(p["baseline_days"] for p in core.values()), 1505.0)
-        self.assertAlmostEqual(sum(p["baseline_days"] for p in exp.values()), 1854.5)
-        self.assertAlmostEqual(sum(p["baseline_days"] for p in self.packages.values()), 3359.5)
+        self.assertAlmostEqual(sum(p["baseline_days"] for p in exp.values()), 1858.5)
+        self.assertAlmostEqual(sum(p["baseline_days"] for p in self.packages.values()), 3363.5)
         self.assertEqual(len(self.gates), 38)
         self.assertIn(f"for {len(self.gates)} total", self.exits["11"]["focus"])
         self.assertIn("LC0", self.exits["11"]["focus"])
@@ -312,7 +312,7 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertEqual(m7.M6_IDS, self.external)
         self.assertNotIn("K3", self.external)
         # Verify all 19 pure-L2 early-interface handoffs and the complete edge count.
-        self.assertEqual(sum(len(v) for v in self.edges.values()), 2745)
+        self.assertEqual(sum(len(v) for v in self.edges.values()), 2744)
         self.assertTrue({"SC3.idl", "NW0"}.issubset(self.edges["NV2"]))
         self.assertNotIn("NW2", self.edges["NV2"])
         for part_id, consumers in (
@@ -341,22 +341,22 @@ class M7SpecificationTests(unittest.TestCase):
 
         # The 20 phase-local paths can overlap. Their sum is only a regression check.
         expected_phase_cps = {
-            "A": 53.5, "B1": 46.5, "B2": 16.5, "C": 25.5, "D": 53.0, "E": 35.0, "F": 35.5,
+            "A": 50.0, "B1": 46.5, "B2": 16.5, "C": 25.5, "D": 53.0, "E": 35.0, "F": 35.5,
             "G": 29.5, "I": 28.5, "J": 33.5, "K": 36.5, "L": 32.5, "M": 22.5, "N": 28.0,
             "O": 35.0, "P": 37.5, "Q": 37.5, "R": 89.5, "S": 64.0, "H": 33.5,
         }
-        self.assertAlmostEqual(sum(expected_phase_cps.values()), 773.5)
+        self.assertAlmostEqual(sum(expected_phase_cps.values()), 770.0)
         for phase_id, expected_cp in expected_phase_cps.items():
             keys = {k for k, p in self.phase.items() if p == phase_id}
             costs = {k: self.packages[k]["baseline_days"] if k in self.packages else 0.0 for k in keys}
             cp, _ = max(m7.depths(self.edges, keys, costs).values())
             self.assertAlmostEqual(cp, expected_cp, msg=f"M7-{phase_id} internal CP drifted")
         global_cp, cp_chain = m7.global_critical_path(self.edges, self.phase, self.packages)
-        self.assertAlmostEqual(global_cp, 246.0, msg=f"Global CP drifted from 246.0 d: {global_cp}")
+        self.assertAlmostEqual(global_cp, 242.5, msg=f"Global CP drifted from 242.5 d: {global_cp}")
         self.assertEqual(
             cp_chain,
             [
-                "D0", "I0", "D1", "D2", "D3", "D5", "I18", "I11", "A.receipt",
+                "D0", "I0", "D1", "D3", "I9", "Q6", "Q7", "I11", "A.receipt",
                 "O1", "O5", "O10", "Q17", "FM1", "FM6", "AK1", "ED3",
                 "WK0", "UX11", "OB5", "PX1", "ST8", "LC17", "AK18", "LC9",
                 "H.ready", "L32", "L33.stet_schema", "L34", "L35", "L36",
@@ -387,7 +387,8 @@ class M7SpecificationTests(unittest.TestCase):
             "SC4": {"ED7"},
             "O4": {"O3", "Q12"},
             "SC5": {"SC4", "CB6", "IS8", "NV5"}, "PX6": {"ST7"}, "ST7": {"ST1"},
-            "D4": {"D3", "ED12", "ED13", "ED14"}, "D5": {"D3", "ED12", "ED13", "ED14"},
+            "D4": {"D3", "ED12", "ED13", "ED14"}, "D5": {"D2", "ED12", "ED13", "ED14"},
+            "I9": {"D3"},
         }.items():
             self.assertLessEqual(owners, self.edges[gate], f"Missing producer for {gate}")
 
@@ -432,12 +433,12 @@ class M7SpecificationTests(unittest.TestCase):
 
     def test_barrier_timing_with_unknown_early_work(self):
         timing = m7.five_owner_bounds(self.edges, self.phase, self.packages)
-        self.assertEqual((timing["a_path"], timing["middle_days"], timing["h_path"]), (53.5, 3120.0, 33.5))
-        self.assertEqual((timing["serial"], timing["limit"], timing["split"]), (45.0, 19.5, 8.5))
-        self.assertEqual((timing["a_work"], timing["idle"], timing["prefix"]), (197.5, 38.5, 671.2))
-        self.assertAlmostEqual(timing["zero_days"], 711.0)
-        self.assertAlmostEqual(timing["bound_days"], 709.3)
-        self.assertAlmostEqual(timing["bound_days"] * 1.2 / 5, 170.232)
+        self.assertEqual((timing["a_path"], timing["middle_days"], timing["h_path"]), (50.0, 3124.0, 33.5))
+        self.assertEqual((timing["serial"], timing["limit"], timing["split"]), (41.5, 19.5, 8.5))
+        self.assertEqual((timing["a_work"], timing["idle"], timing["prefix"]), (197.5, 38.5, 672.0))
+        self.assertAlmostEqual(timing["zero_days"], 708.3)
+        self.assertAlmostEqual(timing["bound_days"], 706.6)
+        self.assertAlmostEqual(timing["bound_days"] * 1.2 / 5, 169.584)
 
         # Recompute A paths for independent half-day transfers. The joint lower
         # bound must hold even where D6 delays I20.capture beyond the R3 chain.
@@ -451,7 +452,7 @@ class M7SpecificationTests(unittest.TestCase):
                 costs["R3.mobile"], costs["I20.capture"] = r / 2, i / 2
                 costs["R3"] -= r / 2
                 costs["I20"] -= i / 2
-                self.assertEqual(sum(costs.values()), 3359.5)
+                self.assertEqual(sum(costs.values()), 3363.5)
                 a_path = max(m7.depths(self.edges, a, costs).values())[0]
                 capacity = (sum(costs.get(k, 0) for k in a) + 4 * 9.5 + 0.5) / 5
                 elapsed.append(max(a_path, capacity) + sum(costs.get(k, 0) for k in middle) / 5 + 33.5)
@@ -505,38 +506,38 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertIn("**207 working days (41.4 weeks)**", active)
         self.assertIn("**207 working days**", active)
         self.assertIn("ED7 → GK0 → Signed content → LC8 → LC9 → H.ready", active)
-        self.assertIn("**3,702.0 person-days**", active)
-        self.assertIn("**4,057.2 owner-days**", active)
-        self.assertIn("| **Total** | 8/30/4 | **207** | 207 | 3,359.5 | 21.5 | **3,381.0** | 4,689.0 |", active)
-        self.assertIn("| **Total** | 424 | 301 | 2,032.5 | 729.5 | 597.5 | 3,359.5 | 21.5 | 3,381.0 |", schedule)
+        self.assertIn("**3,704.0 person-days**", active)
+        self.assertIn("**4,062.0 owner-days**", active)
+        self.assertIn("| **Total** | 8/30/4 | **207** | 207 | 3,363.5 | 21.5 | **3,385.0** | 4,689.0 |", active)
+        self.assertIn("| **Total** | 424 | 301 | 2,032.5 | 733.5 | 597.5 | 3,363.5 | 21.5 | 3,385.0 |", schedule)
         self.assertIn("earliest day 110.5", active)
         self.assertIn("earliest day 144.5", active)
         table = active.split('<a id="phase-readiness"></a>')[1]
         rows = [line.strip("|").split(" | ") for line in table.splitlines() if line.startswith("| M7-")]
         self.assertEqual([row[0].strip() for row in rows], [f"M7-{p}" for p in m7.PHASES])
         self.assertEqual([sum(float(row[i].replace(",", "")) for row in rows) for i in (1, 2, 3)],
-                         [3359.5, 21.5, 3381.0])
+                         [3363.5, 21.5, 3385.0])
         self.assertEqual([float(row[5]) for row in rows],
-                         [39, 109, 111.5, 111.5, 111.5, 111.5, 111.5, 111.5, 117.5, 117.5,
-                          117.5, 123.5, 123.5, 126.5, 126.5, 126.5, 140.5, 171, 181.5, 207])
+                         [39, 104.5, 108, 108, 108, 108, 109, 109, 109.5, 111,
+                          111, 115.5, 115.5, 117.5, 117.5, 117.5, 135, 171, 181.5, 207])
         self.assertEqual([(row[6].strip(), float(row[5])) for row in rows if row[6].strip() != "—"],
-                         [("V1", 111.5), ("V2", 123.5), ("V3", 126.5), ("V4", 181.5)])
-        self.assertNotIn("711.0 days (142.2 weeks)", active)
-        self.assertIn("711.0 days (142.2 weeks)", comparison)
-        for value in ("134.38 weeks", "161.26 weeks", "unlevelled throughput", "141.86 weeks", "170.232 weeks",
-                      "711.0 days (142.2 weeks)", "39.5 of the same 3,359.5 owner-days",
-                      "ceil((395 + 6240 + 77) / 5) = 1343",
-                      "V1 on day 214, V2 on day 284, V3 on day 329, V4 on day 677"):
+                         [("V1", 109), ("V2", 115.5), ("V3", 117.5), ("V4", 181.5)])
+        self.assertNotIn("708.5 days (141.7 weeks)", active)
+        self.assertIn("708.5 days (141.7 weeks)", comparison)
+        for value in ("134.54 weeks", "161.45 weeks", "unlevelled throughput", "141.32 weeks", "169.584 weeks",
+                      "708.5 days (141.7 weeks)", "39.5 of the same 3,363.5 owner-days",
+                      "ceil((395 + 6248 + 77) / 5) = 1344",
+                      "V1 on day 210.5, V2 on day 280.5, V3 on day 326, V4 on day 674.5"):
             self.assertIn(value, schedule)
         self.assertIn("previous schedule took 422 working days (84.4 weeks)", schedule)
-        self.assertIn("adding **289 days**. The A foundation adds 30 days, B1–S adds 241.5 and H adds 17.5.", schedule)
+        self.assertIn("adding **286.5 days**. The A foundation adds 26.5 days, B1–S adds 242.5 and H adds 17.5.", schedule)
         # The positive-price paragraph shares its bound with test_m7_positive_split.
-        for value in ("matches the 1352 + 68 half-day bound", "H takes 34 days. This gives **710 days**",
-                      "V1–V4 are ready on days 215.5, 286.5, 327.0 and 676.0.",
+        for value in ("matches the 1347 + 68 half-day bound", "H takes 34 days. This gives **707.5 days**",
+                      "V1–V4 are ready on days 212.0, 278.5, 325.0 and 673.5.",
                       "S has 7 jobs with no S successor (AK20, SC10, SC11, CR5, HI9, PX7, LC9)",
-                      "The R floors are day 624 with parents and day 623.5 with priced interfaces.",
-                      "R on day 671.5 and 671, so neither R date is proven minimal. "
-                      "They reach S on day 677.5 and 677.",
+                      "The R floors are day 621.5 with parents and day 620.5 with priced interfaces.",
+                      "R on day 668.5 and 668.5, so neither R date is proven minimal. "
+                      "They reach S on day 675 and 674.5.",
                       "`N14` is closed: M6 killed it unbuilt", "the `S43` repeat for Exit 30",
                       "64 checkpoints that the candidate reproduces bit for bit",
                       "`@25` `screen_reflections` and `@26` `snow_trench`",
@@ -619,15 +620,15 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertIn("killed unbuilt at M6 line 77", line77["closed"]["N14"])
         self.assertNotIn("killed", line77)
         self.assertEqual(manifest["five_owner_lower_bound"], dict(
-            days=709.3, weeks=141.86, weeks_with_uniform_20_percent_growth=170.232))
+            days=706.6, weeks=141.32, weeks_with_uniform_20_percent_growth=169.584))
         parent = manifest["five_owner_parent_schedule"]
         priced = manifest["five_owner_priced_schedule"]
         self.assertEqual(parent["owner_days"], priced["owner_days"])
-        self.assertEqual(parent["phase_receipts"]["F"]["receipt_ready_day"], 214.5)
+        self.assertEqual(parent["phase_receipts"]["F"]["receipt_ready_day"], 211)
         self.assertFalse(priced["positive_split_optimum_proven"])
         self.assertTrue(priced["elapsed_optimum_proven"])
-        self.assertEqual(priced["positive_split_lower_bound_days"], 710.0)
-        self.assertEqual((parent["fifo_days"], priced["fifo_days"]), (735.0, 732.0))
+        self.assertEqual(priced["positive_split_lower_bound_days"], 707.5)
+        self.assertEqual((parent["fifo_days"], priced["fifo_days"]), (729.0, 727.5))
         self.assertEqual(schedule_path.read_text(encoding="utf-8"),
                          m7.render_schedule(self.packages, self.edges, self.phase, self.exits))
 
@@ -1163,6 +1164,7 @@ class M7SpecificationTests(unittest.TestCase):
             "Global CP is 80.5 d (16.10 w) across 55 early interfaces",
             "Global CP 121.0 d (24.20 w) across 74 early interfaces",
             "Global CP 147.5 d (29.50 w) across 74 early interfaces",
+            "Global CP 246.0 d (49.20 w) across 74 early interfaces",
             "Pool 5 is 976.0 KiB (61 / 244 pages) ML and 8,336.0 KiB (521 / 1,536) DA",
             "Audio SPSC 1,056.0 KiB, 2.49 µs quantum, 48–62 µs SILK, 144.0 KiB NetRollbackRingV2",
             "ML ModSandboxArena 0.750 MiB pre-committed",
@@ -1199,7 +1201,7 @@ class M7SpecificationTests(unittest.TestCase):
             "Canonical AssetKind 1..=42 (Kind 32 .seffects, Kind 42 .sambience) + open M6 gap Kind 43..=63 + Kind 64..=82 + Kind 83..=98",
             "Switch the focal anchor cleanly; neutral HID glyphs ABXY / Cross-Circle / BAYX / KB+M (zero console targets)",
             "Live M6 bed1a153d; Uber-PSO 45 (51 ext) / 41 / 35 / 30 (reconciled 89 (92 ext) / 82 / 65 / 49); O8+O17=@30 and O6=@31",
-            "Global CP 246.0 d (49.20 w) across 74 early interfaces",
+            "Global CP 242.5 d (48.50 w) across 74 early interfaces",
             "Pool 5 = 688.0 KiB (43 / 244p) ML / 5,568.0 KiB (348 / 1,536p) DA / 7,744.0 KiB UC; Pool 3 Hard Cap 2,359,296 B (2.250 MiB) ML / 8.000 MiB DA",
             "Audio SPSC 768.0 KiB (48p), 1.07–1.37 µs peak quantum, NV3 SILK 22.2–29.6 µs, NetRollbackRingV3 96.0 KiB (6p)",
             "ML ModSandboxArena 0.500 MiB (32p = 524,288 B); wasmi 2.0.6 +0.48/+0.58 µs",

@@ -131,8 +131,11 @@ class DeliveryGraphTests(unittest.TestCase):
             refs = {slices.get(k, k) for k in row["requires"] if k not in external}
             gates = {k for k, spike in manifest["spikes"].items() if key in spike["consumers"]}
             self.assertEqual(sorted(refs | gates), manifest["prerequisites"][key], key)
-        self.assertIn("D2", self.packages["D3"]["requires"])
-        self.assertLessEqual({"D3", "D4"}, set(self.gates["D2"]["consumers"]))
+        # D3's props and D2's group are both built on D1, neither on the other. I9 cooks the shapes of D3's props.
+        self.assertNotIn("D2", manifest["prerequisites"]["D3"])
+        self.assertNotIn("D3", manifest["prerequisites"]["D5"])
+        self.assertIn("D3", self.packages["I9"]["requires"])
+        self.assertEqual({"D4", "D5", "D6", "D7"}, set(self.gates["D2"]["consumers"]))
         for key, inputs in {
             "I2": {"I0"}, "R1": {"R0"}, "FM5": {"FM4.delivery_manifest"},
             "UX5": {"FM5"}, "ED3": {"UX5", "L22"}, "ED5": {"ED3"},
@@ -749,7 +752,7 @@ class DeliveryGraphTests(unittest.TestCase):
             m7.graph({**self.packages, "ED13": changed}, self.gates, self.scenarios)
 
     def test_finish_inputs_cannot_delay_private_starts(self):
-        for key in ("D1", "D2", "D3"):
+        for key in ("I0", "D1", "D3"):
             row = self.packages[key]
             changed = dict(row, requires=[*row["requires"], "ED14"])
             with self.subTest(key=key), self.assertRaisesRegex(SystemExit, "private start for D3"):

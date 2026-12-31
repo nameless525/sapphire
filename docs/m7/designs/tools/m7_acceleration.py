@@ -7,6 +7,7 @@ from heapq import heapify, heappop, heappush
 from itertools import combinations
 import json
 from pathlib import Path
+import random
 import sys
 
 if __package__:
@@ -287,11 +288,21 @@ def optimize(net, work, team, finish, tail, floor, slack):
         if quality_now[0] == floor and len(net.keys) < 100:
             break
     if len(net.keys) < 100:
+        # In a small stage every one of these orders can miss by half a day what a slightly different one fits.
+        # The draws are the same each time.
+        draw = random.Random(0).random
+        for _ in range(500):
+            if min(score for score, _ in candidates)[0] == floor:
+                break
+            jobs = dispatch(net, work, team, net.priority_order(
+                {k: (-work[k][0] - tail[k] - 8 * draw(),) for k in net.keys}))
+            candidates.append((quality(jobs), jobs))
         return min(candidates, key=lambda pair: pair[0])[1]
     # Virtual due dates change dispatch priority only. Keep the predecessors
     # of early rehearsal builds visible even if far from the longest chain.
     targets = [(0, 0, 0, 0, 0), (47, 36, 26, 14, 5), (60, 48, 34, 17, 7),
-               (38, 25, 20, 10, 5), (70, 58, 45, 25, 10), (53, 43, 32, 22, 10)]
+               (38, 25, 20, 10, 5), (70, 58, 45, 25, 10), (53, 43, 32, 22, 10),
+               (35, 35, 35, 19, 3), (50, 49, 47, 25, 11)]
     for weights in targets:
         downstream = {}
         for k in net.keys:

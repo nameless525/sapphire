@@ -120,27 +120,26 @@ def _cross_trained(seed, deps, phase, ticks, focus, cut, ready, due):
                 for k, j in seed.items() if j.owner and j.start >= cut}
 
     def rank(jobs):
+        rows = staffing.phase_receipts(jobs, phase)
+        missed = sum(abs(rows[p][k] - due[p][k]) for p in due for k in ("integration_finish_day", "receipt_ready_day"))
         delays = [jobs[k].end - seed[k].end for k in priority]
-        return ready(jobs), max(delays), sum(max(d, 0) for d in delays)
+        return ready(jobs), missed, max(delays), sum(max(d, 0) for d in delays)
 
-    best, score = seed, rank(seed)
-    pairs = [(), *combinations(sorted(focus), 2)]
-    short = [k for k in sorted(priority, key=priority.get) if ticks[k] <= 10]
-    for gap in range(1, staffing.OWNERS + 1):
-        pairs.extend(zip(short, short[gap:]))
-    for pair in pairs:
-        if pair:
-            a, b = pair
-            priority[a], priority[b] = priority[b], priority[a]
-        trial = dispatch(priority)
-        if pair:
-            priority[a], priority[b] = priority[b], priority[a]
-        if ready(trial) > score[0]:
-            continue
-        value = rank(trial)
-        if value < score and staffing.phase_receipts(trial, phase) == due:
-            best, score = trial, value
-    return best
+    # Exchange the pair that helps the inputs most, then the receipts, until none helps either.
+    trial = dispatch(priority)
+    score = rank(trial)
+    names = sorted(priority, key=priority.get)
+    while True:
+        before = score[:2]
+        for a, b in combinations(names, 2):
+            swapped = {**priority, a: priority[b], b: priority[a]}
+            jobs = dispatch(swapped)
+            if ready(jobs) <= score[0] and (value := rank(jobs)) < score:
+                trial, score, best = jobs, value, swapped
+        if score[:2] == before:
+            break
+        priority = best
+    return trial if not score[1] and score[0] <= ready(seed) else seed
 
 
 def fit(seed, deps, phase, ticks, providers, *, cross_trained=False):

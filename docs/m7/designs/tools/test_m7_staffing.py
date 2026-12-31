@@ -3,6 +3,7 @@ from dataclasses import replace
 from graphlib import TopologicalSorter
 from io import StringIO
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -154,7 +155,7 @@ class CalendarChecks:
         # Replay earliest finishes with the private D3 start and a final
         # half-day for integration. No owner queues in this model.
         order = list(TopologicalSorter(m7.completion_dependencies(self.joined)).static_order())
-        parent, priced = (137.5, 138.5) if self.original else (246, 245.5)
+        parent, priced = (139.5, 139) if self.original else (242.5, 242)
         for report, jobs, days in ((m7.global_critical_path, self.jobs, parent),
                                    (m7.priced_critical_path, self.priced_jobs, priced)):
             end = {}
@@ -826,7 +827,7 @@ class StaffingTests(CalendarChecks, unittest.TestCase):
 
 class LiveStaffingTests(CalendarChecks, unittest.TestCase):
     original = False
-    owner_days = 3359.5
+    owner_days = 3363.5
 
     def test_live_package_costs(self):
         self.assertEqual(len(self.packages), 424)
@@ -835,16 +836,16 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
                              row["original_days"] + row["build_days"] + row["verification_days"], key)
         self.assertEqual([sum(row[field] for row in self.packages.values())
                           for field in ("original_days", "build_days", "verification_days")],
-                         [2032.5, 729.5, 597.5])
+                         [2032.5, 733.5, 597.5])
         self.assertEqual(self.priced_summary["interface_owner_days"], 39.5)
         self.assertEqual(self.priced_summary["owner_days"], self.owner_days)
 
     def test_live_paths_and_capacity_bound_every_split(self):
-        # In A two chains share D0 through D5 and the final I11. One has
+        # In A two chains share D0 through I9 and the final I11. One has
         # fixed duration, the other grows by every tick transferred into A.
-        common = ["D0", "I0", "D1", "D2", "D3", "D5"]
-        fixed = common + ["I18", "I11"]
-        mobile = common + ["R3.mobile", "I20.capture", "I11"]
+        common = ["D0", "I0", "D1", "D3", "I9"]
+        fixed = common + ["Q6", "Q7", "I11"]
+        mobile = common + ["R2", "R3.mobile", "I20.capture", "I11"]
         h = ["L32", "L33.stet_schema", "L34", "L35", "L36"]
         for path in (fixed, mobile, h):
             for before, after in zip(path, path[1:]):
@@ -860,7 +861,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         self.assertFalse(any(self.phase[k] == "A" for k in parents))
         a, serial, tail = (sum(self.ticks[k] for k in path) for path in (fixed, mobile, h))
         middle = sum(self.ticks[k] for k, p in self.phase.items() if p not in ("A", "H"))
-        self.assertEqual((a, serial, middle, tail), (107, 90, 6240, 67))
+        self.assertEqual((a, serial, middle, tail), (100, 83, 6248, 67))
 
         def prefix(x):
             return max(a, serial + x) + (middle - x + 4) // 5
@@ -870,7 +871,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         maximum = self.ticks["R3"] + self.ticks["I20"] - 2
         self.assertEqual(maximum, 37)
         best = min(prefix(x) for x in range(2, maximum + 1))
-        self.assertEqual(best, 1352)
+        self.assertEqual(best, 1347)
         self.assertEqual(self.priced_summary["positive_split_prefix_lower_bound_days"], best / 2)
         self.assertEqual(self.priced_summary["positive_split_lower_bound_days"], (best + tail + 1) / 2)
         self.assertFalse(self.priced_summary["positive_split_optimum_proven"])
@@ -878,25 +879,26 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         for x, schema, summary in ((0, 0, self.summary), (7, 1, self.priced_summary)):
             floors = [summary["intervals"][p]["lower_bound_days"] for p in ("A", "B1-S", "H")]
             self.assertEqual(floors, [a / 2, (prefix(x) - a) / 2, (tail + schema) / 2])
-            self.assertEqual(sum(floors), 711)
+            self.assertEqual(sum(floors), 708.5)
             self.assertEqual(summary["lower_bound_days"], sum(floors))
         continuous = m7.five_owner_bounds(self.edges, self.phase, self.packages)
-        self.assertEqual(continuous["zero_days"], self.summary["lower_bound_days"])
+        # The middle no longer divides by five, so whole half-days cost a little more.
+        self.assertEqual(math.ceil(2 * continuous["zero_days"]) / 2, self.summary["lower_bound_days"])
         self.assertLessEqual(continuous["bound_days"], self.priced_summary["positive_split_lower_bound_days"])
 
     def test_live_elapsed_times_and_receipt_windows(self):
-        for summary, jobs, fifo, h_ready, attained in (
-                (self.summary, self.jobs, 735, 1355, {"Q", "S"}),
-                (self.priced_summary, self.priced_jobs, 732, 1354, {"B1", "S"})):
+        for summary, jobs, fifo, h_ready, policy, attained in (
+                (self.summary, self.jobs, 729, 1350, ("opening", 23), {"S"}),
+                (self.priced_summary, self.priced_jobs, 727.5, 1349, ("receipt", 28), {"B1", "S"})):
             with self.subTest(fifo=fifo):
-                self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (107, h_ready))
-                self.assertEqual(max(job.end for job in jobs.values()), 1422)
-                self.assertEqual((summary["fifo_days"], summary["optimized_days"]), (fifo, 711))
-                self.assertEqual(summary["optimized_idle_owner_days"], 5 * 711 - self.owner_days)
+                self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (100, h_ready))
+                self.assertEqual(max(job.end for job in jobs.values()), 1417)
+                self.assertEqual((summary["fifo_days"], summary["optimized_days"]), (fifo, 708.5))
+                self.assertEqual(summary["optimized_idle_owner_days"], 5 * 708.5 - self.owner_days)
                 self.assertEqual(summary["lower_bound_days"], summary["optimized_days"])
                 self.assertTrue(summary["elapsed_optimum_proven"])
                 middle = summary["intervals"]["B1-S"]
-                self.assertEqual((middle["policy"], middle["r_bonus_ticks"]), ("swaps", 27))
+                self.assertEqual((middle["policy"], middle["r_bonus_ticks"]), policy)
                 self.assertEqual(summary["receipt_h_deadline_day"], h_ready / 2)
                 self.assertEqual(summary["receipt_wait_days"], 0)
                 floors = summary["receipt_lower_bound_days"]
@@ -913,7 +915,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
                     self.assertEqual(row["receipt_ready_day"], ready / 2, p)
                     if p not in ("A", "H"):
                         work += sum(job.end - job.start for job in current)
-                        self.assertLessEqual(107 + (work + 4) // 5, 2 * floors[p], p)
+                        self.assertLessEqual(100 + (work + 4) // 5, 2 * floors[p], p)
                         self.assertLessEqual(2 * floors[p], ready, p)
 
     def test_json_is_reproducible_across_hash_seeds(self):

@@ -44,7 +44,7 @@ PLANS = {
     27: ((4,8,12,12), (7,10,9,2,5),
          "3341 3431 344 36111 434 4341 443 4431 444 444 444 444 444 444 444 461 461 4611 4611 641 641 641 N N N"),
 }
-EXTRA = {31: "NV2 OB5 PR2 PX1 UX11", 27: "BT2 NV2 OB5 PR2 PX1 ST3 ST8 UX11"}
+EXTRA = {31: "NV2 NW2 OB5 PR2 PX1 UX11", 27: "BT2 NV2 NW2 OB5 PR2 PX1 ST3 ST8 UX11"}
 
 
 def require(test, message):
@@ -144,7 +144,7 @@ def engineering(index, days, active, previous, checks, full=False):
     # solve() runs the independent m7_acceleration_audit on every assignment.
     plan = study.solve(model.paired(counts), "pilot", charge=1, custom=splits)
     jobs, receipts = plan["jobs"], plan["receipts"]
-    require(len(jobs)==498 and len(index.packages)==424 and sum(map(len,index._edges.values()))==2745,
+    require(len(jobs)==498 and len(index.packages)==424 and sum(map(len,index._edges.values()))==2744,
             "Rebase the graph")
     require(receipts.keys()==active["receipts"].keys() and len(receipts)==20, "Rebase receipts")
     for p,r in receipts.items():
@@ -216,7 +216,7 @@ def build(full=False):
     for mode,splits in [("active",model.approved(study)), ("all",study.candidates)]:
         work = model.tasks(study.index, True, splits, 1)
         floors[mode] = sum(max(n.timing(work)[0].values()) for n in study.net.values())/2
-    require(floors==dict(active=207,all=182.5), "Rebase engineering paths")
+    require(floors==dict(active=207,all=186), "Rebase engineering paths")
     ref = model.Study(model.LEGACY_CONTENT_DAYS,study.index)
     previous = ref.solve(model.paired(model.LEGACY_PAIRS), custom=model.approved(ref))
     return dict(no_content_paths=floors, cases=[dict(production=production(d,full),

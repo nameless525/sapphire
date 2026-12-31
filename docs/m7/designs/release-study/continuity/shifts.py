@@ -24,7 +24,7 @@ def graph():
     """Expand audited assignments to events, one per half-day of lead work."""
     study = model.Study(model.LEGACY_CONTENT_DAYS)
     plan = study.solve(model.paired(model.LEGACY_PAIRS), custom=model.approved(study))
-    if (plan["days"], plan["effort"], plan["content_days"]) != (232, 3381, 59):
+    if (plan["days"], plan["effort"], plan["content_days"]) != (232, 3385, 59):
         raise ValueError("Rebase on updated delivery assumptions")
     before, seats, queues, last = defaultdict(set), {}, defaultdict(list), {}
     for key, (lead, start, end, side, extra) in plan["jobs"].items():

@@ -8,7 +8,7 @@
 
 **Inspect a consequence.** Begin with [the interrupted delivery](m7-afternoon.html). Use [the study guide](m7-valley.md) to compare 8,192 winters, an altered street law, a late warning and a forty-year transport continuation. Compare [current native measurements](m7-kernel-evidence.md) separately from the older fixed-cost ledger. The examples test what a visitor can observe, what another person can decide and what an author can prove.
 
-The [implementation register](m7-integration.md) connects the research to the actual package and acceptance rows. Start with [one visit](m7-campaign.md#research-visits) for a worked route across the five pillars. The [revised estimates](m7-estimates.md) add 729.5 owner-days of implementation and 597.5 of verification across 301 packages. The other 123 retain their previous estimates. Direct effort rises from 2,032.5 to **3,359.5 owner-days**. In the [8/30/4 delivery plan](m7-delivery.md), 43 helper assignments in 32 packages add 21.5 days for coordination. Engineering totals **3,381 owner-days**, or **4,057.2** with the 20% reserve.
+The [implementation register](m7-integration.md) connects the research to the actual package and acceptance rows. Start with [one visit](m7-campaign.md#research-visits) for a worked route across the five pillars. The [revised estimates](m7-estimates.md) add 733.5 owner-days of implementation and 597.5 of verification across 301 packages. The other 123 retain their previous estimates. Direct effort rises from 2,032.5 to **3,363.5 owner-days**. In the [8/30/4 delivery plan](m7-delivery.md), 43 helper assignments in 32 packages add 21.5 days for coordination. Engineering totals **3,385 owner-days**, or **4,062** with the 20% reserve.
 
 ## What changed
 
@@ -83,18 +83,18 @@ The [active schedule](m7-delivery.md) takes **207 working days (41.4 weeks)** fr
 | Stage | Engineers | Working days | Next gate |
 |---|---:|---:|---|
 | A | 8 | 39 | Obtain `A.receipt` on desktop and physical phones. |
-| B1–S | 30 | 142.5 | Reach V1–V4 on days 111.5, 123.5, 126.5 and 181.5 before evidence waits. |
+| B1–S | 30 | 142.5 | Reach V1–V4 on days 109, 115.5, 117.5 and 181.5 before evidence waits. |
 | H | 4 | 25.5 | Start after S sign-off. Seal the final candidate after L36. |
 
-The graph retains 2,745 unique scheduling edges and 74 early interfaces. Separately, 127 declared links from 46 M6 inputs reach 80 packages or interfaces directly. Another 194 links cover 75 additional source rows.
+The graph retains 2,744 unique scheduling edges and 74 early interfaces. Separately, 127 declared links from 46 M6 inputs reach 80 packages or interfaces directly. Another 194 links cover 75 additional source rows.
 
-**Five-owner comparison.** On the [unsplit package graph](m7-schedule.md#workload-and-timing), the unlimited-staff path takes 246.0 days when parents carry interface work and 245.5 days with fixed interface prices.
+**Five-owner comparison.** On the [unsplit package graph](m7-schedule.md#workload-and-timing), the unlimited-staff path takes 242.5 days when parents carry interface work and 242 days with fixed interface prices.
 
 | Five interchangeable owners, half-day starts | Engineering duration |
 |---|---|
-| Parent estimates | 711-day lower bound achieved in 142.2 weeks. R receipt on day 671.5. |
-| [Priced interfaces](m7-schedule.md#priced-interfaces) move 39.5 days from parents | 711-day lower bound achieved in 142.2 weeks. R receipt on day 671. |
-| [Alternative allocation](tools/test_m7_positive_split.py) moves 43.5 days from parents | 710-day lower bound achieved in 142 weeks with every interface priced. R receipt on day 670. |
+| Parent estimates | 708.5-day lower bound achieved in 141.7 weeks. R receipt on day 668.5. |
+| [Priced interfaces](m7-schedule.md#priced-interfaces) move 39.5 days from parents | 708.5-day lower bound achieved in 141.7 weeks. R receipt on day 668.5. |
+| [Alternative allocation](tools/test_m7_positive_split.py) moves 43.5 days from parents | 707.5-day lower bound achieved in 141.5 weeks with every interface priced. R receipt on day 667.5. |
 
 **Before L32**, complete all non-H work and obtain signed S108 rehearsals for both arms and signed S125. At each stage sign S125 after both S108 decisions and independent animation review. Use a fresh final cohort on the release candidate after L36. [Recheck affected evidence](m7-campaign.md#qualification) when the build, signatures or campaign lock change.
 

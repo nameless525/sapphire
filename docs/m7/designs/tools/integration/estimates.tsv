@@ -375,7 +375,7 @@ HI8	7.5	2.0	1.5	Separate snow and cover projections and wire mobile page resets,
 HI9	8.0	4.0	3.0	Rebuild occlusion masks and refit the checkerboard BVH, then isolate packing error and measure dense scenes against scalar tracing on target devices.
 NW0	3.0	1.5	1.5	Persist agreed delay changes across correction and sweep response deadlines for hidden credit gaps, expired grants and missing approvals.
 NW1	6.5	1.5	1.0	Reserve receipt storage separately from undo and verify independent header, tick and byte exhaustion while confirmed controls continue draining.
-NW2	6.5	8.0	5.0	Coordinate receipt release, rollback fences and credited rejoin transfers, then verify 481 splits, 256 cache cuts and interrupted loans under packet loss.
+NW2	6.5	12.0	5.0	Write layout 12, format 6 and the restore of a running world. Coordinate receipt release, rollback fences and credited rejoin transfers, then verify 481 splits, 256 cache cuts and interrupted loans under packet loss.
 NW3	4.0	0.0	0.0	-
 NW4	4.5	1.5	1.5	Apply shared regional recovery rules during migration and reject stale or misplaced leaves across size, owner and schema changes.
 NW5	4.5	3.5	2.5	Pin verified chunks and factor copy edges within the index limit, then compare candidate costs and measure the complete signed transfer.

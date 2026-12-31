@@ -373,7 +373,7 @@ INTEGRATION_INPUTS = {
     "ST7": "ST1",
     "CC2": "L17 L19 L22",
     "D4": "D3 ED12 ED13 ED14",
-    "D5": "D3 ED12 ED13 ED14",
+    "D5": "ED12 ED13 ED14",
     "UX8": "CG4 BI3",
     "BI9": "ED3.schema",
     "BS4": "CR0 M5",
@@ -940,7 +940,7 @@ def parse(*, sources=None, _defer_design_check=None):
     total_days = round(sum(x["baseline_days"] for x in packages.values()), 2)
     require(sum(x["original_days"] for x in core_pkgs.values()) == 807.5 and
             sum(x["original_days"] for x in exp_pkgs.values()) == 1225.0, "Pre-integration budget changed")
-    require((core_days, exp_days, total_days) == (1505.0, 1854.5, 3359.5),
+    require((core_days, exp_days, total_days) == (1505.0, 1858.5, 3363.5),
             f"M7 effort drifted to {core_days} Core + {exp_days} Q/R/S = {total_days}")
 
     require(len(gates) == 38, f"Expected 38 spikes, found {len(gates)}")

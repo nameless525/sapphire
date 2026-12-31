@@ -108,9 +108,9 @@ Ambience = { kind = 42, file = "crates/sapphire_zone/src/ambience.rs", constant 
 Pack = { file = "crates/sapphire_assets/src/pack/mod.rs", constant = "PACK_VERSION", pin = 6, tag = 6, next = [{ version = 7, package = "ED3" }] }
 "Release manifest" = { file = "crates/sapphire_assets/src/manifest/mod.rs", constant = "FORMAT_VERSION", pin = 2, tag = 2 }
 "Live link" = { file = "crates/sapphire_livelink/src/protocol.rs", constant = "PROTOCOL_VERSION", pin = 9, tag = 10, next = [{ version = 11, package = "ED3" }] }
-"Replay file" = { file = "crates/sapphire_gameplay/src/replay/file.rs", constant = "FORMAT_VERSION", pin = 4, tag = 5, next = [{ version = 6, package = "D3" }] }
-"Input layout" = { file = "crates/sapphire_simulation/src/actions.rs", constant = "TickActions::LAYOUT_VERSION", pin = 1, pin_file = "crates/sapphire_gameplay/src/actions.rs", tag = 1, next = [{ version = 2, package = "D3" }] }
-"Checksum layout" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "CHECKSUM_LAYOUT", pin = 10, pin_file = "crates/sapphire_gameplay/src/checksum.rs", tag = 10, next = [{ version = 12, package = "D3" }] }
+"Replay file" = { file = "crates/sapphire_gameplay/src/replay/file.rs", constant = "FORMAT_VERSION", pin = 4, tag = 5, next = [{ version = 6, package = "NW2" }] }
+"Input layout" = { file = "crates/sapphire_simulation/src/actions.rs", constant = "TickActions::LAYOUT_VERSION", pin = 1, pin_file = "crates/sapphire_gameplay/src/actions.rs", tag = 1, next = [{ version = 2, package = "NW2" }] }
+"Checksum layout" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "CHECKSUM_LAYOUT", pin = 10, pin_file = "crates/sapphire_gameplay/src/checksum.rs", tag = 10, next = [{ version = 12, package = "NW2" }] }
 "Checksum layout with an assist" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "ASSISTED_CHECKSUM_LAYOUT", tag = 11 }
 "Save slot" = { file = "crates/sapphire_save/src/slot.rs", constant = "FORMAT", pin = 1, tag = 1, next = [{ version = 2, package = "CC1" }] }
 "Game's progress" = { file = "game/game_flow/src/progress.rs", constant = "Progress::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "CC1" }] }

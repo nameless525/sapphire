@@ -57,6 +57,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod crowded;
 mod grip;
 mod person;
 mod press;
@@ -188,6 +190,11 @@ impl Response {
     /// Room for a group of `members`, with all the memory it will ever need. An error if this machine has no solver, or
     /// there are too many figures.
     pub fn new(members: usize) -> Result<Self, FigureError> {
+        Self::with_room(members, members * MEETS)
+    }
+
+    /// The same with room for so many contacts.
+    fn with_room(members: usize, contacts: usize) -> Result<Self, FigureError> {
         let count = members * PARTS;
         let parts = vec![[None; PARTS]; members];
         let joints = vec![None; count + MAX_TIES];
@@ -196,9 +203,8 @@ impl Response {
             |place: usize| PartState { position: Vec3::X * (10.0 * place as f32), ..PartState::default() };
         let rest: Vec<_> =
             (0..members).map(|person| std::array::from_fn(|part| at(person * PARTS + part))).collect();
-        let meets = members * MEETS;
-        let room =
-            FigureRoom { parts: count, joints: joints.len(), limbs: count, pairs: meets, contacts: meets };
+        let pairs = members * MEETS;
+        let room = FigureRoom { parts: count, joints: joints.len(), limbs: count, pairs, contacts };
         let figure = Figure::with_room(room, &describe(&parts, &joints), rest.as_flattened())?;
         Ok(Self {
             figure,

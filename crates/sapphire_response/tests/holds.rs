@@ -796,18 +796,22 @@ fn a_heap_of_six_has_room_and_ends() {
     }
 }
 
-/// More than there's room for: that tick isn't drawn, what was there fades, and the next blow finds everybody.
+/// Whoever finds no place in it stands as their pose has them, and the others recoil as ever.
 #[test]
-fn one_contact_too_many_fades() {
+fn more_people_than_there_is_room_for() {
     let mut dice = people::Dice(3);
     let scene = people::heap(&mut dice, 6, 0.2, 0.3);
     let mut stage = Stage::of(&scene);
     // Room for two, of whom there are six: four have no place in it.
     stage.response = sapphire_response::Response::new(2).expect("a solver");
     stage.actors.iter_mut().for_each(|actor| actor.blow = Some(blow(2, 0)));
-    stage.frames(80);
+    let mut most = [0.0_f32; 6];
+    for _ in 0..80 {
+        stage.frame(TICK);
+        most = std::array::from_fn(|slot| most[slot].max(stage.actors[slot].off().0));
+    }
     assert!(!stage.response.is_awake());
-    assert!(stage.actors[2..].iter().all(|actor| actor.off().0 == 0.0));
+    assert!(most[..2].iter().all(|&off| off > 0.02) && most[2..] == [0.0; 4], "{most:?} m off");
 }
 
 /// The bits don't hang on what the response did before, nor on how the contacts are ordered that don't hold yet.

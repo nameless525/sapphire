@@ -20,7 +20,7 @@ use crate::pairs::{self, Name, Near, PAST, Pairs};
 use crate::problem::{Goal, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
-use crate::slide::{Slides, Stand};
+use crate::slide::{Slides, Stand, may_slide};
 use crate::spread::{Spread, spread, spread_below};
 use crate::tuning::{
     FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, KEEP_SOFTNESS, LEAST_GIVE, LEAST_STIFFNESS,
@@ -349,6 +349,26 @@ enum Facing {
     Frames,
 }
 
+impl Facing {
+    const fn of(flags: ContactFlags) -> Self {
+        if flags.contains(ContactFlags::ALIGN_FRAME) {
+            Self::Frames
+        } else if flags.contains(ContactFlags::ALIGN_NORMAL) {
+            Self::Normals
+        } else {
+            Self::Any
+        }
+    }
+
+    const fn rows(self) -> usize {
+        match self {
+            Self::Any => 0,
+            Self::Normals => 2,
+            Self::Frames => 3,
+        }
+    }
+}
+
 /// The turn that would bring a goal's first end round to face its second.
 #[derive(Clone, Copy, Debug)]
 struct Turn<R> {
@@ -404,6 +424,18 @@ const SLIDING_ROWS: usize = 2;
 /// Those that hold it back where these two are round. They come after all the rest of the goal's.
 const ROUND_ROWS: usize = 2;
 
+impl Goal {
+    /// How many of a [`Room`]'s rows such a goal takes at most, for whoever has to count before there's a problem.
+    #[must_use]
+    pub const fn rows(kind: ContactKind, flags: ContactFlags, slide: f32) -> usize {
+        if matches!(kind, ContactKind::KeepOut) {
+            return 0;
+        }
+        let place = if may_slide(flags, slide) { SLIDING_ROWS + ROUND_ROWS } else { PINNED_ROWS };
+        place + Facing::of(flags).rows()
+    }
+}
+
 /// A goal, ready to use.
 #[derive(Clone, Debug)]
 pub(crate) struct Aim<R> {
@@ -435,19 +467,12 @@ pub(crate) struct Miss<R> {
 
 impl<R: Real> Aim<R> {
     fn new(at: usize, goal: &Goal, figures: &[Figure<R>]) -> Self {
-        let facing = if goal.flags.contains(ContactFlags::ALIGN_FRAME) {
-            Facing::Frames
-        } else if goal.flags.contains(ContactFlags::ALIGN_NORMAL) {
-            Facing::Normals
-        } else {
-            Facing::Any
-        };
         Self {
             goal: at,
             ends: [Spot::new(&goal.ends[0], figures), Spot::new(&goal.ends[1], figures)],
             gap: R::of(goal.gap),
             slides: Slides::new(goal, figures),
-            facing,
+            facing: Facing::of(goal.flags),
             hold: hold(goal.kind),
             weight: R::of(goal.weight.share()),
             rows: 0..0,
@@ -741,12 +766,7 @@ impl<R: Real> Rows<R> {
             if !aim.can_change() || aim.weight <= R::ZERO {
                 continue;
             }
-            let facing = match aim.facing {
-                Facing::Any => 0,
-                Facing::Normals => 2,
-                Facing::Frames => 3,
-            };
-            let count = aim.place_rows() + facing;
+            let count = aim.place_rows() + aim.facing.rows();
             aim.rows = next..next + count;
             next = aim.all_rows().end;
             let member = member_of(aim);

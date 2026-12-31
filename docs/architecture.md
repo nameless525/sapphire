@@ -152,7 +152,7 @@ Of this the rules `check-layers` holds are built, the first two parts of the con
 |---|---|---|
 | `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, and what keeps bodies out of each other and of obstacles. Every solve still starts at the clips |
 | `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
-| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far, ahead of the stage's use of it: members, clock, contacts, judging and events. No pushes, no easing, and nothing that keeps bodies apart |
+| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far, ahead of the stage's use of it: members, clock, contacts, judging and events. No pushes and no easing |
 
 ## The content pipeline
 

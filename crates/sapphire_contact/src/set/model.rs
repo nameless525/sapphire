@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use sapphire_body::{AnchorId, EffectorId, EffectorMap};
 
-use super::tests::GROUP;
+use super::tests::{GROUP, cost};
 use super::{Batch, BatchError, Cap, LeftOut, Motion, Request, Source};
 use crate::contact::{Contact, ContactEnd, ContactFlags, ContactKind, ContactSpec, Endpoint, Owner};
 use crate::keys::{ContactId, ContactKey, MemberKey};
@@ -35,6 +35,8 @@ pub(super) struct ModelRow {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Model {
+    /// What all contacts may cost together.
+    pub(super) budget: usize,
     pub(super) members: BTreeMap<usize, (u32, EffectorMap)>,
     pub(super) props: BTreeMap<usize, u32>,
     pub(super) rows: Vec<ModelRow>,
@@ -99,17 +101,17 @@ fn on(slot: usize, end: ContactEnd) -> bool {
     matches!(end, ContactEnd::Anchor { member, .. } if member.slot() == slot)
 }
 
-/// Every limit there is, and how many contacts it allows.
-fn limits() -> impl Iterator<Item = (Cap, usize)> {
+/// Every limit there is, and how much it allows.
+fn limits(budget: usize) -> impl Iterator<Item = (Cap, usize)> {
     let rows = (0..8).map(|slot| (Cap::MemberRows(slot), 24));
     let supports = (0..8).map(|slot| (Cap::MemberSupports(slot), 12));
-    [(Cap::Rows, 96)].into_iter().chain(rows).chain(supports).chain([(Cap::Grips, 16)])
+    [(Cap::Rows, 96)].into_iter().chain(rows).chain(supports).chain([(Cap::Grips, 16), (Cap::Budget, budget)])
 }
 
 fn counts(cap: Cap, contact: &Contact) -> bool {
     let spec = contact.spec();
     match cap {
-        Cap::Rows => true,
+        Cap::Rows | Cap::Budget => true,
         Cap::MemberRows(slot) => on(slot, spec.a) || on(slot, spec.b),
         Cap::MemberSupports(slot) => {
             spec.kind == ContactKind::Support && acting(contact).is_some_and(|(end, _)| on(slot, end))
@@ -118,12 +120,19 @@ fn counts(cap: Cap, contact: &Contact) -> bool {
     }
 }
 
-/// The limit that has no place for `contact` beside `others`.
-fn full<'a>(contact: &Contact, others: impl Iterator<Item = &'a Contact> + Clone) -> Option<Cap> {
-    let is_full = |&(cap, most): &(Cap, usize)| {
-        counts(cap, contact) && others.clone().filter(|other| counts(cap, other)).count() >= most
-    };
-    limits().find(is_full).map(|(cap, _)| cap)
+/// How much of a limit these take.
+fn taken(cap: Cap, by: &[Contact]) -> usize {
+    let of = |contact: &Contact| if cap == Cap::Budget { cost(contact.spec()) } else { 1 };
+    by.iter().filter(|contact| counts(cap, contact)).map(of).sum()
+}
+
+/// The limits that have no place for `contact` beside `others`.
+fn full(budget: usize, contact: Contact, others: &[Contact]) -> impl Iterator<Item = Cap> {
+    limits(budget)
+        .filter(move |&(cap, most)| {
+            counts(cap, &contact) && taken(cap, others) + taken(cap, &[contact]) > most
+        })
+        .map(|(cap, _)| cap)
 }
 
 impl ModelRow {
@@ -256,18 +265,70 @@ impl Model {
 
     /// Whether two mandatory contacts are only one: the same hand or foot does the same to the same thing.
     fn is_one_with(&self, a: &Contact, b: &Contact) -> bool {
-        self.part(a) == self.part(b) && ends(a) == ends(b) && a.spec().kind == b.spec().kind
+        a.spec().kind == b.spec().kind && ends(a) == ends(b) && self.part(a) == self.part(b)
     }
 
-    /// What keeps a contact out when the contacts `accepted` are in, those that go after it aside.
-    fn obstacle<'a>(&self, ask: &Ask, accepted: &[&'a Ask]) -> Option<(LeftOut, Option<&'a Ask>)> {
+    /// What a mandatory contact holds with: every flag that any mandatory contact of `fit` asks of the same, and the
+    /// most weight.
+    fn as_held<'a>(&self, request: &Request, fit: impl Iterator<Item = &'a Ask> + Clone) -> Request {
+        let contact = &request.contact;
+        if !holds(request) || !mandatory(contact) {
+            return *request;
+        }
+        let alike = fit.map(|ask| &ask.1.contact);
+        let alike = alike.filter(|other| mandatory(other) && self.is_one_with(contact, other));
+        let flags = alike.clone().fold(ContactFlags::NONE, |flags, other| flags | other.spec().flags);
+        let weight = alike.map(|other| other.spec().weight).max().expect("itself at least");
+        let spec = ContactSpec { flags, weight, ..*contact.spec() };
+        Request { contact: Contact::new(spec).expect("still a contact"), ..*request }
+    }
+
+    /// The same at its dearest: turned as they all ask, and sliding as far as any of them that isn't pinned.
+    fn at_most<'a>(&self, request: &Request, fit: impl Iterator<Item = &'a Ask> + Clone) -> Contact {
+        let contact = &request.contact;
+        let mut spec = *self.as_held(request, fit.clone()).contact.spec();
+        let alike = fit
+            .map(|ask| &ask.1.contact)
+            .filter(|other| mandatory(contact) && mandatory(other) && self.is_one_with(contact, other));
+        let pin = ContactFlags::PIN_TANGENT;
+        let slides = alike.chain([contact]).filter(|other| !other.spec().flags.contains(pin));
+        spec.slide = slides.map(|other| other.spec().slide).fold(0.0, f32::max);
+        spec.flags = spec.flags.without(pin);
+        Contact::new(spec).expect("still a contact")
+    }
+
+    /// What keeps a contact out when the contacts `accepted` of those that `fit` are in, those that go after it aside.
+    fn obstacle<'a>(
+        &self,
+        ask: &Ask,
+        accepted: &[&'a Ask],
+        fit: &[&'a Ask],
+    ) -> Option<(LeftOut, Option<&'a Ask>)> {
         let contact = &ask.1.contact;
         let ahead = accepted.iter().copied().filter(|other| rank(other) < rank(ask));
         let rivals = ahead.clone().filter(|other| self.exclude(&other.1.contact, contact));
         if let Some(rival) = rivals.min_by_key(|other| rank(other)) {
             return Some((LeftOut::Outranked { by: rival.1.contact.spec().id }, Some(rival)));
         }
-        full(contact, ahead.map(|other| &other.1.contact)).map(|cap| (LeftOut::NoRoom(cap), None))
+        let there: Vec<_> = ahead.clone().map(|other| other.1.contact).collect();
+        if let Some(cap) = full(usize::MAX, *contact, &there).next() {
+            return Some((LeftOut::NoRoom(cap), None));
+        }
+        // Only what they cost depends on what else is asked of them, which takes long to look up.
+        if self.budget == usize::MAX {
+            return None;
+        }
+        let before = fit.iter().copied().filter(|other| rank(other) < rank(ask));
+        let there: Vec<_> = ahead.map(|other| self.at_most(&other.1, before.clone())).collect();
+        full(self.budget, *contact, &there).next().map(|cap| (LeftOut::NoRoom(cap), None))
+    }
+
+    /// Whether the contact that stands for `ask` as well costs too much with what that asks.
+    fn costs_too_much(&self, ask: &Ask, accepted: &[&Ask], fit: &[&Ask]) -> bool {
+        let to_here = fit.iter().copied().filter(|other| rank(other) <= rank(ask));
+        let ahead = accepted.iter().filter(|other| rank(other) < rank(ask));
+        let held: Vec<_> = ahead.map(|other| self.at_most(&other.1, to_here.clone())).collect();
+        taken(Cap::Budget, &held) > self.budget
     }
 
     /// The group after the tick and what was left out, or every reason the batch could be refused for.
@@ -315,18 +376,20 @@ impl Model {
         let mut accepted: Vec<&Ask> = Vec::new();
         loop {
             let again: Vec<&Ask> =
-                fit.iter().copied().filter(|ask| self.obstacle(ask, &accepted).is_none()).collect();
+                fit.iter().copied().filter(|ask| self.obstacle(ask, &accepted, &fit).is_none()).collect();
             if again == accepted {
                 break;
             }
             accepted = again;
         }
         for ask in &fit {
-            let Some((why, rival)) = self.obstacle(ask, &accepted) else { continue };
+            let Some((why, rival)) = self.obstacle(ask, &accepted, &fit) else { continue };
             let contact = &ask.1.contact;
             let stands_in = rival.is_some_and(|rival| self.is_one_with(&rival.1.contact, contact));
             if mandatory(contact) && !stands_in {
                 refuse(ask, why);
+            } else if mandatory(contact) && self.costs_too_much(ask, &accepted, &fit) {
+                refuse(ask, LeftOut::NoRoom(Cap::Budget));
             }
             left_out.insert(key(contact), why);
         }
@@ -334,20 +397,7 @@ impl Model {
             return Err(refusals);
         }
 
-        // What a mandatory contact holds with: every flag that any mandatory contact asks of the same, and the
-        // most weight.
-        let as_held = |request: &Request| {
-            let contact = &request.contact;
-            if !holds(request) || !mandatory(contact) {
-                return *request;
-            }
-            let alike = fit.iter().map(|ask| &ask.1.contact);
-            let alike = alike.filter(|other| mandatory(other) && self.is_one_with(contact, other));
-            let flags = alike.clone().fold(ContactFlags::NONE, |flags, other| flags | other.spec().flags);
-            let weight = alike.map(|other| other.spec().weight).max().expect("itself at least");
-            let spec = ContactSpec { flags, weight, ..*contact.spec() };
-            Request { contact: Contact::new(spec).expect("still a contact"), ..*request }
-        };
+        let as_held = |request: &Request| self.as_held(request, fit.iter().copied());
 
         // Who steps each row in force: its own request, or a new contact that is the same one.
         let own = |ask: &Ask| self.live().any(|row| key(&row.contact) == key(&ask.1.contact));
@@ -371,19 +421,18 @@ impl Model {
         // limit has no place left by those in force and those that go before it.
         let robbed = |row: &ModelRow| {
             let waits_for_its_place = |ask: &&&Ask| {
-                let contact = &ask.1.contact;
-                let ahead = new.iter().filter(|other| rank(other) < rank(ask)).map(|other| &other.1.contact);
-                let there: Vec<&Contact> = self.live().map(|row| &row.contact).chain(ahead).collect();
-                limits().any(|(cap, most)| {
-                    let taken = there.iter().filter(|other| counts(cap, other)).count();
-                    counts(cap, contact) && counts(cap, &row.contact) && taken >= most
-                })
+                let ahead = new.iter().filter(|other| rank(other) < rank(ask));
+                let ahead = ahead.map(|other| as_held(&other.1).contact);
+                let there: Vec<Contact> = self.live().map(|row| row.contact).chain(ahead).collect();
+                let contact = as_held(&ask.1).contact;
+                full(self.budget, contact, &there).any(|cap| counts(cap, &row.contact))
             };
             let first = new.iter().filter(|ask| mandatory(&ask.1.contact)).filter(waits_for_its_place);
             first.min_by_key(|ask| rank(ask)).map(|ask| ask.1.contact.spec().id)
         };
 
         let mut rows: Vec<ModelRow> = Vec::new();
+        let mut spent = self.live().map(|row| cost(row.contact.spec())).sum::<usize>();
         for former in self.live() {
             let mut row = ModelRow { took_over: None, ..former.clone() };
             let mut heir = heir(former);
@@ -401,6 +450,21 @@ impl Model {
                     row.took_over = (!former.is_leaving()).then_some(key(&row.contact));
                 }
                 (row.source, row.contact) = (*source, as_held(request).contact);
+                // What it costs more has to be there. If not, it's turned and slides as it did.
+                let (was, is) = (cost(former.contact.spec()), cost(row.contact.spec()));
+                if spent - was + is > self.budget {
+                    let (old, mut spec) = (former.contact.spec(), *row.contact.spec());
+                    let exact =
+                        [ContactFlags::ALIGN_NORMAL, ContactFlags::ALIGN_FRAME, ContactFlags::PIN_TANGENT];
+                    for flag in exact {
+                        let without = spec.flags.without(flag);
+                        spec.flags = if old.flags.contains(flag) { without | flag } else { without };
+                    }
+                    spec.slide = old.slide;
+                    row.contact = Contact::new(spec).expect("still a contact");
+                } else {
+                    spent = spent - was + is;
+                }
             }
             let waits = |ask: &&&Ask| {
                 let contact = &ask.1.contact;
@@ -419,13 +483,15 @@ impl Model {
         // What's new needs its number, its part, its ends and its places to itself.
         let mut started = Vec::new();
         for ask in &new {
-            let contact = &ask.1.contact;
+            let contact = &as_held(&ask.1).contact;
             let held = rows
                 .iter()
                 .filter(|row| row.is_leaving())
                 .any(|row| row.contact.spec().id == contact.spec().id || self.exclude(&row.contact, contact));
-            let earlier = new.iter().filter(|other| rank(other) < rank(ask)).map(|other| &other.1.contact);
-            if held || full(contact, rows.iter().map(|row| &row.contact).chain(earlier)).is_some() {
+            let earlier = new.iter().filter(|other| rank(other) < rank(ask));
+            let earlier = earlier.map(|other| as_held(&other.1).contact);
+            let there: Vec<_> = rows.iter().map(|row| row.contact).chain(earlier).collect();
+            if held || full(self.budget, *contact, &there).next().is_some() {
                 left_out.insert(key(contact), LeftOut::Waiting);
             } else {
                 let (source, request) = **ask;

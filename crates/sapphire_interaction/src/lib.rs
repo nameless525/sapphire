@@ -41,8 +41,12 @@
 //! frame and counted in ticks. The simulation reads none of it ([`GroupEvent`] says what that means for a writer).
 //!
 //! **If nobody has a new pose, moves or has time go by, nothing runs:** a paused game's group stays as it is, to the bit.
+//! If only time goes by, there's no solve either once every weight is where it's going and nobody waits.
 //! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
 //! them still moves their arms, so they're to be drawn as well.
+//!
+//! **Bodies keep out of each other,** and a ghost is a body too. A solve begins at the clips, so a hand gets round somebody
+//! only if its straight way there is nearly free. If it isn't, it stops in front of them, and is let go as open.
 //!
 //! # Coming and going
 //!
@@ -76,9 +80,13 @@
 //!             group.pose(member, root, Some((&segments, [1.0; 4])), 16_384_000);
 //!         }
 //!         group.solve(work);
-//!         for (member, who) in members {
-//!             if let Some(segments) = group.drawn(member) {
-//!                 draw(who.number, segments);
+//!         // A group at rest is drawn as it was.
+//!         if group.is_drawn_anew() {
+//!             for (member, who) in members {
+//!                 // Whoever was lost in this very solve has nothing to be drawn.
+//!                 if let Some(segments) = group.drawn(member) {
+//!                     draw(who.number, segments);
+//!                 }
 //!             }
 //!         }
 //!     }
@@ -87,12 +95,13 @@
 //! }
 //! ```
 //!
-//! [`Work`] is made once a job, for the same [`Caps`] as the groups. After that, and once a group is made and its members are in, a frame allocates nothing.
+//! [`Work`] is made once a job, for the same [`GroupSize`] as the groups. After that, and once a group is made and
+//! its members are in, a frame allocates nothing.
 //!
 //! # Not built yet (M7 I5's third part)
 //!
 //! Every solve begins at the clips and is drawn as it comes out, so a hold with two answers can jump from one to the
-//! other. Bodies aren't kept apart, and a touch doesn't slide. The page of `group` says where each of these goes.
+//! other. A touch doesn't slide, and nothing in the world is in anybody's way. The page of `group` says where each of these goes.
 
 #![forbid(unsafe_code)]
 
@@ -109,5 +118,5 @@ mod tests;
 
 pub use event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
 pub use group::{Group, Work};
-pub use groups::{Caps, Groups};
+pub use groups::{Caps, GroupSize, Groups};
 pub use leave::{Kept, Torn};

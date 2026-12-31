@@ -1989,6 +1989,7 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake", "--view", "90,4",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "80",
                        "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
+                ci_seconds: (lavapipe: 87.7, warp: 230.8),
             ),
             (
                 name: "lookdev-handshake-let-go",
@@ -1996,6 +1997,7 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake", "--view", "90,4",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "60",
                        "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
+                ci_seconds: (lavapipe: 117.1, warp: 122.6),
             ),
             // The frame after a strike cancels into a dodge: its first frame back on the new move's clip
             // and most of the way there, with the arm's swing carried into it rather than faded in.
@@ -7548,6 +7550,7 @@
                 ticks: 280,
                 args: ["--arena", "--replay", "tests/replays/coopers-yard.sreplay", "--time-of-day", "16.5", "--tier",
                        "desktop-high", "--ao", "off", "--capture-frames", "32", "--capture-step", "1"],
+                ci_seconds: (lavapipe: 11.5, warp: 45.4),
             ),
             // The same later on, by the barrels: the near one rolling at the far one, which still lies.
             (
@@ -7555,6 +7558,7 @@
                 ticks: 440,
                 args: ["--arena", "--replay", "tests/replays/coopers-yard.sreplay", "--time-of-day", "16.5", "--tier",
                        "desktop-high", "--ao", "off", "--capture-frames", "32", "--capture-step", "1"],
+                ci_seconds: (lavapipe: 7.2, warp: 49.3),
             ),
             // Someone on a crate in the same yard with no fight in it, whose props lie where its document puts them: the
             // feet on the crate, by the ground that everything drawn stands on.
@@ -7563,6 +7567,7 @@
                 ticks: 90,
                 args: ["--zone", "coopers_yard:on_the_crate", "--time-of-day", "16.5", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 8.2, warp: 16.8),
             ),
         ],
     ),

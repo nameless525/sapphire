@@ -6,7 +6,7 @@ use std::alloc::System;
 use std::f32::consts::PI;
 
 use sapphire_contact::Source;
-use sapphire_contact_solver::{Scratch, Solution};
+use sapphire_contact_solver::{Scratch, Solution, Start};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_interaction::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, Torn, What, Who, Work};
 
@@ -84,5 +84,22 @@ fn the_work_for_a_group_is_as_large_as_planned() {
         let beside = size_of::<Scratch>() + size_of::<Solution>();
         assert_eq!(made + beside, solver + lists, "{size:?}");
         assert!(made + size_of_val(&work) < region, "{size:?}");
+    }
+}
+
+/// What the same page says a group keeps between two frames, on every tier: its members' starts of 1,008 bytes, their poses,
+/// and what's wanted, in force and noted.
+#[test]
+fn a_group_keeps_as_much_as_planned() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    assert_eq!(size_of::<Start>(), 1008);
+    for size in [GroupSize::Four, GroupSize::Six] {
+        let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size });
+        let (_, used) = alloc::count_in_scope(|| groups.create_group().expect("a place"));
+        let made = used.bytes as usize + size_of::<Group>();
+        assert_eq!(made, 225_824, "{size:?}");
     }
 }

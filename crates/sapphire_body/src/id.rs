@@ -114,6 +114,12 @@ impl SegmentId {
         matches!(self, Self::LeftHand | Self::RightHand)
     }
 
+    /// Whether it is a foot.
+    #[must_use]
+    pub const fn is_foot(self) -> bool {
+        matches!(self, Self::LeftFoot | Self::RightFoot)
+    }
+
     /// Whether a skeleton may lack it, so that it rides its parent.
     #[must_use]
     pub const fn may_ride_parent(self) -> bool {

@@ -71,6 +71,10 @@ pub(crate) const RESTITUTION: f32 = 0.05;
 /// How quickly a joint's two bodies come to turn alike, and a body to stop moving and turning, a second;
 /// and how quickly a body touching the ground stops turning, since nothing else stops a capsule rolling.
 pub(crate) const JOINT_DAMPING: f32 = 2.0;
+/// How long a loose joint takes to come to where it rests, but for 1/e of the way, with nothing else pushing, in seconds: a
+/// slack foot sinks and doesn't snap. Chosen: a foot turns about as fast as a fall begins as it would with no spring, and
+/// at 0 six times as fast.
+pub(crate) const REST_SECONDS: f32 = 0.2;
 pub(crate) const LINEAR_DAMPING: f32 = 0.05;
 pub(crate) const ANGULAR_DAMPING: f32 = 0.5;
 pub(crate) const ROLLING_DAMPING: f32 = 6.0;

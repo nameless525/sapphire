@@ -119,6 +119,7 @@ pub fn physique(rig: AssetId, joint_count: u16, path: impl Fn(SegmentId) -> Vec<
                     margin: 0.1,
                 },
             },
+            rest: None,
             pose_weight: 1.0,
         });
     }

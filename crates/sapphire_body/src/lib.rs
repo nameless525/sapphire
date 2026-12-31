@@ -101,7 +101,8 @@ pub use id::{ProxyId, SegmentId};
 pub use limit::{JointLimit, LimitReading, Turn, across, swing_excess, swing_sides};
 pub use link::Link;
 pub use profile::{
-    ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, LEAST_RADIUS, MAX_SELF_PAIRS,
-    MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, PHYSIQUE_SUB_ASSET, Physique, PhysiqueError,
-    Segment, SegmentBinding, SegmentStrength, SelfPair, SoftRegion, Span,
+    ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, JointRest, LEAST_RADIUS,
+    MAX_SELF_PAIRS, MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_STIFFNESS,
+    PHYSIQUE_SUB_ASSET, Physique, PhysiqueError, Segment, SegmentBinding, SegmentStrength, SelfPair,
+    SoftRegion, Span,
 };

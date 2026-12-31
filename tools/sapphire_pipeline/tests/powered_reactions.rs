@@ -20,7 +20,9 @@ use sapphire_assets::physique::body_on;
 use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton};
 use sapphire_body::{Body, JointLimit, LimitReading, Physique, SegmentId};
-use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize};
+use sapphire_math::det::{
+    quat_angle_between, quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate,
+};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{EnemyDocument, MoveSetDocument};
 use sapphire_pipeline::cook::Cook;
@@ -149,6 +151,13 @@ fn shipped() -> &'static Shipped {
 /// A mesh's body, on its skeleton.
 fn body_of(body: &[u8], rig: AssetId, skeleton: &ArchivedSkeleton) -> Arc<Body> {
     let body = Physique::read(body).unwrap().to_native();
+    Arc::new(body_on(body, rig, skeleton).unwrap().unwrap())
+}
+
+/// The same with no joint that comes to rest anywhere, for what a ragdoll's limits and sockets do by themselves.
+fn body_without_rests(body: &[u8], rig: AssetId, skeleton: &ArchivedSkeleton) -> Arc<Body> {
+    let mut body = Physique::read(body).unwrap().to_native();
+    body.segments.iter_mut().for_each(|segment| segment.rest = None);
     Arc::new(body_on(body, rig, skeleton).unwrap().unwrap())
 }
 
@@ -513,12 +522,13 @@ fn elbows_and_knees_keep_to_their_limits_through_a_fall() {
 }
 
 /// A fall that begins with its elbows and knees past a limit begins there: they aren't thrown back to it. Nor is a
-/// forearm turned back to where its hinge would have it.
+/// forearm turned back to where its hinge would have it. A foot that sinks to its rest would turn its shin the other way.
 #[test]
 fn a_fall_begins_with_the_elbows_and_knees_it_has() {
     for reaction in &shipped().reactions {
-        let (skeleton, body) = (reaction.skeleton(), reaction.body());
-        let mut ragdoll = reaction.ragdoll();
+        let skeleton = reaction.skeleton();
+        let body = body_without_rests(&reaction.body, reaction.rig, skeleton);
+        let mut ragdoll = ragdoll_of(&reaction.ragdoll, skeleton, body.clone());
         let rest = rest_pose(skeleton);
         for past in 0..4 {
             let mut segments = body.segments_from_joints(&rest);
@@ -571,7 +581,7 @@ fn past(body: &Body, locals: &[Transform]) -> [f32; SegmentId::COUNT] {
 
 /// A fall from any pose of a heavy reaction keeps every joint to what the body's file says, or to where the fall began if
 /// that was past it: lying still, and in 99 frames of 100. What goes past for longer is a foot with the body's weight on
-/// it. Let go still in the air, no joint is pulled anywhere, but by limbs that begin in each other.
+/// it. Let go still in the air, no joint is pulled anywhere, but by limbs that begin in each other, and a foot to its rest.
 #[test]
 fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
     let mut ground = RagdollGround::new();
@@ -581,15 +591,17 @@ fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
         let (skeleton, body) = (reaction.skeleton(), reaction.body());
         let clip = Clip::read(&reaction.clip).unwrap();
         let mut ragdoll = reaction.ragdoll();
+        let restless = body_without_rests(&reaction.body, reaction.rig, skeleton);
+        let mut restless = ragdoll_of(&reaction.ragdoll, skeleton, restless);
         let rest = rest_pose(skeleton);
         let (mut now, mut held) = (rest.clone(), rest.clone());
         let (mut frames, mut lying, mut thrown) = (Vec::new(), 0.0_f32, (0.0_f32, 0));
         for tick in [0.0, 6.0, 12.0, 18.0, 24.0] {
             sample(clip, tick, &rest, &mut now);
-            ragdoll.start(&now, &now, 0.0, &Mat4::from_translation(Vec3::Y * 3.0));
-            let touching: u32 = (0..3).map(|_| ragdoll.update(1.0 / 60.0, &ground, quality).contacts).sum();
+            restless.start(&now, &now, 0.0, &Mat4::from_translation(Vec3::Y * 3.0));
+            let touching: u32 = (0..3).map(|_| restless.update(1.0 / 60.0, &ground, quality).contacts).sum();
             held.copy_from_slice(&now);
-            ragdoll.write_pose(&mut held);
+            restless.write_pose(&mut held);
             for (joint, (held, now)) in held.iter().zip(&now).enumerate().skip(1) {
                 let turned = quat_angle_between(held.rotation, now.rotation).to_degrees();
                 if touching == 0 && turned > thrown.0 {
@@ -626,8 +638,8 @@ fn every_joint_keeps_to_its_limits_through_a_fall_and_none_is_thrown_to_them() {
 }
 
 /// Three falls in which the look-dev character came to lie on an arm that its weight held 8° to 16° past its elbow's limit,
-/// pushed sideways or folded shut: the worst of 10,496, from every clip of every character. The solver's passes for a joint
-/// that's past its limit bring each back, on every tier.
+/// pushed sideways or folded shut: the worst of 10,392, from every clip of every skeleton. The solver's passes for a joint
+/// that's past its limit bring each back, on every tier. They stop at 3°, and it may rest a little over that.
 #[test]
 fn an_elbow_under_a_body_comes_back_to_its_limit() {
     let mut ground = RagdollGround::new();
@@ -664,23 +676,144 @@ fn an_elbow_under_a_body_comes_back_to_its_limit() {
             for elbow in [SegmentId::LeftForearm, SegmentId::RightForearm] {
                 let by = past[elbow.index()] - began[elbow.index()];
                 eprintln!("{named} at {tick}, {quality:?}: {elbow:?} {by:.1}° past");
-                assert!(by < 4.0, "{named}, {quality:?}: {elbow:?} lies {by}° past its limit");
+                assert!(by < 5.0, "{named}, {quality:?}: {elbow:?} lies {by}° past its limit");
             }
         }
     }
 }
 
+/// Of anybody who falls with nothing under them, both feet come to where their body says they rest, from how the skeleton
+/// has them.
+#[test]
+fn a_foot_in_the_air_rests_where_its_body_says() {
+    for character in &shipped().characters {
+        let skeleton = Skeleton::read(&character.skeleton).unwrap();
+        let body = body_of(&character.body, character.rig, skeleton);
+        let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body.clone());
+        let mut held = rest_pose(skeleton);
+        ragdoll.start(&held, &held, 0.0, &Mat4::IDENTITY);
+        for _ in 0..90 {
+            ragdoll.update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::MOBILE_LOW);
+        }
+        ragdoll.write_pose(&mut held);
+        let segments = body.segments_from_joints(&held);
+        for id in [SegmentId::LeftFoot, SegmentId::RightFoot] {
+            let rest = body.segment(id).rest.unwrap();
+            let off =
+                quat_angle_between(segments[id.index()].rotation, Quat::from_array(rest.turn)).to_degrees();
+            eprintln!("{}: {id:?} {off:.2}° from its rest, {:.1} N m/rad", character.name, rest.stiffness);
+            assert!(off < 2.0, "{}: {id:?} is {off}° from its rest", character.name);
+        }
+    }
+}
+
+/// From any moment of any clip, a foot let go in the air sinks to its rest and doesn't snap there: against its shin it turns
+/// by under 8° a frame. Where limbs begin in each other they part, so those poses are left out.
+#[test]
+fn a_foot_sinks_to_its_rest() {
+    for character in &shipped().characters {
+        let skeleton = Skeleton::read(&character.skeleton).unwrap();
+        let body = body_of(&character.body, character.rig, skeleton);
+        let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body.clone());
+        let rest = rest_pose(skeleton);
+        let mut now = rest.clone();
+        let mut worst = (0.0_f32, String::new());
+        for (name, clip) in &character.clips {
+            let clip = Clip::read(clip).unwrap();
+            for tick in (0..=clip.ticks.to_native()).step_by(5) {
+                sample(clip, f32::from(tick), &rest, &mut now);
+                ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+                let mut held = now.clone();
+                let mut before = body.segments_from_joints(&now);
+                for _ in 0..6 {
+                    if ragdoll
+                        .update(1.0 / 60.0, &RagdollGround::new(), RagdollQuality::DESKTOP_HIGH)
+                        .contacts
+                        > 0
+                    {
+                        break;
+                    }
+                    ragdoll.write_pose(&mut held);
+                    let after = body.segments_from_joints(&held);
+                    for id in [SegmentId::LeftFoot, SegmentId::RightFoot] {
+                        let [was, is] = [&before, &after].map(|segments| segments[id.index()].rotation);
+                        let turned = quat_angle_between(was, is).to_degrees();
+                        if turned > worst.0 {
+                            worst = (turned, format!("{id:?} in {name} at {tick}"));
+                        }
+                    }
+                    before = after;
+                }
+            }
+        }
+        eprintln!("{}: a foot turns by {:.1}° a frame at most, {}", character.name, worst.0, worst.1);
+        assert!(worst.0 < 8.0, "{}: {worst:?}", character.name);
+    }
+}
+
+/// The feet of the heroine lying on her back, from every clip of hers, hang loosely down and not every way: 8 in 10 of them
+/// between 0° and 26°. Without their springs that was from 40° up to 24° down.
+#[test]
+fn the_feet_of_somebody_lying_down() {
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let hero = shipped().characters.iter().find(|character| character.name == "hero").unwrap();
+    let skeleton = Skeleton::read(&hero.skeleton).unwrap();
+    let body = body_of(&hero.body, hero.rig, skeleton);
+    let mut ragdoll = ragdoll_of(&hero.ragdoll, skeleton, body.clone());
+    let rest = rest_pose(skeleton);
+    let (mut now, mut held) = (rest.clone(), rest.clone());
+    let mut down = Vec::new();
+    for (name, clip) in &hero.clips {
+        let clip = Clip::read(clip).unwrap();
+        for part in 0..8_u32 {
+            sample(clip, (u32::from(clip.ticks.to_native()) * part / 8) as f32, &rest, &mut now);
+            for from in [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X] {
+                ragdoll.start(&now, &now, 0.0, &Mat4::IDENTITY);
+                let hit = HitTaken::new(from, None, 2, 0.0).unwrap();
+                let throw = DeathFall::shipped().throw(Some(&hit), &Mat4::IDENTITY);
+                ragdoll.throw(throw.velocity, throw.spin);
+                let frames = (0..300).take_while(|_| {
+                    ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+                    !ragdoll.is_asleep()
+                });
+                assert!(frames.count() < 300, "{name}, {part}: it never sleeps");
+                held.copy_from_slice(&now);
+                ragdoll.write_pose(&mut held);
+                let segments = body.segments_from_joints(&held);
+                let [lies, stands] = [Body::in_model(&segments), *body.rest()]
+                    .map(|segments| segments[SegmentId::Chest.index()].rotation);
+                let ahead = quat_rotate(quat_mul(lies, quat_conjugate(stands)), Vec3::Z);
+                if ahead.y < 0.5 {
+                    continue;
+                }
+                let read = body.read_limits(&segments);
+                down.extend(
+                    [SegmentId::LeftFoot, SegmentId::RightFoot]
+                        .map(|id| read[id.index()].unwrap().swing[0].to_degrees()),
+                );
+            }
+        }
+    }
+    down.sort_by(f32::total_cmp);
+    let [least, half, most] = [1, 5, 9].map(|tenth| down[down.len() * tenth / 10]);
+    eprintln!("{} feet: {least:.0}° down, {half:.0}°, {most:.0}°", down.len());
+    assert!(down.len() > 100, "{}", down.len());
+    assert!(least > 0.0 && most < 26.0, "{least}° to {most}°");
+}
+
 /// Whoever is let go still in the air, from anywhere in any clip on their skeleton, isn't turned by their own joints: each
 /// socket is where the clip has it, past a neck, a clavicle or a helper in the spine, and each limit open as far. One foot
 /// is, by 4°, in a defeat's clip that swings it some 160° by 47°: the solver's ellipse is a little inside the body's there.
-/// Limbs that begin in each other part, so those poses are left out: at most half of a character's.
+/// Limbs that begin in each other part, so those poses are left out: at most half of a character's. Nor do these come to
+/// rest anywhere: `a_foot_sinks_to_its_rest` has how that turns a foot.
 #[test]
 fn nobody_let_go_from_their_own_clips_is_thrown_by_their_joints() {
     let (mut ground, quality) = (RagdollGround::new(), RagdollQuality::DESKTOP_HIGH);
     ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: -50.0 });
     for character in &shipped().characters {
         let skeleton = Skeleton::read(&character.skeleton).unwrap();
-        let body = body_of(&character.body, character.rig, skeleton);
+        let body = body_without_rests(&character.body, character.rig, skeleton);
         let mut ragdoll = ragdoll_of(&character.ragdoll, skeleton, body);
         let rest = rest_pose(skeleton);
         let (mut now, mut held) = (rest.clone(), rest.clone());

@@ -6,7 +6,7 @@
 
 #![expect(clippy::print_stderr, reason = "each case's ticks back is the figure the row owes")]
 
-use sapphire_body::{SegmentId, SegmentStrength};
+use sapphire_body::{JointRest, SegmentId, SegmentStrength};
 use sapphire_body_pose::{CharacterPose, HitTaken, Transform};
 use sapphire_math::det::{mat4_inverse, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Vec2, Vec3};
@@ -29,12 +29,17 @@ const QUALITIES: [RagdollQuality; 4] = [
 
 /// The humanoid's pose and its ragdoll, not started.
 fn humanoid() -> (CharacterPose, Ragdoll) {
+    humanoid_whose_feet_rest(None)
+}
+
+fn humanoid_whose_feet_rest(foot: Option<JointRest>) -> (CharacterPose, Ragdoll) {
     let (skeleton, bones) = humanoid::humanoid(0);
     let bytes = skeleton.to_cooked().expect("cooked");
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-    let ragdoll = Ragdoll::new(&profile, held::person(&pose).into(), &pose).expect("a valid profile");
+    let body = held::person_whose_feet_rest(&pose, foot).into();
+    let ragdoll = Ragdoll::new(&profile, body, &pose).expect("a valid profile");
     (pose, ragdoll)
 }
 
@@ -446,6 +451,36 @@ fn let_loose_a_powered_ragdoll_falls_and_sleeps() {
     assert!(slept.is_some(), "it never slept");
     let low = ragdoll.bodies().map(|(middle, _)| middle.y).fold(f32::INFINITY, f32::min);
     assert!(low < 0.3, "it lies on the floor: its lowest body at {low} m");
+}
+
+/// Muscles hold a powered body's feet, so where they'd rest by themselves changes nothing, to the bit, until it's let loose.
+#[test]
+fn a_reaction_never_feels_the_rest() {
+    let turn = quat_from_axis_angle(Vec3::X, 0.3).to_array();
+    let (pose, mut plain) = humanoid();
+    let (_, mut resting) = humanoid_whose_feet_rest(Some(JointRest { turn, stiffness: 6.0 }));
+    let rest = pose.rest().to_vec();
+    let mut wanted = rest.clone();
+    let mut frame = |ticks: f32| {
+        let place = target(&rest, (ticks, Vec3::Y), &mut wanted);
+        [&mut plain, &mut resting].map(|ragdoll| {
+            if ticks == 0.0 {
+                ragdoll.start_powered((&wanted, &wanted, 0.0), &place, &place);
+                ragdoll.strike(Vec3::Z * -2.0, Vec3::X * -2.0);
+            } else if ticks == 30.0 {
+                ragdoll.let_loose();
+            }
+            ragdoll.drive_toward(&wanted, &place);
+            ragdoll.update(1.0 / 60.0, &no_ground(), RagdollQuality::DESKTOP_HIGH);
+            ragdoll.bodies().collect::<Vec<_>>()
+        })
+    };
+    for ticks in 0..30 {
+        let [plain, resting] = frame(ticks as f32);
+        assert_eq!(plain, resting, "tick {ticks}");
+    }
+    let [plain, resting] = frame(30.0);
+    assert_ne!(plain, resting, "loose, its feet go to where they rest");
 }
 
 /// Started again to fall, without being let loose, it falls to the bit as one that no drive ever held.

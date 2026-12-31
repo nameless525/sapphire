@@ -6,6 +6,7 @@
 //! - [`fit`]: the 18 capsules in that skin.
 //! - [`anchors`]: the 67 places on it that a contact can name.
 //! - [`limits`]: how far each segment turns, as far as the kind's own clips turn it.
+//! - [`rests`]: where a loose foot comes to rest.
 //! - [`parts`]: its measures, its strength, where it gives and which of its parts can meet.
 //! - [`report`]: how well it all fits, for whoever tunes it.
 //!
@@ -35,7 +36,7 @@ use sapphire_assets::ragdoll::{CookedRagdoll, RagdollAssetError};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton, SkeletonError};
 use sapphire_body::{
-    AnchorId, BodyAnchor, BodyProxy, Capsule, EffectorId, FitSource, MAX_SOFT_REGIONS, Physique,
+    AnchorId, BodyAnchor, BodyProxy, Capsule, EffectorId, FitSource, JointRest, MAX_SOFT_REGIONS, Physique,
     PhysiqueError, ProxyId, Segment, SegmentBinding, SegmentId, line_distance,
 };
 use sapphire_reflect::Versioned;
@@ -55,14 +56,15 @@ pub mod limits;
 pub mod masses;
 pub mod parts;
 pub mod report;
+pub mod rests;
 pub mod rig;
 pub mod skin;
 
 /// Reading the body document. Bump it whenever the same document changes a profile differently.
-pub const IMPORTER: Stage = Stage { name: "body document", version: 2 };
+pub const IMPORTER: Stage = Stage { name: "body document", version: 3 };
 /// The fit and the `.sphysique` writer. Bump it whenever they write other bytes, or another report, for the same
 /// mesh, skeleton, ragdoll, clips and document.
-pub const COOKER: Stage = Stage { name: "sphysique", version: 4 };
+pub const COOKER: Stage = Stage { name: "sphysique", version: 5 };
 
 /// A mesh's body profile, beside it.
 pub const RECIPE: Recipe =
@@ -483,15 +485,16 @@ pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
             format!("{} soft regions, and a body has at most {MAX_SOFT_REGIONS}", soft.len()),
         ));
     }
+    let segments = SegmentId::ALL.iter().map(|&id| {
+        let bound = &limits[id.index()].bound;
+        Ok(segment(&body, &capsules, id, bound, rests::rest(&body, id, bound, document)?))
+    });
     let physique = Physique {
         rig: source.rig,
         joint_count: source.skeleton.len() as u16,
         fit: if fitted { FitSource::Mesh } else { FitSource::RigOnly },
         measures: parts::measures(&body, &skin, &capsules, &places),
-        segments: SegmentId::ALL
-            .iter()
-            .map(|&id| segment(&body, &capsules, id, &limits[id.index()]))
-            .collect(),
+        segments: segments.collect::<Result<_, MakeError>>()?,
         joint_paths: body.joint_paths.clone(),
         proxies: ProxyId::ALL.iter().map(|&id| proxy(&body, id, &capsules[id.index()])).collect(),
         anchors: places
@@ -513,7 +516,8 @@ fn segment(
     body: &rig::Body,
     capsules: &[Capsule; fit::PROXIES],
     id: SegmentId,
-    limit: &limits::Widened,
+    limit: &limits::Bound,
+    rest: Option<JointRest>,
 ) -> Segment {
     let part = body.segment(id);
     let binding = match part.moves {
@@ -538,7 +542,8 @@ fn segment(
         inertia: inertia.map(|about| about as f32),
         inertia_turn: turn.to_array().map(|part| part as f32),
         com_offset: array(part.frame.local(part.center)),
-        limit: limit.bound.cooked(),
+        limit: limit.cooked(),
+        rest,
         pose_weight: parts::pose_weight(id),
     }
 }
@@ -816,6 +821,65 @@ mod tests {
         assert_eq!((swing, twist), ([0.0, right_angle, 0.0, 0.0], [0.0, right_angle]));
     }
 
+    /// How far down each foot of `made` rests, in degrees, and its spring's stiffness.
+    fn feet(made: &Made) -> [Option<(f64, f32)>; 2] {
+        [SegmentId::LeftFoot, SegmentId::RightFoot].map(|id| {
+            let foot = &made.physique.segments[id.index()];
+            let rest = foot.rest?;
+            // Against how it stands, where its toes point ahead: the skeleton's own rest.
+            let [stands, rests] = [made.body.segment(id).frame.rotation, {
+                let shin = made.body.segment(id.parent().expect("a shin")).frame.rotation;
+                shin * glam::DQuat::from_array(rest.turn.map(f64::from))
+            }];
+            let toes = rests * stands.conjugate() * DVec3::Z;
+            Some((libm::atan2(-toes.y, toes.z).to_degrees(), rest.stiffness))
+        })
+    }
+
+    /// Both feet hang by 22.5° on a spring that lets none sag by over a tenth of a radian, and nothing else rests anywhere.
+    /// A document sets either number, for both sides unless they differ.
+    #[test]
+    fn a_foot_comes_to_rest_with_its_toes_down() {
+        let figure = figure();
+        let made = |data: &str| {
+            let made = figure.try_make(&[], &document(data)).unwrap_or_else(|error| panic!("{error}"));
+            made.physique.to_cooked().expect("still a profile");
+            made
+        };
+        let near = |foot: Option<(f64, f32)>, down: f64, stiffness: f64| {
+            let foot = foot.expect("it rests");
+            assert!((foot.0 - down).abs() < 0.01 && (f64::from(foot.1) - stiffness).abs() < 1e-3, "{foot:?}");
+        };
+        let plain = made("");
+        let resting: Vec<_> =
+            plain.physique.segments.iter().filter(|segment| segment.rest.is_some()).collect();
+        assert_eq!(
+            resting.iter().map(|segment| segment.id).collect::<Vec<_>>(),
+            [SegmentId::LeftFoot, SegmentId::RightFoot]
+        );
+        let pull = |made: &Made, id: SegmentId| {
+            let foot = made.body.segment(id);
+            foot.mass * 9.81 * (foot.center - made.body.pivot(id)).length()
+        };
+        let own = pull(&plain, SegmentId::LeftFoot) * 10.0;
+        feet(&plain).into_iter().for_each(|foot| near(foot, 22.5, own));
+
+        feet(&made("masses: {LeftFoot: 3.0}")).into_iter().for_each(|foot| near(foot, 22.5, 3.0 * own));
+        feet(&made("resting: {LeftFoot: (down: 10.0)}")).into_iter().for_each(|foot| near(foot, 10.0, own));
+        feet(&made("resting: {RightFoot: (stiffness: 2.0)}"))
+            .into_iter()
+            .for_each(|foot| near(foot, 22.5, 2.0));
+        assert_eq!(feet(&made("resting: {LeftFoot: (stiffness: 0.0)}")), [None; 2]);
+        let [left, right] = feet(&made("asymmetric: true, resting: {LeftFoot: (down: -5.0)}"));
+        near(left, -5.0, own);
+        near(right, 22.5, own);
+        // One that may not go so far rests at its limit.
+        let stiff = "SwingTwist(swing: (-10.0, 8.0, -10.0, 10.0), twist: (-5.0, 5.0))";
+        let [left, right] = feet(&made(&format!("limits: {{LeftFoot: {stiff}}}")));
+        near(left, 8.0, own);
+        near(right, 22.5, own);
+    }
+
     #[test]
     fn a_document_that_a_body_cannot_have_is_refused_by_its_field() {
         let figure = figure();
@@ -869,6 +933,9 @@ mod tests {
             // The chest's, and one far off the segment it hangs from.
             ("masses: {LeftClavicle: 20.0}", "masses.LeftClavicle"),
             ("masses: {Head: 60.0}", "masses.Head"),
+            // Past what a foot goes, or past what the document lets it.
+            ("resting: {LeftFoot: (down: 60.0)}", "resting.LeftFoot.down"),
+            ("resting: {RightFoot: (down: -60.0)}", "resting.RightFoot.down"),
         ] {
             match figure.try_make(&[], &document(data)).map(|_| ()) {
                 Err(MakeError::Document(PhysiqueDocumentError::Invalid { field: named, .. })) => {

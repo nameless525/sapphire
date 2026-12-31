@@ -121,6 +121,7 @@ fn body<'a>(next: &mut impl FnMut(&str) -> SplitWhitespace<'a>) -> (Body, Pose) 
             inertia_turn: Quat::IDENTITY.to_array(),
             com_offset: [0.0; 3],
             limit,
+            rest: None,
             pose_weight,
         }
     });

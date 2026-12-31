@@ -165,6 +165,7 @@ pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
         inertia_turn: [0.0, 0.0, 0.0, 1.0],
         com_offset: [0.0; 3],
         limit: limit(id),
+        rest: None,
         pose_weight: POSE_WEIGHTS[id.index()],
     });
     let proxies = ProxyId::ALL.iter().map(|&id| {

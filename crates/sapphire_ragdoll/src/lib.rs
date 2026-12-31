@@ -36,6 +36,9 @@
 //! An open limit still holds what a blow or a wall does to the limb: it reaches the pose and goes no further. The solver
 //! makes a joint anew only when its limit has moved.
 //!
+//! While nobody holds it, a joint that its body gives a rest sinks there on the body's spring: a slack foot's toes hang
+//! down. A powered one's muscles hold it, so it feels none.
+//!
 //! # Time and sleep
 //!
 //! The clock is the owner's: a frame of 0 seconds (a frozen clock, hitstop) steps nothing and the pose holds to the
@@ -69,15 +72,16 @@ mod rig;
 use sapphire_body::{Blow, Body, Frame, JointLimit, Link, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{
-    held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_rotate, spin,
+    held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
+    spin,
 };
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, Led, MAX_GROUND_PIECES,
-    MAX_PARTS, MOST_SLACK, Near, Part, PartSet, PartState, Pull, REACH, damp_joints, is_back, off_target,
-    pull,
+    MAX_PARTS, MOST_SLACK, Near, Part, PartSet, PartState, Pull, REACH, damp_joints, ease, is_back,
+    off_target, pull,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
@@ -88,7 +92,8 @@ pub use reactions::{RagdollReactions, RagdollReactionsError, ReactionTiming};
 pub use rig::MAX_FRAME_SECONDS;
 use rig::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
-    MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig, swept_box,
+    MIN_FRAME_SECONDS, REST_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig,
+    swept_box,
 };
 
 const _: () = assert!(MAX_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND_PIECES);
@@ -442,6 +447,10 @@ impl Ragdoll {
         let mut pushing = false;
         for count in 1..=steps {
             self.limbs.damp(step, settling, self.touching, self.powered);
+            // A powered one's muscles hold it.
+            if !self.powered {
+                self.limbs.ease(step);
+            }
             let hold = self.powered.then(|| {
                 let (position, rotation) = self.drive(step, count as f32 / steps as f32);
                 Led { part: 0, position, rotation }
@@ -651,6 +660,8 @@ struct HeldJoint {
     seat: Frame,
     /// The parent body's turn in its segment, and the child's.
     turns: [Quat; 2],
+    /// Where the child's segment comes to rest in its parent's, and its spring's stiffness, if it does.
+    rest: Option<(Quat, f32)>,
 }
 
 impl Held {
@@ -671,8 +682,10 @@ impl Held {
         let held = |joint: &RagdollJoint| {
             let [parent, child] = [joint.parent, joint.child].map(|body| &rig.bodies()[usize::from(body)]);
             let link = body.link(own(parent.joint)?, own(child.joint)?)?;
-            limit_of(&body.segment(link.segment()).limit)?;
-            Some(HeldJoint { link, seat: link.seat(&segments), turns: [parent.turn, child.turn] })
+            let segment = body.segment(link.segment());
+            limit_of(&segment.limit)?;
+            let rest = segment.rest.map(|rest| (Quat::from_array(rest.turn), rest.stiffness));
+            Some(HeldJoint { link, seat: link.seat(&segments), turns: [parent.turn, child.turn], rest })
         };
         let same = same && rig.weighed();
         let joints = same.then(|| rig.joints().iter().map(held).collect::<Option<Vec<_>>>()).flatten();
@@ -844,6 +857,19 @@ impl Limbs {
 
     fn places(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
         self.states.iter().map(|body| (body.position, body.rotation))
+    }
+
+    /// Turns each joint that comes to rest somewhere toward it, by the body's spring.
+    fn ease(&mut self, step: f32) {
+        for (held, joint) in self.held.joints.iter().zip(&self.joints) {
+            let Some((rest, stiffness)) = held.rest else { continue };
+            // From the segments, as the body has it, to the two bodies.
+            let above = quat_mul(quat_conjugate(held.turns[0]), held.seat.rotation);
+            let rest = quat_normalize(quat_mul(quat_mul(above, rest), held.turns[1]));
+            let states = self.states.get_disjoint_mut([joint.parent, joint.child]);
+            let parts = [&self.parts[joint.parent], &self.parts[joint.child]];
+            ease(parts, states.expect("a joint is between two bodies"), rest, stiffness, REST_SECONDS, step);
+        }
     }
 
     /// Slows how each joint's two bodies turn against each other, and every body. A powered one's root is led.

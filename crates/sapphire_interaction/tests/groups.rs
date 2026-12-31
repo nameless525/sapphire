@@ -1527,6 +1527,118 @@ fn what_a_leaver_keeps_fades() {
     }
 }
 
+/// A frame as the stage has it: what somebody keeps is laid on their clip, one of `clips`, before they're posed. Gives how
+/// far each went.
+fn frame_with_kept(stage: &mut Stage, clips: &[Pose], kept: &mut Vec<(Who, Kept)>) -> Vec<f32> {
+    let before: Vec<_> = stage.actors.iter().map(|actor| actor.drawn).collect();
+    stage.groups.settle(|who, left| kept.push((who, left)));
+    kept.retain_mut(|(who, kept)| {
+        let actor = &mut stage.actors[who.number as usize];
+        actor.clip = clips[who.number as usize];
+        kept.lay_on(&actor.body, &mut actor.clip, TICK)
+    });
+    stage.frame(TICK);
+    // Whoever is in no group is drawn as they're posed.
+    for (number, actor) in stage.actors.iter_mut().enumerate() {
+        if stage.groups.seat(who(number as u64)).is_none() {
+            actor.drawn = actor.clip;
+        }
+    }
+    stage.actors.iter().zip(&before).map(|(actor, before)| farthest(stage, before, &actor.drawn)).collect()
+}
+
+/// The hand that held them is still letting go of their ghost, and that goes early: they come back to the group, with a new
+/// hold or without and perhaps at another size, or both of them do, or somebody else needs the ghost's place. Or there's none
+/// at all, as they're somewhere else at once.
+#[test]
+fn nobody_jumps_when_a_ghost_goes_early() {
+    #[derive(Clone, Copy, Debug)]
+    enum Goes {
+        Back { holds: bool },
+        BackAnotherSize,
+        BothBack,
+        ForSomebodyElse,
+        Moved,
+    }
+    let shoulder = |[a, b]: [MemberKey; 2]| grip(1, (a, "palm_r"), (b, "shoulder_top_l"), 0);
+    type Hold<'a> = &'a dyn Fn([MemberKey; 2]) -> Request;
+    let holds: [(f32, Hold<'_>); 2] = [(0.75, &handshake), (0.5, &shoulder)];
+    let back =
+        [Goes::Back { holds: false }, Goes::Back { holds: true }, Goes::BackAnotherSize, Goes::BothBack];
+    for goes in back.into_iter().chain([Goes::ForSomebodyElse, Goes::Moved]) {
+        for ((far, hold), after) in holds.iter().flat_map(|hold| [0, 1, 5, 12].map(|after| (hold, after))) {
+            // Two more pairs for whoever needs a full house, and those who come later, all of them far away.
+            let pairs = [(4.0, 0.0, 0.0), (4.0, 0.5, PI), (6.0, 0.0, 0.0), (6.0, 0.5, PI)];
+            let aside = pairs.into_iter().chain((4..7).map(|place| (2.0 * place as f32, 0.0, 0.0)));
+            let places: Vec<_> = [(0.0, 0.0, 0.0), (0.0, *far, PI)].into_iter().chain(aside).collect();
+            let mut stage = Stage::new(&places);
+            let mut clips: Vec<_> = stage.actors.iter().map(|actor| actor.clip).collect();
+            let first = if matches!(goes, Goes::ForSomebodyElse) { 6 } else { 2 };
+            let (group, members) = stage.together(&(0..first).collect::<Vec<_>>());
+            stage.frame(TICK);
+            let held = hold([members[0], members[1]]);
+            let mut wishes = vec![held];
+            for (number, pair) in (2..).zip(members[2..].chunks(2)) {
+                wishes.push(grip(number, (pair[0], "palm_r"), (pair[1], "shoulder_top_l"), 0));
+            }
+            stage.want(group, &wishes);
+            stage.until("met", |stage| stage.happened(What::Met(key(group, &held))));
+            stage.frames(5);
+            let mut kept = Vec::new();
+            let mut went = Vec::new();
+            let is_moved = matches!(goes, Goes::Moved);
+            stage.groups.tear(who(1), if is_moved { Torn::Moved } else { Torn::Forced });
+            if is_moved {
+                stage.actors[1].root = root(0.0, -20.0, 0.0);
+            }
+            for _ in 0..after {
+                went.push(frame_with_kept(&mut stage, &clips, &mut kept));
+            }
+            let ended = What::Ended(key(group, &held), Why::Torn);
+            assert!(is_moved || !stage.happened(ended), "the ghost is still held");
+            match goes {
+                Goes::Moved => {}
+                Goes::Back { holds } => {
+                    let back = stage.join(group, 1);
+                    if holds {
+                        let again = but(hold([members[0], back]), |spec| spec.generation = 1);
+                        stage.want(group, &[again]);
+                    }
+                }
+                Goes::BackAnotherSize => {
+                    kept.clear();
+                    stage.resize(1, 0.8);
+                    clips[1] = stage.actors[1].clip;
+                    let back = stage.join(group, 1);
+                    stage.want(group, &[but(hold([members[0], back]), |spec| spec.generation = 1)]);
+                }
+                Goes::BothBack => {
+                    stage.groups.tear(who(0), Torn::Forced);
+                    let _ = [0, 1].map(|number| stage.join(group, number));
+                }
+                Goes::ForSomebodyElse => {
+                    // Eight places: three ghosts, those who held them, and two who are new. None is left for the last.
+                    [3, 5].into_iter().for_each(|number| stage.groups.tear(who(number), Torn::Forced));
+                    (6..9).for_each(|number| _ = stage.join(group, number));
+                }
+            }
+            for tick in after..20 {
+                went.push(frame_with_kept(&mut stage, &clips, &mut kept));
+                assert!(tick > after || stage.happened(ended), "{goes:?}: the ghost has gone");
+            }
+            // Who's somewhere else at once, or another size, does jump. Two who are both back, one with a hand still on the
+            // other, are parted while what they kept fades.
+            let (watched, paces) = match goes {
+                Goes::Moved | Goes::BackAnotherSize => (1, 1.05),
+                Goes::BothBack => (2, 2.0),
+                _ => (places.len(), 1.05),
+            };
+            let fastest = went.iter().flat_map(|went| &went[..watched]).copied().fold(0.0, f32::max);
+            assert!(fastest < paces * Kept::MOST_WAY, "{goes:?}, {far} m, after {after}: {fastest} m a tick");
+        }
+    }
+}
+
 /// Everybody's pose after a handshake is taken and held, with the two moved by `x` and `z` from where they were.
 fn held_at(x: f32, z: f32) -> [Pose; 2] {
     let mut stage = Stage::new(&[(x, z, 0.0), (x, z + 0.75, PI)]);

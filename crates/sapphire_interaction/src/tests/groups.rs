@@ -2195,20 +2195,31 @@ fn a_heap_costs_nobody_beside_it_their_hold() {
     assert!(trouble > 5, "only {trouble} heaps were any");
 }
 
+/// How far past its limit the joint is that's farthest, in radians. A clip that's past one itself widens it.
+fn past_a_limit(actor: &Actor) -> f32 {
+    let limits = actor.body.limits_widened_to(&actor.clip);
+    let read = actor.body.read_limits(&actor.drawn);
+    let own = |s: usize| limits[s] == actor.body.segment(SegmentId::ALL[s]).limit;
+    let past = (0..read.len()).filter(|&s| own(s)).filter_map(|s| read[s]).map(|read| read.past());
+    past.fold(0.0, f32::max)
+}
+
 /// Somebody joins 10 to 60 cm from one of three who stand hand in hand. Those near make room and take the others along by the
 /// hand, and those stay closed on the way, with clips that stand still and that play. Everybody gets there too: no two stay
-/// on the wrong side of their hands.
+/// on the wrong side of their hands. And no joint pays for it: one may be past its limit for a moment, but it comes back.
 #[test]
 fn hands_stay_together_while_somebody_is_made_room_for() {
     let mut dice = people::Dice(21);
     let (mut moved, mut widest) = (0, 0.0_f32);
     // Of these somebody comes to rest on the other side of their hands.
     let turns_back = (true, 2.694_476_6, 0.117_584_586, -1.696_452_1);
+    // And of these an ankle, whose limit is broken in every tick by the step that goes first.
+    let drifts = (true, 0.367_463_68, 0.162_264_08, 2.100_014_2);
     let drawn = (0..80).map(|run| {
         let (round, share) = (PI * dice.next(), dice.next());
         (run % 2 == 1, round, 0.10 + 0.50 * share * share, PI * dice.next())
     });
-    for (run, (plays, round, far, yaw)) in std::iter::once(turns_back).chain(drawn).enumerate() {
+    for (run, (plays, round, far, yaw)) in [turns_back, drifts].into_iter().chain(drawn).enumerate() {
         let (sine, cosine) = sin_cos(round);
         let newcomer = (far * sine, far * cosine, yaw);
         let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.75, 0.0, 0.0), (1.5, 0.0, 0.0), newcomer]);
@@ -2232,12 +2243,18 @@ fn hands_stay_together_while_somebody_is_made_room_for() {
         (0..90).for_each(|_| frame(&mut stage));
         let before = stage.actors[0].drawn;
         let joins = stage.join(group, 3);
+        let mut in_a_row = 0;
         for tick in 0..90 {
             frame(&mut stage);
             let gap = |one: usize| stage.gap((one, "palm_l"), (one + 1, "palm_r"));
             let open = gap(0).max(gap(1));
             assert!(open < 0.02, "{run}, {far} m away, {tick}: {open} m");
             widest = widest.max(open);
+            let bent = stage.actors[..3].iter().map(past_a_limit).fold(0.0, f32::max);
+            assert!(bent < 0.35, "{run}, {far} m away, {tick}: {bent} past a limit");
+            // How far it is for a single tick hangs on next to nothing. That it lasts doesn't.
+            in_a_row = if bent > 0.05 { in_a_row + 1 } else { 0 };
+            assert!(in_a_row < 4, "{run}, {far} m away, {tick}: {bent} past a limit, for {in_a_row} ticks");
         }
         moved += usize::from(apart(&stage.actors[0].drawn, &before) > 0.05);
         if !plays && !stage.happened(What::Waits(joins)) {

@@ -67,7 +67,7 @@ pub(crate) struct Work<R> {
     back: Vec<Moves<R>>,
     /// What each row's number should change by, besides what [`Self::back`] does.
     wanted: Vec<R>,
-    /// The rows whose being in force or not is wrong.
+    /// The rows whose being in force or not is wrong. While a step is taken [in order](held), those it puts in force.
     wrong: Vec<u16>,
     /// How many rounds the rest of the solve may take to put them right.
     spare: usize,

@@ -4,12 +4,17 @@
 //! on to each other while their clips play need a bit of every step to stay closed, and don't get it because a third has
 //! nowhere left to go. So such a step is taken in this order instead, each as far as the pace lets it:
 //!
-//! 1. what closes the contacts that hold, by those whom they join, together;
-//! 2. the limits, and what keeps two apart, which takes the whole part;
+//! 1. what closes the contacts that hold two people together, by those two;
+//! 2. what closes the others that hold, such as a planted sole, the limits, and what keeps two apart, which takes the whole
+//!    part;
 //! 3. the rest: back toward the targets, and what a contact that's still on its way pulls.
 //!
 //! The first two are the least steps that change their own rows as the whole one does, and nothing else that's in force. A
-//! contact on its way doesn't go first, or a hand that has to come round somebody would go straight at them.
+//! contact on its way doesn't go first, or a hand that has to come round somebody would go straight at them. Nor does a
+//! sole: the ankle would pay for it, far past its limit, as somebody is pushed over.
+//!
+//! **A limit that's broken is in force here,** as far as there's room, also where it isn't in the whole step. There the rest of the step brings the
+//! joint back, and here that may be cut off, tick after tick.
 
 use super::{Taken, Work};
 use crate::figure::{Moves, SEGMENTS};
@@ -30,16 +35,17 @@ const HALVED: usize = 4;
 /// Which rows a [least step](Work::least) changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum First {
-    /// Those of the contacts that hold.
+    /// Those of the contacts that hold two people together.
     Holds,
-    /// The limits and what keeps two apart as well.
+    /// Those of the others that hold, the limits and what keeps two apart as well.
     AndApart,
 }
 
 impl<R: Real> Work<R> {
-    /// Whether a contact that holds would be left open by those `held` back, a bit each, who take `shares` of the step.
+    /// Whether a contact that holds two people together would be left open by those `held` back, a bit each, who take
+    /// `shares` of the step.
     pub(super) fn would_open(&self, held: u8, shares: &[R; MEMBERS]) -> bool {
-        self.rows.holding(R::of(HOLDS)).any(|(aim, off)| {
+        self.rows.holding(R::of(HOLDS)).filter(|(aim, _)| aim.joins_two()).any(|(aim, off)| {
             let on = aim.movers().into_iter().flatten().map(|on| on.member());
             let least = on.filter(|&m| held >> m & 1 != 0).fold(R::ONE, |least, m| least.min(shares[m]));
             off * (R::ONE - least) > R::of(MAY_OPEN)
@@ -151,6 +157,7 @@ impl<R: Real> Work<R> {
         // The rows' pulls change places with what's wanted meanwhile, for which there's no other room.
         self.wanted.clear();
         self.wanted.extend(self.rows.list.iter().map(|row| row.push.change(&motion, &self.step)));
+        self.rows.take_up_broken_limits(&mut self.wrong);
         self.rows.keep_wanted(&mut self.wanted, R::of(HOLDS), first == First::AndApart);
         for (row, wanted) in self.rows.list.iter_mut().zip(&mut self.wanted) {
             std::mem::swap(&mut row.pull, wanted);
@@ -163,6 +170,9 @@ impl<R: Real> Work<R> {
         }
         for (row, pull) in self.rows.list.iter_mut().zip(self.wanted.drain(..)) {
             row.pull = pull;
+        }
+        for &at in &self.wrong {
+            self.rows.list[usize::from(at)].on = false;
         }
         self.matrix.forget();
         let most = R::of(STEP_MOVE);

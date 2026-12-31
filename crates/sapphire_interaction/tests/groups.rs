@@ -1965,6 +1965,9 @@ fn whoever_joins_comes_from_their_clip() {
 }
 
 /// The same with no new clip after the first frame: the group doesn't rest before what's drawn is where the answer is.
+///
+/// A solve stops with about a millimetre to go, so two ways there end up to 2.5 mm apart, by changes that mean nothing. A
+/// group that rests while what's drawn is behind ends 57 mm off, and one that rests before its solves do 30 cm.
 #[test]
 fn whoever_joins_arrives_without_a_new_clip() {
     for turn in 0..12_u8 {
@@ -1978,7 +1981,7 @@ fn whoever_joins_arrives_without_a_new_clip() {
         };
         let (still, anew) = (run(true), run(false));
         for (one, other) in still.iter().zip(&anew) {
-            assert!(apart(one, other) < 2e-3, "{turn}: {} m from there", apart(one, other));
+            assert!(apart(one, other) < 5e-3, "{turn}: {} m from there", apart(one, other));
         }
     }
 }

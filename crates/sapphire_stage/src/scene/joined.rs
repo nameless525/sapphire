@@ -96,6 +96,10 @@ impl Scene {
     /// newest goes first where two holds need one hand, the game's ([`Source::Runtime`]) before a scene's
     /// ([`Source::Authored`]), and the other waits and comes back.
     ///
+    /// **Each call is a hold of its own,** of the same people too: whoever wants to keep one keeps its key, and doesn't ask
+    /// again while it lasts. Nor does it look at how they stand to each other. With the partner's back turned a handshake
+    /// closes behind their back, so whoever offers a hand sees to that.
+    ///
     /// With an error nothing has changed. It says whether to ask again.
     pub fn hold(&mut self, how: Name, who: &[Entity], by: Source) -> Result<HoldKey, HoldError> {
         let hold = named(how).ok_or(Never::NoSuchHold)?;
@@ -114,8 +118,8 @@ impl Scene {
         self.joined.here().is_some_and(|joins| joins.let_go(hold))
     }
 
-    /// What became of the holds in the last frame, and in the calls before it. **The simulation reads none of it**
-    /// ([`HoldEvent`]).
+    /// What became of the holds in the last frame, and in the calls before it. It's to be read once a frame: whoever reads it
+    /// with every step misses some, or has it twice. **The simulation reads none of it** ([`HoldEvent`]).
     #[must_use]
     pub fn hold_events(&self) -> &[HoldEvent] {
         match &self.joined {

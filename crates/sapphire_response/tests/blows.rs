@@ -612,13 +612,8 @@ fn an_origin_that_moves_is_not_seen() {
     }
 }
 
-/// How far somebody may be from where they'd be without others there, in metres and degrees, `off` being how far a push has them
-/// from their pose. Alone they fade once they're home, and among others they go on until all are.
-fn may_differ(off: (f32, f32)) -> (f32, f32) {
-    if off.0 < 0.005 && off.1 < 3.0 { (0.005, 3.0) } else { (2e-4, 0.05) }
-}
-
-/// Everybody may be struck at once, and whoever meets nobody goes as they would alone.
+/// Everybody may be struck at once, and whoever meets nobody goes as they would alone. All bodies go together, so beside each is
+/// whoever is home last.
 #[test]
 fn six_at_once_go_as_each_alone() {
     let clip = |slot: u8| {
@@ -637,27 +632,29 @@ fn six_at_once_go_as_each_alone() {
         for actor in &mut stage.actors {
             actor.blow = Some(blow(usize::from(actor.key.slot() as u8 % 3), 0));
         }
-        let mut drawn = Vec::new();
+        let (mut drawn, mut awake) = (Vec::new(), 0);
         for _ in 0..70 {
             stage.frame(TICK);
-            drawn.push(stage.actors.iter().map(|actor| (actor.drawn, actor.off())).collect::<Vec<_>>());
+            awake += usize::from(stage.response.is_awake());
+            drawn.push(stage.actors.iter().map(|actor| actor.drawn).collect::<Vec<_>>());
         }
         assert!(!stage.response.is_awake());
-        drawn
+        (drawn, awake)
     };
-    let all = run(&[0, 1, 2, 3, 4, 5]);
+    let (all, _) = run(&[0, 1, 2, 3, 4, 5]);
+    let last = (0..6).max_by_key(|&slot| run(&[slot]).1).expect("six");
     let body = people::person(1.0);
     for slot in 0..6 {
-        let alone = run(&[slot]);
+        let (alone, _) = if slot == last { run(&[slot]) } else { run(&[slot, last]) };
         for (tick, (all, alone)) in all.iter().zip(&alone).enumerate() {
-            let (way, turn) = apart(&body, &all[usize::from(slot)].0, &alone[0].0);
-            let most = may_differ(alone[0].1);
-            assert!(way < most.0 && turn < most.1, "{slot} in tick {tick}: {way} m, {turn}°");
+            let (way, turn) = apart(&body, &all[usize::from(slot)], &alone[0]);
+            assert!(way < 2e-4 && turn < 0.05, "{slot} in tick {tick}: {way} m, {turn}°");
         }
     }
 }
 
 /// Whoever is struck while others recoil jolts nobody who doesn't hold them, and whoever goes takes nothing of the others' along.
+/// Somebody else is struck last in either run, so that all bodies go at the same time.
 #[test]
 fn others_come_and_go_unseen() {
     let run = |with_others: bool| {
@@ -668,7 +665,7 @@ fn others_come_and_go_unseen() {
                 pose
             }
         };
-        let actors = (0..3).map(|slot| Actor::new(slot, 1.0, clip(slot))).collect();
+        let actors = (0..4).map(|slot| Actor::new(slot, 1.0, clip(slot))).collect();
         let mut stage = Stage::new(actors);
         stage.frames(10);
         stage.actors[0].blow = Some(blow(1, 0));
@@ -677,7 +674,8 @@ fn others_come_and_go_unseen() {
         stage.frames(3);
         stage.actors[2].blow = with_others.then(|| blow(2, 2));
         stage.frames(2);
-        stage.actors.truncate(2);
+        stage.actors.remove(2);
+        stage.actors[2].blow = Some(blow(2, 0));
         stage.frames(60);
         stage
     };
@@ -685,8 +683,7 @@ fn others_come_and_go_unseen() {
     let body = &alone.actors[0].body;
     for (tick, (a, b)) in alone.ticks.iter().zip(&among.ticks).enumerate() {
         let (way, turn) = apart(body, a, b);
-        let most = may_differ(alone.offs[tick]);
-        assert!(way < most.0 && turn < most.1, "tick {tick}: {way} m, {turn}°");
+        assert!(way < 2e-4 && turn < 0.05, "tick {tick}: {way} m, {turn}°");
     }
     assert!(!among.response.is_awake());
 }

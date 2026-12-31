@@ -221,7 +221,7 @@ fn struck(
     let rest = rest_pose(reaction.skeleton());
     // Moving as `keep_motion` has it: from the pose it holds, still.
     sample(clip, 0.0, &rest, now);
-    ragdoll.start_powered((now, now, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY, reactions.drives());
+    ragdoll.start_powered((now, now, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY);
     let blow = reactions.strike(&HitTaken::new(from, None, 2, 0.0).unwrap(), &Mat4::IDENTITY);
     ragdoll.strike(blow.velocity, blow.spin);
     let ReactionTiming { least, count } = reactions.timing(reaction.lands.is_some());

@@ -1,6 +1,6 @@
-//! How a powered heavy-hit reaction holds a struck body (M6 A12): a `RagdollReactions` document, the drives
-//! that pull a ragdoll back to its graph's pose, the blow that strikes it, how soon it must be back and how it
-//! hands the pose back. Presentation's only, so no replay takes them.
+//! How a powered heavy-hit reaction holds a struck body (M6 A12): a `RagdollReactions` document, the blow that strikes
+//! it, how soon it must be back and how it hands the pose back. How hard each joint pulls it there is its segment's own.
+//! Presentation's only, so no replay takes them.
 
 use std::sync::OnceLock;
 
@@ -13,21 +13,9 @@ use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
 use crate::fall::blow_in_world;
-use crate::rig::BodyGroup;
 
 /// The shipped numbers (see [`RagdollReactions::shipped`]).
 const SHIPPED: &str = include_str!("../default_ragdoll_reactions.ron");
-
-/// How hard a powered ragdoll's joints pull a body group toward its target (M6 A12).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RagdollDrive {
-    /// How fast each joint turns its child back, in hertz: the drive's angular frequency over 2π, whatever
-    /// the body's mass. 0.5 to 30.
-    pub frequency: f32,
-    /// Its damping ratio: 1 comes back with no overshoot, less swings past. 0 to 4.
-    pub damping: f32,
-}
 
 /// When a powered reaction must be back on its pose, in ticks of the move it plays (60 a second).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,18 +28,14 @@ pub struct ReactionTiming {
     pub count: u32,
 }
 
-/// The drives, the blow, the counts and the hand-back of a powered heavy-hit reaction: a `RagdollReactions`
-/// document, version 1 (M6 A12). An enemy kind's `heavy` and `poise_break` reactions (by the names its move
+/// The blow, the counts and the hand-back of a powered heavy-hit reaction: a `RagdollReactions`
+/// document, version 2 (M6 A12). An enemy kind's `heavy` and `poise_break` reactions (by the names its move
 /// set gives) are powered; a reaction's move with a `body_land` cue (a knockdown) is anchored at that landing,
 /// any other at the blow.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TypePath)]
 #[type_path = "sapphire::anim"]
 #[serde(deny_unknown_fields)]
 pub struct RagdollReactions {
-    /// The drives by group: the torso (the hips, the spine, the chest and the head), the arms and the legs.
-    pub torso: RagdollDrive,
-    pub arms: RagdollDrive,
-    pub legs: RagdollDrive,
     /// The blow's speed along its push across the ground, given the spine, the chest and the head, in metres
     /// a second, by its weight (light, medium, heavy). 0 to 12.
     pub strike: [f32; 3],
@@ -70,8 +54,8 @@ pub struct RagdollReactions {
 }
 
 impl Versioned for RagdollReactions {
-    /// 1: M6 A12.
-    const VERSION: u32 = 1;
+    /// 1: M6 A12. 2: how hard each joint pulls is the body's to say, and no longer here.
+    const VERSION: u32 = 2;
 }
 
 /// A ragdoll reactions document that can't be used.
@@ -108,10 +92,6 @@ impl RagdollReactions {
                 Err(RagdollReactionsError::OutOfRange { field, value, least, most })
             }
         };
-        for (field, drive) in [("torso", self.torso), ("arms", self.arms), ("legs", self.legs)] {
-            ranged(field, drive.frequency, 0.5, 30.0)?;
-            ranged(field, drive.damping, 0.0, 4.0)?;
-        }
         for value in self.strike {
             ranged("strike", value, 0.0, 12.0)?;
         }
@@ -124,15 +104,6 @@ impl RagdollReactions {
         ranged("near", self.near, 0.001, 0.5)?;
         ranged("near_degrees", self.near_degrees, 0.1, 90.0)?;
         Ok(())
-    }
-
-    /// The drives by [`BodyGroup`], as [`crate::Ragdoll::start_powered`] takes them.
-    #[must_use]
-    pub fn drives(&self) -> [RagdollDrive; 3] {
-        let mut drives = [self.torso; 3];
-        drives[BodyGroup::Arms.index()] = self.arms;
-        drives[BodyGroup::Legs.index()] = self.legs;
-        drives
     }
 
     /// When a reaction must be back on its pose: [`Self::from_landing`] for a move that lands, else
@@ -172,6 +143,8 @@ mod tests {
         ));
         let unknown = SHIPPED.replacen("twist:", "spin: 1.0,\n        twist:", 1);
         assert!(RagdollReactions::from_ron(&unknown).is_err(), "an unknown field is refused");
+        let old = SHIPPED.replacen("version: 2", "version: 1", 1);
+        assert!(RagdollReactions::from_ron(&old).is_err(), "so is one that says how hard its joints pull");
         let late = SHIPPED.replacen("least: ", "least: 9", 1);
         assert!(RagdollReactions::from_ron(&late).is_err(), "the least past the count is refused");
     }
@@ -189,8 +162,6 @@ mod tests {
         assert_eq!(strike.spin, Vec3::ZERO);
         let left = HitTaken::new(Vec2::new(1.0, 0.0), None, 0, 0.0).expect("a hit");
         assert_eq!(reactions.strike(&left, &Mat4::IDENTITY).spin.y, -reactions.twist);
-        let drives = reactions.drives();
-        assert_eq!(drives[BodyGroup::Legs.index()], reactions.legs);
         assert_eq!(reactions.timing(true), reactions.from_landing);
     }
 }

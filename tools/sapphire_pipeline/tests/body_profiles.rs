@@ -110,23 +110,23 @@ fn field(text: &str, key: &str) -> f64 {
 #[test]
 fn the_cooked_bodies_are_the_same_bytes_everywhere() {
     let pins = [
-        ("VRM1_Constraint_Twist_Sample", "c6243b349c0d00c6559e32fc2e44bba7bc1a748268446a8decbe5d0c3b99ea50"),
+        ("VRM1_Constraint_Twist_Sample", "76cb3312e720b8b15046c66fe10f40d1c9492b239fad08bdc8d37ee63304156c"),
         (
             "boss 322aa57e-957d-45f1-8d51-0c1d80f5d1d6",
-            "14a353034e7530bdd5bb637c3b2bbefe1cb30a6d4827fcadf0a6621dc1f4a60e",
+            "cb76ce017b85528ca89f1f04c057fbd978263e2c2433f92e73ec9056cf6ea479",
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "f4c2ad6a04915e604d4106a5aae309d433470a4a1d1beff5d54b5bf09ac964fd",
+            "af7118f3c6f5b4cb862f05c776538e39d18c2b1b398e20ce37d510d53f441057",
         ),
-        ("character", "87f7d16228269b2f6094b6d5547ef705b5ab9c73b36f10b9c4b2cc2b233a0ef2"),
-        ("dockhand", "24b6c965fad3f5cd6ebaf7d6f6535df7533bbd5e74eaa55ee8394a1effbeea6c"),
-        ("ember_lancer", "af72eaee3aaee0ee150fa8465d050c91b4fa0ad3b1da54684f20d46747ce4ba3"),
-        ("hero", "f87f8bd7eccb3c3c4da0896b8974809748a2f2082df33452c4e9f7b4cc1fd7ac"),
-        ("lady", "834147acb3ad7e1a25ebf4b62aae84013b9fe2071964f4bb060d0e921ec569d6"),
-        ("lancer", "97e1884cea3a02bb5ce9707c1b24f80fafe9ade33516614d89b49764168beb3e"),
-        ("porter", "c6b8ba13a886aca99b51994868a5224707157113415d2ecb14da2c782bcc3484"),
-        ("wren", "e5d8cf4b2c05912699ebff1d70820716c9ad26faba19f7aea2613f98f2360c95"),
+        ("character", "78f1168804e8974024f69e7fae33998cc93d10703570e7fe698eefb2d6ec95fd"),
+        ("dockhand", "125d3b92ec56033cbf598604cdd749cf9f599faa470ad53a9aaf1628a91d2535"),
+        ("ember_lancer", "9eb617d75d7f20105c2355da2e9831fe50c71bada308582fbe7354ecf9aa476f"),
+        ("hero", "49e6822ec35cd741593ca9bd7ba4f76727db4c0cb8034928ba817d205b6f459c"),
+        ("lady", "fccdcea0713637617c21aec1149625406495101e1b5e076d20bed9b6aa499d81"),
+        ("lancer", "4d973830cae81a9cee3fdf87233d327b802a6ed4fd9be87186ba53043b6fc39d"),
+        ("porter", "42f333f692cf91dc5f74e3faf2e382cd849af4190c64a46ef874318bfc23d6c8"),
+        ("wren", "1b2d29e338a5ea85f5329426c6bb71d6aa2cd2b951d722487c41075bc4dda67c"),
     ];
     let cooked: Vec<_> =
         shipped().iter().map(|body| (body.name.as_str(), blake3::hash(&body.bytes).to_hex())).collect();

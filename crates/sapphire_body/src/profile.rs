@@ -115,7 +115,8 @@ pub enum SegmentBinding {
     FixedParent { translation: [f32; 3], rotation: [f32; 4] },
 }
 
-/// How hard a segment holds its pose: a damped spring about its pivot.
+/// How hard a segment holds its pose: a damped spring about its pivot. It's the one place that says so, for every solver
+/// that pulls a body to a pose.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct SegmentStrength {
@@ -245,8 +246,9 @@ pub struct Physique {
 }
 
 impl Versioned for Physique {
-    /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own.
-    const VERSION: u32 = 2;
+    /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own. 3: a segment's strength is
+    /// what a ragdoll pulls it by, and those cooked before were never tried on one.
+    const VERSION: u32 = 3;
 }
 
 /// A body profile that can't be read.

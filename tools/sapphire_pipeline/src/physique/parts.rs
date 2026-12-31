@@ -112,24 +112,31 @@ pub fn inertia(body: &Body, capsules: &[Capsule; PROXIES], id: SegmentId) -> ([f
     (about, (segment.frame.rotation.conjugate() * axes).normalize())
 }
 
-/// How hard segment `id` holds its pose. Its torque holds three times the weight of all that hangs from its joint,
-/// straight out.
+/// How hard segment `id` holds its pose, for every solver that pulls a body to one: the legs hold their stance harder than
+/// the upper body reels. When a struck body must be back (`RagdollReactions`) is tuned to these.
+///
+/// Its torque holds three times the weight of all that hangs from its joint, straight out.
 pub fn strength(body: &Body, id: SegmentId) -> SegmentStrength {
     let frequency_hz = match id {
-        SegmentId::Pelvis | SegmentId::Abdomen | SegmentId::Chest => 8.0,
-        SegmentId::LeftClavicle
-        | SegmentId::RightClavicle
-        | SegmentId::LeftUpperArm
-        | SegmentId::RightUpperArm => 9.0,
-        SegmentId::Neck
-        | SegmentId::Head
-        | SegmentId::LeftForearm
-        | SegmentId::RightForearm
-        | SegmentId::LeftThigh
+        SegmentId::LeftThigh
         | SegmentId::RightThigh
         | SegmentId::LeftShin
-        | SegmentId::RightShin => 10.0,
-        SegmentId::LeftHand | SegmentId::RightHand | SegmentId::LeftFoot | SegmentId::RightFoot => 12.0,
+        | SegmentId::RightShin
+        | SegmentId::LeftFoot
+        | SegmentId::RightFoot => 6.0,
+        SegmentId::Pelvis
+        | SegmentId::Abdomen
+        | SegmentId::Chest
+        | SegmentId::Neck
+        | SegmentId::Head
+        | SegmentId::LeftClavicle
+        | SegmentId::RightClavicle
+        | SegmentId::LeftUpperArm
+        | SegmentId::RightUpperArm
+        | SegmentId::LeftForearm
+        | SegmentId::RightForearm
+        | SegmentId::LeftHand
+        | SegmentId::RightHand => 4.0,
     };
     let (mass, center) = body.subtree(id);
     // A pelvis is near the middle of all it holds, and would have no lever at all.
@@ -320,8 +327,8 @@ mod tests {
         let hand = mass(SegmentId::LeftHand);
         let arm = mass(SegmentId::LeftForearm) + hand;
         for (id, torque, frequency) in [
-            (SegmentId::LeftForearm, 3.0 * 9.81 * arm * 0.15, 10.0),
-            (SegmentId::LeftHand, 3.0 * 9.81 * hand * 0.05, 12.0),
+            (SegmentId::LeftForearm, 3.0 * 9.81 * arm * 0.15, 4.0),
+            (SegmentId::LeftHand, 3.0 * 9.81 * hand * 0.05, 4.0),
         ] {
             let found = strength(&body, id);
             assert!(close(f64::from(found.max_torque), torque), "{id:?}: {}, not {torque}", found.max_torque);

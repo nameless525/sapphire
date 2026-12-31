@@ -474,7 +474,7 @@ pub struct PoweredReaction {
     pub lands: Option<f64>,
     /// The blow, as [`Ragdoll::strike`] takes it.
     pub strike: Blow,
-    /// The drives, the counts and the hand-back.
+    /// The counts and the hand-back.
     pub reactions: RagdollReactions,
 }
 
@@ -853,9 +853,8 @@ impl RagdollDriver {
         (world_from_model, placed_before): (&Mat4, &Mat4),
         ground: &Ground,
     ) {
-        let drives = reaction.reactions.drives();
         let moving = (pose.locals(), &self.motion.before[..], seconds);
-        self.ragdoll.start_powered(moving, world_from_model, placed_before, drives);
+        self.ragdoll.start_powered(moving, world_from_model, placed_before);
         self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
         self.powered = Some(Powered { reaction, phase: Phase::Driving, shown: 0.0 });
         self.events.started = true;

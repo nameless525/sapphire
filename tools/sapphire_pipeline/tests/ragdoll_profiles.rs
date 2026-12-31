@@ -33,8 +33,7 @@ use sapphire_pipeline::cook::{self, Cook, CookOptions};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::refusal::Refusal;
 use sapphire_ragdoll::{
-    BodyGroup, BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
-    RagdollShape,
+    BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
 };
 use sapphire_serialize::cooked::AlignedVec;
 
@@ -400,12 +399,27 @@ fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds
     }
 }
 
+/// The parts of a body, whose bodies are counted.
+const TRUNK: usize = 0;
+const ARM: usize = 1;
+const LEG: usize = 2;
+
+fn part_of(id: SegmentId) -> usize {
+    use SegmentId as S;
+    match id {
+        S::Pelvis | S::Abdomen | S::Chest | S::Neck | S::Head => TRUNK,
+        S::LeftClavicle | S::LeftUpperArm | S::LeftForearm | S::LeftHand => ARM,
+        S::RightClavicle | S::RightUpperArm | S::RightForearm | S::RightHand => ARM,
+        S::LeftThigh | S::LeftShin | S::LeftFoot | S::RightThigh | S::RightShin | S::RightFoot => LEG,
+    }
+}
+
 /// The target a powered ragdoll of `profile` drives toward at `ticks` (M6 A12), turned a quarter about up: still,
 /// the rest pose; moving, as `sapphire_ragdoll`'s own tests move theirs (as a reaction's clip moves
 /// under its drives), its first torso body's joint above the root (the spine) swaying forward and back, its
 /// arms' first bodies (hung from the torso) lifting, and walked at 1 m/s along +Z and turning about up.
 fn target_of(
-    (profile, groups): (&RagdollProfile, &[BodyGroup]),
+    (profile, segments): (&RagdollProfile, &[SegmentId]),
     rest: &[Transform],
     (ticks, moving): (f32, bool),
     locals: &mut [Transform],
@@ -417,12 +431,12 @@ fn target_of(
         let joint = usize::from(profile.bodies[body].joint);
         locals[joint].rotation = quat_mul(rest[joint].rotation, quat_from_axis_angle(axis, angle));
     };
-    if let Some(spine) = (1..groups.len()).find(|&body| groups[body] == BodyGroup::Torso) {
+    if let Some(spine) = (1..segments.len()).find(|&body| part_of(segments[body]) == TRUNK) {
         turn(spine, Vec3::X, sway);
     }
     for joint in &profile.joints {
         let (parent, child) = (usize::from(joint.parent), usize::from(joint.child));
-        if groups[child] == BodyGroup::Arms && groups[parent] == BodyGroup::Torso {
+        if [parent, child].map(|body| part_of(segments[body])) == [TRUNK, ARM] {
             turn(child, Vec3::Z, 0.5 * sway);
         }
     }
@@ -443,9 +457,8 @@ struct Struck {
 }
 
 /// Each shipped kind's slowest return to a moving pose (ticks after the blow: the count for those back
-/// by it, a few ticks' room past 42 for the warrior's and the bosses' skeletons, handed back late) and its
-/// bodies by group (torso, arms, legs), by the start of its name: a body whose groups a rest-pose rule
-/// misreads (feet wide enough to read as arms, forearms in close enough to read as torso) changes the latter.
+/// by it, a few ticks' room past 42 for the warrior's and the bosses' skeletons, handed back late) and how many
+/// bodies its torso, arms and legs have, by the start of its name.
 const PINNED_POWERED: [(&str, f32, [usize; 3]); 6] = [
     ("warrior", 46.0, [4, 4, 6]),
     ("lancer", 20.0, [4, 4, 6]),
@@ -482,8 +495,8 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
         let profile = cooked.profile();
         let pose = cooked.pose();
         let mut ragdoll = Ragdoll::new(&profile, cooked.body(), &pose).expect("a valid profile");
-        let groups = ragdoll.groups().to_vec();
-        let figure = (&profile, &groups[..]);
+        let segments = ragdoll.segments().to_vec();
+        let figure = (&profile, &segments[..]);
         let rest = pose.rest().to_vec();
         let (mut now, mut before) = (rest.clone(), rest.clone());
         let (mut slowest, mut slowest_moving, mut following) = (0.0_f32, 0.0_f32, (0.0_f32, 0.0_f32));
@@ -501,7 +514,7 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
                             let placed_before = target_of(figure, &rest, (-tick, moving), &mut before);
                             let placed = target_of(figure, &rest, (0.0, moving), &mut now);
                             let start = (&now[..], &before[..], 1.0 / frames);
-                            ragdoll.start_powered(start, &placed, &placed_before, reactions.drives());
+                            ragdoll.start_powered(start, &placed, &placed_before);
                             let hit = HitTaken::new(from, None, 2, 0.0).expect("a hit");
                             let blow = reactions.strike(&hit, &placed);
                             ragdoll.strike(blow.velocity, blow.spin);
@@ -550,8 +563,8 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
                 }
             }
         }
-        let grouped = |group| groups.iter().filter(|&&each| each == group).count();
-        let grouped = [grouped(BodyGroup::Torso), grouped(BodyGroup::Arms), grouped(BodyGroup::Legs)];
+        let grouped =
+            [TRUNK, ARM, LEG].map(|part| segments.iter().filter(|&&id| part_of(id) == part).count());
         eprintln!(
             "{} powered: back on a still pose {slowest} ticks after a heavy blow at worst, of {count}; on a moving \
              one {slowest_moving}, following it from the count within {:.1} cm and {:.1} degrees; bodies by \
@@ -560,7 +573,7 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
             following.0 * 100.0,
             following.1.to_degrees(),
         );
-        // Each kind's worst on a moving pose, pinned with a few ticks' room, and its bodies' groups.
+        // Each kind's worst on a moving pose, pinned with a few ticks' room, and how many bodies each part has.
         let (moving_at_most, groups_pinned) = PINNED_POWERED
             .iter()
             .find(|(name, ..)| cooked.name.starts_with(name))

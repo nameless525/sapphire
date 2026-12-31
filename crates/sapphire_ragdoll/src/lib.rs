@@ -46,8 +46,11 @@
 //!
 //! While powered, every body but the root is pulled toward its target's turn in the world's space, on the body alone
 //! and not on its parent too as a joint's torque would: a pull that turned the parent back set the chain swinging,
-//! and nothing in a reaction needs the momentum kept. The root is held on the target's root. There is no gravity: its
-//! muscles carry its weight. Contacts still hold, and it never settles or sleeps.
+//! and nothing in a reaction needs the momentum kept. How hard is its segment's own ([`Segment::strength`]), whatever
+//! else pulls that body to a pose. The root is held on the target's root. There is no gravity: its muscles carry its
+//! weight. Contacts still hold, and it never settles or sleeps.
+//!
+//! [`Segment::strength`]: sapphire_body::Segment::strength
 //!
 //! # The same bits
 //!
@@ -81,12 +84,12 @@ use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
 
 pub use fall::{DeathFall, DeathFallError};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
-pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
+pub use reactions::{RagdollReactions, RagdollReactionsError, ReactionTiming};
+pub use rig::MAX_FRAME_SECONDS;
 use rig::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
     MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig, swept_box,
 };
-pub use rig::{BodyGroup, MAX_FRAME_SECONDS};
 
 const _: () = assert!(MAX_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND_PIECES);
 
@@ -186,8 +189,7 @@ pub struct Ragdoll {
     ground: Vec<RagdollShape>,
     ground_holds: bool,
     started: bool,
-    /// While powered, the drives by group.
-    powered: Option<[RagdollDrive; 3]>,
+    powered: bool,
     /// Each body's target relative to the origin, as the last [`Self::drive_toward`] set it, and as the frame before
     /// consumed it.
     targets: Vec<(Vec3, Quat)>,
@@ -219,7 +221,7 @@ impl Ragdoll {
             ground: Vec::with_capacity(MAX_GROUND_SHAPES),
             ground_holds: false,
             started: false,
-            powered: None,
+            powered: false,
             targets: vec![(Vec3::ZERO, Quat::IDENTITY); count],
             targets_from: vec![(Vec3::ZERO, Quat::IDENTITY); count],
             targets_move: vec![(Vec3::ZERO, Vec3::ZERO); count],
@@ -258,23 +260,22 @@ impl Ragdoll {
         self.started = self.figure.start(&self.limbs.desc(&self.limbs.placed()), &self.limbs.states).is_ok();
         self.ground_holds = false;
         self.touching = PartSet::default();
-        self.powered = None;
+        self.powered = false;
         self.joints_moved = 0;
         self.rest.wake(self.limbs.places());
     }
 
     /// [`Self::start_moving`], powered (M6 A12): from now on each joint pulls toward the pose the last
-    /// [`Self::drive_toward`] gave by `drives` (by [`BodyGroup`]), and the root body is held on that pose's
-    /// root; until a target is given, the pose it starts from is the target. Allocates nothing.
+    /// [`Self::drive_toward`] gave, as hard as its segment does, and the root body is held on that pose's root; until a
+    /// target is given, the pose it starts from is the target. Allocates nothing.
     pub fn start_powered(
         &mut self,
         (now, before, seconds): (&[Transform], &[Transform], f32),
         world_from_model: &Mat4,
         before_world_from_model: &Mat4,
-        drives: [RagdollDrive; 3],
     ) {
         self.start_moving(now, before, seconds, world_from_model, before_world_from_model);
-        self.powered = Some(drives);
+        self.powered = true;
         self.targets.iter_mut().zip(self.limbs.places()).for_each(|(target, place)| *target = place);
         self.targets_from.copy_from_slice(&self.targets);
         self.targets_move.fill((Vec3::ZERO, Vec3::ZERO));
@@ -285,7 +286,7 @@ impl Ragdoll {
     /// Whether it is powered: started by [`Self::start_powered`] and not let loose since.
     #[must_use]
     pub fn is_powered(&self) -> bool {
-        self.started && self.powered.is_some()
+        self.started && self.powered
     }
 
     /// The pose a powered ragdoll's drives pull toward from its next frame: `target`, the locals of a pose
@@ -333,7 +334,7 @@ impl Ragdoll {
     /// its drives stop, its root has its mass again, and its limits open as far as its bodies stand. Wakes it. Allocates
     /// nothing.
     pub fn let_loose(&mut self) {
-        if self.powered.take().is_none() {
+        if !std::mem::take(&mut self.powered) {
             return;
         }
         if self.started {
@@ -386,12 +387,6 @@ impl Ragdoll {
         &self.limbs.held.segments
     }
 
-    /// Each body's drive group, in the profile's order.
-    #[must_use]
-    pub fn groups(&self) -> &[BodyGroup] {
-        self.rig.groups()
-    }
-
     /// Adds a blow's `velocity` and `spin` to the whole ragdoll as one rigid thing: each body moves at
     /// `velocity` and as `spin` about their middle of mass carries it, and turns at `spin`. Wakes it, and
     /// lets a powered one loose first ([`Self::let_loose`]): a throw is a fall.
@@ -430,13 +425,13 @@ impl Ragdoll {
         work.shapes_dropped = ground.dropped();
         work.shapes_dropped += self.stand_on(ground);
         let seconds = min(seconds, MAX_FRAME_SECONDS);
-        let settling = if self.powered.is_none() { self.rest.settling() } else { 0.0 };
+        let settling = if self.powered { 0.0 } else { self.rest.settling() };
         // Just under, so that a sixtieth's rounding doesn't add one.
         let wanted = max((seconds * 120.0 - 1e-3).ceil(), 1.0) as u32;
         let quality = if wanted > 4 { RagdollQuality::LONG_FRAME } else { quality };
         let steps = wanted.min(MAX_STEPS);
         let step = seconds / steps as f32;
-        if self.powered.is_some() {
+        if self.powered {
             for ((from, to), moving) in
                 self.targets_from.iter().zip(&self.targets).zip(&mut self.targets_move)
             {
@@ -446,9 +441,9 @@ impl Ragdoll {
         }
         let mut pushing = false;
         for count in 1..=steps {
-            self.limbs.damp(step, settling, self.touching, self.powered.is_some());
-            let hold = self.powered.map(|drives| {
-                let (position, rotation) = self.drive(&drives, step, count as f32 / steps as f32);
+            self.limbs.damp(step, settling, self.touching, self.powered);
+            let hold = self.powered.then(|| {
+                let (position, rotation) = self.drive(step, count as f32 / steps as f32);
                 Led { part: 0, position, rotation }
             });
             for body in &mut self.limbs.states {
@@ -478,7 +473,7 @@ impl Ragdoll {
             self.touching = done.touching;
             pushing |= !done.touching.is_empty();
         }
-        if self.powered.is_some() {
+        if self.powered {
             // It follows its target, frame by frame, and never settles or sleeps.
             self.targets_from.copy_from_slice(&self.targets);
             return work;
@@ -516,17 +511,18 @@ impl Ragdoll {
         if taken { left_out } else { self.ground.len() as u32 }
     }
 
-    /// Pulls every body but the root toward where its target is `along` the frame, by its group's drive, and returns
+    /// Pulls every body but the root toward where its target is `along` the frame, as hard as its segment does, and returns
     /// where the root is held.
-    fn drive(&mut self, drives: &[RagdollDrive; 3], step: f32, along: f32) -> (Vec3, Quat) {
+    fn drive(&mut self, step: f32, along: f32) -> (Vec3, Quat) {
+        let Held { body, segments, .. } = &self.limbs.held;
         for (joint, &carried) in self.limbs.joints.iter().zip(&self.carried) {
             let child = joint.child;
-            let drive = drives[self.rig.groups()[child].index()];
+            let strength = body.segment(segments[child]).strength;
             let (from, to) = (self.targets_from[child], self.targets[child]);
             let (velocity, spin) = self.targets_move[child];
             let target =
                 PartState { position: to.0, rotation: quat_nlerp(from.1, to.1, along), velocity, spin };
-            let by = Pull::damped(drive.frequency, drive.damping, carried, step);
+            let by = Pull::damped(strength.frequency_hz, strength.damping_ratio, carried, step);
             pull(&self.limbs.parts[child], &mut self.limbs.states[child], &target, &by, step);
         }
         let (from, to) = (self.targets_from[0], self.targets[0]);

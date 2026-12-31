@@ -86,7 +86,6 @@ pub fn physique(rig: AssetId, joint_count: u16, path: impl Fn(SegmentId) -> Vec<
             strength: SegmentStrength {
                 frequency_hz: if is_leg(id) { 6.0 } else { 4.0 },
                 damping_ratio: 1.0,
-                max_torque: 90.0,
             },
             mass: 2.0,
             inertia: [0.02, 0.01, 0.02],

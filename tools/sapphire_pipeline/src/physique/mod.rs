@@ -533,7 +533,7 @@ fn segment(
         parent: id.parent(),
         binding,
         has_solved_translation: id == SegmentId::Pelvis,
-        strength: parts::strength(body, id),
+        strength: parts::strength(id),
         mass: part.mass as f32,
         inertia: inertia.map(|about| about as f32),
         inertia_turn: turn.to_array().map(|part| part as f32),
@@ -614,9 +614,6 @@ mod tests {
         assert!(inertia(SegmentId::Chest)[0] > inertia(SegmentId::LeftForearm)[0] * 5.0);
         let [x, y, z] = inertia(SegmentId::LeftForearm);
         assert!(y < x * 0.5 && y < z * 0.5, "{x} {y} {z}");
-        let holds = |id: SegmentId| read.segments[id.index()].strength.max_torque;
-        assert!(holds(SegmentId::LeftUpperArm) > holds(SegmentId::LeftForearm));
-        assert!(holds(SegmentId::LeftForearm) > holds(SegmentId::LeftHand));
         // The legs hold their stance harder than the rest of it reels.
         let pulls = |id: SegmentId| {
             let strength = read.segments[id.index()].strength;

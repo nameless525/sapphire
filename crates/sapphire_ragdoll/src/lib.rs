@@ -63,11 +63,10 @@ mod maths;
 mod reactions;
 mod rig;
 
-use sapphire_body::{Body, Frame, JointLimit, SegmentBinding, SegmentId};
+use sapphire_body::{Body, Frame, JointLimit, Link};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{
-    held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
-    spin,
+    held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_rotate, spin,
 };
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::Shape;
@@ -654,13 +653,7 @@ struct Held {
 /// A joint as the body has it: a segment's, in the frame of the nearest segment above it that the ragdoll has a body for.
 #[derive(Debug)]
 struct HeldJoint {
-    id: SegmentId,
-    /// The segments between the two, the uppermost first: a clavicle, a neck. No ragdoll has a body for one.
-    between: Vec<SegmentId>,
-    /// Whether a pose can move the child's socket in the parent: a joint lies between the two bodies' own, a segment's or
-    /// a helper. A clip that slides the child's own joint, for squash or stretch, with nothing between isn't seen: no
-    /// shipped clip does.
-    moves: bool,
+    link: Link,
     /// Where what's between puts the child's segment in the parent's, unturned itself, as the pose last given has it.
     seat: Frame,
     /// The parent body's turn in its segment, and the child's.
@@ -680,38 +673,18 @@ impl Held {
             a.translation.distance(b.translation) < SAME_PLACE
                 && quat_angle_between(a.rotation, b.rotation) < SAME_TURN
         });
-        // A segment the ragdoll has a body for: its joint moves both.
-        let own = |id: SegmentId| Some(body.ride(id)).filter(|ride| ride.on == id).map(|ride| ride.joint);
+        // The segment whose own joint it is.
+        let own = |joint| body.segment_of_joint(joint).filter(|&id| body.ride(id).joint == joint);
         let held = |joint: &RagdollJoint| {
             let [parent, child] = [joint.parent, joint.child].map(|body| &rig.bodies()[usize::from(body)]);
-            let id = SegmentId::ALL.iter().copied().find(|&id| own(id) == Some(child.joint))?;
-            let mut between = Vec::new();
-            let mut above = id.parent()?;
-            while own(above) != Some(parent.joint) {
-                between.insert(0, above);
-                above = above.parent()?;
-            }
-            limit_of(&body.segment(id).limit)?;
-            let of_a_joint = |id: SegmentId| match body.segment(id).binding {
-                SegmentBinding::Joint { helpers, .. } => Some(helpers.count),
-                SegmentBinding::FixedParent { .. } => None,
-            };
-            let moves =
-                of_a_joint(id) > Some(0) || between.iter().any(|&between| of_a_joint(between).is_some());
-            let seat = seat(&segments, &between, id);
-            Some(HeldJoint { id, between, moves, seat, turns: [parent.turn, child.turn] })
+            let link = body.link(own(parent.joint)?, own(child.joint)?)?;
+            limit_of(&body.segment(link.segment()).limit)?;
+            Some(HeldJoint { link, seat: link.seat(&segments), turns: [parent.turn, child.turn] })
         };
         let same = same && rig.weighed();
         let joints = same.then(|| rig.joints().iter().map(held).collect::<Option<Vec<_>>>()).flatten();
         Ok(Self { joints: joints.ok_or(RagdollMakeError::OtherSkeleton)?, body })
     }
-}
-
-/// Where the pose `segments` puts `id` in the segment over `between`, but for its own turn. A helper over any of them
-/// counts, since it's in the frame of the segment it leads to.
-fn seat(segments: &[Frame; SegmentId::COUNT], between: &[SegmentId], id: SegmentId) -> Frame {
-    let hangs = Frame { rotation: Quat::IDENTITY, ..segments[id.index()] };
-    between.iter().map(|id| segments[id.index()]).chain([hangs]).fold(Frame::IDENTITY, Frame::then)
 }
 
 /// `limit` as a figure takes it, or `None` for a kind no joint of a ragdoll has.
@@ -722,25 +695,6 @@ fn limit_of(limit: &JointLimit) -> Option<Limit> {
             Some(Limit::LooseHinge { min, max, slack: slack.clamp(LEAST_SLACK, MOST_SLACK), turn })
         }
         JointLimit::Wrist { .. } | JointLimit::Free => None,
-    }
-}
-
-/// A limit that lets a joint go wherever either of the two does. They're one joint's, so of one kind.
-fn either(a: Limit, b: Limit) -> Limit {
-    let wider = |a: [f32; 2], b: [f32; 2]| [min(a[0], b[0]), max(a[1], b[1])];
-    match (a, b) {
-        (Limit::Ball { swing: [a, b, c, d], twist }, Limit::Ball { swing: [e, f, g, h], twist: other }) => {
-            let ([a, b], [c, d]) = (wider([a, b], [e, f]), wider([c, d], [g, h]));
-            Limit::Ball { swing: [a, b, c, d], twist: wider(twist, other) }
-        }
-        (
-            Limit::LooseHinge { min: least, max: most, slack, turn },
-            Limit::LooseHinge { min: low, max: high, slack: other, turn: about },
-        ) => {
-            let [least, most] = wider([least, most], [low, high]);
-            Limit::LooseHinge { min: least, max: most, slack: max(slack, other), turn: wider(turn, about) }
-        }
-        _ => a,
     }
 }
 
@@ -776,16 +730,16 @@ impl Limbs {
     /// start, which takes them all.
     fn carry(&mut self, locals: &[Transform], places: &[(Vec3, Quat)], taken: Option<u32>) {
         let Held { body, joints } = &mut self.held;
-        if !joints.iter().any(|held| held.moves) {
+        if !joints.iter().any(|held| held.link.moves()) {
             return;
         }
         let segments = body.segments_from_joints(locals);
-        for (held, joint) in joints.iter_mut().zip(&mut self.joints).filter(|(held, _)| held.moves) {
+        for (held, joint) in joints.iter_mut().zip(&mut self.joints).filter(|(held, _)| held.link.moves()) {
             let both = (1 << joint.parent) | (1 << joint.child);
             if taken.is_some_and(|taken| taken & both != both) {
                 continue;
             }
-            let seat = seat(&segments, &held.between, held.id);
+            let seat = held.link.seat(&segments);
             if taken.is_some() && seat == held.seat {
                 continue;
             }
@@ -803,30 +757,23 @@ impl Limbs {
             // What no joint of the ragdoll moves stays at rest, where nothing reads it.
             let mut segments = *body.rest();
             for (held, joint) in joints.iter().zip(&self.joints) {
-                let [parent, child] = [(joint.parent, held.turns[0]), (joint.child, held.turns[1])]
+                let turns = [(joint.parent, held.turns[0]), (joint.child, held.turns[1])]
                     .map(|(body, turn)| quat_mul(places[body].1, quat_conjugate(turn)));
-                let above = quat_mul(parent, held.seat.rotation);
-                segments[held.id.index()].rotation = quat_normalize(quat_mul(quat_conjugate(above), child));
+                segments[held.link.segment().index()].rotation = Link::turn(held.seat.rotation, turns);
             }
             body.limits_widened_to(&segments)
         });
         for (held, joint) in joints.iter().zip(&mut self.joints) {
-            let own = &body.segment(held.id).limit;
-            let (JointLimit::SwingTwist { twist_axis: axis, swing_axis: reference, reference: rest, .. }
-            | JointLimit::Hinge { axis, along: reference, reference: rest, .. }) = *own
-            else {
-                continue;
-            };
-            // As the parent has it and as the child does, which lie together where the joint reads 0.
-            let above = quat_normalize(quat_mul(held.seat.rotation, Quat::from_array(rest)));
-            let of_both = |v: [f32; 3]| {
-                let v = Vec3::from(v);
-                let [parent, child] = held.turns.map(quat_conjugate);
-                [quat_rotate(parent, quat_rotate(above, v)).normalize(), quat_rotate(child, v).normalize()]
-            };
-            (joint.axis, joint.reference) = (of_both(axis), of_both(reference));
-            let limits = widened.iter().filter_map(|widened| limit_of(&widened[held.id.index()]));
-            joint.limit = limits.reduce(either).unwrap_or(joint.limit);
+            let id = held.link.segment();
+            let Some(axes) = body.segment(id).limit.axes(held.seat.rotation) else { continue };
+            // From the segments' frames into the bodies'.
+            let [parent, child] = held.turns.map(quat_conjugate);
+            [joint.axis, joint.reference] = axes.map(|[above, own]| {
+                [quat_rotate(parent, above).normalize(), quat_rotate(child, own).normalize()]
+            });
+            let limits = widened.iter().map(|widened| widened[id.index()]);
+            let limit = limits.reduce(|one, other| one.either(&other));
+            joint.limit = limit.as_ref().and_then(limit_of).unwrap_or(joint.limit);
         }
     }
 

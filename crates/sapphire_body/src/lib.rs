@@ -33,7 +33,8 @@
 //! | | Where a contact's end is, and the hand it occupies | [`Body::anchor`], [`Body::effectors`] |
 //! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
 //! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
-//! | The ragdoll | How far each of its joints goes | [`Body::segment`], [`Body::rest`] |
+//! | The ragdoll | Where each of its joints sits, a clavicle or a neck between, and how far it goes | [`Body::link`], [`Body::segment`], [`Body::rest`] |
+//! | | A limit that yanks no joint while two poses are pulled between | [`Body::limits_widened_to`], [`JointLimit::either`] |
 //! | A group's settle (M7 I5) | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
@@ -76,6 +77,7 @@ mod effector;
 mod frame;
 mod id;
 mod limit;
+mod link;
 mod profile;
 
 /// The tests' plain body, which names this crate as every other's tests do.
@@ -92,6 +94,7 @@ pub use effector::{EffectorId, EffectorMap, EffectorMapError};
 pub use frame::Frame;
 pub use id::{ProxyId, SegmentId};
 pub use limit::{JointLimit, LimitReading, Turn, across, swing_excess, swing_sides};
+pub use link::Link;
 pub use profile::{
     ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, LEAST_RADIUS, MAX_SELF_PAIRS,
     MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_TORQUE, PHYSIQUE_SUB_ASSET, Physique,

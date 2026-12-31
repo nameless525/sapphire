@@ -336,6 +336,15 @@ impl Stage {
         pose.palette().iter().map(|joint: &Affine3A| joint.to_cols_array().map(f32::to_bits)).collect()
     }
 
+    /// Whether each of `frames` draws everybody otherwise than the last.
+    fn moves(&mut self, frames: usize) -> bool {
+        (0..frames).all(|_| {
+            let before: Vec<_> = (0..self.people.len()).map(|who| self.drawn(who)).collect();
+            self.frame(1.0);
+            before.iter().enumerate().all(|(who, before)| self.drawn(who) != *before)
+        })
+    }
+
     fn is_in(&mut self, who: usize) -> bool {
         let Some(who) = self.scene.who(self.people[who].entity) else { return false };
         self.scene.groups_mut().is_some_and(|groups| groups.seat(who).is_some())
@@ -795,6 +804,27 @@ fn a_tiers_caps_wait_for_the_last_group() {
     let groups = stage.scene.groups_mut().expect("there");
     let new = groups.create_group().expect("one");
     assert!(new != old && groups.create_group().is_err(), "one at a time on that tier");
+    assert!(stage.moves(5), "somebody is held for a group that isn't there any more");
+}
+
+/// The last one leaves on another tier, and the game asks for the groups with every step, before the next frame has told
+/// anybody. Everyone goes on moving, and what happened last is still there to read.
+#[test]
+fn whoever_leaves_as_the_tier_changes_goes_on() {
+    let mut stage = Stage::shaking(SWAYS);
+    stage.scene.set_motion_tier(TierId::MobileLow);
+    let whos = [0, 1].map(|who| stage.scene.who(stage.people[who].entity).expect("in a group"));
+    whos.into_iter().for_each(|who| stage.scene.groups_mut().expect("there").part(who));
+    let mut ended = 0;
+    for _ in 0..60 {
+        assert!(stage.moves(1), "somebody stands still");
+        assert!(stage.scene.groups_mut().is_some());
+        let events = stage.scene.group_events();
+        ended += events.iter().filter(|event| event.what == What::GroupEnded).count();
+    }
+    assert_eq!(ended, 1);
+    let groups = stage.scene.groups_mut().expect("there");
+    assert!(groups.create_group().is_ok() && groups.create_group().is_err(), "the new tier's one");
 }
 
 /// The look-dev scene: the script has the two take hands and let go, and whatever else the character plays, the

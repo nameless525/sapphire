@@ -147,11 +147,14 @@ impl Joins {
         &self.groups
     }
 
-    /// The groups to change, with as many as `tier` has. Another tier's caps wait until there's no group.
+    /// The groups to change, with as many as `tier` has. Another tier's caps wait until there's no group, nor anything
+    /// to say of the last one.
     pub(crate) fn groups_mut(&mut self, tier: TierId) -> &mut Groups {
-        if self.caps != caps(tier) && self.groups.groups().is_empty() {
+        if self.caps != caps(tier) && self.groups.groups().is_empty() && self.groups.events().is_empty() {
             let run = self.run + 1;
-            *self = Self { run, groups: Groups::new(run, caps(tier)), ..Self::new(tier) };
+            // Whoever was in a group learns by their seat that they're out, as the next frame begins.
+            let seats = std::mem::take(&mut self.seats);
+            *self = Self { run, groups: Groups::new(run, caps(tier)), seats, ..Self::new(tier) };
         }
         &mut self.groups
     }

@@ -73,8 +73,6 @@ pub struct Free(u32);
 impl Free {
     /// Everything moves.
     pub const ALL: Self = Self(u32::MAX);
-    /// Nothing moves: somebody whose pose is settled elsewhere, to be touched as they stand.
-    pub const NONE: Self = Self(0);
 
     /// The bit past the segments'.
     const ROOT_MOVES: u32 = 1 << SegmentId::COUNT;

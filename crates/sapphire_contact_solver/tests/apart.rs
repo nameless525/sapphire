@@ -364,7 +364,7 @@ fn a_report_says_how_deep_anybody_is() {
     let [told, found] = [bench.solve(&two, 0).deepest, deepest(&two, &two.targets)];
     assert!(found > 0.05 && (told - found).abs() < 1e-4, "{told}, and it's {found}");
     // What nothing here can move isn't anybody's to mend.
-    two.free = vec![Free::NONE; 2];
+    two.free = vec![stock_still(); 2];
     assert_eq!(bench.solve(&two, 8).deepest, 0.0);
 
     let [whole, faint, held] =
@@ -439,7 +439,7 @@ fn nobody_keeps_out_of_a_member_who_is_gone() {
     let hand = scene.grip((0, "palm", Left), (2, "palm", Left));
     let chests = [on(0, 1.0, "chest", Left), on(2, 1.0, "chest", Left)];
     scene.add(Goal { gap: 0.3, ..goal(ContactKind::KeepOut, chests) });
-    scene.free[2] = Free::NONE;
+    scene.free[2] = stock_still();
     let held = whereabouts(&scene.targets, &scene.goals[hand].ends[1]);
 
     let mut without = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0)]);
@@ -483,7 +483,7 @@ fn a_long_step_goes_through_a_member_who_is_gone() {
     let mut reach = |x: f32, z: f32, gone: u8| {
         let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (x, z, 0.0)]);
         scene.goals.retain(|goal| matches!(goal.ends[0], Site::On { member: 0, .. }));
-        (scene.free[1], scene.gone) = (Free::NONE, gone);
+        (scene.free[1], scene.gone) = (stock_still(), gone);
         let there = Place { point: Vec3::new(0.2, 1.3, 0.9), normal: Vec3::Z, tangent: Vec3::Y };
         scene.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Left), Site::At(there)]));
         bench.solve(&scene, 1);
@@ -540,10 +540,7 @@ fn a_keep_out_sets_how_near_two_come() {
             assert!(report.settled && report.deepest < 1e-4, "{asked}, {weight}: {report:?}");
             let wanted = free.max(asked * weight);
             assert!((found - wanted).abs() < 1e-3, "{asked}, {weight}: {found}, not {wanted}");
-            assert!(
-                (met.gap - (asked - found).max(0.0)).abs() < 1e-4 && met.pull == 0.0,
-                "{asked}, {weight}: {met:?}"
-            );
+            assert!((met.gap - (asked - found).max(0.0)).abs() < 1e-4, "{asked}, {weight}: {met:?}");
         }
     }
 
@@ -682,7 +679,7 @@ fn on_one_spot_everybody_still_has_a_pose() {
                 assert!(moved < 0.3, "{places:?}: {moved}, {report:?}");
             }
             let met = (0..scene.goals.len()).map(|goal| bench.out.goal(goal));
-            assert!(report.cost.is_finite() && met.into_iter().all(|met| (met.gap + met.pull).is_finite()));
+            assert!(report.cost.is_finite() && met.into_iter().all(|met| met.gap.is_finite()));
             let first = bits(&scene, &bench, &report);
             let again = bench.solve(&scene, 8);
             assert_eq!(bits(&scene, &bench, &again), first, "{places:?}");

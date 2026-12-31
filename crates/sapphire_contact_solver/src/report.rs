@@ -165,12 +165,6 @@ pub struct Met {
     pub gap: f32,
     /// How far it has slid from the place it was asked at, in metres. Nothing for one that's pinned.
     pub slid: f32,
-    /// How far its facing is off, in radians: 0 where it asks for none, and for a whole frame the one turn that would
-    /// bring both directions round.
-    pub turn_left: f32,
-    /// How hard its place pulls, in the unit that moves a pelvis of pose weight 1 by a metre. A grip or a touch pulls
-    /// with 3 at most, and a support with 30, both times the goal's weight.
-    pub pull: f32,
 }
 
 /// The poses and the goals of the last solve.
@@ -206,7 +200,7 @@ impl Solution {
 
     /// Takes the answer out of `work`.
     pub(crate) fn fill<R: Real>(&mut self, work: &Work<R>) {
-        let (figures, list) = (&work.figures, &work.rows.list);
+        let figures = &work.figures;
         self.poses.clear();
         self.goals.clear();
         self.goals.resize(work.rows.aims.len() + work.pairs.joins.kept.len(), Met::default());
@@ -215,12 +209,7 @@ impl Solution {
         }
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);
-            self.goals[usize::from(aim.goal)] = Met {
-                gap: miss.way.length().get(),
-                slid: miss.slid.get(),
-                turn_left: miss.turn.get(),
-                pull: aim.pull(list).get(),
-            };
+            self.goals[usize::from(aim.goal)] = Met { gap: miss.way.length().get(), slid: miss.slid.get() };
         }
         self.poses.extend(figures.iter().map(Figure::frames));
     }
@@ -234,7 +223,7 @@ pub struct Report {
     pub iterations: u8,
     /// Whether the pose stands still with every row met within 0.05 mm and 0.05°: the last step was under 0.2 mm, and
     /// the way that's left is under a millimetre if the next ones go on shrinking as that one did. A contact that pulls
-    /// as hard as it may counts as met, however wide its [`Met::gap`] or its [`Met::turn_left`]. It says "balanced here",
+    /// as hard as it may counts as met, however wide its [`Met::gap`] or how far its facing is off. It says "balanced here",
     /// not "the best there is": a body has more than one way to hold another. With nothing to solve it's true.
     pub settled: bool,
     /// What was made least: how far every pose is from its target, and what the goals leave open. It compares two

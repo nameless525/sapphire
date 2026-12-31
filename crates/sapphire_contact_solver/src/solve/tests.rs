@@ -295,6 +295,20 @@ fn a_contact_gives_way_by_its_kind() {
     }
 }
 
+/// A grip pulls with 3 at most, however far it is, and with a third of that at a third of its weight: from 30 m off it
+/// comes near that and no nearer.
+#[test]
+fn a_hold_out_of_reach_pulls_as_hard_as_it_may() {
+    for (apart, weight, least) in [(3.0, 1.0, 0.997), (30.0, 1.0 / 3.0, 0.9)] {
+        let work = after(&handshake(apart, weight), 200);
+        let goals = work.rows.of_goals();
+        // Three for the hands' place, and two for how the palms face.
+        let pulls = work.rows.list[goals - 5..goals - 2].iter().map(|row| row.pull * row.pull);
+        let share = pulls.sum::<f64>().sqrt() / (3.0 * f64::from(weight));
+        assert!((least..1.0033).contains(&share), "{apart} m, at {weight}: {share} of it");
+    }
+}
+
 /// A handshake and a turned palm have one pose at one weight, whether it's ramping in or out. Not every hold with a
 /// facing does ([`Goal::weight`](crate::Goal::weight)).
 #[test]

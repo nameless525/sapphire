@@ -1671,14 +1671,14 @@ jobs:
   # judged by WCAG 2.3.1's general and red flash tests, with flashes reduced and at the default. The arena's
   # fights are the sandbox's `flashes`: the scripted fight (1,700 frames) with the ultimate (450) on one runner,
   # the stress fight (2,400) on another, and the boss fight on a third (M6 Z3: unrun since M4's exit run). The game
-  # that ships is `game_app`'s `flashes_in_the_ward`: the Lantern Ward's whole walk, 14,917 frames, its four fights,
+  # that ships is `game_app`'s `flashes_in_the_ward`: the Lantern Ward's whole walk, 15,464 frames, its four fights,
   # the gate's cutscene and every ultimate, in parts by frames (`SAPPHIRE_FLASH_PART=<from>..<to>`), each drawing
   # two seconds before its own. The nightly run's first lavapipe timings (run 43198623554) were 34 minutes for the
   # scripted fight at default and 56 reduced, about 1.2 and 2.0 s a frame. Split evenly by seconds, the ward's parts
   # took 46 to 165 minutes at the default in four and 39 to 175 reduced in five (the nightlies of 2026-12-10 to 13,
   # the garden's and the court's fights a frame three to five times the walk between them); since M6 Z3 they're
   # split by that measured cost (`flash_lanes.py`'s `WARD_PARTS`), eight at the default and five reduced, up
-  # to about 81 and 107 minutes each by estimate, inside 180 (no nightly has timed the walk recorded on Jolt yet).
+  # to about 81 and 107 minutes each by estimate, inside 180 (no nightly has timed the walk recorded for M7 yet).
   # The lanes are `pr-gates`': all on CI's nightly run and on
   # a dispatch, the default setting's on a pull request whose change against `main` can reach a judged frame (M6
   # Z3: the garden's ultimate failed on `main` from the nightly of 2026-12-12 while every pull request passed). A

@@ -57,7 +57,7 @@ const WALK: &str = "tests/replays/ward-whole-walk.sreplay";
 const MOST_STEPS: u32 = 15 * 60 * 60;
 /// The walk's frames, from the first after the title's new game to the victory's: what the parts split. The
 /// whole walk, or its last part, fails naming the new count when the replay changes it.
-const WALK_FRAMES: u32 = 14_917;
+const WALK_FRAMES: u32 = 15_464;
 /// The ward's encounters.
 const ENCOUNTERS: usize = 4;
 

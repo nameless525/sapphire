@@ -15,11 +15,11 @@
 
 use std::f32::consts::PI;
 
+use sapphire_body::Offset;
 use sapphire_contact::{ContactKey, MemberKey};
 use sapphire_contact_solver::{Report, Unsolved};
 
 use crate::event::Why;
-use crate::leave::Kept;
 use crate::wishes::REACH;
 
 /// How long something may be bad before it's let go. A quarter of a second: long enough for a clip's stride or a
@@ -35,9 +35,9 @@ const DEEP: f32 = 0.010;
 const OPEN: f32 = 0.020;
 const MET: f32 = 0.005;
 /// How long a hold that's open may be on its way before that counts. An answer goes no farther a tick than
-/// [`Kept::MOST_WAY`], and the longest way takes this long. It's on its way only while it comes nearer than it ever was: a
+/// [`Offset::MOST_WAY`], and the longest way takes this long. It's on its way only while it comes nearer than it ever was: a
 /// hand on somebody who runs off isn't.
-const ON_ITS_WAY: u64 = (REACH / Kept::MOST_WAY) as u64;
+const ON_ITS_WAY: u64 = (REACH / Offset::MOST_WAY) as u64;
 /// How many tries whoever joins has a tick after each other, all of them together. Each goes on from where the last one
 /// stopped, and that parts most who stand in each other: with trunks up to 15 cm in each other, 9 in 10 of those whom the
 /// first try didn't.

@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use sapphire_body::{Body, Frame, SegmentId};
+use sapphire_body::{Body, Frame, Offset, SegmentId};
 use sapphire_contact::{GroupKey, MemberKey, Request};
 use sapphire_interaction::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Why, Work};
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate};
@@ -16,7 +16,7 @@ use common::*;
 const HELD: f32 = 0.005;
 const DEEP: f32 = 0.010;
 /// What a hand may go in a tick beyond its clip, and a little more: what's added to a joint turns with the clip's own.
-const PACE: f32 = Kept::MOST_WAY * 1.05;
+const PACE: f32 = Offset::MOST_WAY * 1.05;
 
 type Hold = [(usize, &'static str); 2];
 

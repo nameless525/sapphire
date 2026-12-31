@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use sapphire_body::{AnchorId, Body, Frame, ProxyId, SegmentId};
+use sapphire_body::{AnchorId, Body, Frame, Offset, ProxyId, SegmentId};
 use sapphire_contact::{
     ContactEnd, ContactFlags, ContactKind, ContactLoad, GroupKey, LeftOut, MemberKey, Motion, ProbeDir,
     Request, Source,
@@ -202,7 +202,7 @@ fn what_is_counted_goes_on_at_rest() {
 /// By time alone, no faster than anybody may go, and then the group is at rest.
 fn goes_home(stage: &mut Stage, way: f32) {
     let solved = solved_by_time_alone(stage, 20);
-    assert!(solved <= (way / Kept::MOST_WAY) as usize + 3, "{solved} solves for {way} m");
+    assert!(solved <= (way / Offset::MOST_WAY) as usize + 3, "{solved} solves for {way} m");
     let left = apart(&stage.actors[0].drawn, &stage.actors[0].clip);
     assert!(left < 0.0005, "{left} m");
 }
@@ -1634,7 +1634,10 @@ fn nobody_jumps_when_a_ghost_goes_early() {
                 _ => (places.len(), 1.05),
             };
             let fastest = went.iter().flat_map(|went| &went[..watched]).copied().fold(0.0, f32::max);
-            assert!(fastest < paces * Kept::MOST_WAY, "{goes:?}, {far} m, after {after}: {fastest} m a tick");
+            assert!(
+                fastest < paces * Offset::MOST_WAY,
+                "{goes:?}, {far} m, after {after}: {fastest} m a tick"
+            );
         }
     }
 }
@@ -1956,7 +1959,7 @@ fn whoever_joins_comes_from_their_clip() {
             stage.frame(TICK);
             for (actor, before) in stage.actors.iter().zip(&before) {
                 let went = farthest(&stage, before, &actor.drawn);
-                assert!(went < 1.05 * Kept::MOST_WAY, "{turn}: {went} m in a tick");
+                assert!(went < 1.05 * Offset::MOST_WAY, "{turn}: {went} m in a tick");
             }
         }
         came_in += usize::from(stage.actors.iter().any(|actor| apart(&actor.drawn, &actor.clip) > 0.05));

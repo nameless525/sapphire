@@ -1,11 +1,7 @@
 //! Leaving a group: how somebody is torn out, and what they take along of how they were drawn.
 
-use std::f32::consts::PI;
-
-use sapphire_body::{Body, Frame, ProxyId, SegmentId};
+use sapphire_body::{Body, Frame, Offset, SegmentId};
 use sapphire_contact::{GroupClock, MemberKey};
-use sapphire_math::det::{quat_angle_between, quat_conjugate, quat_mul, quat_normalize, quat_slerp};
-use sapphire_math::{Quat, Vec3};
 
 use crate::event::{GroupEvent, Refusal, What, Who, Why};
 use crate::group::{Group, Standing, has_let_go, key_of};
@@ -43,118 +39,24 @@ impl Torn {
     }
 }
 
-/// How far each joint may turn a tick where a pose fades, in radians.
-const MOST_TURN: f32 = 10.0 * PI / 180.0;
-/// Less than this can't be seen, in metres and in radians a joint.
-const NOTHING_WAY: f32 = 1e-5;
-const NOTHING_TURN: f32 = 1e-4;
-
 /// How a character was drawn when it left, against what its own clip gave: it lays this on its next poses, and it fades.
 /// So nobody jumps back into their clip.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Kept {
-    /// How far the pelvis was moved, in the character's own space.
-    moved: Vec3,
-    /// The turn that goes before each segment's own, in its parent's axes.
-    turned: [Quat; SegmentId::COUNT],
-}
+pub struct Kept(pub(crate) Offset);
 
 impl Kept {
-    /// How far anybody may be drawn elsewhere than they were in a tick, in metres, beyond what their clip and their own way
-    /// do: this for the point of the body that goes farthest. A hand moves by all the joints above it, so a bound on the
-    /// joints alone lets it jump. With half as much an arm that has to go round somebody comes too late.
-    pub const MOST_WAY: f32 = 0.05;
-
-    pub(crate) const NOTHING: Self = Self { moved: Vec3::ZERO, turned: [Quat::IDENTITY; SegmentId::COUNT] };
-
-    /// What `drawn` adds to `target`.
-    pub(crate) fn between(target: &Pose, drawn: &Pose) -> Self {
-        Self {
-            moved: drawn[0].translation - target[0].translation,
-            turned: std::array::from_fn(|s| {
-                quat_normalize(quat_mul(drawn[s].rotation, quat_conjugate(target[s].rotation)))
-            }),
-        }
-    }
-
-    /// `target` with this added.
-    pub(crate) fn on(&self, target: &Pose) -> Pose {
-        let mut pose = *target;
-        pose[0].translation += self.moved;
-        for (frame, &turn) in pose.iter_mut().zip(&self.turned) {
-            frame.rotation = quat_normalize(quat_mul(turn, frame.rotation));
-        }
-        pose
-    }
-
-    /// The largest turn between a joint's part of this and of `other`.
-    fn turn_to(&self, other: &Self) -> f32 {
-        let turns = self.turned.iter().zip(&other.turned).map(|(&one, &two)| quat_angle_between(one, two));
-        turns.fold(0.0, f32::max)
-    }
-
-    pub(crate) fn is_nothing(&self) -> bool {
-        self.moved.length() < NOTHING_WAY && self.turn_to(&Self::NOTHING) < NOTHING_TURN
-    }
-
-    /// As far from this toward `to` as may be drawn after `ticks`, for a body whose clip has it at `target`. All joints go the
-    /// same share of their way, so a hand goes straight.
-    pub(crate) fn toward(&self, to: &Self, ticks: f32, body: &Body, target: &Pose) -> Self {
-        let part = |share: f32| Self {
-            moved: self.moved.lerp(to.moved, share),
-            turned: std::array::from_fn(|s| quat_slerp(self.turned[s], to.turned[s], share)),
-        };
-        let from = Body::in_model(&self.on(target));
-        let is_too_far = |share: f32| {
-            farthest(body, &from, &Body::in_model(&part(share).on(target))) > Self::MOST_WAY * ticks
-        };
-        let turn = self.turn_to(to);
-        let mut share = if turn > MOST_TURN * ticks { MOST_TURN * ticks / turn } else { 1.0 };
-        if is_too_far(share) {
-            // The way grows with the share. Halved 16 times it's as good as exact, and never past the bound.
-            let (mut near, mut far) = (0.0, share);
-            for _ in 0..16 {
-                let middle = (near + far) / 2.0;
-                if is_too_far(middle) { far = middle } else { near = middle }
-            }
-            share = near;
-        }
-        if share < 1.0 { part(share) } else { to.clone() }
-    }
-
-    /// How far a point of a body goes at most from this to `other`, whose clip has it at `target`.
-    pub(crate) fn way_to(&self, other: &Self, body: &Body, target: &Pose) -> f32 {
-        farthest(body, &Body::in_model(&self.on(target)), &Body::in_model(&other.on(target)))
-    }
-
     /// Fades by the time since it was last drawn, `span` subticks ([`GroupClock::SUBTICKS`] a tick), and adds what's left to
     /// this frame's segments of the same body. No point of the body goes more than 50 mm a tick by it, nor any joint more
     /// than 10°. A span of 0 keeps it whole, as somebody who falls needs until their ragdoll has begun. False once nothing
     /// is left.
     pub fn lay_on(&mut self, body: &Body, segments: &mut [Frame; SegmentId::COUNT], span: u64) -> bool {
         if span > 0 {
-            *self = self.toward(&Self::NOTHING, span as f32 / GroupClock::SUBTICKS as f32, body, segments);
+            let ticks = span as f32 / GroupClock::SUBTICKS as f32;
+            self.0 = self.0.toward(&Offset::NOTHING, ticks, body, segments);
         }
-        *segments = self.on(segments);
-        !self.is_nothing()
+        *segments = self.0.on(segments);
+        !self.0.is_nothing()
     }
-}
-
-/// How far the point of a body goes that goes farthest between two poses, given in the character's own space.
-fn farthest(body: &Body, from: &Pose, to: &Pose) -> f32 {
-    let of_proxy = |&id: &ProxyId| {
-        let proxy = body.proxy(id);
-        let [from, to] = [from, to].map(|pose| pose[proxy.segment.index()]);
-        let turn = quat_angle_between(from.rotation, to.rotation);
-        // On a segment, what goes farthest is at one of the capsule's ends, and its skin goes by the turn beyond.
-        let ends = [(proxy.a, proxy.radius_a), (proxy.b, proxy.radius_b)];
-        let way = ends.map(|(end, radius)| {
-            let end = Vec3::from_array(end);
-            from.point(end).distance(to.point(end)) + turn * radius
-        });
-        way[0].max(way[1])
-    };
-    ProxyId::ALL.iter().map(of_proxy).fold(0.0, f32::max)
 }
 
 /// Leaving. Whoever is told to part lets go first. Whoever is torn out leaves a ghost, which is a seat that nobody has:
@@ -177,7 +79,7 @@ impl Group {
         let now = self.clock.tick();
         let holds_somebody = self.is_held(member);
         let seat = self.seat_mut(member)?;
-        let (who, kept) = (seat.who, seat.added.clone());
+        let (who, kept) = (seat.who, Kept(seat.added.clone()));
         seat.standing = Standing::Ghost { since: now };
         // What they gave for this frame isn't what was solved.
         seat.given_clip = seat.target;
@@ -188,7 +90,7 @@ impl Group {
         // A ghost's soles are free, which its partners' hands may show.
         self.is_stale = true;
         self.say(What::Left(member, who, Some(why)));
-        (why.is_drawn_on() && !kept.is_nothing()).then_some((who, kept))
+        (why.is_drawn_on() && !kept.0.is_nothing()).then_some((who, kept))
     }
 
     /// The frame is over: whoever has let go leaves, and so do ghosts. Hands over what each keeps, and says whether
@@ -222,11 +124,11 @@ impl Group {
 
     fn leave(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
         let seat = self.seat_mut(member)?;
-        let (who, kept) = (seat.who, seat.added.clone());
+        let (who, kept) = (seat.who, Kept(seat.added.clone()));
         self.drop_wishes(member);
         self.empty(member, Why::Asked);
         self.say(What::Left(member, who, None));
-        (!kept.is_nothing()).then_some((who, kept))
+        (!kept.0.is_nothing()).then_some((who, kept))
     }
 
     fn drop_wishes(&mut self, member: MemberKey) {

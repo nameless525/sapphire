@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 
-use sapphire_body::{Frame, SegmentId};
+use sapphire_body::{Frame, Offset, SegmentId};
 use sapphire_contact::{
     Cap, ContactEnd, ContactFlags, ContactKey, ContactLoad, ContactSet, GroupKey, MemberKey, Motion, Request,
     Source,
@@ -769,7 +769,7 @@ fn a_joint_goes_home_at_ten_degrees_a_tick() {
     let hand = SegmentId::RightHand.index();
     let twist = quat_from_axis_angle(Vec3::Y, 94.0_f32.to_radians());
     drawn[hand].rotation = quat_mul(twist, clip[hand].rotation);
-    let mut kept = Kept::between(&clip, &drawn);
+    let mut kept = Kept(Offset::between(&clip, &drawn));
     for tick in 1..=10 {
         let mut pose = clip;
         assert_eq!(kept.lay_on(&body, &mut pose, TICK), tick < 10, "tick {tick}");

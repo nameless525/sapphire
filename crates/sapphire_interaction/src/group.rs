@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use sapphire_body::{Body, Frame, SegmentId};
+use sapphire_body::{Body, Frame, Offset, SegmentId};
 use sapphire_contact::{
     BatchError, ContactEnd, ContactId, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS,
     Draft, GroupClock, GroupKey, GroupTick, LeftOut, MemberKey, Request, Row, Source,
@@ -22,7 +22,7 @@ use crate::event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
 use crate::goals::{self, Asked, Figure, Figures};
 use crate::groups::GroupSize;
 use crate::judge::{Answer, Finding, Holds, Patience, Tries};
-use crate::leave::{Kept, Pose, Torn};
+use crate::leave::{Pose, Torn};
 use crate::wishes::{Asks, Wishes, names, ramp_ticks};
 
 /// How far most members may be from the group's origin, in metres, before that moves. Up to here `f32` counts in a thousandth
@@ -153,7 +153,7 @@ pub(crate) struct Seat {
     pub(crate) target: Clip,
     /// What was drawn last, once anything was, and what it adds to the target.
     pub(crate) drawn: Option<Pose>,
-    pub(crate) added: Kept,
+    pub(crate) added: Offset,
     /// Where the next solve goes on from: what the last one with them in it came to. It's kept against the target, so it
     /// stays whatever the clip and the group's origin do. None at first, after a cut, and after a solve in which a limb went
     /// through somebody.
@@ -515,7 +515,7 @@ impl Group {
                 free: Free::ALL,
                 solid: !seat.is_ghost(),
                 start: seat.start.as_ref(),
-                pace: (!is_beside_who_is_tried(seat)).then_some(Kept::MOST_WAY * ticks),
+                pace: (!is_beside_who_is_tried(seat)).then_some(Offset::MOST_WAY * ticks),
             });
         }
         let count = members.iter().flatten().count();
@@ -773,7 +773,7 @@ impl Group {
     /// with their partners'. Gives whether anybody's answer is still ahead of what's drawn of them.
     ///
     /// **Whoever has a pace is drawn as the answer has them,** since that came no farther than it. Only after a jump that no
-    /// solve made does what's drawn go there by itself, as a [`Kept`] fades, `ticks` of it a frame: for somebody new, whom a
+    /// solve made does what's drawn go there by itself, as an [`Offset`] fades, `ticks` of it a frame: for somebody new, whom a
     /// good try has at its answer at once and whose clip drew them until now, for whoever made room for them, for the
     /// partners of somebody whose clip was cut, and for whoever is new again.
     fn show(&mut self, work: &Work, solved: &Solved, ticks: f32) -> bool {
@@ -786,17 +786,17 @@ impl Group {
             let Clip { root, pose: target, .. } = &seat.target;
             let (answer, pose) = match solved.posed(seat.key.slot()) {
                 // Who waits is drawn as if there were no group.
-                _ if seat.is_new() => (Kept::NOTHING, *target),
+                _ if seat.is_new() => (Offset::NOTHING, *target),
                 Some(lane) => {
                     let mut pose: Pose = std::array::from_fn(|s| work.solution.pose(lane)[s]);
                     let root = Frame { translation: root.translation - origin, ..*root };
                     pose[0] = root.inverse().then(pose[0]);
-                    (Kept::between(target, &pose), pose)
+                    (Offset::between(target, &pose), pose)
                 }
                 // Without an answer they stay as far from their clip as they last were.
                 None => (seat.added.clone(), seat.added.on(target)),
             };
-            let most = Kept::MOST_WAY * NEARLY * ticks;
+            let most = Offset::MOST_WAY * NEARLY * ticks;
             if seat.added.way_to(&answer, &seat.body, target) > most {
                 seat.added = seat.added.toward(&answer, ticks, &seat.body, target);
                 seat.drawn = Some(seat.added.on(target));
@@ -825,8 +825,8 @@ impl Group {
     /// stands from 0 to 1 (the left heel and ball, then the right). It's the clip's own, with the feet on the ground and
     /// **never with what the group added last**. Whoever's clip has nothing new gives none: it stands still, and they still go
     /// where their root goes and along with who holds them. So [`Self::drawn`] is new for them too, and is to be
-    /// written. What a [`Kept`] from an earlier group adds is part of the clip, so it's laid on before this. A stale key does
-    /// nothing.
+    /// written. What a [`Kept`](crate::Kept) from an earlier group adds is part of the clip, so it's laid on before this. A
+    /// stale key does nothing.
     pub fn pose(
         &mut self,
         member: MemberKey,
@@ -960,7 +960,7 @@ impl Group {
             given_clip: rest,
             target: rest,
             drawn: None,
-            added: Kept::NOTHING,
+            added: Offset::NOTHING,
             start: None,
             astray: Patience::default(),
             trouble: Patience::default(),

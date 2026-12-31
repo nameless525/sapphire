@@ -16,7 +16,7 @@ use sapphire_interaction::{Hold, HoldContact};
 use sapphire_render::quality::TierId;
 
 use super::Scene;
-use crate::bodies::Joins;
+use crate::bodies::{Joins, assert_settled};
 
 pub use sapphire_contact::Source;
 pub use sapphire_interaction::{Ending, HoldEvent, HoldKey, HoldNews};
@@ -44,6 +44,8 @@ fn named(name: Name) -> Option<Hold> {
     };
     Some(Hold::new(2, vec![hands]).expect("a hand of each"))
 }
+
+const ENDED_MIDWAY: &str = "a hold ended while others are listed or posed: end it between frames";
 
 /// Where the stage's groups are.
 #[derive(Default)]
@@ -103,8 +105,12 @@ impl Scene {
         joins.hold(self.ecs.world_mut(), last, self.tier, &hold, who, by)
     }
 
-    /// Ends a hold, between frames: the hands go home at the pace it says. False if it's over already.
+    /// Ends a hold: the hands go home at the pace it says. False if it's over already.
+    ///
+    /// **Between frames,** which a debug build holds: while others are posed the frame has the groups, and the hold would
+    /// go on.
     pub fn let_go(&mut self, hold: HoldKey) -> bool {
+        assert_settled(ENDED_MIDWAY);
         self.joined.here().is_some_and(|joins| joins.let_go(hold))
     }
 
@@ -121,6 +127,7 @@ impl Scene {
     /// Ends every hold, as everyone in them is somewhere else at once: another zone, or a run that starts over.
     /// Allocates nothing.
     pub(super) fn end_groups(&mut self) {
+        assert_settled(ENDED_MIDWAY);
         if let Some(joins) = self.joined.here() {
             joins.start_over();
         }

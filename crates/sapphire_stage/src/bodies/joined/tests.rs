@@ -1182,6 +1182,32 @@ fn nobody_takes_hold_midway() {
     assert!(stage.scene.joins().is_some());
 }
 
+/// Ended there, a hold would go on, and whoever has forgotten its key by then can't end it any more.
+#[cfg(debug_assertions)]
+#[test]
+fn nobody_lets_go_midway() {
+    for ends in
+        [|scene: &mut Scene, hold| _ = scene.let_go(hold), |scene: &mut Scene, _| scene.start_run_over()]
+    {
+        let mut stage = Stage::pairs(SWAYS, 1);
+        stage.frames(3, 1.0);
+        let hold = stage.shake(0, 1);
+        let mut frame = || {
+            stage.scene.pose_frame(
+                &mut (),
+                |(), _| {},
+                |_, (), _| {},
+                |scene, (), _| ends(scene, hold),
+                |_, (), _| {},
+            );
+        };
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame)).expect_err("it's caught");
+        let what = caught.downcast_ref::<String>().expect("words");
+        assert!(what.contains("end it between frames"), "{what}");
+    }
+}
+
 /// Another tier's caps come once nobody is in a group, and no key of a hold from before then fits one after it.
 #[test]
 fn a_tiers_caps_wait_for_the_last_group() {

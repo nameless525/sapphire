@@ -48,8 +48,14 @@
 //!         pulls: true,
 //!         key: 1,
 //!     };
-//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None }];
-//!     let problem = Problem { members: &members, goals: &[goal], obstacles: &[], keep_out: true, iterations: 8 };
+//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None, pace: None }];
+//!     let problem = Problem {
+//!         members: &members,
+//!         goals: &[goal],
+//!         obstacles: &[],
+//!         keep_out: true,
+//!         iterations: 8,
+//!     };
 //!
 //!     // A caller that solves each tick keeps these two.
 //!     let (mut scratch, mut out) = (Scratch::new(Room::SIX), Solution::new(Room::SIX));
@@ -94,7 +100,8 @@
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
 //! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says for whom
 //! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]). It goes on until
-//! its last part is done, and one that can't be solved ends it for the others as far as they have come.
+//! its last part is done or has gone as far as its caller lets it ([`Member::pace`]), and one that can't be solved ends
+//! it for the others as far as they have come.
 //!
 //! Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a length of nothing from
 //! being divided by stands beside the shapes that need it. Everything is written over a number type (`real`), so that a
@@ -128,6 +135,7 @@ mod limits;
 mod maths;
 mod matrix;
 mod obstacles;
+mod pace;
 mod pairs;
 mod parts;
 mod problem;

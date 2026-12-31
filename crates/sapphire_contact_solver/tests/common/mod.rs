@@ -347,6 +347,9 @@ pub struct Scene {
     pub goals: Vec<Goal>,
     pub obstacles: Vec<Obstacle>,
     pub keep_out: bool,
+    /// How far a solve may take anybody, in metres, but for those who may go as far as they like: a bit each.
+    pub pace: Option<f32>,
+    pub at_once: u8,
     /// Where each member's last solve left them. Those past its end have none.
     pub starts: Vec<Option<Start>>,
 }
@@ -366,6 +369,8 @@ impl Scene {
             goals: Vec::new(),
             obstacles: Vec::new(),
             keep_out: true,
+            pace: None,
+            at_once: 0,
             starts: Vec::new(),
         };
         for member in 0..places.len() {
@@ -403,9 +408,11 @@ impl Scene {
     /// Calls `with` with the whole problem.
     pub fn problem<T>(&self, iterations: u8, with: impl FnOnce(&Problem<'_>) -> T) -> T {
         let starts = self.starts.iter().map(Option::as_ref).chain(std::iter::repeat(None));
-        let solid = (0..).map(|m| self.gone >> m & 1 == 0);
-        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(solid).zip(starts))
-            .map(|(((target, &free), solid), start)| Member { body: &self.body, target, free, solid, start })
+        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(starts).enumerate())
+            .map(|(m, ((target, &free), start))| {
+                let pace = self.pace.filter(|_| self.at_once >> m & 1 == 0);
+                Member { body: &self.body, target, free, solid: self.gone >> m & 1 == 0, start, pace }
+            })
             .collect();
         let Self { goals, obstacles, keep_out, .. } = self;
         with(&Problem { members: &members, goals, obstacles, keep_out: *keep_out, iterations })
@@ -697,23 +704,28 @@ impl Dice {
 pub fn playing(scene: &Scene, tick: usize) -> Scene {
     let mut now = scene.clone();
     for (member, target) in now.targets.iter_mut().enumerate() {
-        let wave = |times: f32| {
-            let share = tick as f32 / 60.0 * times + member as f32 * 0.3;
-            sapphire_math::det::sin_cos(share * 2.0 * PI).0
-        };
-        target[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
-        turn(target, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
-        for (id, axis, most) in [
-            (SegmentId::Head, Vec3::Y, 0.1),
-            (SegmentId::LeftUpperArm, Vec3::X, 0.1),
-            (SegmentId::RightUpperArm, Vec3::Z, 0.1),
-            (SegmentId::RightForearm, Vec3::X, 0.15),
-            (SegmentId::LeftHand, Vec3::Z, 0.1),
-        ] {
-            turn(target, id, axis, most * wave(2.0));
-        }
+        sway(target, member, tick as f32 / 60.0);
     }
     now
+}
+
+/// What [`playing`] does to one of them, `seconds` on.
+pub fn sway(pose: &mut Pose, member: usize, seconds: f32) {
+    let wave = |times: f32| {
+        let share = seconds * times + member as f32 * 0.3;
+        sapphire_math::det::sin_cos(share * 2.0 * PI).0
+    };
+    pose[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
+    turn(pose, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
+    for (id, axis, most) in [
+        (SegmentId::Head, Vec3::Y, 0.1),
+        (SegmentId::LeftUpperArm, Vec3::X, 0.1),
+        (SegmentId::RightUpperArm, Vec3::Z, 0.1),
+        (SegmentId::RightForearm, Vec3::X, 0.15),
+        (SegmentId::LeftHand, Vec3::Z, 0.1),
+    ] {
+        turn(pose, id, axis, most * wave(2.0));
+    }
 }
 
 /// People who stand anywhere within `wide` of one place, their joints bent any way by up to `bent`, each with both hands on

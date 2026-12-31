@@ -77,7 +77,7 @@ fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
-        work.go(0, &mut ended, &mut went).expect("a step");
+        work.go(0, &[Began::default(); MEMBERS], &mut ended, &mut went).expect("a step");
         assert!(ended.gave_up == 0, "{ended:?}");
     }
     longest(work, SETTLED_ARM)
@@ -385,7 +385,7 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     let long = 2.0 * f64::from(STEP_MOVE) / longest(&work, STEP_MOVE / STEP_TURN);
     work.step = scaled(long);
     let parts = Parts::of(&work.rows.list);
-    let taken = work.take_step(&parts, [1.0; MEMBERS])[0];
+    let taken = work.take_step(&parts, [1.0; MEMBERS], &[Began::default(); MEMBERS]).shares[0];
     work.last = last(&work.step, taken);
     assert!((taken - 0.5).abs() < 1e-6, "{taken}");
     work.step = scaled(-long);

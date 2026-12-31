@@ -303,6 +303,7 @@ impl<'a> Case<'a> {
                 free: Free::ALL,
                 solid: true,
                 start: starts.get(member),
+                pace: None,
             })
             .collect();
         solve(

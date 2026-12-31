@@ -809,7 +809,8 @@ fn a_bad_problem_moves_nothing() {
     });
 
     let target = &scene.targets[0][..18];
-    let members = [Member { body: &scene.body, target, free: Free::ALL, solid: true, start: None }];
+    let members =
+        [Member { body: &scene.body, target, free: Free::ALL, solid: true, start: None, pace: None }];
     let problem = Problem { members: &members, goals: &[], obstacles: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }

@@ -388,6 +388,7 @@ mod tests {
         depths: [0.0; 8],
         past_limit: 0.17,
         root_stopped: 1,
+        held_back: 0,
         crossing: 0,
         left_out: 3,
         gave_up: 0,

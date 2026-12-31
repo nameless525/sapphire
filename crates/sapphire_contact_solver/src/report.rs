@@ -302,6 +302,9 @@ pub struct Report {
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
     /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
+    /// Whom their [pace](crate::Member::pace) or that of somebody joined to them stopped on the way, a bit each. What a goal of
+    /// theirs leaves open says nothing yet.
+    pub held_back: u8,
     /// Who is of a part in which a step still took two into or through each other, a bit a member, after it had been worked
     /// out again as often as it may be, or as the solve's work allowed. A limb can then be on the wrong side of another,
     /// and going on from there doesn't bring it back. A part is all whom contacts and near bodies join.
@@ -347,6 +350,7 @@ impl Report {
             depths: work.pairs.depths.map(R::get),
             past_limit: past_limit.get(),
             root_stopped,
+            held_back: ended.held_back,
             crossing: ended.crossing,
             left_out: u16::try_from(ended.left_out + work.pairs.left_out).unwrap_or(u16::MAX),
             gave_up: ended.gave_up,

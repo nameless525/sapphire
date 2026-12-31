@@ -1,6 +1,8 @@
 //! A solve goes on from where the last one left each member.
 
-use sapphire_body::Body;
+use std::f32::consts::PI;
+
+use sapphire_body::{Body, BodyProxy, ProxyId, SegmentId};
 use sapphire_contact::{ContactKind, ContactLoad};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
@@ -331,4 +333,135 @@ fn the_same_ticks_give_the_same_bytes() {
         }
         assert!(answers[0] == answers[1], "{name}");
     }
+}
+
+/// How far anything of anybody has gone at most between two answers of one problem: a capsule's end, with its skin.
+fn went(scene: &Scene, from: &[Pose], to: &[Pose]) -> f32 {
+    let ends = |pose: &Pose| {
+        let segments = Body::in_model(pose);
+        let of = |capsule: &BodyProxy| {
+            [capsule.a, capsule.b].map(|end| segments[capsule.segment.index()].point(Vec3::from_array(end)))
+        };
+        ProxyId::ALL.iter().flat_map(|&id| of(scene.body.proxy(id))).collect::<Vec<_>>()
+    };
+    let ways = from.iter().zip(to).flat_map(|(from, to)| ends(from).into_iter().zip(ends(to)));
+    ways.map(|(from, to)| from.distance(to)).fold(0.0, f32::max)
+}
+
+/// With a pace nobody goes farther in a solve than that, by every way there, and they come to the same hold in the end.
+/// `held_back` says who is still on their way.
+#[test]
+fn nobody_goes_farther_in_a_solve_than_they_may() {
+    let mut bench = Bench::new();
+    for (name, iterations, scene) in with_one_answer() {
+        bench.solve(&scene, 200);
+        let wanted = bench.poses(&scene);
+        for pace in [0.02, 0.05] {
+            let mut now = Scene { pace: Some(pace), ..scene.clone() };
+            let mut before = now.targets.clone();
+            let mut solves = 0;
+            loop {
+                let report = bench.tick(&mut now, iterations);
+                let poses = bench.poses(&now);
+                let way = went(&now, &before, &poses);
+                assert!(way < pace * 1.01, "{name}: {way} m in a solve, with {pace}");
+                before = poses;
+                solves += 1;
+                assert!(solves < 150, "{name} with {pace}: {report:?}");
+                if report.held_back == 0 && report.settled {
+                    break;
+                }
+                assert!(!report.settled || report.held_back == 0, "{name}: {report:?}");
+            }
+            let off = farthest(&wanted, &before);
+            assert!(off < 2e-3, "{name} with {pace}: {off} m from where it ends in one go, after {solves}");
+        }
+    }
+}
+
+/// The first step of a solve often goes farther than its answer is. That ends nothing: with a pace that's little more than
+/// the way to the answer it's reached at once.
+#[test]
+fn a_step_that_goes_too_far_is_made_good() {
+    let mut bench = Bench::new();
+    for (name, _, scene) in with_one_answer() {
+        bench.solve(&scene, 100);
+        let wanted = bench.poses(&scene);
+        let way = went(&scene, &scene.targets, &wanted);
+        let report = bench.solve(&Scene { pace: Some(1.3 * way), ..scene.clone() }, 100);
+        let off = farthest(&wanted, &bench.poses(&scene));
+        assert!(report.held_back == 0 && off < 2e-3, "{name}: {off} m off, {way} m away, {report:?}");
+    }
+}
+
+/// A blow throws an arm that somebody holds, and it's drawn exactly there. Whoever holds it is there in the same solve, with a
+/// third's hand on their shoulder that may go no faster than ever. Then the arm is free again: it begins at its clip, all
+/// else goes on from where it was, and they're together again at a pace.
+#[test]
+fn a_hand_follows_a_struck_arm_at_once_and_that_comes_back_at_a_pace() {
+    const PACE: f32 = 0.05;
+    let arm = [SegmentId::RightUpperArm, SegmentId::RightForearm, SegmentId::RightHand];
+    let mut bench = Bench::new();
+    let mut now = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.7, PI), (0.6, 0.0, 0.0)]);
+    let holds = now.grip((0, "palm", Right), (1, "palm", Right));
+    now.grip((2, "palm", Right), (0, "shoulder", Left));
+    now.pace = Some(PACE);
+    for _ in 0..40 {
+        bench.tick(&mut now, 8);
+    }
+    assert!(bench.widest(&now) < 1e-3, "all is held: {}", bench.widest(&now));
+    let held = bench.poses(&now);
+    let clips = now.targets.clone();
+
+    // Where the hold has the arm, and thrown aside from there.
+    for id in arm {
+        now.targets[1][id.index()] = held[1][id.index()];
+        now.free[1] = now.free[1].holding(id);
+    }
+    turn(&mut now.targets[1], SegmentId::RightUpperArm, Vec3::Z, 0.9);
+    now.at_once = 0b11;
+    let report = bench.tick(&mut now, 8);
+    let struck = bench.poses(&now);
+    let hand = |poses: &[Pose], scene: &Scene| whereabouts(poses, &scene.goals[holds].ends[0]).point;
+    let thrown = hand(&held, &now).distance(hand(&struck, &now));
+    assert!(thrown > 2.0 * PACE, "the hand went {thrown} m");
+    assert!(bench.gap(&now, holds) < 2e-3, "{} m off, {report:?}", bench.gap(&now, holds));
+    let one = |poses: &[Pose], m: usize| [poses[m]];
+    let third = went(&now, &one(&held, 2), &one(&struck, 2));
+    assert!(third < PACE * 1.01, "the third went {third} m");
+
+    // Its joints have no start, and all others have.
+    (now.targets, now.at_once) = (clips, 0);
+    now.free[1] = Free::ALL;
+    now.goals[holds].weight = ContactLoad::ZERO;
+    bench.solve(&now, 0);
+    let begins = bench.poses(&now);
+    for id in SegmentId::ALL {
+        let [from, clip] = [&begins, &now.targets].map(|poses| poses[1][id.index()].rotation);
+        let off = between(from, clip);
+        assert!(!arm.contains(id) || off < 1e-5, "{id:?} begins {off} from its clip");
+    }
+    assert!(begins[1][0].translation.distance(now.targets[1][0].translation) > 1e-3, "the root goes on");
+    now.goals[holds].weight = ContactLoad::FULL;
+    let mut before = begins;
+    for tick in 0..30 {
+        bench.tick(&mut now, 8);
+        let poses = bench.poses(&now);
+        let way = went(&now, &before, &poses);
+        assert!(way < PACE * 1.01, "{way} m in tick {tick}");
+        before = poses;
+    }
+    assert!(bench.gap(&now, holds) < 1e-3, "{} m off in the end", bench.gap(&now, holds));
+}
+
+/// What the clip does itself isn't held back by it.
+#[test]
+fn a_pace_lets_the_clips_go_where_they_go() {
+    let mut bench = Bench::new();
+    let mut now = Scene { pace: Some(0.01), ..Scene::standing(&[(0.0, 0.0, 0.0)]) };
+    bench.tick(&mut now, 4);
+    now = elsewhere(&now, Vec3::new(0.0, 0.0, 0.3));
+    let report = bench.tick(&mut now, 4);
+    let off = farthest(&now.targets, &bench.poses(&now));
+    assert!(report.settled && report.held_back == 0 && off < 1e-3, "{off} m: {report:?}");
 }

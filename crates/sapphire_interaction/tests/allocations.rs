@@ -76,7 +76,7 @@ fn the_work_for_a_group_is_as_large_as_planned() {
         return;
     }
     for (size, solver, lists, region) in
-        [(GroupSize::Four, 170_200, 27_520, 232 * 1024), (GroupSize::Six, 211_932, 28_352, 288 * 1024)]
+        [(GroupSize::Four, 170_264, 27_520, 232 * 1024), (GroupSize::Six, 211_996, 28_352, 288 * 1024)]
     {
         let (work, used) = alloc::count_in_scope(|| Work::new(size));
         let made = used.bytes as usize;

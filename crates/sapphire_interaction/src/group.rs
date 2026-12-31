@@ -445,8 +445,14 @@ impl Group {
             let (Some(figure), Some(seat)) = (figure, seat) else { continue };
             let target = &poses[seat.key.slot()][..];
             let start = seat.start.as_ref();
-            members[usize::from(figure.lane)] =
-                Some(Member { body: figure.body, target, free: Free::ALL, solid: !seat.is_ghost(), start });
+            members[usize::from(figure.lane)] = Some(Member {
+                body: figure.body,
+                target,
+                free: Free::ALL,
+                solid: !seat.is_ghost(),
+                start,
+                pace: None,
+            });
         }
         let count = members.iter().flatten().count();
         let lanes = figures.map(|figure| figure.map(|figure| figure.lane));

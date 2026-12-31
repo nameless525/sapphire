@@ -229,6 +229,14 @@ For each package in [estimates.tsv](tools/integration/estimates.tsv), keep the o
 
 For a split package, compare the [assignment](m7-delivery.md#parallel-packages) with the [parallel work register](tools/integration/parallel.tsv). Check each helper’s scope and the lead’s merge and verification windows. The register includes 56 candidate rows. Only the 32 selected by [the solver](tools/m7_acceleration.py) enter the active schedule. Check any change against the lead’s actual availability and rerun the affected evidence on the merged build.
 
+Give whatever has begun a row in [progress.tsv](tools/integration/progress.tsv), in the change that builds it: the days it has left at most (0 once it's built), and why. The schedule works out [what comes next](m7-schedule.md#what-comes-next) from it, and [`m7_progress.py`](tools/m7_progress.py) holds the graph to it:
+
+- Whatever has begun names what it takes from each prerequisite in its own row that isn't built. If there's nothing to name, the edge is false, so take it out of the plan. A name can be made up, and only a reader notices that.
+- What only the rest of a package needs goes under `after`, since an edge of the graph holds up its start. It can't be built yet, and what's left can't wait for itself.
+- The [handoff contract](m7-plan.md#m6-handoff) says which package writes which version of a format. Each writer needs the one before it, and has a row once it has written. It isn't built before it has written all of its own. The kit skips this if the engine isn't around it.
+
+An edge that's missing for any other reason, or a name in the contract that's wrong, isn't found.
+
 **Regeneration only.** Review the [delivery schedule](m7-delivery.md), [qualification plan](m7-qualification.md), [estimate report](m7-estimates.md), integration order, implementation register and manifest together. `--write` stages all changed files before replacing each separately. Identical files stay untouched. After an interruption, rerun `m7.py` without options and resolve any mismatch before using the outputs.
 
 ```sh

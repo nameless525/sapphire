@@ -8,6 +8,37 @@
 
 Generated from the plan, acceptance register and [package estimates](m7-estimates.md) with the [graph](tools/m7.py) and [delivery solver](tools/m7_delivery.py). Regenerate with `python3 -ISB designs/tools/m7.py --write`.
 
+## What comes next
+
+[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. A timing that only waits for its machine isn't counted. M7-A has at most **130.5 days** left. Three engineers need 48.5.
+
+Whoever is free takes what can begin and has the longest chain of days behind it. That's all this order knows: a finding can make something else more urgent.
+
+| | One engineer | From day | Three engineers | From day |
+|---:|---|---:|---|---:|
+| 1 | [`Q0`](m7-plan.md#pkg-q0) | 0 | [`Q0`](m7-plan.md#pkg-q0) | 0 |
+| 2 | [`Q2`](m7-plan.md#pkg-q2) | 0.5 | [`D3`](m7-plan.md#pkg-d3) | 0 |
+| 3 | [`Q1`](m7-plan.md#pkg-q1) | 5 | [`I8`](m7-plan.md#pkg-i8) | 0 |
+| 4 | [`D3`](m7-plan.md#pkg-d3) | 8.5 | [`Q2`](m7-plan.md#pkg-q2) | 0.5 |
+| 5 | [`Q3`](m7-plan.md#pkg-q3) | 17 | [`Q1`](m7-plan.md#pkg-q1) | 5 |
+| 6 | [`I8`](m7-plan.md#pkg-i8) | 20 | [`Q3`](m7-plan.md#pkg-q3) | 8.5 |
+| 7 | [`R0`](m7-plan.md#pkg-r0) | 28.5 | [`R0`](m7-plan.md#pkg-r0) | 8.5 |
+| 8 | [`I6`](m7-plan.md#pkg-i6) | 30 | [`I6`](m7-plan.md#pkg-i6) | 8.5 |
+| 9 | [`R1`](m7-plan.md#pkg-r1) | 32 | [`R1`](m7-plan.md#pkg-r1) | 10 |
+| 10 | [`I7`](m7-plan.md#pkg-i7) | 39 | [`I7`](m7-plan.md#pkg-i7) | 10.5 |
+
+| Begun | Days left | Takes from what isn't built | Its rest waits for | Why |
+|---|---:|---|---|---|
+| [`D1`](m7-plan.md#pkg-d1) | 3 | — | — | What's open is the bench that steps bodies, which is in the last 3 days of its split. |
+| [`D2`](m7-plan.md#pkg-d2) | 0.5 | [`D1`](m7-plan.md#pkg-d1): the library and its bridge | — | The world, its stop lines and the ten minutes are in. Nothing times a group of six yet, and half a day is the least that's counted. |
+| [`D3`](m7-plan.md#pkg-d3) | 8.5 | [`D1`](m7-plan.md#pkg-d1): the library and its bridge | — | Open are props of several parts, in the 4.5 days of its lead's main job, and the joined build, in the last 4. Both helpers' jobs are done. |
+| [`D4`](m7-plan.md#pkg-d4) | 3 | [`D3`](m7-plan.md#pkg-d3): the props that a ragdoll falls on | — | Limits and masses come from the body's profile. Nothing says how much of its price that was, so all of it counts. |
+| [`D5`](m7-plan.md#pkg-d5) | 3 | [`D2`](m7-plan.md#pkg-d2): the world it steps | [`I6`](m7-plan.md#pkg-i6) | Three of its six pull requests are open, a day each. Two of them need somebody who is held in a fight. |
+| [`I6`](m7-plan.md#pkg-i6) | 2 | — | — | Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. |
+| [`L0`](m7-plan.md#pkg-l0) | 0.5 | — | — | Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't, and its price is the least that's counted. |
+
+**Built:** [`D0`](m7-plan.md#pkg-d0), [`I0`](m7-plan.md#pkg-i0), [`ED12`](m7-plan.md#pkg-ed12), [`ED13`](m7-plan.md#pkg-ed13), [`ED14`](m7-plan.md#pkg-ed14), [`I1`](m7-plan.md#pkg-i1), [`I2`](m7-plan.md#pkg-i2), [`I3`](m7-plan.md#pkg-i3), [`I4`](m7-plan.md#pkg-i4), [`I5`](m7-plan.md#pkg-i5).
+
 <a id="release-sequence"></a>
 ## 1. Release sequence
 

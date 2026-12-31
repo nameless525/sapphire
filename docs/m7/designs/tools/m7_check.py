@@ -63,7 +63,7 @@ AK16_CASES = {
 # Pin the existing coverage. Discovery also runs new test modules.
 # Each listed suite must actually pass a case, even without the analyzer.
 CORE_TEST_MODULES = {"test_m7"} | {"test_m7_" + name for name in """
-acceleration acceleration_audit integration afternoon age_transfer bells bylaw carts commute daylight field_transport fixation gangway garment holds readable recollection shelf silence swivel watch
+acceleration acceleration_audit integration progress afternoon age_transfer bells bylaw carts commute daylight field_transport fixation gangway garment holds readable recollection shelf silence swivel watch
 audio_capacity geometry_capacity headroom locked_undo seat_followup booking_cycle
 admission booking_fragments dated_ledger incident_frontier joint_confirm joint_undo live_assets
 mesh_residency owner_dispatch rank_service thermal_steps thermal_views transfer window_service

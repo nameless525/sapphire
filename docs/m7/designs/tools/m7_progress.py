@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""What of M7 is built, held against the plan's graph, and what to begin next.
+
+integration/progress.tsv has a row for every package or interface that has begun:
+
+- days_left: days of building still to do, at most. 0 is built. A timing that only
+  waits for its machine is none of them.
+- takes: what it takes from each prerequisite in its own row that isn't built yet.
+  An edge for which nothing can be named isn't one.
+- after: what the rest of it waits for. The graph can't say that: it orders starts.
+- basis: why those days.
+
+The engine's contract for formats has the order in which M7 writes their versions,
+and by whom. The graph has to keep that order too.
+"""
+from graphlib import CycleError, TopologicalSorter
+import re
+
+HEADER = "package days_left takes after basis"
+_FORMAT = re.compile(r'^("[^"]+"|\w+) = \{.* next = \[(.*)\] \}$', re.M)
+_VERSION = re.compile(r'\{ version = \d+, package = "(\w+)"(, written = true)? \}')
+# Who the contract names for a mend that is no package's.
+REPAIR = "repair"
+
+
+def _require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def _names(keys):
+    return ", ".join(sorted(keys))
+
+
+def load(path, table, known):
+    """`table` splits a register's rows, `known` holds every package and interface."""
+    rows = {}
+    for key, left, takes, after, basis in table(path, HEADER):
+        _require(key in known and key not in rows, f"Unknown or repeated {key} in {path.name}")
+        _require(re.fullmatch(r"\d{1,3}(\.[05])?", left), f"{key} has {left} days left, and half days are the least")
+        parts = [] if takes == "-" else [part.partition(": ")[::2] for part in takes.split("; ")]
+        named = dict(parts)
+        waits = set() if after == "-" else set(after.split())
+        _require(len(named) == len(parts) and all(named.values()), f"{key} doesn't say what it takes from whom")
+        _require(waits <= known.keys() - {key}, f"{key} waits for something unknown")
+        _require(basis != "-" and "|" not in takes + basis, f"{key} needs a reason for its days left")
+        rows[key] = dict(days_left=float(left), takes=named, after=sorted(waits), basis=basis)
+    return rows
+
+
+def writers(path):
+    """The packages that write each format's next versions, in order, and whether they have."""
+    formats = {}
+    for name, versions in _FORMAT.findall(path.read_text(encoding="utf-8")):
+        rows = [(package, bool(written)) for package, written in _VERSION.findall(versions)]
+        _require(len(rows) == versions.count("{") and rows, f"Can't read the next versions of {name} in {path.name}")
+        formats[name.strip('"')] = rows
+    _require(formats, f"No versions in {path.name}")
+    return formats
+
+
+def _before(key, deps):
+    seen, pending = set(), [key]
+    while pending:
+        new = deps[pending.pop()] - seen
+        seen |= new
+        pending += new
+    return seen
+
+
+def check(progress, formats, declared, deps):
+    """`declared` has the prerequisites of each row, `deps` those and what spikes and landings add."""
+    built = {key for key, row in progress.items() if not row["days_left"]}
+    for key, row in progress.items():
+        unbuilt = declared[key] - built
+        silent = unbuilt - row["takes"].keys()
+        _require(not silent, f"{key} has begun and {_names(silent)} isn't built. Say in progress.tsv what {key} takes "
+                             "from it, or take the edge out of the plan")
+        stale = row["takes"].keys() - unbuilt
+        _require(not stale, f"progress.tsv has {key} take something from {_names(stale)}, which is built or no "
+                            "prerequisite in its row")
+        _require(not row["after"] or key not in built and built.isdisjoint(row["after"]),
+                 f"progress.tsv has {key} wait for {_names(row['after'])}, though one of them is built")
+    try:
+        TopologicalSorter({key: refs | set(progress.get(key, {}).get("after", ())) for key, refs in deps.items()}).prepare()
+    except CycleError as error:
+        raise SystemExit("What's left waits for itself: " + " -> ".join(error.args[1])) from None
+
+    for name, rows in formats.items():
+        rows = [row for row in rows if row[0] != REPAIR]
+        for package, written in rows:
+            _require(package in deps, f"{name} has a version for {package}, which the plan doesn't know")
+            _require(not written or package in progress, f"{package} has written {name}: give it a row in progress.tsv")
+            _require(written or package not in built, f"{package} can't be built before it has written {name}")
+        for (first, _), (second, _) in zip(rows, rows[1:]):
+            _require(first == second or first in _before(second, deps),
+                     f"{second} writes {name} after {first}, so the plan has to say that it needs {first}")
+
+
+def order(progress, deps, days, engineers):
+    """Whoever is free takes what can begin and has the longest chain of days behind it.
+
+    Whatever has begun has what it takes, so only `after` holds up the rest of it.
+    Returns (package, first day, last day) in the order they're taken.
+    """
+    waits = {key: set(progress[key]["after"]) if key in progress else refs for key, refs in deps.items()}
+    days = {key: progress[key]["days_left"] if key in progress else days[key] for key in deps}
+    chain = dict(days)
+    for key in reversed(list(TopologicalSorter(waits).static_order())):
+        for before in waits[key]:
+            chain[before] = max(chain[before], days[before] + chain[key])
+    place = {key: n for n, key in enumerate(deps)}
+    pending = sorted(deps, key=lambda key: (-chain[key], place[key]))
+    done, running, taken, now = set(), [], [], 0.0
+    while pending:
+        # What takes no days (what's built, and the barriers) is done as soon as it can be, by nobody.
+        key = next((key for key in pending
+                    if waits[key] <= done and (not days[key] or len(running) < engineers)), None)
+        if key is None:
+            now = min(running)[0]
+            done.update(key for end, key in running if end == now)
+            running = [row for row in running if row[0] != now]
+            continue
+        pending.remove(key)
+        if days[key]:
+            running.append((now + days[key], key))
+            taken.append((key, now, now + days[key]))
+        else:
+            done.add(key)
+    return taken
+
+
+def render(progress, deps, days, phase, count=10):
+    """The first section of the schedule."""
+    def link(key):
+        return f"[`{key}`](m7-plan.md#pkg-{key.partition('.')[0].lower()})"
+
+    one, three = (order(progress, deps, days, n) for n in (1, 3))
+    stage = phase[one[0][0]]
+    left = [(start, end) for key, start, end in three if phase[key] == stage]
+    out = [
+        "## What comes next",
+        "",
+        f"[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at "
+        f"most. A timing that only waits for its machine isn't counted. M7-{stage} has at most "
+        f"**{sum(end - start for start, end in left):g} days** left. Three engineers need "
+        f"{max(end for _, end in left):g}.",
+        "",
+        "Whoever is free takes what can begin and has the longest chain of days behind it. That's all this order knows: "
+        "a finding can make something else more urgent.",
+        "",
+        "| | One engineer | From day | Three engineers | From day |",
+        "|---:|---|---:|---|---:|",
+    ]
+    for n, (a, b) in enumerate(zip(one[:count], three[:count]), 1):
+        out.append(f"| {n} | {link(a[0])} | {a[1]:g} | {link(b[0])} | {b[1]:g} |")
+    out += ["", "| Begun | Days left | Takes from what isn't built | Its rest waits for | Why |", "|---|---:|---|---|---|"]
+    for key, row in progress.items():
+        if row["days_left"]:
+            takes = "; ".join(f"{link(k)}: {what}" for k, what in row["takes"].items()) or "—"
+            after = ", ".join(map(link, row["after"])) or "—"
+            out.append(f"| {link(key)} | {row['days_left']:g} | {takes} | {after} | {row['basis']} |")
+    built = [link(key) for key, row in progress.items() if not row["days_left"]]
+    return out + ["", "**Built:** " + ", ".join(built) + ".", ""]

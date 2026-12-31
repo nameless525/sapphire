@@ -95,6 +95,7 @@ impl Sinks {
             shakes: &mut self.camera,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| None,
         };
         for _ in 0..FOOTSTEPS {
             cues.fire_at(Name::new("step"), Vec3::ZERO, &mut step);

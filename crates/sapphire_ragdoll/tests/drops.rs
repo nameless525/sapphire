@@ -1,20 +1,26 @@
 //! The humanoid ragdoll (M6 A10): dropped on seven beds (a floor, a step, a wall, a two-triangle mesh, a 4 cm slab, a
 //! terrain with a hole and a closed mesh block) it settles within 3 s of owner time and passes through none of them, at
 //! every tier's quality and 30 and 60 frames a second; its limbs rest beside each other; a frozen clock moves nothing;
-//! a fall is the same bits in any ragdoll, and plays the same far from the origin; and ten minutes of drops grow
-//! nothing and make no NaN.
+//! nothing steps before a start or asleep; the pose it writes lies where its bodies do; a fall is the same bits in any
+//! ragdoll, and plays the same far from the origin; and ten minutes of drops grow nothing and make no NaN.
 
-use sapphire_anim::ragdoll::GRAVITY;
-use sapphire_anim::ragdoll::{JointLimit, RagdollJoint};
-use sapphire_anim::{CharacterPose, Skeleton, Transform};
+use std::sync::Arc;
+
+use sapphire_body::{Body, JointLimit, Turn};
+use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::quat_from_axis_angle;
 use sapphire_math::rng::Pcg32;
 use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_pose_formats::rig::HumanBone;
+use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
 
-#[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
-#[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
+mod held;
+#[path = "../../sapphire_pose_formats/tests/humanoid/mod.rs"]
 mod humanoid;
+
+/// In metres a second squared.
+const GRAVITY: f32 = 9.81;
 
 /// What the humanoid falls on, as the sandbox's look-dev bed has it (`--ragdoll-drop`): the paving, a
 /// step 18 cm high whose edge runs 5 cm left of the middle, and a wall; and the ground as a mesh gives
@@ -40,12 +46,15 @@ fn terrain_height(x: f32, _z: f32) -> f32 {
 /// How far into a shape, or under a mesh's, a slab's, a block's or a terrain's top, a frame may end. A landing's depth
 /// moves with its trajectory, so `a_terrain_landing_from_every_height_stays_within_the_skin` drops it from heights 1 mm
 /// apart across a whole frame of its fall. The most that sweep finds is 31.3 mm. That's a sweep's maximum and no bound on
-/// every landing, so re-run it after a change that moves trajectories. `sapphire_anim`'s own solver was held to 45 mm.
+/// every landing, so re-run it after a change that moves trajectories.
 const SKIN: f32 = 0.035;
 
 /// How far into a shape a frame of the soak's drops may end: thrown harder than the settle tests', at up to 2 m/s and
-/// 3 rad/s. `sapphire_anim`'s own solver was held to it too.
+/// 3 rad/s.
 const THROWN_SKIN: f32 = 0.05;
+
+/// How far into the floor a frame of an upright landing from 2 m may end, on both feet at 6 m/s: 35.3 mm at most.
+const UPRIGHT_SKIN: f32 = 0.036;
 
 const FLOOR: RagdollShape = RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 };
 const STEP: RagdollShape = RagdollShape::Box {
@@ -195,20 +204,26 @@ impl Bed {
 struct Dropped {
     pose: CharacterPose,
     profile: RagdollProfile,
+    body: Arc<Body>,
     ragdoll: Ragdoll,
 }
 
 /// The humanoid as a ragdoll, at rest.
 fn humanoid() -> Dropped {
-    let (skeleton, bones): (Skeleton, _) = humanoid::humanoid(0);
+    let (skeleton, bones) = humanoid::humanoid(0);
+    on(&skeleton, &bones)
+}
+
+/// The humanoid's ragdoll on `skeleton`, whose humanoid map is `bones`.
+fn on(skeleton: &Skeleton, bones: &[(HumanBone, usize)]) -> Dropped {
     let bytes = skeleton.to_cooked().expect("cooked");
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
-    let bones: Vec<_> = bones.into_iter().collect();
     let profile =
-        RagdollProfile::humanoid(cooked, &bones).expect("the humanoid has every bone a ragdoll needs");
-    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
-    Dropped { pose, profile, ragdoll }
+        RagdollProfile::humanoid(cooked, bones).expect("the humanoid has every bone a ragdoll needs");
+    let body = Arc::new(held::person(&pose));
+    let ragdoll = Ragdoll::new(&profile, Arc::clone(&body), &pose).expect("a valid profile");
+    Dropped { pose, profile, body, ragdoll }
 }
 
 /// Starts `dropped` falling onto `bed` at `frames` a second.
@@ -274,7 +289,7 @@ fn translating_the_floor_and_the_model_preserves_free_fall() {
     let quality = RagdollQuality::DESKTOP_HIGH;
     for thrown in [false, true] {
         for rate in [60, 120, 240] {
-            let mut baseline = None;
+            let (mut baseline, mut deepest) = (None, None);
             for y in [0.0, 256.0, 512.0, 1024.0] {
                 let plane = RagdollShape::Plane { normal: Vec3::Y, offset: y };
                 let mut ground = RagdollGround::new();
@@ -284,7 +299,7 @@ fn translating_the_floor_and_the_model_preserves_free_fall() {
                 let dt = 1.0 / rate as f32;
                 doll.start(rest, rest, dt, &Mat4::from_translation(Vec3::Y * (y + 2.0)));
                 if thrown {
-                    let throw = sapphire_anim::DeathFall::shipped().throw(None, &Mat4::IDENTITY);
+                    let throw = sapphire_ragdoll::DeathFall::shipped().throw(None, &Mat4::IDENTITY);
                     doll.throw(throw.velocity, throw.spin);
                 }
                 let start = doll.clearance(&plane);
@@ -300,13 +315,19 @@ fn translating_the_floor_and_the_model_preserves_free_fall() {
                 );
                 let (low, high) = doll.swept_bounds(dt);
                 assert!(doll.bodies().all(|(at, _)| at.cmpge(low).all() && at.cmple(high).all()));
+                let mut clearance = 0.0_f32;
                 for _ in 0..rate * 3 {
                     if doll.is_asleep() {
                         break;
                     }
                     doll.update(dt, &ground, quality);
-                    assert!(doll.clearance(&plane) > -SKIN);
+                    clearance = clearance.min(doll.clearance(&plane));
                 }
+                let expected = *deepest.get_or_insert(clearance);
+                assert!(
+                    clearance > -UPRIGHT_SKIN && (clearance - expected).abs() < 1e-4,
+                    "{rate} Hz, {y} m, thrown {thrown}: {clearance} m vs {expected}"
+                );
                 assert!(doll.is_asleep(), "{rate} Hz, {y} m, thrown {thrown}");
             }
         }
@@ -391,6 +412,74 @@ fn a_frozen_clock_holds_the_pose_to_the_bit() {
     assert!(dropped.ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
 }
 
+/// Before a start it steps nothing and writes the rest it was made with, and asleep it steps nothing either.
+#[test]
+fn nothing_steps_before_a_start_or_while_asleep() {
+    let mut dropped = humanoid();
+    let (ground, quality) = (Bed::Floor.ground(), RagdollQuality::DESKTOP_LOW);
+    assert!(!dropped.ragdoll.update(1.0 / 60.0, &ground, quality).stepped);
+    let mut locals = dropped.pose.rest().to_vec();
+    dropped.ragdoll.write_pose(&mut locals);
+    assert_eq!(locals, dropped.pose.rest());
+    assert!(settle(&mut dropped, Bed::Floor, 60.0, quality, 3.0).is_some());
+    let asleep: Vec<_> = dropped.ragdoll.bodies().collect();
+    for _ in 0..30 {
+        assert!(!dropped.ragdoll.update(1.0 / 60.0, &ground, quality).stepped);
+    }
+    assert_eq!(dropped.ragdoll.bodies().collect::<Vec<_>>(), asleep);
+}
+
+/// Each bone, walked from the pose it writes, has its body where the body lies.
+#[test]
+fn a_written_pose_keeps_the_bodies_where_they_lie() {
+    let mut dropped = humanoid();
+    let place = Mat4::from_translation(Vec3::Y);
+    let rest = dropped.pose.rest().to_vec();
+    dropped.ragdoll.start(&rest, &rest, 0.0, &place);
+    dropped.ragdoll.throw(Vec3::Z, Vec3::X * -1.5);
+    let ground = Bed::Floor.ground();
+    for _ in 0..60 {
+        dropped.ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+    }
+    let mut locals = rest;
+    dropped.ragdoll.write_pose(&mut locals);
+    let mut frames: Vec<Mat4> = Vec::new();
+    for (joint, local) in locals.iter().enumerate() {
+        let above = dropped.pose.parent(joint).map_or(place, |parent| frames[parent]);
+        frames.push(
+            above * Mat4::from_scale_rotation_translation(local.scale, local.rotation, local.translation),
+        );
+    }
+    for (index, ((middle, _), body)) in dropped.ragdoll.bodies().zip(&dropped.profile.bodies).enumerate() {
+        let drawn = frames[usize::from(body.joint)].transform_point3(body.offset);
+        // The root's place is its body's. The rest keep their bones' lengths, so they can sit a little off.
+        let slack = if index == 0 { 1e-4 } else { 0.02 };
+        assert!(drawn.distance(middle) < slack, "body {index}: {drawn} against {middle}");
+    }
+}
+
+/// Moved over next to no time it starts still, however far it was placed from where it stood, and an update as short
+/// steps nothing.
+#[test]
+fn unusably_short_intervals_start_still_and_hold_the_pose() {
+    let mut dropped = humanoid();
+    let (ground, quality) = (Bed::Floor.ground(), RagdollQuality::DESKTOP_HIGH);
+    let rest = dropped.pose.rest().to_vec();
+    let tiny = f32::from_bits(1);
+    for at in [Mat4::from_translation(Vec3::Y), Mat4::from_translation(Vec3::ONE)] {
+        let ragdoll = &mut dropped.ragdoll;
+        ragdoll.start_moving(&rest, &rest, tiny, &at, &Mat4::IDENTITY);
+        let stood: Vec<_> = ragdoll.bodies().collect();
+        assert!(!ragdoll.update(tiny, &ground, quality).stepped);
+        assert_eq!(ragdoll.bodies().collect::<Vec<_>>(), stood);
+        assert!(ragdoll.update(1.0 / 60.0, &ground, quality).stepped);
+        // It falls 3 mm, or is held, and no more.
+        for ((from, _), (to, turn)) in stood.into_iter().zip(ragdoll.bodies()) {
+            assert!(turn.is_finite() && from.distance(to) < 0.02, "{from} to {to}");
+        }
+    }
+}
+
 /// The settled drop on the step at Desktop-High's quality and 60 frames a second, hashed (FNV-1a 64) over the bits of
 /// the pose it writes. A change to the solver, the humanoid's profile or the drop moves it, and says so.
 ///
@@ -398,7 +487,7 @@ fn a_frozen_clock_holds_the_pose_to_the_bit() {
 /// them, give each its own value.
 #[test]
 fn a_settled_drop_is_the_same_bytes_everywhere() {
-    const SETTLED: u64 = 0x7466_65fa_d08b_63f1;
+    const SETTLED: u64 = 0x9877_9572_2b30_06d8;
 
     let mut dropped = humanoid();
     let slept = settle(&mut dropped, Bed::Step, 60.0, RagdollQuality::DESKTOP_HIGH, 3.0);
@@ -501,20 +590,38 @@ fn a_shape_too_large_is_left_out_alone() {
     assert!(middle_height(ragdoll) > 0.0, "{}", middle_height(ragdoll));
 }
 
-/// The least turn, in degrees, that would have a joint's child within its limits: what there is to see of a joint past
-/// them. Near a half turn of swing a twist says little by itself, since a wide one hardly moves the limb.
-fn past_limit(joint: &RagdollJoint, parent: Quat, child: Quat) -> f32 {
-    let [a, b] = [parent * joint.axis_in_parent, child * joint.axis_in_child].map(Vec3::normalize);
+/// How far a joint is past its limit, in degrees: of a cone, the least turn that would have its child within, which is
+/// what there is to see of it. Near a half turn of swing a twist says little by itself, since a wide one hardly moves
+/// the limb. Of an elbow or a knee, the furthest that its bend, its stray and its turn are past theirs. `parent` and
+/// `child` are their segments' turns.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a test measures with std's trigonometry, apart from what it tests"
+)]
+fn past_limit(limit: &JointLimit, parent: Quat, child: Quat) -> f32 {
+    let (axis, beside, rest, (most, low, high)) = match *limit {
+        JointLimit::SwingTwist {
+            twist_axis, swing_axis, reference, swing: [_, swing, ..], twist, ..
+        } => (twist_axis, swing_axis, reference, (swing, twist[0], twist[1])),
+        JointLimit::Hinge { axis, along, reference, range, slack, turn, .. } => {
+            let from = (parent * Quat::from_array(reference)).conjugate() * child;
+            let [axis, along] = [axis, along].map(|axis| Vec3::from(axis).as_dvec3());
+            let is = Turn::of_hinge(from.as_dquat(), axis, along);
+            let past = [(is.swing[0], range), (is.swing[1], [-slack, slack]), (is.twist, turn)]
+                .map(|(is, [least, most])| (f64::from(least) - is).max(is - f64::from(most)));
+            return past.into_iter().fold(0.0, f64::max).to_degrees() as f32;
+        }
+        JointLimit::Wrist { .. } | JointLimit::Free => panic!("no joint of a ragdoll's"),
+    };
+    let (axis, beside) = (Vec3::from(axis), Vec3::from(beside));
+    let parent = parent * Quat::from_array(rest);
+    let [a, b] = [parent * axis, child * axis].map(Vec3::normalize);
     let swung = a.cross(b).length().atan2(a.dot(b));
-    let reference = parent * joint.reference_in_parent;
-    let undone = Quat::from_rotation_arc(b, a) * (child * joint.reference_in_child);
+    let reference = parent * beside;
+    let undone = Quat::from_rotation_arc(b, a) * (child * beside);
     let across = |v: Vec3| v - a * a.dot(v);
     let (from, to) = (across(reference), across(undone));
     let twist = from.cross(to).dot(a).atan2(from.dot(to));
-    let (most, low, high) = match joint.limit {
-        JointLimit::ConeTwist { swing, twist_min, twist_max } => (swing, twist_min, twist_max),
-        JointLimit::Hinge { min, max } => (0.0, min, max),
-    };
     let wrapped = |by: f32| by.sin().atan2(by.cos()).abs();
     let twisted =
         if (low..=high).contains(&twist) { 0.0 } else { wrapped(twist - low).min(wrapped(twist - high)) };
@@ -544,10 +651,16 @@ fn joints_keep_to_their_limits() {
                 start_at(&mut dropped, place + Vec3::Y * 0.2, velocity, spin, 60.0);
                 loop {
                     dropped.ragdoll.update(1.0 / 60.0, &ground, quality);
-                    let turns: Vec<Quat> = dropped.ragdoll.bodies().map(|(_, turn)| turn).collect();
-                    let turn = |body: u16| turns[usize::from(body)];
+                    let bodies = &dropped.profile.bodies;
+                    // What lies between two bodies, the neck, stays as it rests, so the chest turns as it does.
+                    let turns = dropped.ragdoll.bodies().zip(bodies);
+                    let turns: Vec<Quat> =
+                        turns.map(|((_, turn), body)| turn * body.turn.conjugate()).collect();
                     let past = dropped.profile.joints.iter().fold(0.0, |most, joint| {
-                        f32::max(most, past_limit(joint, turn(joint.parent), turn(joint.child)))
+                        let [parent, child] = [joint.parent, joint.child].map(usize::from);
+                        let id = dropped.body.segment_of_joint(bodies[child].joint).expect("a segment");
+                        let limit = &dropped.body.segment(id).limit;
+                        f32::max(most, past_limit(limit, turns[parent], turns[child]))
                     });
                     frames += 1;
                     over += u32::from(past > 20.0);
@@ -852,12 +965,7 @@ fn a_skeleton_scaled_at_its_root_falls_as_one_in_metres() {
                 rest.translation = rest.translation.map(|along| along / scale);
             }
         }
-        let bytes = skeleton.to_cooked().expect("cooked");
-        let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
-        let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
-        let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-        let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
-        Dropped { pose, profile, ragdoll }
+        on(&skeleton, &bones)
     };
     let mut metres = scaled(1.0);
     start(&mut metres, Bed::Floor, 60.0);

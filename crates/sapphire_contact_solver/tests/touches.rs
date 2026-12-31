@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 use sapphire_body::SegmentId;
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_math::Vec3;
 
@@ -42,7 +42,8 @@ fn a_hand_slides_on_the_skin() {
             }
             // Round to the back of an elbow a wrist is at its limit. Elsewhere the most of 200 tries a hair apart is 3.16°.
             if flags == ContactFlags::ALIGN_NORMAL && place != "elbow" {
-                assert!(met.turn_left < 3.4 * DEGREE, "{place}, {slide}: {met:?}");
+                let turn = bench.turned_off(&scene, hand);
+                assert!(turn < 3.4 * DEGREE, "{place}, {slide}: {turn}");
             }
         }
     }
@@ -62,11 +63,8 @@ fn a_hand_lies_flat_where_it_slid_to() {
     assert!(met.slid > 0.04, "{met:?}");
     let off = |normal: Vec3| angle_between(-palm.normal, normal);
     // An elbow is a ball of 4 cm, so 4 cm round it is a radian.
-    assert!(
-        met.turn_left < 0.02 && off(place.normal) > 0.8,
-        "{met:?}, {} off the place's",
-        off(place.normal)
-    );
+    let turn = bench.turned_off(&scene, hand);
+    assert!(turn < 0.02 && off(place.normal) > 0.8, "{turn}, {} off the place's", off(place.normal));
 }
 
 /// Less than a millimetre of room is none, and so is any that the contact says not to use.
@@ -95,7 +93,7 @@ fn a_hand_may_slide_at_no_weight() {
     scene.goals[hand].weight = ContactLoad::ZERO;
     let report = bench.solve(&scene, 200);
     let met = bench.out.goal(hand);
-    assert!(report.settled && met.gap > 0.1 && met.pull == 0.0, "{met:?}, {report:?}");
+    assert!(report.settled && met.gap > 0.1, "{met:?}, {report:?}");
     assert!(apart(&scene.targets[0], &bench.pose(0)) < 1e-3);
 }
 

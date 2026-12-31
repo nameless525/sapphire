@@ -85,7 +85,9 @@ fn the_locked_patches_apply_and_change_what_they_name() {
             "Jolt/Physics/Collision/Shape/CylinderShape.cpp",
             "Jolt/Physics/Collision/Shape/SphereShape.cpp",
             "Jolt/Physics/Constraints/ContactConstraintManager.cpp",
+            "Jolt/Physics/Constraints/ContactConstraintManager.h",
             "Jolt/Physics/PhysicsSystem.cpp",
+            "Jolt/Physics/PhysicsSystem.h",
             "Jolt/Physics/Vehicle/VehicleCollisionTester.cpp",
         ]
     );

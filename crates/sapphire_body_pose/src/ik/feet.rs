@@ -437,7 +437,7 @@ impl FootState {
         const RELEASE_SLIP: f32 = 0.10;
 
         let (plant_height, release_height) =
-            if rolling { (ROLLING_PLANT_HEIGHT, 0.046) } else { (0.025, 0.065) };
+            if rolling { (ROLLING_PLANT_HEIGHT, ROLLING_RELEASE_HEIGHT) } else { (0.025, 0.065) };
         let low = usize::from(lifts[1] < lifts[0]);
         if self.anchor.is_some_and(|anchor| anchor.rolling != rolling) {
             self.anchor = None;
@@ -481,8 +481,17 @@ const FLAT: Plane = Plane { normal: Vec3::Y, offset: 0.0 };
 
 /// How near the ground, metres, a rolling sole's lower end plants; the turn's rolled catch reads it too.
 pub(super) const ROLLING_PLANT_HEIGHT: f32 = 0.016;
-/// How far above that, metres, a rolling sole's held end rises before the other takes the hold.
+/// How high over the ground, metres, that end carries nothing any more.
+const ROLLING_RELEASE_HEIGHT: f32 = 0.046;
+/// How far above [`ROLLING_PLANT_HEIGHT`], metres, a rolling sole's held end rises before the other takes the hold.
 pub(super) const PIVOT_HANDOVER: f32 = 0.006;
+
+/// How much a heel or a ball stands that is `height` metres over the ground, from 0 to 1: whole for as long as a
+/// rolling sole plants, and nothing once it has let go.
+#[must_use]
+pub fn sole_stands(height: f32) -> f32 {
+    1.0 - smoothstep((height - ROLLING_PLANT_HEIGHT) / (ROLLING_RELEASE_HEIGHT - ROLLING_PLANT_HEIGHT))
+}
 
 /// One character's foot placement. See the `feet` module's docs.
 #[derive(Clone, Debug, PartialEq)]
@@ -648,6 +657,17 @@ impl FootPlacement {
     /// The heel or forefoot carrying the current turn, as chosen from the solved sole history.
     pub fn turn_support(&self) -> Option<usize> {
         self.gather.as_ref()?.turn_support()
+    }
+
+    /// How much a heel or a ball of the foot on `side` stands, from 0 to 1, for whoever holds the feet where the last
+    /// solve put them. `sole` is where it is in the world after that solve, and `over_floor` how far it is over the
+    /// floor its clip was made on: that counts as far as placement has faded out, as the feet then are where the clip
+    /// has them.
+    #[must_use]
+    pub fn stands(&self, side: usize, sole: Vec3, over_floor: f32) -> f32 {
+        let foot = &self.feet[side];
+        let on_ground = foot.presence * sole_stands(sole.y - foot.plane.height_at(sole));
+        on_ground * self.fade + sole_stands(over_floor) * (1.0 - self.fade)
     }
 
     /// Picks the load-bearing side from the previously solved heel and ball geometry.
@@ -1342,6 +1362,36 @@ mod tests {
 
     fn hit(point: Vec3, normal: Vec3) -> Option<GroundHit> {
         Some(GroundHit { point, normal: normal.normalize() })
+    }
+
+    /// A sole stands on the ground its foot was put on, over nothing on none, and by its clip as placement fades out.
+    #[test]
+    fn a_sole_stands_by_the_ground_and_by_its_clip_where_placement_is_off() {
+        assert_eq!([0.0, 0.016, 0.046, 0.2].map(sole_stands), [1.0, 1.0, 0.0, 0.0]);
+        let chain = TwoBone { root: 0, mid: 1, end: 2 };
+        let leg = LegBones {
+            chain,
+            toes: None,
+            path: Vec::new(),
+            rest_foot: Quat::IDENTITY,
+            knee_forward: Vec3::Z,
+            ankle_height: 0.1,
+            ball_height: None,
+            rest_toes: None,
+            heel_back: 0.05,
+        };
+        let mut feet = FootPlacement::new([leg.clone(), leg], 0, 0.0, FootSettings::default());
+        let step = Plane { normal: Vec3::Y, offset: 0.5 };
+        (feet.feet[0].plane, feet.feet[0].presence) = (step, 1.0);
+        let (on_the_step, high_over_the_floor) = (Vec3::Y * step.height_at(Vec3::ZERO), 0.5);
+        feet.fade = 1.0;
+        assert_eq!(feet.stands(0, on_the_step, high_over_the_floor), 1.0);
+        assert_eq!(feet.stands(1, on_the_step, 0.0), 0.0, "there's no ground under the right foot");
+        feet.fade = 0.0;
+        assert_eq!(feet.stands(0, on_the_step, high_over_the_floor), 0.0);
+        assert_eq!(feet.stands(1, on_the_step, 0.0), 1.0);
+        feet.fade = 0.25;
+        assert_eq!(feet.stands(0, on_the_step, high_over_the_floor), 0.25);
     }
 
     #[test]

@@ -5962,7 +5962,7 @@ impl Content {
     }
 
     /// A ragdoll of the playable kind `kind`, which [`Self::load_playable`] loaded: by its skeleton's
-    /// cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile.
+    /// cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile or no body.
     pub(crate) fn ragdoll_of(
         &self,
         kind: AssetId,
@@ -5972,6 +5972,13 @@ impl Content {
         let cooked = held.ragdoll.as_ref().and_then(|ragdoll| self.server.get(ragdoll));
         let (Some(cooked), Some(skeleton)) = (cooked, &held.skeleton) else { return Ok(None) };
         RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose)
+    }
+
+    /// The body of the playable kind `kind`'s mesh, which [`Self::load_playable`] loaded, for a group that a
+    /// character of it joins ([`Scene::join`](crate::Scene::join)). `None` if the cook made none. Allocates.
+    pub fn body_of(&self, kind: AssetId) -> Result<Option<Arc<sapphire_body::Body>>, String> {
+        let Some(held) = self.held_playable(kind) else { return Ok(None) };
+        held.skeleton.as_ref().map_or(Ok(None), |skeleton| held.body.body(skeleton, self))
     }
 
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
@@ -6872,10 +6879,6 @@ pub(crate) mod new_renderer_tests {
         assert_eq!(content.server.state(&content.character), LoadState::Ready, "what's held stays");
     }
 }
-
-#[cfg(all(test, feature = "dev"))]
-#[path = "../../sapphire_body/tests/plain/mod.rs"]
-mod plain;
 
 #[cfg(all(test, feature = "dev"))]
 pub(crate) mod tests {
@@ -8112,7 +8115,14 @@ pub(crate) mod tests {
         #[derive(Default)]
         struct Heard(Option<(TierId, StreamSettings)>);
         impl crate::SceneShow for Heard {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn tier_changed(&mut self, _: &mut Scene, tier: TierId, streaming: StreamSettings) {
                 self.0 = Some((tier, streaming));
@@ -9849,19 +9859,30 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn a_new_version_of_a_graph_character_lets_its_ragdoll_go() {
-        use sapphire_anim::ragdoll::{BodyShape, RagdollBody};
+        use sapphire_assets::ragdoll::{BodyShape, RagdollBody};
         let mut stage = Stage::new();
         stage.play_graph();
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
         let hips = RagdollBody {
             joint: 0,
             shape: BodyShape::Box { half_extents: Vec3::splat(0.1) },
-            mass: 9.0,
             offset: Vec3::ZERO,
             turn: Quat::IDENTITY,
         };
-        let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
-        let fall = RagdollDriver::new(&profile, driver.pose_to_fit()).expect("valid");
+        let profile = sapphire_ragdoll::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
+        // The test character's bones all hang from one, which no body does, so it's made on others, as many.
+        let count = driver.pose_to_fit().joint_count();
+        let bone = |joint: u16| Joint {
+            name: String::new(),
+            parent: joint.checked_sub(1),
+            rest: JointTransform::IDENTITY,
+        };
+        let (skeleton, body) = crate::limbed::limbed((0..count as u16 - 12).map(bone).collect());
+        let bytes = skeleton.to_cooked().expect("cooked");
+        let skeleton = Skeleton::read(&bytes).expect("a skeleton");
+        let pose = sapphire_anim::CharacterPose::new(skeleton, &[], &[], Vec::new());
+        assert_eq!(pose.joint_count(), count);
+        let fall = RagdollDriver::new(&profile, body.into(), &pose).expect("valid");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
         stage.scene.fall_on_defeat(fall);
         stage.frame();
@@ -9970,11 +9991,11 @@ pub(crate) mod tests {
     /// The stage makes a playable's ragdoll one way, and it's held to the playable's own body.
     #[test]
     fn a_playables_ragdoll_is_held_to_its_body() {
-        use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+        use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
         use sapphire_body::{Physique, SegmentId};
 
         let (skeleton_id, mesh) = (AssetId::from_bytes([0x74; 16]), AssetId::from_bytes([0x75; 16]));
-        let (body, parents) = plain::body(skeleton_id);
+        let (body, parents) = crate::limbed::plain::body(skeleton_id);
         let rest = JointTransform { translation: [0.0, 0.1, 0.0], ..JointTransform::IDENTITY };
         let joints: Vec<_> =
             parents.iter().map(|&parent| Joint { name: String::new(), parent, rest }).collect();
@@ -9985,26 +10006,20 @@ pub(crate) mod tests {
             &[],
             Vec::new(),
         );
-        // Its pelvis and its abdomen, which bends as far as this says until its body says otherwise.
+        // Its pelvis and its abdomen, which bends as far as its body says.
         let part = |joint| RagdollBody {
             joint,
             shape: BodyShape::Box { half_extents: Vec3::splat(0.05) },
-            mass: 5.0,
             offset: Vec3::ZERO,
             turn: Quat::IDENTITY,
         };
-        let profile = sapphire_anim::RagdollProfile {
+        let profile = sapphire_ragdoll::RagdollProfile {
             bodies: vec![part(1), part(2)],
             joints: vec![RagdollJoint {
                 parent: 0,
                 child: 1,
                 anchor_in_parent: Vec3::Y * 0.1,
                 anchor_in_child: Vec3::ZERO,
-                axis_in_parent: Vec3::Y,
-                axis_in_child: Vec3::Y,
-                reference_in_parent: Vec3::Z,
-                reference_in_child: Vec3::Z,
-                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             }],
         };
         let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
@@ -10041,7 +10056,7 @@ pub(crate) mod tests {
         let mut content = Content::over_server(server, MESH, character, SKY, live_packs);
         content.playables.push(playable);
         let driver = content.ragdoll_of(KIND, &pose).expect("its own body").expect("a ragdoll");
-        let held = driver.ragdoll().body().expect("its mesh has a body");
+        let held = driver.ragdoll().body();
         assert_eq!(held.segment(SegmentId::Abdomen), &body.segments[SegmentId::Abdomen.index()]);
     }
 
@@ -10190,7 +10205,14 @@ pub(crate) mod tests {
         }
 
         impl SceneShow for Watching {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn list(&mut self, scene: &mut Scene, list: &mut List, _: &Content, _: f32) {
                 assert!(list.of(self.character).is_some(), "the stage lists its own first");

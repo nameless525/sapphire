@@ -17,6 +17,7 @@ game/game_app/build.rs
 game/game_app/src/main.rs
 platform/**
 third_party/mlua-sys/**
+third_party/wgpu-hal/**
 rust-toolchain.toml
 third_party/jolt/**
 tools/os_litter.rs

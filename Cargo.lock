@@ -4196,9 +4196,9 @@ dependencies = [
  "sapphire_core",
  "sapphire_jobs",
  "sapphire_math",
+ "sapphire_pose_formats",
  "sapphire_reflect",
  "sapphire_serialize",
- "sapphire_time",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -4926,6 +4926,7 @@ dependencies = [
  "bevy_reflect",
  "bytemuck",
  "rkyv",
+ "sapphire_math",
  "sapphire_moves",
  "sapphire_reflect",
  "sapphire_serialize",
@@ -4937,13 +4938,16 @@ dependencies = [
 name = "sapphire_ragdoll"
 version = "0.3.0"
 dependencies = [
- "sapphire_anim",
- "sapphire_assets",
+ "bevy_reflect",
  "sapphire_body",
+ "sapphire_body_pose",
  "sapphire_core",
  "sapphire_math",
  "sapphire_physics",
+ "sapphire_pose_formats",
+ "sapphire_reflect",
  "sapphire_serialize",
+ "serde",
  "thiserror 2.0.21",
 ]
 
@@ -5201,11 +5205,14 @@ dependencies = [
  "sapphire_audio",
  "sapphire_body",
  "sapphire_camera",
+ "sapphire_contact",
+ "sapphire_contact_solver",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_ecs",
  "sapphire_gameplay",
  "sapphire_ground",
+ "sapphire_interaction",
  "sapphire_jobs",
  "sapphire_livelink",
  "sapphire_loc",
@@ -6597,8 +6604,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
 dependencies = [
  "android_system_properties",
  "arrayvec",

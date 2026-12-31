@@ -16,7 +16,7 @@ use sapphire_body_pose::{
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Vec3, det};
-use sapphire_physics::{Group, PhysicsWorld, QueryFilter};
+use sapphire_physics::{PhysicsWorld, QueryFilter, UNDERFOOT};
 use sapphire_time::SUBTICKS_PER_TICK;
 
 use crate::actors::ActorTable;
@@ -167,10 +167,11 @@ impl HandsAim {
     }
 }
 
-/// Casts the same scenery-only ground probe as the legacy presentation IK.
+/// The ground under a foot at `at`, as presentation's own probe finds it for those it poses: [`UNDERFOOT`] is what both
+/// meet.
 #[must_use]
 pub fn ground_under(world: &PhysicsWorld, at: Vec3, settings: &FootSettings) -> Option<GroundHit> {
-    let filter = QueryFilter::new(Group::World.mask());
+    let filter = QueryFilter::new(UNDERFOOT);
     let from = at + Vec3::Y * settings.reach_up;
     let hit = world.cast_ray(from, Vec3::NEG_Y, settings.reach_up + settings.reach_down, &filter)?;
     (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })

@@ -18,6 +18,8 @@
         spawners: [
             // South of everything, facing north.
             (name: "player_start", position: (0.0, 0.0, -10.0), spawns: "player"),
+            // On the crate, for a look at someone who stands on a prop.
+            (name: "on_the_crate", position: (0.0, 0.8, -2.0), yaw_degrees: 150.0, spawns: "player"),
         ],
         props: [
             (name: "basket_left", kind: "../../props/basket.prop.ron", position: (-0.25, 0.2, -7.0), turn: 20.0),

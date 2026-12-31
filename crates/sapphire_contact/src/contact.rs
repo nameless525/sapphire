@@ -208,6 +208,9 @@ impl ContactFlags {
         self.0 & other.0 == other.0
     }
 
+    /// Those that say how exactly the acting part is held, and so what that costs a solver.
+    const EXACT: Self = Self(Self::PIN_TANGENT.0 | Self::ALIGN_NORMAL.0 | Self::ALIGN_FRAME.0);
+
     /// These but for the `others`.
     pub(crate) const fn without(self, others: Self) -> Self {
         Self(self.0 & !others.0)
@@ -371,6 +374,25 @@ impl Contact {
     /// The same contact with another weight, and other flags, which must be of contacts of its kind.
     pub(crate) fn with(mut self, weight: ContactLoad, flags: ContactFlags) -> Self {
         (self.0.weight, self.0.flags) = (weight, flags);
+        self
+    }
+
+    /// How far it may slide, which is nowhere if it's pinned.
+    pub(crate) fn slides(&self) -> f32 {
+        if self.0.flags.contains(ContactFlags::PIN_TANGENT) { 0.0 } else { self.0.slide }
+    }
+
+    /// The same contact, pinned by nothing, with another slide.
+    pub(crate) fn free_to_slide(mut self, slide: f32) -> Self {
+        (self.0.flags, self.0.slide) = (self.0.flags.without(ContactFlags::PIN_TANGENT), slide);
+        self
+    }
+
+    /// The same contact, turned and pinned or free to slide as `other` is.
+    pub(crate) fn as_exact_as(mut self, other: &Self) -> Self {
+        let exact = ContactFlags(other.0.flags.0 & ContactFlags::EXACT.0);
+        self.0.flags = self.0.flags.without(ContactFlags::EXACT) | exact;
+        self.0.slide = other.0.slide;
         self
     }
 

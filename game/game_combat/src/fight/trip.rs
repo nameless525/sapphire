@@ -39,6 +39,7 @@ use std::time::Duration;
 use sapphire_assets::{AssetId, UnmountReport};
 use sapphire_colliders::ColliderSet;
 use sapphire_core::Name;
+use sapphire_gameplay::Simulation;
 use sapphire_gameplay::zone::{ZoneId, zone_statics};
 use sapphire_physics::PhysicsWorld;
 use sapphire_stage::content::Content;
@@ -146,6 +147,19 @@ pub(super) enum Home {
 impl Trips {
     pub(super) fn holds_simulation(&self) -> bool {
         self.trip.as_ref().is_some_and(|trip| trip.phase.holds_simulation())
+    }
+
+    /// Whether `simulation` is in `zone`, the one on stage, so that where it has things is where they're drawn. It's
+    /// elsewhere from a restart until the trip home, and after a trip whose zone couldn't be brought in. Where nobody
+    /// says what it started in, it's here.
+    pub(super) fn shows(&self, simulation: &Simulation, zone: Option<AssetId>) -> bool {
+        let entered = simulation.current_zone().and_then(|id| simulation.zone_ground(id));
+        match (entered, &self.home) {
+            (Some(row), _) => Some(row.asset()) == zone,
+            (None, Some(Home::Zone(home))) => Some(home.zone) == zone,
+            (None, Some(Home::Town(streamed))) => *streamed == zone,
+            (None, None) => true,
+        }
     }
 
     pub(super) fn add_time(&mut self, dt: f32) {
@@ -538,6 +552,8 @@ fn zone_ground(content: &Content, zone: AssetId) -> Result<Arrived, String> {
         (Some(surfaces), None) => SurfaceMap::new(surfaces, std::iter::empty()),
         (None, _) => SurfaceMap::default(),
     };
+    // What its props are made of, in a zone that names no ground too (M7 D3b).
+    let surfaces = surfaces.with_props(&read.presentation.props);
     let simulation = &read.simulation;
     // Past the set and the terrain's cells, the ice reads no kind (M6 V6b).
     let surfaces =
@@ -691,6 +707,7 @@ mod tests {
         for held in [false, true] {
             let target = ZoneTarget { zone: AssetId::from_bytes([1; 16]), pack: String::new(), arrive: 1 };
             fight.begin_trip(target, false, None);
+            assert!(fight.show.cue_sounds().held, "under a trip's wipe the fight's loops wait");
             let trip = fight.show.trips.trip.as_mut().unwrap();
             trip.asked = true;
             trip.phase = TripPhase::Uncovering;
@@ -704,6 +721,7 @@ mod tests {
             fight.advance_trip(&mut scene, &mut content);
             assert_eq!(fight.show.holds_simulation(), held);
             assert_eq!(fight.show.alpha_of_fighters(0.25), if held { 1.0 } else { 0.25 });
+            assert_eq!(fight.show.cue_sounds().held, held);
             assert_eq!(fight.show.trip_phase(), None);
         }
     }

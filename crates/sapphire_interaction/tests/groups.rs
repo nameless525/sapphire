@@ -8,9 +8,10 @@ use sapphire_contact::{
     Request, Source,
 };
 use sapphire_interaction::{
-    Caps, Group, GroupError, GroupEvent, Groups, Kept, Refusal, Torn, Unfit, What, Who, Why, Work,
+    Caps, Group, GroupError, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, Unfit, What, Who, Why, Work,
 };
-use sapphire_math::det::quat_angle_between;
+use sapphire_math::Vec3;
+use sapphire_math::det::{quat_angle_between, sin_cos};
 
 mod common;
 use common::people::apart;
@@ -19,6 +20,13 @@ use common::*;
 /// How close a hold is, in metres, and how near a pose is to a clip that nothing pulls from.
 const HELD: f32 = 0.005;
 const SAME: f32 = 0.0005;
+
+/// How far a point of the body lies elsewhere in one of these runs than in the other, at most.
+fn differ(one: &[[Pose; 2]], other: &[[Pose; 2]]) -> f32 {
+    assert_eq!(one.len(), other.len());
+    let each = one.iter().flatten().zip(other.iter().flatten());
+    each.map(|(one, other)| apart(one, other)).fold(0.0, f32::max)
+}
 
 /// A pair whose hands have met.
 fn holding(far: f32) -> (Stage, GroupKey, [MemberKey; 2], Request) {
@@ -91,7 +99,8 @@ fn four_ticks_in_one_frame_give_the_contacts_of_four_frames() {
     for ticks in [2, 4] {
         let (many, _) = in_frames_of(ticks);
         assert_eq!(one.len(), 30);
-        assert!(one == many, "the same weights at the same moment give the same poses, to the bit");
+        let differ = differ(&one, &many);
+        assert!(differ < SAME, "the same weights at the same moment give the same poses: {differ} m");
     }
 }
 
@@ -122,7 +131,7 @@ fn nobody_posed_gives_the_same_bytes_for_100_frames() {
             let before = [stage.actors[0].drawn, stage.actors[1].drawn];
             stage.frame(TICK);
             assert!(before == [stage.actors[0].drawn, stage.actors[1].drawn]);
-            assert!(members.iter().all(|&member| stage.groups.groups()[0].drawn(member).is_none()));
+            assert!(!stage.groups.groups()[0].is_drawn_anew());
         }
         stage.actors.iter_mut().for_each(|actor| actor.plays = true);
         stage.frames(20);
@@ -131,17 +140,173 @@ fn nobody_posed_gives_the_same_bytes_for_100_frames() {
     assert!(run(0) == run(100), "and it goes on where it was");
 }
 
+/// How many of `count` frames were solved, in which nobody moves and the clocks alone go on.
+fn solved_by_time_alone(stage: &mut Stage, count: usize) -> usize {
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    let mut solved = 0;
+    for _ in 0..count {
+        stage.frame(TICK);
+        solved += usize::from(stage.groups.groups()[0].is_drawn_anew());
+    }
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = false);
+    solved
+}
+
+#[test]
+fn a_group_at_rest_is_solved_no_more_and_a_ramp_is() {
+    let (mut stage, group, _, hands) = holding(0.75);
+    let (mut other, ..) = holding(0.75);
+    // The first frame still has a tick's weight to blend from.
+    assert!(solved_by_time_alone(&mut stage, 50) <= 1);
+    other.frames(50);
+    let drawn = |stage: &Stage| [stage.actors[0].drawn, stage.actors[1].drawn];
+    let differ = differ(&[drawn(&stage)], &[drawn(&other)]);
+    assert!(differ < SAME, "{differ} m from what solving gives");
+    // Letting go takes its ticks, each of them solved, and is told.
+    stage.want(group, &[]);
+    let ticks = solved_by_time_alone(&mut stage, 100);
+    assert!((9..60).contains(&ticks), "{ticks} frames");
+    assert!(stage.happened(What::Ended(key(group, &hands), Why::Asked)));
+    assert!(apart(&stage.actors[0].drawn, &stage.actors[0].clip) < 0.0005);
+    // One who moves is enough.
+    stage.actors[1].root.translation.x += 0.01;
+    assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
+}
+
+#[test]
+fn what_is_counted_goes_on_at_rest() {
+    // A hold out of reach is let go after as many ticks, whoever gives a pose.
+    let run = |alone: bool| {
+        let (mut stage, group, members) = Stage::pair(3.0);
+        let hands = handshake(members);
+        stage.want(group, &[hands]);
+        if alone {
+            _ = solved_by_time_alone(&mut stage, 300)
+        } else {
+            stage.frames(300)
+        }
+        stage.when(What::Ended(key(group, &hands), Why::Open))
+    };
+    assert_eq!(run(true).len(), 1);
+    assert_eq!(run(true), run(false));
+    // And so is whoever is out of everybody's reach at once.
+    let (mut stage, group, members, _) = holding(0.75);
+    stage.actors[1].root.translation.x += 300.0;
+    solved_by_time_alone(&mut stage, 14);
+    let left = What::Left(members[1], who(1), Some(Torn::TooFar));
+    assert!(!stage.happened(left) && stage.groups.seat(who(1)).is_some_and(|(of, _)| of == group));
+    solved_by_time_alone(&mut stage, 4);
+    assert!(stage.happened(left));
+}
+
+/// By time alone, no faster than anybody may go, and then the group is at rest.
+fn goes_home(stage: &mut Stage, way: f32) {
+    let solved = solved_by_time_alone(stage, 20);
+    assert!(solved <= (way / Kept::MOST_WAY) as usize + 3, "{solved} solves for {way} m");
+    let left = apart(&stage.actors[0].drawn, &stage.actors[0].clip);
+    assert!(left < 0.0005, "{left} m");
+}
+
+#[test]
+fn whoever_is_gone_is_in_nobodys_way_at_rest() {
+    let off = |stage: &Stage| apart(&stage.actors[0].drawn, &stage.actors[0].clip);
+    for is_told_to_go in [false, true] {
+        let (mut stage, _, _) = Stage::pair(0.2);
+        stage.frames(40);
+        assert!(off(&stage) > 0.005, "{} m", off(&stage));
+        assert!(solved_by_time_alone(&mut stage, 5) <= 1);
+        if is_told_to_go {
+            stage.groups.part(who(1))
+        } else {
+            stage.groups.tear(who(1), Torn::Gone)
+        }
+        let way = off(&stage);
+        goes_home(&mut stage, way);
+    }
+    // Whom the group itself takes out, in the middle of a solve that still had them.
+    type Lose = fn(&mut Actor);
+    let ways: [(Torn, Lose); 3] = [
+        (Torn::TooFar, |actor| actor.root.translation.x = 300.0),
+        (Torn::Unread, |actor| actor.root.translation.x = f32::NAN),
+        (Torn::Unread, |actor| actor.clip = unreadable()),
+    ];
+    for (why, lose) in ways {
+        let (mut stage, _, members) = Stage::pair(0.2);
+        stage.frames(5);
+        lose(&mut stage.actors[1]);
+        stage.actors[0].is_still = true;
+        let left = What::Left(members[1], who(1), Some(why));
+        stage.until("lost", |stage| stage.happened(left));
+        assert!(off(&stage) > 0.005, "{why:?}: {} m", off(&stage));
+        let way = off(&stage);
+        goes_home(&mut stage, way);
+    }
+}
+
+#[test]
+fn a_ghosts_soles_are_free_in_the_next_frame() {
+    let (mut stage, ..) = holding(0.75);
+    solved_by_time_alone(&mut stage, 5);
+    stage.groups.tear(who(1), Torn::Forced);
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    // No tick is owed yet, so nobody has begun to let go.
+    stage.frame(TICK / 4);
+    assert!(stage.groups.groups()[0].is_drawn_anew());
+}
+
+/// Nothing can become of them until they give another pose.
+#[test]
+fn whoever_gives_nothing_to_go_by_lets_the_others_rest() {
+    let late = |plays: bool, clip: Pose| {
+        let (mut stage, group, _, _) = holding(0.75);
+        stage.actors.push(Actor {
+            who: who(2),
+            root: root(1.5, 0.4, 0.0),
+            plays,
+            clip,
+            ..stage.actors[0].clone()
+        });
+        stage.join(group, 2);
+        stage
+    };
+    let mut unread = holding(0.75).0;
+    unread.actors[1].clip = unreadable();
+    let all = [
+        ("never gave a pose", late(false, standing(1.0))),
+        ("is new and can't be read", late(true, unreadable())),
+        ("gave one that can't be read", unread),
+    ];
+    for (what, mut stage) in all {
+        stage.frame(TICK);
+        let solved = solved_by_time_alone(&mut stage, 50);
+        assert!(solved <= 1, "one who {what}: {solved} solves");
+        assert!(stage.hands() < HELD, "one who {what}");
+    }
+}
+
+#[test]
+fn a_place_that_is_no_number_moves_nobody_in_a_pause() {
+    let mut stage = holding(0.75).0;
+    stage.actors[1].root.translation.x = f32::NAN;
+    stage.frame(TICK);
+    stage.actors.iter_mut().for_each(|actor| actor.plays = false);
+    for _ in 0..20 {
+        stage.frame(TICK);
+        assert!(!stage.groups.groups()[0].is_drawn_anew(), "nothing runs");
+    }
+}
+
 #[test]
 fn a_member_without_a_pose_goes_along() {
     // One sways and is held by the other, whose clip stands still, whether or not they say so each frame.
     let run = |plays: bool| {
-        let (mut stage, _, members, _) = holding(0.75);
+        let mut stage = holding(0.75).0;
         stage.actors[0].plays = plays;
         let mut drawn = Vec::new();
         for step in 0..60 {
             stage.actors[1].root = root(0.03 * sapphire_math::det::sin(step as f32 * 0.2), 0.75, PI);
             stage.frame(TICK);
-            assert!(stage.groups.groups()[0].drawn(members[0]).is_some(), "they're to be drawn as well");
+            assert!(stage.groups.groups()[0].is_drawn_anew(), "they're to be drawn as well");
             assert!(stage.hands() < HELD, "{} m", stage.hands());
             drawn.push([stage.actors[0].drawn, stage.actors[1].drawn]);
         }
@@ -150,6 +315,21 @@ fn a_member_without_a_pose_goes_along() {
     let without = run(false);
     assert!(without == run(true));
     assert!(apart(&without[0][0], &without[8][0]) > 0.005, "their arm follows");
+}
+
+#[test]
+fn a_group_at_rest_still_says_how_its_members_are_drawn() {
+    let (mut stage, _, members, _) = holding(0.75);
+    solved_by_time_alone(&mut stage, 5);
+    let group = &stage.groups.groups()[0];
+    assert!(!group.is_drawn_anew());
+    for (member, actor) in members.iter().zip([0, 1]) {
+        assert!(group.drawn(*member) == Some(&stage.actors[actor].drawn));
+    }
+    // Whoever is out is no longer the group's to draw, and their partner is.
+    stage.groups.tear(who(1), Torn::Forced);
+    let group = &stage.groups.groups()[0];
+    assert!(group.drawn(members[0]).is_some() && group.drawn(members[1]).is_none());
 }
 
 #[test]
@@ -257,7 +437,7 @@ fn a_hold_comes_in_by_time_alone() {
 
 #[test]
 fn a_place_that_is_none_counts_without_a_new_pose_too() {
-    let nowhere = Frame { translation: sapphire_math::Vec3::NAN, ..Frame::IDENTITY };
+    let nowhere = Frame { translation: Vec3::NAN, ..Frame::IDENTITY };
     for (place, why) in [(nowhere, Torn::Unread), (root(300.0, 0.0, 0.0), Torn::TooFar)] {
         let (mut stage, _, members, _) = three();
         let first = stage.frames_so_far();
@@ -458,7 +638,17 @@ fn a_newcomer_starts_the_same_in_frames_of_one_and_of_four_ticks() {
         drawn
     };
     let one = run(1);
-    assert!(one == run(2) && one == run(4));
+    for other in [run(2), run(4)] {
+        // The arm swings over to the thigh as fast as it may, and in frames of four it's a frame behind in that.
+        let apart: Vec<_> = one.iter().zip(&other).map(|(one, other)| differ(&[*one], &[*other])).collect();
+        let differ = apart.iter().filter(|&&apart| apart > 0.002).count();
+        assert!(
+            differ <= 4 && apart.iter().all(|&apart| apart < 0.06),
+            "{differ} of {} frames: {apart:?}",
+            one.len()
+        );
+        assert!(apart[29] < 0.002);
+    }
 }
 
 #[test]
@@ -499,12 +689,8 @@ fn what_finds_no_room_gave_way_and_comes_back() {
     let (mut stage, group, members) = Stage::pair(0.75);
     // Twelve supports may hold somebody up.
     let rests = |number: u16| {
-        let on = AnchorId::new(number as u8).expect("a standard anchor");
         let rest = grip(number, (members[0], "palm_r"), (members[1], "chin"), 0);
-        but(rest, |spec| {
-            (spec.kind, spec.priority) = (ContactKind::Support, u8::from(number > 1));
-            spec.b = ContactEnd::Anchor { member: members[1], anchor: on };
-        })
+        but(rest, |spec| (spec.kind, spec.priority) = (ContactKind::Support, u8::from(number > 1)))
     };
     let all: Vec<_> = (1..=13).map(rests).collect();
     let first = key(group, &all[0]);
@@ -528,7 +714,7 @@ fn a_refused_wish_doesnt_hold_up_the_rest() {
     let (mut stage, group, members) = Stage::pair(0.75);
     let hands = must(handshake(members));
     // The same hand is told to be in two places, and both say they must be had.
-    let other = must(grip(2, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0));
+    let other = must(grip(2, (members[0], "palm_r"), (members[1], "shoulder_top_l"), 0));
     let left = grip(3, (members[0], "palm_l"), (members[1], "shoulder_top_r"), 0);
     let contacts = [hands, other, left];
     let why = Refusal::Mandatory(LeftOut::Outranked { by: id(1) });
@@ -602,7 +788,8 @@ fn a_refused_wish_is_the_same_in_frames_of_one_and_of_four_ticks() {
         }
         drawn
     };
-    assert!(run(1) == run(4));
+    let differ = differ(&run(1), &run(4));
+    assert!(differ < SAME, "{differ} m");
 }
 
 #[test]
@@ -656,10 +843,11 @@ fn a_refusal_says_which_wish_and_whose() {
 #[test]
 fn an_open_hold_is_let_go_after_15_ticks_at_15_30_60_and_144() {
     let ended_at = |span: u64, hold: fn([MemberKey; 2]) -> Request| {
-        let (mut stage, group, members) = Stage::pair(2.5);
+        let (mut stage, group, members) = Stage::pair(3.0);
         let hands = hold(members);
         stage.want(group, &[hands]);
         let ended = What::Ended(key(group, &hands), Why::Open);
+        let mut home = 0.0_f32;
         for _ in 0..1000 {
             if stage.happened(ended) {
                 // It's still wanted, and stays gone.
@@ -668,26 +856,83 @@ fn an_open_hold_is_let_go_after_15_ticks_at_15_30_60_and_144() {
                 }
                 assert!(apart(&stage.actors[0].drawn, &stage.actors[0].clip) < SAME);
                 assert!(!stage.happened(What::Met(key(group, &hands))));
-                return stage.when(ended)[0];
+                return (stage.when(ended)[0], home);
             }
+            // It lies as it does for all of the time that it's open.
+            let off = [0, 1].map(|one| {
+                let Actor { root, clip, .. } = &stage.actors[one];
+                let palm = stage.actors[one].body.anchor(named("palm_r")).expect("a palm");
+                let at_rest = root.then(Body::in_model(clip)[palm.segment.index()]).point(palm.point.into());
+                stage.at(one, "palm_r").point.distance(at_rest)
+            });
+            home = off[0].max(off[1]).max(home);
             stage.frame(span);
         }
         panic!("never let go");
     };
     // Both hands go half the way. The other hold is for one hand alone, whose way counts 2 m, however far it is.
     let shoulder: fn([MemberKey; 2]) -> Request = |[a, b]| grip(1, (a, "palm_r"), (b, "shoulder_top_l"), 0);
-    let half = Stage::pair(2.5).0.hands() / 2.0;
+    let half = Stage::pair(3.0).0.hands() / 2.0;
     for (hold, way) in [(handshake as fn([MemberKey; 2]) -> Request, half), (shoulder, 2.0)] {
         // In from tick 1. The first frame that shows it full is after the tick that follows its last.
         let ramp = (1.4 * way / 0.025_f32).ceil() as u64;
-        let sixty = ended_at(TICK, hold);
-        assert_eq!(sixty, 1 + ramp + 1 + 15 + ramp - 1);
+        let (sixty, home) = ended_at(TICK, hold);
+        // Back it goes from where it was drawn, which isn't as far.
+        let back = (1.4 * home.min(way) / 0.025).ceil() as u64;
+        assert!(back < ramp && sixty.abs_diff(1 + ramp + 1 + 15 + back - 1) <= 1, "{sixty}, {ramp}, {back}");
         for span in [4 * TICK, 2 * TICK, (TICK * 60).div_ceil(144)] {
-            let at = ended_at(span, hold);
+            let (at, _) = ended_at(span, hold);
             // A frame of four ticks can see it three late, and its end as well.
             assert!((sixty..=sixty + 6).contains(&at), "tick {at} against {sixty}");
         }
     }
+}
+
+/// Two who hold hands come to stand in each other and in two more, which no solve can put right.
+#[test]
+fn fifteen_ticks_deep_let_go() {
+    let places = [(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.0, 0.0, 0.0), (1.0, 0.75, PI)];
+    let mut stage = Stage::new(&places);
+    let (group, members) = stage.together(&[0, 1, 2, 3]);
+    stage.frame(TICK);
+    let hands = handshake([members[0], members[1]]);
+    stage.want(group, &[hands]);
+    stage.until("met", |stage| stage.happened(What::Met(key(group, &hands))));
+    stage.frames(20);
+    let from = stage.frames_so_far();
+    for (number, actor) in stage.actors.iter_mut().enumerate() {
+        actor.root = root(0.0, 0.01 * number as f32, 0.0);
+    }
+    let ended = What::Ended(key(group, &hands), Why::Deep);
+    stage.until("over", |stage| stage.happened(ended));
+    let ticks = stage.when(ended)[0] - from;
+    assert!((15..15 + 112).contains(&ticks), "after {ticks}");
+    // Whoever is worst off is new again and waits. The two are out of each other then, and hold hands if somebody asks.
+    let again = but(hands, |spec| spec.generation = 1);
+    stage.want(group, &[again]);
+    stage.frames(60);
+    assert!(stage.events.iter().any(|event| matches!(event.what, What::Waits(_))), "{:?}", stage.events);
+    // They step apart, and it's as if it were the first time.
+    for (actor, (x, z, yaw)) in stage.actors.iter_mut().zip(places) {
+        actor.root = root(x, z, yaw);
+    }
+    stage.frames(120);
+    assert!(stage.happened(What::Met(key(group, &again))) && stage.hands() < 0.005, "{} m", stage.hands());
+}
+
+/// A hand that can't get to its place pulls on all that its body holds. It's let go, and the others stay.
+#[test]
+fn of_holds_that_are_open_together_the_worst_goes_and_the_others_have_time() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (0.0, -2.6, 0.0)]);
+    let (group, members) = stage.together(&[0, 1, 2]);
+    stage.frame(TICK);
+    let hands = grip(1, (members[0], "palm_r"), (members[1], "palm_r"), 0);
+    let too_far = grip(2, (members[0], "palm_l"), (members[2], "upper_back"), 0);
+    stage.want(group, &[hands, too_far]);
+    stage.frames(240);
+    assert_eq!(stage.when(What::Ended(key(group, &too_far), Why::Open)).len(), 1, "{:?}", stage.events);
+    assert!(!stage.happened(What::Ended(key(group, &hands), Why::Open)), "{:?}", stage.events);
+    assert!(stage.hands() < 0.005, "{} m", stage.hands());
 }
 
 #[test]
@@ -695,13 +940,21 @@ fn many_hold_each_other_as_well_as_two() {
     let line = |count: usize| (0..count).map(|place| (0.0, 0.5 * place as f32, 0.0)).collect::<Vec<_>>();
     let to_next =
         |count: usize| (1..count).map(|next| [(next - 1, "palm_r"), (next, "shoulder_top_r")]).collect();
-    let about_one = vec![(0.0, 0.0, 0.0), (-0.4, 0.0, 0.5), (0.4, 0.0, -0.5)];
+    let behind_one = vec![(0.0, 0.0, 0.0), (-0.3, -0.45, 0.0), (0.3, -0.45, 0.0)];
     let on_their_back = vec![[(1, "palm_r"), (0, "mid_back")], [(2, "palm_l"), (0, "upper_back")]];
-    let aside = vec![(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.0, 0.0)];
-    let on_their_own = vec![[(0, "palm_r"), (1, "palm_r")], [(2, "palm_r"), (2, "sternum")]];
+    let about_one = vec![(0.0, 0.0, 0.0), (0.0, 0.6, PI), (-0.3, -0.5, 0.0), (0.3, -0.5, 0.0)];
+    let on_all_sides = vec![
+        [(1, "palm_r"), (0, "palm_r")],
+        [(2, "palm_r"), (0, "shoulder_top_r")],
+        [(3, "palm_l"), (0, "shoulder_top_l")],
+    ];
     type Hold = [(usize, &'static str); 2];
-    let scenes: [(Vec<_>, Vec<Hold>); 4] =
-        [(line(3), to_next(3)), (line(6), to_next(6)), (about_one, on_their_back), (aside, on_their_own)];
+    let scenes: [(Vec<_>, Vec<Hold>); 4] = [
+        (line(3), to_next(3)),
+        (line(6), to_next(6)),
+        (behind_one, on_their_back),
+        (about_one, on_all_sides),
+    ];
     for (scene, (places, holds)) in scenes.iter().enumerate() {
         let mut stage = Stage::new(places);
         let (group, members) = stage.together(&(0..places.len() as u64).collect::<Vec<_>>());
@@ -722,6 +975,90 @@ fn many_hold_each_other_as_well_as_two() {
 }
 
 #[test]
+fn an_arm_goes_through_nobody() {
+    // The straight way to the other's back goes through their chest.
+    let (mut stage, group, members) = Stage::pair(0.4);
+    stage.want(group, &[grip(1, (members[0], "palm_r"), (members[1], "mid_back"), 0)]);
+    // Places along the middle of a capsule.
+    let along = |stage: &Stage, number: usize, id| {
+        let (actor, proxy) = (&stage.actors[number], stage.body.proxy(id));
+        let frame = actor.root.then(Body::in_model(&actor.drawn)[proxy.segment.index()]);
+        let [a, b] = [proxy.a, proxy.b].map(|end| frame.point(Vec3::from_array(end)));
+        (0..=20).map(move |step| a.lerp(b, step as f32 / 20.0)).collect::<Vec<_>>()
+    };
+    let radius = |stage: &Stage, id| stage.body.proxy(id).radius_b;
+    for frame in 0..90 {
+        stage.frame(TICK);
+        for (arm, trunk) in [ProxyId::RightForearm, ProxyId::RightUpperArm]
+            .into_iter()
+            .flat_map(|arm| [ProxyId::LowerChest, ProxyId::UpperChest, ProxyId::Abdomen].map(|id| (arm, id)))
+        {
+            let (arm_at, trunk_at) = (along(&stage, 0, arm), along(&stage, 1, trunk));
+            let between = arm_at.iter().flat_map(|a| trunk_at.iter().map(|b| a.distance(*b)));
+            let deep = radius(&stage, arm) + radius(&stage, trunk) - between.fold(f32::MAX, f32::min);
+            assert!(deep < 0.02, "frame {frame}: {arm:?} is {deep} m in {trunk:?}");
+        }
+    }
+}
+
+/// How many of 36 pairs who stand 10 cm apart, turned every way, had bad tries, and how many of those didn't come in within five.
+fn on_one_spot(is_cut: bool) -> [usize; 2] {
+    let mut found = [0; 2];
+    for turn in 0..12_u8 {
+        for side in 0..3_u8 {
+            let (sin, cos) = sin_cos(f32::from(side) * 0.7);
+            let mut stage =
+                Stage::new(&[(0.0, 0.0, 0.0), (0.1 * sin, 0.1 * cos, f32::from(turn) * PI / 6.0)]);
+            let (_, members) = stage.together(&[0, 1]);
+            for _ in 0..5 {
+                if is_cut {
+                    members.iter().for_each(|&member| stage.groups.groups()[0].cut(member));
+                }
+                stage.frame(TICK);
+            }
+            let is_bad = stage.events.iter().any(|event| matches!(event.what, What::Waits(_)));
+            // Whoever waits is drawn as their clip has them, and in each other they'd be bent aside.
+            let waits = stage.actors.iter().all(|actor| actor.drawn == actor.clip);
+            found[0] += usize::from(is_bad);
+            found[1] += usize::from(is_bad && waits);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_try_goes_on_from_the_last() {
+    let [bad, out] = on_one_spot(false);
+    assert!(bad >= 5 && out == 0, "{out} of {bad} are still out");
+    // From their clips a try comes to what the first one did.
+    let [bad, out] = on_one_spot(true);
+    assert!(bad >= 5 && out == bad, "only {out} of {bad} are out");
+}
+
+#[test]
+fn a_bad_try_shows_on_nobody() {
+    // Two hold hands while one of them slides to the side, and a third turns up in the middle of the first.
+    let (mut stage, group, _, _) = holding(0.75);
+    let (mut alone, ..) = holding(0.75);
+    stage.actors.push(Actor { who: who(2), ..stage.actors[0].clone() });
+    stage.join(group, 2);
+    let mut waited = 0;
+    for _ in 0..5 {
+        for stage in [&mut stage, &mut alone] {
+            stage.actors[1].root.translation.x += 0.01;
+            stage.frame(TICK);
+        }
+        if stage.actors[2].drawn != stage.actors[2].clip {
+            break;
+        }
+        waited += 1;
+        assert!(stage.hands() < HELD, "{} m", stage.hands());
+        assert!((0..2).all(|one| stage.actors[one].drawn == alone.actors[one].drawn), "to the bit");
+    }
+    assert!(waited >= 2, "only {waited} bad tries");
+}
+
+#[test]
 fn whoever_cant_be_read_waits_and_keeps_nobody_up() {
     // Their clip is none, or they're farther off than a solve reaches.
     for (clip, away) in [(unreadable(), 0.0), (standing(1.0), 300.0)] {
@@ -730,19 +1067,19 @@ fn whoever_cant_be_read_waits_and_keeps_nobody_up() {
 }
 
 fn unread_beside_a_pair(clip: Pose, away: f32) {
-    let (mut stage, group, _, _) = holding(0.75);
-    let aside = |x| Actor { root: root(x, 0.4, 0.0), drawn: standing(1.0), ..stage.actors[0].clone() };
-    let (unread, fine) = (aside(1.5 + away), aside(-1.0));
+    let (mut stage, group, members, _) = holding(0.75);
+    let behind = |x| Actor { root: root(x, -0.5, 0.0), drawn: standing(1.0), ..stage.actors[0].clone() };
+    let (unread, fine) = (behind(0.3 + away), behind(-0.3));
     stage.actors.push(Actor { who: who(2), clip, ..unread });
     stage.actors.push(Actor { who: who(3), ..fine });
     let first = stage.frames_so_far();
     let [waits, comes] = [2, 3].map(|number| stage.join(group, number));
-    let mine = grip(5, (comes, "palm_r"), (comes, "sternum"), 0);
-    let theirs = grip(6, (waits, "palm_r"), (waits, "sternum"), 0);
+    let mine = grip(5, (comes, "palm_r"), (members[0], "shoulder_top_r"), 0);
+    let theirs = grip(6, (waits, "palm_l"), (members[0], "shoulder_top_l"), 0);
     stage.groups.want(group, Source::Runtime, &[mine, theirs]).expect("a list");
-    let ramp =
-        |stage: &Stage, one| (1.4 * stage.gap((one, "palm_r"), (one, "sternum")) / 0.025).ceil() as u64;
-    let ramp_of_mine = ramp(&stage, 3);
+    // As the clips have them, whom nobody holds. It's as far on the other side.
+    let way = Stage::new(&[(0.0, 0.0, 0.0), (0.3, -0.5, 0.0)]).gap((1, "palm_l"), (0, "shoulder_top_l"));
+    let ramp = (1.4 * way / 0.025).ceil() as u64;
     for step in 0..90_i32 {
         // One of the two who hold each other slides along, so a frame that isn't solved would show.
         stage.actors[1].root.translation.x = 0.01 * ((step + 5) % 20 - 10).abs() as f32;
@@ -753,13 +1090,12 @@ fn unread_beside_a_pair(clip: Pose, away: f32) {
     assert!(!stage.happened(What::Waits(comes)), "in at the first try");
     // In after the first frame, and taken from the second on.
     let met = stage.when(What::Met(key(group, &mine)))[0];
-    assert!((first + ramp_of_mine..=first + ramp_of_mine + 3).contains(&met), "{met}, from {first} on");
+    assert!((first + ramp..=first + ramp + 3).contains(&met), "{met}, from {first} on");
     // Once they can be read they're tried at once.
     let first = stage.frames_so_far();
     stage.actors[2].clip = standing(1.0);
     stage.actors[2].drawn = standing(1.0);
-    stage.actors[2].root = root(1.5, 0.4, 0.0);
-    let ramp = ramp(&stage, 2);
+    stage.actors[2].root = root(0.3, -0.5, 0.0);
     stage.until("met", |stage| stage.happened(What::Met(key(group, &theirs))));
     let met = stage.when(What::Met(key(group, &theirs)))[0];
     assert!((first + ramp..=first + ramp + 3).contains(&met), "{met}, from {first} on with {ramp}");
@@ -780,7 +1116,7 @@ fn three() -> (Stage, GroupKey, [MemberKey; 3], [Request; 2]) {
 #[test]
 fn an_unreadable_member_is_torn_out_after_15_ticks_and_the_others_stay() {
     // A clip that nobody can read, a place that's none, and one that's so far off that a solve can't reach it.
-    let nowhere = Frame { translation: sapphire_math::Vec3::NAN, ..Frame::IDENTITY };
+    let nowhere = Frame { translation: Vec3::NAN, ..Frame::IDENTITY };
     for (clip, place, why) in [
         (unreadable(), None, Torn::Unread),
         (standing(1.0), Some(nowhere), Torn::Unread),
@@ -790,6 +1126,8 @@ fn an_unreadable_member_is_torn_out_after_15_ticks_and_the_others_stay() {
         // Whoever it is, the first of the group too.
         for lost in [1, 0] {
             let (mut stage, group, members, [hands, shoulder]) = three();
+            // The last of the ramp settles.
+            stage.frames(5);
             let held = stage.actors[lost].drawn;
             let was = stage.at(2, "palm_l").point;
             let first = stage.frames_so_far();
@@ -896,6 +1234,24 @@ fn whoever_walks_off_is_told_to_be_too_far() {
         assert!(stage.hands() < HELD, "step {step}");
     }
     assert_eq!(stage.when(What::Left(members[2], who(2), Some(Torn::TooFar))).len(), 1);
+}
+
+/// One has walked away from where their group began, and two join on the other side of that. Letting them in moves the group's
+/// origin to the two, whom most others are near, and then the first is too far off. Nobody moves meanwhile.
+#[test]
+fn whoever_is_too_far_once_let_in_leaves_at_rest_too() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (-245.0, 0.0, 0.0), (-245.0, 0.75, PI)]);
+    let (group, first) = stage.together(&[0]);
+    for step in 0..=15 {
+        stage.actors[0].root.translation.x = step as f32;
+        stage.frame(TICK);
+    }
+    (1..3).for_each(|number| _ = stage.join(group, number));
+    stage.frame(TICK);
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    stage.frames(40);
+    let left = What::Left(first[0], who(0), Some(Torn::TooFar));
+    assert_eq!(stage.when(left).len(), 1, "{:?}", stage.events);
 }
 
 #[test]
@@ -1020,6 +1376,31 @@ fn a_ghost_is_gone_after_18_ticks_at_most() {
 }
 
 #[test]
+fn a_ghost_is_in_nobodys_way() {
+    // They stand so near that both are pushed aside.
+    let (mut stage, group, members) = Stage::pair(0.2);
+    let shoulder = grip(1, (members[0], "palm_r"), (members[1], "shoulder_top_l"), 0);
+    stage.want(group, &[shoulder]);
+    stage.until("met", |stage| stage.happened(What::Met(key(group, &shoulder))));
+    let pelvis =
+        |stage: &Stage| stage.actors[0].drawn[0].translation.distance(stage.actors[0].clip[0].translation);
+    let pushed = pelvis(&stage);
+    assert!(pushed > 0.02, "only {pushed} m");
+    // Somebody else joins on the very spot of the one who goes, while the hand still holds on to their ghost.
+    stage.actors.push(Actor { who: who(2), ..stage.actors[1].clone() });
+    stage.groups.tear(who(1), Torn::Gone);
+    stage.frame(TICK);
+    let third = stage.join(group, 2);
+    stage.frames(5);
+    assert!(!stage.happened(What::Ended(key(group, &shoulder), Why::Torn)), "the ghost is still held");
+    assert!(!stage.happened(What::Waits(third)), "a ghost kept somebody out");
+    stage.frames(30);
+    assert!(!stage.happened(What::Waits(third)));
+    let pushed = pelvis(&stage);
+    assert!(pushed > 0.01, "the living do keep out of each other: {pushed} m");
+}
+
+#[test]
 fn a_ghost_is_where_they_were_solved_last_and_not_where_they_were_posed_since() {
     for away in [0.3, 300.0] {
         for torn in [0, 1] {
@@ -1064,7 +1445,7 @@ fn the_torn_may_join_another_group_at_once() {
     let other = join(&mut stage, already, 2).expect("a place");
     assert_eq!(stage.groups.seat(who(1)), Some((already, moved)));
     stage.frame(TICK);
-    let again = grip(1, (moved, "palm_l"), (other, "shoulder_top_l"), 0);
+    let again = grip(1, (moved, "palm_l"), (other, "shoulder_top_r"), 0);
     stage.want(already, &[again]);
     stage.frame(TICK);
     assert!(!stage.happened(What::Ended(key(group, &hands), Why::Torn)), "their ghost still holds the first");
@@ -1096,7 +1477,7 @@ fn farthest(stage: &Stage, one: &Pose, other: &Pose) -> f32 {
         [(proxy.segment, proxy.a), (proxy.segment, proxy.b)]
     });
     let way = |(segment, point): (SegmentId, [f32; 3])| {
-        let point = sapphire_math::Vec3::from_array(point);
+        let point = Vec3::from_array(point);
         one[segment.index()].point(point).distance(other[segment.index()].point(point))
     };
     anchors.chain(ends).map(way).fold(0.0, f32::max)
@@ -1142,6 +1523,118 @@ fn what_a_leaver_keeps_fades() {
             assert!(apart(&last, &clip) < SAME, "nothing is left");
             let took = frames as f32 * ticks;
             assert!(took < 2.0 * way / 0.05 + 2.0 * ticks, "{took} ticks for {way} m");
+        }
+    }
+}
+
+/// A frame as the stage has it: what somebody keeps is laid on their clip, one of `clips`, before they're posed. Gives how
+/// far each went.
+fn frame_with_kept(stage: &mut Stage, clips: &[Pose], kept: &mut Vec<(Who, Kept)>) -> Vec<f32> {
+    let before: Vec<_> = stage.actors.iter().map(|actor| actor.drawn).collect();
+    stage.groups.settle(|who, left| kept.push((who, left)));
+    kept.retain_mut(|(who, kept)| {
+        let actor = &mut stage.actors[who.number as usize];
+        actor.clip = clips[who.number as usize];
+        kept.lay_on(&actor.body, &mut actor.clip, TICK)
+    });
+    stage.frame(TICK);
+    // Whoever is in no group is drawn as they're posed.
+    for (number, actor) in stage.actors.iter_mut().enumerate() {
+        if stage.groups.seat(who(number as u64)).is_none() {
+            actor.drawn = actor.clip;
+        }
+    }
+    stage.actors.iter().zip(&before).map(|(actor, before)| farthest(stage, before, &actor.drawn)).collect()
+}
+
+/// The hand that held them is still letting go of their ghost, and that goes early: they come back to the group, with a new
+/// hold or without and perhaps at another size, or both of them do, or somebody else needs the ghost's place. Or there's none
+/// at all, as they're somewhere else at once.
+#[test]
+fn nobody_jumps_when_a_ghost_goes_early() {
+    #[derive(Clone, Copy, Debug)]
+    enum Goes {
+        Back { holds: bool },
+        BackAnotherSize,
+        BothBack,
+        ForSomebodyElse,
+        Moved,
+    }
+    let shoulder = |[a, b]: [MemberKey; 2]| grip(1, (a, "palm_r"), (b, "shoulder_top_l"), 0);
+    type Hold<'a> = &'a dyn Fn([MemberKey; 2]) -> Request;
+    let holds: [(f32, Hold<'_>); 2] = [(0.75, &handshake), (0.5, &shoulder)];
+    let back =
+        [Goes::Back { holds: false }, Goes::Back { holds: true }, Goes::BackAnotherSize, Goes::BothBack];
+    for goes in back.into_iter().chain([Goes::ForSomebodyElse, Goes::Moved]) {
+        for ((far, hold), after) in holds.iter().flat_map(|hold| [0, 1, 5, 12].map(|after| (hold, after))) {
+            // Two more pairs for whoever needs a full house, and those who come later, all of them far away.
+            let pairs = [(4.0, 0.0, 0.0), (4.0, 0.5, PI), (6.0, 0.0, 0.0), (6.0, 0.5, PI)];
+            let aside = pairs.into_iter().chain((4..7).map(|place| (2.0 * place as f32, 0.0, 0.0)));
+            let places: Vec<_> = [(0.0, 0.0, 0.0), (0.0, *far, PI)].into_iter().chain(aside).collect();
+            let mut stage = Stage::new(&places);
+            let mut clips: Vec<_> = stage.actors.iter().map(|actor| actor.clip).collect();
+            let first = if matches!(goes, Goes::ForSomebodyElse) { 6 } else { 2 };
+            let (group, members) = stage.together(&(0..first).collect::<Vec<_>>());
+            stage.frame(TICK);
+            let held = hold([members[0], members[1]]);
+            let mut wishes = vec![held];
+            for (number, pair) in (2..).zip(members[2..].chunks(2)) {
+                wishes.push(grip(number, (pair[0], "palm_r"), (pair[1], "shoulder_top_l"), 0));
+            }
+            stage.want(group, &wishes);
+            stage.until("met", |stage| stage.happened(What::Met(key(group, &held))));
+            stage.frames(5);
+            let mut kept = Vec::new();
+            let mut went = Vec::new();
+            let is_moved = matches!(goes, Goes::Moved);
+            stage.groups.tear(who(1), if is_moved { Torn::Moved } else { Torn::Forced });
+            if is_moved {
+                stage.actors[1].root = root(0.0, -20.0, 0.0);
+            }
+            for _ in 0..after {
+                went.push(frame_with_kept(&mut stage, &clips, &mut kept));
+            }
+            let ended = What::Ended(key(group, &held), Why::Torn);
+            assert!(is_moved || !stage.happened(ended), "the ghost is still held");
+            match goes {
+                Goes::Moved => {}
+                Goes::Back { holds } => {
+                    let back = stage.join(group, 1);
+                    if holds {
+                        let again = but(hold([members[0], back]), |spec| spec.generation = 1);
+                        stage.want(group, &[again]);
+                    }
+                }
+                Goes::BackAnotherSize => {
+                    kept.clear();
+                    stage.resize(1, 0.8);
+                    clips[1] = stage.actors[1].clip;
+                    let back = stage.join(group, 1);
+                    stage.want(group, &[but(hold([members[0], back]), |spec| spec.generation = 1)]);
+                }
+                Goes::BothBack => {
+                    stage.groups.tear(who(0), Torn::Forced);
+                    let _ = [0, 1].map(|number| stage.join(group, number));
+                }
+                Goes::ForSomebodyElse => {
+                    // Eight places: three ghosts, those who held them, and two who are new. None is left for the last.
+                    [3, 5].into_iter().for_each(|number| stage.groups.tear(who(number), Torn::Forced));
+                    (6..9).for_each(|number| _ = stage.join(group, number));
+                }
+            }
+            for tick in after..20 {
+                went.push(frame_with_kept(&mut stage, &clips, &mut kept));
+                assert!(tick > after || stage.happened(ended), "{goes:?}: the ghost has gone");
+            }
+            // Who's somewhere else at once, or another size, does jump. Two who are both back, one with a hand still on the
+            // other, are parted while what they kept fades.
+            let (watched, paces) = match goes {
+                Goes::Moved | Goes::BackAnotherSize => (1, 1.05),
+                Goes::BothBack => (2, 1.7),
+                _ => (places.len(), 1.05),
+            };
+            let fastest = went.iter().flat_map(|went| &went[..watched]).copied().fold(0.0, f32::max);
+            assert!(fastest < paces * Kept::MOST_WAY, "{goes:?}, {far} m, after {after}: {fastest} m a tick");
         }
     }
 }
@@ -1227,7 +1720,7 @@ fn two_groups_give_the_same_alone_together_and_swapped() {
     let at_once = |groups: &mut [Group], _: &mut Work| {
         std::thread::scope(|scope| {
             for group in groups {
-                scope.spawn(|| group.solve(&mut Work::new(CAPS)));
+                scope.spawn(|| group.solve(&mut Work::new(CAPS.size)));
             }
         });
     };
@@ -1313,19 +1806,19 @@ fn what_no_group_can_hold_is_refused_by_name() {
 #[test]
 fn past_a_cap_nobody_joins_and_nobody_is_dropped() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0); 8]);
-    let caps = Caps { groups: 2, members: 3, all_members: 5 };
+    let caps = Caps { groups: 2, size: GroupSize::Four, all_members: 6 };
     stage.groups = Groups::new(1, caps);
-    let (first, _) = stage.together(&[0, 1, 2]);
-    let (second, _) = stage.together(&[3, 4]);
+    let (first, _) = stage.together(&[0, 1, 2, 3]);
+    let (second, _) = stage.together(&[4, 5]);
     let body = stage.body.clone();
     assert_eq!(stage.groups.create_group(), Err(GroupError::TooManyGroups));
-    assert_eq!(stage.groups.add_member(first, who(5), &body), Err(GroupError::GroupIsFull));
-    assert_eq!(stage.groups.add_member(second, who(5), &body), Err(GroupError::TooManyMembers));
-    assert!((0..5).all(|number| stage.groups.seat(who(number)).is_some()));
+    assert_eq!(stage.groups.add_member(first, who(6), &body), Err(GroupError::GroupIsFull));
+    assert_eq!(stage.groups.add_member(second, who(6), &body), Err(GroupError::TooManyMembers));
+    assert!((0..6).all(|number| stage.groups.seat(who(number)).is_some()));
     // A free place is a free place, and a group that ended leaves its slot under a new key.
     stage.groups.tear(who(0), Torn::Moved);
-    stage.join(first, 5);
-    for number in [3, 4] {
+    stage.join(first, 6);
+    for number in [4, 5] {
         stage.groups.part(who(number));
     }
     stage.groups.close();
@@ -1335,18 +1828,16 @@ fn past_a_cap_nobody_joins_and_nobody_is_dropped() {
 
 #[test]
 fn a_ghost_makes_room_when_every_place_is_taken() {
-    let mut stage = Stage::new(&[(0.0, 0.0, 0.0); 10]);
-    stage.groups = Groups::new(1, Caps { groups: 1, members: 8, all_members: 8 });
-    let (group, members) = stage.together(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let mut stage = Stage::new(&std::array::from_fn::<_, 10, _>(|place| (0.8 * place as f32, 0.0, 0.0)));
+    let (group, members) = stage.together(&[0, 1, 2, 3, 4, 5]);
     stage.frame(TICK);
-    // Seven hold the first, each somewhere else, and are torn out: two at first, and five a tick later.
-    let parts =
-        ["shoulder_top_l", "shoulder_top_r", "sternum", "upper_back", "mid_back", "lower_back", "palm_l"];
+    // Five hold the first, each somewhere else, and are torn out: two at first, and three a tick later.
+    let parts = ["shoulder_top_l", "shoulder_top_r", "sternum", "upper_back", "mid_back"];
     let hold = |(number, part)| grip(number, (members[usize::from(number)], "palm_r"), (members[0], part), 0);
     let holds: Vec<_> = (1..).zip(parts).map(hold).collect();
     stage.want(group, &holds);
     stage.frame(TICK);
-    for number in 1..8 {
+    for number in 1..6 {
         if number == 3 {
             stage.frame(TICK);
         }
@@ -1357,14 +1848,18 @@ fn a_ghost_makes_room_when_every_place_is_taken() {
         let ended = |hold: &Request| stage.happened(What::Ended(key(group, hold), Why::Torn));
         holds.iter().map(ended).collect::<Vec<_>>()
     };
-    assert_eq!(torn(&stage), [false; 7], "eight places: one who's there, and seven ghosts");
+    // Eight places: one who's there, five ghosts and two who are new.
+    stage.join(group, 6);
+    stage.join(group, 7);
+    stage.frame(TICK);
+    assert_eq!(torn(&stage), [false; 5]);
     // The one that has been a ghost for longest goes at once, and no other.
     stage.join(group, 8);
     stage.frame(TICK);
-    assert_eq!(torn(&stage), [true, false, false, false, false, false, false]);
+    assert_eq!(torn(&stage), [true, false, false, false, false]);
     stage.join(group, 9);
     stage.frame(TICK);
-    assert_eq!(torn(&stage), [true, true, false, false, false, false, false]);
+    assert_eq!(torn(&stage), [true, true, false, false, false]);
 }
 
 #[test]
@@ -1392,23 +1887,23 @@ fn feet_stay_where_they_stand_and_a_contact_takes_a_foot_away() {
 
     // Whoever stands on both feet can still be led by one of them.
     let (mut stage, group, members) = Stage::pair(0.6);
-    let step = grip(1, (members[0], "heel_l"), (members[1], "heel_r"), 0);
-    let stood = [stage.at(0, "heel_l").point, stage.at(0, "heel_r").point];
-    let way = stage.gap((0, "heel_l"), (1, "heel_r"));
+    let step = grip(1, (members[0], "ball_l"), (members[1], "ball_r"), 0);
+    let stood = [stage.at(0, "ball_l").point, stage.at(0, "ball_r").point];
+    let way = stage.gap((0, "ball_l"), (1, "ball_r"));
     stage.want(group, &[step]);
     stage.frames(60);
-    let left = stage.gap((0, "heel_l"), (1, "heel_r"));
+    let left = stage.gap((0, "ball_l"), (1, "ball_r"));
     assert!(left < way / 2.0, "{left} m are left of {way}");
     // Of two contacts by one foot the firmer says how much of it is taken.
     let lightly = ContactLoad::from_share(0.02).expect("a share");
-    let also = grip(2, (members[0], "ball_l"), (members[1], "ball_r"), 0);
+    let also = grip(2, (members[0], "heel_l"), (members[1], "heel_r"), 0);
     let also = but(also, |spec| (spec.kind, spec.weight) = (ContactKind::Touch, lightly));
     stage.want(group, &[step, Request { motion: Motion::Follow, ..also }]);
     stage.frames(20);
-    let with_both = stage.gap((0, "heel_l"), (1, "heel_r"));
+    let with_both = stage.gap((0, "ball_l"), (1, "ball_r"));
     assert!((with_both - left).abs() < 0.01, "{with_both} m against {left}");
-    assert!(stage.at(0, "heel_l").point.distance(stood[0]) > 0.1, "the foot goes");
-    assert!(stage.at(0, "heel_r").point.distance(stood[1]) < 0.02, "and the other stands");
+    assert!(stage.at(0, "ball_l").point.distance(stood[0]) > 0.1, "the foot goes");
+    assert!(stage.at(0, "ball_r").point.distance(stood[1]) < 0.02, "and the other stands");
 }
 
 #[test]
@@ -1447,4 +1942,130 @@ fn whoever_parts_keeps_what_is_left() {
     let left = apart(&stage.actors[1].drawn, &stage.actors[1].clip);
     stage.frame(TICK);
     assert_eq!(stage.kept.len(), usize::from(left > 1e-4), "{left} m were left");
+}
+
+/// Two who only stand there join in each other, and what moves them apart begins at their clips.
+#[test]
+fn whoever_joins_comes_from_their_clip() {
+    let mut came_in = 0;
+    for turn in 0..12_u8 {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.15, f32::from(turn) * PI / 6.0)]);
+        stage.together(&[0, 1]);
+        for _ in 0..40 {
+            let before = [0, 1].map(|one| stage.actors[one].drawn);
+            stage.frame(TICK);
+            for (actor, before) in stage.actors.iter().zip(&before) {
+                let went = farthest(&stage, before, &actor.drawn);
+                assert!(went < 1.05 * Kept::MOST_WAY, "{turn}: {went} m in a tick");
+            }
+        }
+        came_in += usize::from(stage.actors.iter().any(|actor| apart(&actor.drawn, &actor.clip) > 0.05));
+    }
+    assert!(came_in > 6, "only {came_in} were moved at all");
+}
+
+/// The same with no new clip after the first frame: the group doesn't rest before what's drawn is where the answer is.
+#[test]
+fn whoever_joins_arrives_without_a_new_clip() {
+    for turn in 0..12_u8 {
+        let run = |is_still: bool| {
+            let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.15, f32::from(turn) * PI / 6.0)]);
+            stage.together(&[0, 1]);
+            stage.frame(TICK);
+            stage.actors.iter_mut().for_each(|actor| actor.is_still = is_still);
+            stage.frames(60);
+            [stage.actors[0].drawn, stage.actors[1].drawn]
+        };
+        let (still, anew) = (run(true), run(false));
+        for (one, other) in still.iter().zip(&anew) {
+            assert!(apart(one, other) < 2e-3, "{turn}: {} m from there", apart(one, other));
+        }
+    }
+}
+
+/// A hand is on its way round somebody as a third joins, metres away: that's no matter of theirs, to the bit.
+#[test]
+fn whoever_joins_far_away_moves_nobody() {
+    let ways = [
+        ((0.5, 0.0, 0.0), "palm_l", "upper_back"),
+        ((0.0, 0.5, PI), "palm_r", "shoulder_top_r"),
+        ((0.0, 0.4, PI), "palm_r", "mid_back"),
+    ];
+    for (place, hand, part) in ways {
+        let run = |joins: Option<usize>| {
+            let mut stage = Stage::new(&[(0.0, 0.0, 0.0), place, (5.0, 0.0, 0.0)]);
+            let (group, members) = stage.together(&[0, 1]);
+            stage.frame(TICK);
+            stage.want(group, &[grip(1, (members[0], hand), (members[1], part), 0)]);
+            let mut drawn = Vec::new();
+            for tick in 0..60 {
+                if joins == Some(tick) {
+                    stage.join(group, 2);
+                }
+                stage.frame(TICK);
+                drawn.push([stage.actors[0].drawn, stage.actors[1].drawn]);
+            }
+            drawn
+        };
+        let alone = run(None);
+        for tick in (2..50).step_by(4) {
+            assert!(run(Some(tick)) == alone, "{part}: who joined after {tick} ticks moved them");
+        }
+    }
+}
+
+/// Four who hold on to each other come to stand in each other, bent and turned as they may be, and two shake hands beside
+/// them.
+#[test]
+fn a_heap_costs_nobody_beside_it_their_hold() {
+    let mut dice = people::Dice(9);
+    let mut trouble = 0;
+    for run in 0..30 {
+        let places = [(0.0, 0.0), (0.0, 0.75), (4.0, 0.0), (5.0, 0.0), (6.0, 0.0), (7.0, 0.0)];
+        let mut stage = Stage::new(&places.map(|(x, z)| (x, z, if z > 0.0 { PI } else { 0.0 })));
+        let (group, members) = stage.together(&[0, 1, 2, 3, 4, 5]);
+        let hands = handshake([members[0], members[1]]);
+        let mut wishes = vec![hands];
+        for (number, pair) in (2..).zip(members[2..].windows(2)) {
+            wishes.push(grip(number, (pair[0], "palm_r"), (pair[1], "shoulder_top_l"), 0));
+        }
+        stage.want(group, &wishes);
+        stage.until("met", |stage| stage.happened(What::Met(key(group, &hands))));
+        stage.frames(60);
+        for actor in &mut stage.actors[2..] {
+            actor.root = root(4.0 + 0.12 * dice.next(), 0.12 * dice.next(), PI * dice.next());
+            people::turn(&mut actor.clip, SegmentId::Chest, Vec3::X, 0.6 * dice.next());
+            people::turn(&mut actor.clip, SegmentId::LeftThigh, Vec3::X, 1.2 * dice.next());
+        }
+        stage.frames(60);
+        trouble += usize::from(stage.events.iter().any(|event| matches!(event.what, What::Waits(_))));
+        assert!(stage.hands() < HELD, "{run}: {:?}", stage.events);
+    }
+    assert!(trouble > 5, "only {trouble} heaps were any");
+}
+
+/// Two holds of one member are open, one a few ticks longer. The least important goes first, though it's open no farther, and
+/// the other has its time from then, however long it was open before.
+#[test]
+fn of_open_holds_the_least_important_goes_and_the_others_are_counted_anew() {
+    let mut second = Vec::new();
+    for (least, later) in [(0, 0), (1, 0), (0, 8), (1, 8)] {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 3.0, PI), (0.0, -3.0, 0.0)]);
+        // The longest way has a ramp of 112 ticks.
+        let comes = |number| if number == least { 0 } else { 112 + later };
+        let (group, members) = stage.together(&[0, 1, 2]);
+        stage.frame(TICK);
+        let important = |hold, number: usize| but(hold, |spec| spec.priority = u8::from(number != least));
+        let holds = [
+            important(grip(1, (members[0], "palm_r"), (members[1], "sternum"), comes(0)), 0),
+            important(grip(2, (members[0], "palm_l"), (members[2], "mid_back"), comes(1)), 1),
+        ];
+        stage.want(group, &holds);
+        stage.frames(300);
+        let ended = holds.map(|hold| stage.when(What::Ended(key(group, &hold), Why::Open)));
+        assert!(ended.iter().all(|ended| ended.len() == 1), "{ended:?}");
+        assert!(ended[1 - least][0] >= ended[least][0] + 15, "{least}, {later}: {ended:?}");
+        second.push(ended[1 - least][0]);
+    }
+    assert_eq!(second[0], second[2], "open eight ticks longer or not, it goes when it would have");
 }

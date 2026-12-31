@@ -4,7 +4,7 @@
 use std::alloc::System;
 
 use sapphire_core::alloc::{AllocScope, CountingAllocator, PER_THREAD_COUNTS};
-use sapphire_ground::{Ground, GroundProp, MAX_PROPS, PropNumber, Purpose, Weight};
+use sapphire_ground::{GROUND_SLOTS, Ground, GroundProp, PropNumber, Purpose, Weight};
 use sapphire_math::Vec3;
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, RayTally, Shape, StaticCollider, StaticShape};
 
@@ -20,7 +20,8 @@ fn frame(ground: &mut Ground, count: usize, at: u64) {
             if !out {
                 let x = (k % 16) as f32 + (at % 7) as f32 * 0.01;
                 let prop = GroundProp {
-                    number: PropNumber(turn * MAX_PROPS as u64 + k),
+                    number: PropNumber(turn * GROUND_SLOTS as u64 + k),
+                    named: None,
                     shape: Shape::Sphere { radius: 0.3 },
                     pose: Pose::at(Vec3::new(x, 0.3, (k / 16) as f32)),
                     velocity: Vec3::X,
@@ -63,5 +64,5 @@ fn a_settled_ground_allocates_nothing() {
     };
     assert_eq!(taken(&mut ground, 0, 0..50), 0, "with no props");
     assert!(taken(&mut ground, 1, 50..51) > 0, "the first takes the room");
-    assert_eq!(taken(&mut ground, MAX_PROPS, 51..300), 0, "and nobody else does");
+    assert_eq!(taken(&mut ground, GROUND_SLOTS, 51..300), 0, "and nobody else does");
 }

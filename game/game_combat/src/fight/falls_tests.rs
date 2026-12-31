@@ -2,32 +2,30 @@
 //! refused and counted, the fixed bodies never falling, and a zone trip standing every ragdoll up on the
 //! new zone's ground.
 
-use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
 use sapphire_anim::{Clip, GraphProgram, PackedRotation, VectorRange};
+use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
 use sapphire_gameplay::TickActions;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 use sapphire_math::{Quat, Vec3};
 use sapphire_moves::Weight;
 use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
 
-use super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting, fighting_on};
+use super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting, fighting_on, with_body};
 use super::*;
 
 /// Ragdolls of the test skeleton's hips and spine, two bodies each.
 fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
-    let profile = sapphire_anim::RagdollProfile {
+    let profile = sapphire_assets::ragdoll::RagdollProfile {
         bodies: vec![
             RagdollBody {
                 joint: 0,
                 shape: BodyShape::Box { half_extents: Vec3::new(0.15, 0.1, 0.1) },
-                mass: 9.0,
                 offset: Vec3::ZERO,
                 turn: Quat::IDENTITY,
             },
             RagdollBody {
                 joint: 1,
                 shape: BodyShape::Capsule { half_height: 0.1, radius: 0.1 },
-                mass: 7.0,
                 offset: Vec3::new(0.0, 0.2, 0.0),
                 turn: Quat::IDENTITY,
             },
@@ -37,14 +35,9 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
             child: 1,
             anchor_in_parent: Vec3::new(0.0, 0.4, 0.0),
             anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
-            axis_in_parent: Vec3::Y,
-            axis_in_child: Vec3::Y,
-            reference_in_parent: Vec3::Z,
-            reference_in_child: Vec3::Z,
-            limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
         }],
     };
-    falls::Mold { profile, limits: BodyLimits::default(), pose }
+    falls::Mold { profile, limits: with_body().1.into(), pose }
 }
 
 /// The warriors' falls stocked on `scene`, as many as its tier holds, with the arena's ground under everyone.
@@ -278,6 +271,36 @@ fn a_felled_warrior_falls_on_its_steps_frame_from_the_blow_that_felled_it() {
     assert!(!scene.show.falls.holds(warrior));
     scene.animate_fighters(&table, &table, 1.0);
     assert!(scene.show.falls.holds(warrior), "on the step's own frame");
+}
+
+/// The frame's list says who falls and who was just stood somewhere, before anyone is posed: whoever holds them has to
+/// let go by then.
+#[test]
+fn whoever_falls_or_was_stood_somewhere_is_listed_so() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, "crowd-15");
+    let listed = |scene: &mut Staged| {
+        let Staged { scene, show, .. } = scene;
+        let mut list = List::default();
+        show.list_fighters(scene, &mut list, (&table, std::slice::from_ref(&table)), 1.0, None);
+        let arena = show.arena.as_ref().expect("built");
+        let of = |index| list.of(arena.entity(index)).map(|listed| (listed.falls, listed.cut));
+        (1..arena.fighter_count()).map(|index| of(index).expect("listed")).collect::<Vec<_>>()
+    };
+    // How many fall, and how many were stood somewhere.
+    let count = |list: Vec<(bool, bool)>| {
+        (list.iter().filter(|line| line.0).count(), list.iter().filter(|line| line.1).count())
+    };
+    scene.scene.set_anim_levels_on(false);
+    assert_eq!(count(listed(&mut scene)), (0, 14), "they've all just come");
+    scene.animate_fighters(&table, &table, 1.0);
+    assert_eq!(count(listed(&mut scene)), (0, 0), "their graphs have heard of it");
+    scene.show.set_defeat_burst(&[sim.tick() + 1]);
+    sim.step(&TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    assert_eq!(count(listed(&mut scene)).0, ragdoll_cap(TierId::DesktopHigh) as usize);
 }
 
 /// Neither of the simulation's own pair falls, whatever asks: they show the body the fixed step solved.
@@ -579,7 +602,7 @@ fn a_knockdowns_recover_shows_the_graphs_pose_on_its_tick() {
     let bytes = clip().to_cooked().expect("cooked");
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let reactions = sapphire_anim::RagdollReactions::shipped();
+    let reactions = sapphire_stage::ragdolls::RagdollReactions::shipped();
     let knockdown = Name::new("knockdown");
     for rise in [Some(58), Some(30), None] {
         let (mut on, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);

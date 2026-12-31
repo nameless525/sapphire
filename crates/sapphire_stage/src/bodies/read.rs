@@ -15,6 +15,7 @@ use super::finish::FinishWork;
 use super::graph::GraphDriver;
 use super::list::{Listed, line_of};
 use crate::extract::RenderTransform;
+use crate::ragdolls::count_work;
 
 /// What one character's frame did, for the frame's statistics and for what follows its pose.
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,7 +43,7 @@ impl Outcome {
     /// Counts its springs and its ragdoll into `stats`.
     pub fn count_in(&self, stats: &mut AnimStats) {
         stats.count_springs(self.springs, self.spring_time);
-        self.ragdoll.count_in(stats, self.ragdoll_time);
+        count_work(&self.ragdoll, stats, self.ragdoll_time);
     }
 }
 

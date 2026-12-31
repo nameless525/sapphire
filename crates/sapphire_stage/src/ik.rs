@@ -346,6 +346,11 @@ impl IkDriver {
         self.feet_weight
     }
 
+    /// Its feet as last solved, for how much each sole stands: `None` for a rig without legs.
+    pub(crate) fn feet(&self) -> Option<&sapphire_anim::FootPlacement> {
+        self.ik.feet()
+    }
+
     /// The inputs it runs on.
     pub(crate) fn controls(&self) -> IkControls {
         self.controls
@@ -1057,6 +1062,7 @@ mod tests {
         let mut driver = IkDriver::new(rig, controls, motion, body);
         let board = |x| GroundProp {
             number: PropNumber(1),
+            named: None,
             shape: Shape::Box { half_extents: Vec3::new(0.5, 0.05, 0.5) },
             pose: Pose::at(Vec3::new(x, 0.05, 0.0)),
             velocity: Vec3::ZERO,
@@ -1093,6 +1099,49 @@ mod tests {
         put(&mut ground, 5.0);
         let (solves, back) = settle(&ground);
         assert!(solves > 1 && (back - low).abs() < 1e-3, "and off it: {back} from {low}");
+    }
+
+    /// Two pairs of feet on one crate, a drawn body's and one's that the simulation poses, stand at the same height on it.
+    /// Neither stands on a light prop, and by the crate both stand on the floor.
+    #[test]
+    fn a_foot_the_simulation_poses_stands_where_a_drawn_one_does() {
+        use sapphire_gameplay::{PropDesc, SimConfig, Simulation};
+        use sapphire_ground::{GroundProp, PropNumber, Weight};
+        let mut sim = Simulation::new(SimConfig::default());
+        sim.set_physics_world(world_from(vec![floor()]).statics_with_room(2048)).expect("it has room");
+        let cube = |half| Shape::Box { half_extents: Vec3::splat(half) };
+        let heavy = PropDesc::new(cube(0.15), Vec3::new(0.0, 0.15, 0.0), 60.0);
+        let light = PropDesc { light: true, ..PropDesc::new(cube(0.15), Vec3::new(1.0, 0.15, 0.0), 3.0) };
+        for desc in [heavy, light] {
+            sim.add_prop(&desc).expect("there's room");
+        }
+        let mut ground = Ground::on(&world_from(vec![floor()]));
+        ground.place_props(|props| {
+            for prop in sim.props() {
+                let placed = GroundProp {
+                    number: PropNumber(prop.id.serial().into()),
+                    named: None,
+                    shape: prop.shape,
+                    pose: prop.now,
+                    velocity: Vec3::ZERO,
+                    spin: Vec3::ZERO,
+                    weight: if prop.light { Weight::Light } else { Weight::Heavy },
+                };
+                props.put(&placed).expect("there's room");
+            }
+        });
+        let settings = BodyTuning::shipped().feet;
+        let mut heights = Vec::new();
+        for step in -30..=130 {
+            let at = Vec3::new(step as f32 * 0.01, 0.1, 0.02);
+            let posed = sapphire_gameplay::body::ground_under(sim.physics(), at, &settings).expect("ground");
+            let drawn = ground_under(&ground, at, &settings).expect("ground");
+            assert_eq!((posed.point, posed.normal), (drawn.point, drawn.normal), "at {at}");
+            heights.push(posed.point.y);
+        }
+        let on = |height: f32| heights.iter().filter(|&&y| (y - height).abs() < 1e-4).count();
+        assert!((29..=31).contains(&on(0.3)), "the crate alone bears a foot: {heights:?}");
+        assert_eq!(on(0.3) + on(0.0), heights.len());
     }
 
     /// Casting from `evaluate_all`'s jobs needs this; a test rather than a comment, since a `Cell` in a

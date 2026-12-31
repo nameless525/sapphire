@@ -184,7 +184,7 @@ pub use controller::{
 };
 pub use cues::{
     About, CUE_QUEUE_LEN, CueEvent, CueFrom, CueQueue, DEFEATED, HitCue, PARTY_DEFEATED, PARTY_SWAP,
-    PERFECT_DODGE, POISE_BROKEN,
+    PERFECT_DODGE, POISE_BROKEN, PROP_HIT, PROP_LANDED, PropHitCue, PropLandedCue,
 };
 pub use dialogue::{DialogueEffect, DialogueEffectError, DialogueId, DialogueLibrary};
 pub use encounter::{

@@ -15,6 +15,7 @@ use sapphire_moves::Weight;
 use sapphire_time::{SimDuration, SimTime};
 
 use crate::actors::ActorId;
+use crate::props::PropId;
 use crate::resolve::HitOutcome;
 
 /// Most cues one step can publish: room for every hit a step can land with a second cue each, and a
@@ -41,15 +42,35 @@ pub const PARTY_SWAP: Name = Name::new("party_swap");
 /// Published once, with the last to fall for its actor, when a party has nobody left standing.
 pub const PARTY_DEFEATED: Name = Name::new("party_defeated");
 
+/// Published when a character knocks a prop, kicks it aside or shoves it off (M7 D3b), with the prop for who it's from.
+pub const PROP_HIT: Name = Name::new("prop_hit");
+
+/// Published when a prop comes down on something, or runs into it.
+pub const PROP_LANDED: Name = Name::new("prop_landed");
+
 /// Who published a cue.
 ///
-/// Only actors do so far. Read it with `let CueFrom::Actor(actor) = cue.from;`, which stops compiling when something
-/// else gets a cue of its own, so that reader has to say what it does with one. A reader that only compares, as in
-/// `cue.from == CueFrom::Actor(player)`, goes on compiling and passes the others by.
+/// Match on it, so that a reader doesn't compile when something else gets a cue of its own until it says what it does
+/// with one. A reader that only compares, as in `cue.from == CueFrom::Actor(player)`, goes on compiling and passes the
+/// others by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CueFrom {
     /// The mover, attacker, dodger, or target whose phase changed at the end of this step.
     Actor(ActorId),
+    /// The prop that was knocked, or that landed. It may have fallen out of the world in the same step, and its zone may
+    /// be one that isn't on stage yet, so where it happened is in [`About`].
+    Prop(PropId),
+}
+
+impl CueFrom {
+    /// The actor it's from, for who passes every other cue by.
+    #[must_use]
+    pub const fn actor(self) -> Option<ActorId> {
+        match self {
+            Self::Actor(actor) => Some(actor),
+            Self::Prop(_) => None,
+        }
+    }
 }
 
 /// What a cue is about, beside its name. A new kind of fact is a new variant, with a tag of its own in the
@@ -62,6 +83,10 @@ pub enum About {
     Hit(HitCue),
     /// What that hit broke or ended ([`POISE_BROKEN`], [`DEFEATED`]), after its own cue and with the same hit.
     Outcome(HitCue),
+    /// A character knocked a prop ([`PROP_HIT`]).
+    PropHit(PropHitCue),
+    /// A prop landed ([`PROP_LANDED`]).
+    PropLanded(PropLandedCue),
 }
 
 impl About {
@@ -70,7 +95,7 @@ impl About {
     pub const fn landed(self) -> Option<HitCue> {
         match self {
             Self::Hit(hit) => Some(hit),
-            Self::Nothing | Self::Outcome(_) => None,
+            Self::Nothing | Self::Outcome(_) | Self::PropHit(_) | Self::PropLanded(_) => None,
         }
     }
 
@@ -80,7 +105,7 @@ impl About {
     pub const fn hit_behind(self) -> Option<HitCue> {
         match self {
             Self::Hit(hit) | Self::Outcome(hit) => Some(hit),
-            Self::Nothing => None,
+            Self::Nothing | Self::PropHit(_) | Self::PropLanded(_) => None,
         }
     }
 }
@@ -104,6 +129,25 @@ pub struct HitCue {
     pub outcome: HitOutcome,
 }
 
+/// What a prop's being knocked carries: by a hit, by who walked into it or by a push that sent it off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropHitCue {
+    pub by: ActorId,
+    /// Where, in the world.
+    pub point: Vec3,
+    /// How hard, in kg·m/s.
+    pub impulse: f32,
+}
+
+/// What a prop's landing carries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropLandedCue {
+    /// Where, in the world.
+    pub point: Vec3,
+    /// How hard, in kg·m/s: its mass times how much its velocity changed.
+    pub impulse: f32,
+}
+
 /// A presentation event, with exactly when it happened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CueEvent {
@@ -112,7 +156,7 @@ pub struct CueEvent {
     pub cue: Name,
     /// The world's tick on the step that published it.
     pub tick: u64,
-    /// When on its actor's own clock, in exact sub-ticks: under a time scale, this can lie anywhere
+    /// When on its actor's own clock, or on the world's for a prop, in exact sub-ticks: under a time scale, this can lie anywhere
     /// in the step, and a big step can publish several, in the order they happened.
     pub local_time: SimTime,
     /// How far into its move.
@@ -121,7 +165,8 @@ pub struct CueEvent {
 }
 
 /// One step's cues: a swap's first, then its moves' in the order they fired, each actor's in time order, then
-/// its perfect dodges' by dodger, then its hits' in the order they applied, each with the phases it crossed.
+/// its perfect dodges' by dodger, then its hits' in the order they applied, each with the phases it crossed, then its props', the blows
+/// before the landings and the hardest of each first. So the first to go for want of room are the props'.
 /// Nothing in the simulation reads it back.
 #[derive(Resource, Debug)]
 pub struct CueQueue {

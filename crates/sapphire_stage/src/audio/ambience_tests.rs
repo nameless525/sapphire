@@ -784,6 +784,23 @@ fn a_loop_waits_for_a_shared_emitter_slot_and_gets_it_back() {
     }
 }
 
+/// While the simulation waits its loops do, and the zone's go on.
+#[test]
+fn a_held_fight_holds_its_own_emitters_and_no_one_elses() {
+    let mut walk = Walk::new();
+    walk.stand(Vec3::ZERO, 1);
+    let scene = SceneSound { ambience: Some(Arc::clone(&walk.sounds)), ..walk.scene.sound() };
+    let mut mixer = Mixer::new();
+    let fighters = [Emitter::new(EmitterId(1), Vec3::ZERO, false)];
+    for held in [false, true, false] {
+        mixer.update_with(&scene, &CueSounds { emitters: &fighters, held, ..CueSounds::NONE });
+        assert!(mixer.emitters.len() > 2, "the zone's too");
+        for emitter in &mixer.emitters {
+            assert_eq!(emitter.held, held && emitter.id == EmitterId(1), "{emitter:?}");
+        }
+    }
+}
+
 /// A tone of a quarter of full scale at 200 Hz, half a second, which loops with no seam.
 fn tone() -> DecodedSound {
     const RATE: u32 = 48_000;

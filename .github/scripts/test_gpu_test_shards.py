@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 import gpu_test_shards
@@ -174,6 +175,13 @@ class GpuTestShardsTests(unittest.TestCase):
         cwd, arguments = output.splitlines()
         self.assertEqual(Path(cwd).resolve(), self.workspace.resolve())
         self.assertEqual(arguments, "--exact a::b")
+
+    def test_windows_alone_is_told_to_report_crashes_and_to_show_no_message_box(self):
+        with mock.patch.object(gpu_test_shards.ctypes, "windll", create=True) as windll:
+            for platform in ("darwin", "win32"):
+                with mock.patch.object(gpu_test_shards.sys, "platform", platform):
+                    gpu_test_shards.report_crashes()
+        windll.kernel32.SetErrorMode.assert_called_once_with(1)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cooked::ArchivedZonePresentation;
 use crate::document::{MAX_ENTRIES, ZoneError, check_name};
+use crate::props::ArchivedCookedPropLook;
 use crate::terrain::MAX_LAYERS;
 
 /// The most kinds of ground a zone may name: a cooked row's kind is a byte.
@@ -453,7 +454,8 @@ pub struct GroundKind {
 /// place in the set the world was built from) to its kind, and every ID past the set to the terrain's, or to the
 /// kind of the terrain layer under the foot where the zone names one (M6 W13b); past the terrain's cells, where
 /// [`Self::with_terrain_cells`] says where they end, a frozen body's ice (M6 V6b), which reads no kind. What a
-/// footstep looks the ground under a foot up in, allocating nothing.
+/// footstep looks the ground under a foot up in, allocating nothing. It knows what the zone's props are made of as well
+/// ([`Self::prop`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceMap {
     kinds: Vec<GroundKind>,
@@ -464,6 +466,8 @@ pub struct SurfaceMap {
     layers: [Option<u8>; MAX_LAYERS],
     /// Whether any row names a layer's kind, so a footstep on terrain asks which layer it's on.
     names_layers: bool,
+    /// What each prop is made of, by the ID its zone's document gives it, in the order of those.
+    props: Vec<(u64, Name)>,
     /// The first ID past the terrain's cells, if [`Self::with_terrain_cells`] said: the zone's ice from there.
     past_terrain: Option<usize>,
 }
@@ -503,8 +507,27 @@ impl SurfaceMap {
             terrain,
             layers,
             names_layers: !surfaces.layers.is_empty(),
+            props: Vec::new(),
             past_terrain: None,
         }
+    }
+
+    /// As it is, with what a zone's `props` are made of (M7 D3b): one that doesn't say has no kind, as ground no row names.
+    #[must_use]
+    pub fn with_props(mut self, props: &[ArchivedCookedPropLook]) -> Self {
+        let surface = |look: &ArchivedCookedPropLook| {
+            Some((look.id.to_native(), Name::intern(look.surface.as_deref()?)))
+        };
+        self.props = props.iter().filter_map(surface).collect();
+        self.props.sort_unstable_by_key(|&(id, _)| id);
+        self
+    }
+
+    /// What the prop with this ID ([`CookedPropLook::id`](crate::CookedPropLook::id)) is made of, if its zone says.
+    #[must_use]
+    pub fn prop(&self, id: u64) -> Option<Name> {
+        let at = self.props.binary_search_by_key(&id, |&(id, _)| id).ok()?;
+        Some(self.props[at].1)
     }
 
     /// As it is, for a world whose statics past the set are the terrain's `cells` and then the zone's ice (M6 V6b,

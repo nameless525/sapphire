@@ -276,7 +276,9 @@ impl FightShow {
                 plays = Plays::Waits;
             }
             let mut listed = Listed::standing(entity, root_of(arena, fixed_fighters, index, alpha));
-            listed.pace = pace;
+            (listed.pace, listed.falls, listed.cut) = (pace, falling, arena.is_cut(index));
+            listed.lies = thinning == Thinning::Lies;
+            listed.ticks = arena.presented(index, alpha).map(|(ticks, _)| ticks + held_ticks);
             list.add(listed);
             roster.push(Fighter { plays, cue });
         }

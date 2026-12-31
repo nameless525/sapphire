@@ -1,0 +1,63 @@
+// A crate, a barrel or a basket coming down, or running into something (M7 D3b). It switches on what the prop is made of,
+// which its zone's document says, and one that says nothing is wood. Wicker is a stand-in until there's a sound of it.
+// `momentum` is how hard, in kg m/s: a small crate off a knee-high wall is about 45, a big one from 2 m 380. The heavier
+// the blow, the deeper the wood that's heard.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Switch((
+            on: "surface",
+            cases: [
+                (when: "wood", play: Blend((
+                    on: "momentum",
+                    points: [
+                        (at: 20.0, play: Random((of: [
+                            Sound("cdbbc469-b807-4c4b-9a07-be08577de626"), // kenney_impact_sounds: impactWood_light_000
+                            Sound("e4e7e755-1d6f-4a54-910e-3196a3770d20"), // impactWood_light_001
+                            Sound("8ec87501-1a60-47a9-ba47-70311ca8f3db"), // impactWood_light_002
+                            Sound("dadca4f1-f93e-4978-8df7-41a9174972d6"), // impactWood_light_003
+                            Sound("0ebca666-c974-4ad2-8237-09efbc5ab66f"), // impactWood_light_004
+                        ], avoid_repeat: 1))),
+                        (at: 100.0, play: Random((of: [
+                            Sound("ba88601c-f8bb-4f8c-ab7e-eb18bc9caf30"), // impactWood_medium_000
+                            Sound("57bedb24-9462-4728-bfd6-c10885d97c7d"), // impactWood_medium_001
+                            Sound("d57da7f9-bf0a-46e7-b867-853e5d4db84d"), // impactWood_medium_002
+                            Sound("40ff301d-0cd4-434f-9ea8-b12f685f2d88"), // impactWood_medium_003
+                            Sound("a925ee6e-6af1-4e49-82f7-2fffffd7e2f6"), // impactWood_medium_004
+                        ], avoid_repeat: 1))),
+                        (at: 350.0, play: Random((of: [
+                            Sound("52fecc27-e88f-4a07-913c-02136f43a2c7"), // impactWood_heavy_000
+                            Sound("659ad2b2-ba05-4565-bbaf-4c6a37691de8"), // impactWood_heavy_001
+                            Sound("f20cb8fd-16ac-44c8-b07c-95fb28203802"), // impactWood_heavy_002
+                            Sound("741d1e1a-c9f2-4de1-a8de-111aeaa20d04"), // impactWood_heavy_003
+                            Sound("5f37179d-8f28-4adc-9f0f-7566535a6c3f"), // impactWood_heavy_004
+                        ], avoid_repeat: 1))),
+                    ],
+                ))),
+                (when: "wicker", play: Random((of: [
+                    Sound("07fa8138-9579-4045-8a90-42f49cfad268"), // impactSoft_medium_000
+                    Sound("3083cd4b-c68c-4ec1-9af0-649ec1407834"), // impactSoft_medium_001
+                    Sound("3cd19ff2-fcc7-443a-a86e-ce99ce7ca406"), // impactSoft_medium_002
+                    Sound("fe1b458d-c089-4e96-9624-7de0295cf60c"), // impactSoft_medium_003
+                    Sound("0938bc59-6496-446e-92b6-7132bcbe2f84"), // impactSoft_medium_004
+                ], avoid_repeat: 1))),
+            ],
+            default: "wood",
+        )),
+        volume_db: (-6.0, -3.0),
+        pitch: (0.92, 1.06),
+        attenuation: Some((near: 1.0, far: 35.0, curve: Inverse)),
+        bus: Sfx,
+        hitstop: Ignore,
+        group: Some("props"),
+        curves: [
+            (
+                on: "momentum",
+                target: Volume,
+                points: [(at: 5.0, value: -16.0), (at: 60.0, value: -7.0), (at: 200.0, value: -2.0), (at: 400.0, value: 0.0)],
+                default: 60.0,
+            ),
+        ],
+    ),
+)

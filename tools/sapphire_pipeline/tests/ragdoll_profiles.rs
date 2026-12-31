@@ -16,21 +16,26 @@
 use std::alloc::System;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::{env, fs, process};
 
-use sapphire_anim::ragdoll::{BodyGroup, BodyShape, CookedRagdoll, RagdollProfile, RagdollReactions};
-use sapphire_anim::{CharacterPose, HitTaken, RagdollGround, RagdollShape, Transform};
+use sapphire_anim::{CharacterPose, HitTaken, Transform};
 use sapphire_assets::mesh::Mesh;
+use sapphire_assets::physique::body_on;
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::Skeleton;
+use sapphire_body::{Body, Physique, SegmentId};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_math::det::{mat4_inverse, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_pipeline::cook::{self, Cook, CookOptions};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::refusal::Refusal;
-use sapphire_ragdoll::{Ragdoll, RagdollQuality};
+use sapphire_ragdoll::{
+    BodyGroup, BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
+    RagdollShape,
+};
 use sapphire_serialize::cooked::AlignedVec;
 
 #[global_allocator]
@@ -100,13 +105,14 @@ fn cook_tree(tree: &Path, cook: Cook) -> Result<BTreeMap<String, Vec<u8>>, cook:
         .collect())
 }
 
-/// A skeleton and the profile cooked beside it.
+/// A skeleton, the profile cooked beside it and the body of the mesh that owns it.
 struct Cooked {
     name: String,
     /// A kind of enemy's, whose driver is held to [`DRIVER_BYTES`].
     enemy: bool,
     skeleton: AlignedVec,
     ragdoll: AlignedVec,
+    body: AlignedVec,
 }
 
 impl Cooked {
@@ -117,13 +123,19 @@ impl Cooked {
             .unwrap_or_else(|error| panic!("{}: {error}", self.name))
     }
 
+    fn body(&self) -> Arc<Body> {
+        let body = Physique::read(&self.body).unwrap().to_native();
+        let rig = body.rig;
+        Arc::new(body_on(body, rig, Skeleton::read(&self.skeleton).unwrap()).unwrap().expect("a body"))
+    }
+
     fn pose(&self) -> CharacterPose {
         CharacterPose::new(Skeleton::read(&self.skeleton).unwrap(), &[], &[], Vec::new())
     }
 }
 
-/// The source `relative` alone (with `also` beside it), cooked on desktop: its skeleton and ragdoll, by its
-/// stem.
+/// The source `relative` alone (with `also` beside it), cooked on desktop: its skeleton, ragdoll and body,
+/// by its stem.
 fn cook_alone(name: &str, relative: &str, also: &[&str]) -> Cooked {
     cook_alone_on(name, relative, also, Cook::Desktop)
 }
@@ -133,11 +145,24 @@ fn cook_alone_on(name: &str, relative: &str, also: &[&str], cook: Cook) -> Cooke
     let tree = TestDir::new("tree");
     for source in std::iter::once(relative).chain(also.iter().copied()) {
         copy_source(source, &tree.0);
+        // What its body's document says is the ragdoll's too: its masses and its limits.
+        let [document, copy] =
+            [repository("content").join(source), tree.0.join(Path::new(source).file_name().unwrap())]
+                .map(|source| sapphire_pipeline::physique::document_path(&source));
+        if document.is_file() {
+            fs::copy(document, copy).unwrap();
+        }
     }
     let files = cook_tree(&tree.0, cook).unwrap_or_else(|error| panic!("{relative}: {error:?}"));
     let stem = Path::new(relative).file_stem().unwrap().to_str().unwrap();
     let file = |extension: &str| aligned(&files[&format!("{stem}.{extension}")]);
-    Cooked { name: name.to_owned(), enemy: false, skeleton: file("sskel"), ragdoll: file("sragdoll") }
+    Cooked {
+        name: name.to_owned(),
+        enemy: false,
+        skeleton: file("sskel"),
+        ragdoll: file("sragdoll"),
+        body: file("sphysique"),
+    }
 }
 
 /// The shipped skeletons: the common enemy kinds' (the captain wears the warrior's mesh; the Ember Lancer shares
@@ -331,12 +356,12 @@ fn drop_on(
 fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds() {
     for cooked in shipped() {
         let profile = cooked.profile();
-        let pose = cooked.pose();
+        let (body, pose) = (cooked.body(), cooked.pose());
         let (ragdoll, made) =
-            alloc::count_in_scope(|| Ragdoll::new(&profile, &pose).expect("a valid profile"));
+            alloc::count_in_scope(|| Ragdoll::new(&profile, body, &pose).expect("a valid profile"));
         let mut ragdoll = ragdoll;
         let rest = pose.rest().to_vec();
-        let mass: f32 = profile.bodies.iter().map(|body| body.mass).sum();
+        let mass: f32 = SegmentId::ALL.iter().map(|&id| ragdoll.body().segment(id).mass).sum();
         let hash = blake3::hash(&cooked.ragdoll);
         let (_, ground) = alloc::count_in_scope(RagdollGround::new);
         // A stage's driver of it: the solver, its ground and a pose's rest (the pose a frame before a drop).
@@ -376,7 +401,7 @@ fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds
 }
 
 /// The target a powered ragdoll of `profile` drives toward at `ticks` (M6 A12), turned a quarter about up: still,
-/// the rest pose; moving, as `sapphire_anim`'s `ragdoll_drives` moves its humanoid (as a reaction's clip moves
+/// the rest pose; moving, as `sapphire_ragdoll`'s own tests move theirs (as a reaction's clip moves
 /// under its drives), its first torso body's joint above the root (the spine) swaying forward and back, its
 /// arms' first bodies (hung from the torso) lifting, and walked at 1 m/s along +Z and turning about up.
 fn target_of(
@@ -456,7 +481,7 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
     for cooked in shipped() {
         let profile = cooked.profile();
         let pose = cooked.pose();
-        let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+        let mut ragdoll = Ragdoll::new(&profile, cooked.body(), &pose).expect("a valid profile");
         let groups = ragdoll.groups().to_vec();
         let figure = (&profile, &groups[..]);
         let rest = pose.rest().to_vec();
@@ -551,22 +576,20 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
 }
 
 /// The cooked bytes are pinned: a cook on any architecture writes these (CI's x86-64 holds the AArch64 pins).
-/// On AArch64 every rest rotation the generator read is the one the run time's pose normalizes, so each profile
-/// is the one the run-time generator made there before M6 A13, and Metal's ragdoll goldens hold. On x86-64 the
-/// look-dev character's differs from the old run-time one in the head's last bits (SSE2 sums the rotation's
-/// squares in another order); the enemies' keep their bytes.
+/// On AArch64 every rest rotation the generator read is the one the run time's pose normalizes. On x86-64 the
+/// look-dev character's isn't, in its last bits: SSE2 sums the rotation's squares in another order.
 #[test]
 fn the_cooked_profiles_are_the_same_bytes_everywhere() {
     let pins = [
-        ("warrior", "010a7bea20a87719d0755a74ef08a570778ca20c19fd8c37fe662f509de0e5ab"),
-        ("lancer", "faca75612972b3daf247c251c4232a78764534a996da5c366144e7ae05d0ea7a"),
+        ("warrior", "f5bc7a67619847715b1196c4343db0b470510dc03bbc459adb03a5d5ecc08457"),
+        ("lancer", "1890b1ec0957d0355678c0a0c069c9cfb89e38b946e2d82a68f27bb5b61a905b"),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "b33967600087adb9394b2203d89218017a2e46b4ecb416aac7585764173438dd",
+            "f99f7ee8dcf7e53059771113b6f0bdcb0f515a902db052e5e31734e235f0fc66",
         ),
-        ("look-dev character", "09bd729cc3117d04fc3aa7b256a4420001331642cb342911875dbfb234ec808b"),
-        ("hero", "b7ae809dff9f8ce7f5f4ee4d084cc20a7d1e77d243516cf488ae86ea77419c39"),
-        ("wren", "e6b32b73cf979a95e16350a1100f7058653f6f41bc2b3656de8be75bdbe0d93f"),
+        ("look-dev character", "e99205a75a10f998ba6558c2c9bdb0bdad590447749ee8e26796c80594e202e1"),
+        ("hero", "609228da604f9dbc702b6a0d9940ba57c38bc2aa292510c196ce6402ed2774d0"),
+        ("wren", "dfae6fc7da2a18fc2784a250aa1a72f66f4d4ad667b7fa08182cb4ac75193473"),
     ];
     for (name, pin) in pins {
         let cooked = shipped().iter().find(|cooked| cooked.name == name).unwrap_or_else(|| panic!("{name}"));
@@ -617,9 +640,7 @@ fn an_override_changes_what_it_names_and_is_refused_by_its_field() {
         let text = format!("(type: \"sapphire::assets::RagdollOverride\", version: 1, data: ({data}))");
         fs::write(&document, text).unwrap();
     };
-    write(
-        "bodies: { Chest: (mass: 20.0, half_extents: (0.2, 0.15, 0.12)), LeftLowerArm: (radius: 0.05) }, joints: { LeftLowerLeg: Hinge(min: 0.0, max: 120.0) }",
-    );
+    write("bodies: { Chest: (half_extents: (0.2, 0.15, 0.12)), LeftLowerArm: (radius: 0.05) }");
     let files = cook_tree(&tree.0, Cook::Desktop).unwrap();
     let skeleton = aligned(&files["warrior.sskel"]);
     let joints = Skeleton::read(&skeleton).unwrap().len();
@@ -632,19 +653,13 @@ fn an_override_changes_what_it_names_and_is_refused_by_its_field() {
         (0..plain.bodies.len()).filter(|&body| plain.bodies[body] != changed.bodies[body]).collect();
     assert_eq!(differ.len(), 2, "the chest and the left forearm: {differ:?}");
     let chest = &changed.bodies[differ[0]];
-    assert_eq!(
-        (chest.mass, chest.shape),
-        (20.0, BodyShape::Box { half_extents: Vec3::new(0.2, 0.15, 0.12) })
-    );
-    let joints_differ =
-        (0..plain.joints.len()).filter(|&joint| plain.joints[joint] != changed.joints[joint]).count();
-    assert_eq!(joints_differ, 1, "the left knee");
+    assert_eq!(chest.shape, BodyShape::Box { half_extents: Vec3::new(0.2, 0.15, 0.12) });
+    assert_eq!(changed.joints, plain.joints);
 
     for (data, field) in [
         ("bodies: { Hips: (radius: 0.1) }", "bodies.Hips.radius"),
-        ("bodies: { LeftHand: (mass: 1.0) }", "bodies.LeftHand"),
-        ("joints: { Head: Hinge(min: 0.0, max: 10.0) }", "joints.Head"),
-        ("bodies: { Chest: (mass: -1.0) }", "bodies.Chest.mass"),
+        ("bodies: { LeftHand: (radius: 0.03) }", "bodies.LeftHand"),
+        ("bodies: { Head: (radius: -1.0) }", "bodies.Head.radius"),
     ] {
         write(data);
         let error = cook_tree(&tree.0, Cook::Desktop).expect_err(data);
@@ -677,7 +692,7 @@ fn the_phones_cook_makes_the_profile_of_the_cut_skeleton() {
     let (desktop, mobile) = (desktop.profile(), mobile.profile());
     assert_eq!(desktop.bodies.len(), mobile.bodies.len());
     for (on_desktop, on_phones) in desktop.bodies.iter().zip(&mobile.bodies) {
-        assert_eq!((on_desktop.shape, on_desktop.mass), (on_phones.shape, on_phones.mass));
+        assert_eq!(on_desktop.shape, on_phones.shape);
         assert_eq!((on_desktop.offset, on_desktop.turn), (on_phones.offset, on_phones.turn));
     }
     assert_eq!(desktop.joints, mobile.joints, "joints are between bodies, by their places");
@@ -722,8 +737,8 @@ fn a_document_beside_a_source_with_no_profile_of_its_own_is_refused() {
 }
 
 /// A cached cook rewrites the warrior's profile when its document changes (cooked, or from the cache when it is
-/// one cooked before), the body profile that takes its masses from it (M7 I2), and nothing else; and when its sidecar's humanoid map changes, along with what that
-/// sidecar's settings key (printed).
+/// one cooked before), the body profile that finds its middles of mass by it (M7 I2), and nothing else; and when its
+/// sidecar's humanoid map changes, along with what that sidecar's settings key (printed).
 #[test]
 fn a_cached_cook_recooks_the_profile_when_its_document_or_map_changes() {
     let tree = TestDir::new("cached");
@@ -750,14 +765,18 @@ fn a_cached_cook_recooks_the_profile_when_its_document_or_map_changes() {
     let document = tree.0.join("warrior.ragdoll.ron");
     fs::write(
         &document,
-        "(type: \"sapphire::assets::RagdollOverride\", version: 1, data: (bodies: { Head: (mass: 6.0) }))",
+        "(type: \"sapphire::assets::RagdollOverride\", version: 1, data: (bodies: { Head: (radius: 0.08) }))",
     )
     .unwrap();
     let both = ["warrior.sphysique", "warrior.sragdoll"];
     assert_eq!(cooked("a document"), both, "its document is the profile's alone, and the body's through it");
     assert_ne!(profile(), plain);
     fs::remove_file(&document).unwrap();
-    assert_eq!(cooked("no document"), both);
+    assert_eq!(
+        cooked("no document"),
+        ["warrior.sragdoll"],
+        "a head's width moves no middle, so the body is as it was"
+    );
     assert_eq!(profile(), plain, "back to the generator's");
 
     let sidecar = sidecar_path(&tree.0.join("warrior.glb"));

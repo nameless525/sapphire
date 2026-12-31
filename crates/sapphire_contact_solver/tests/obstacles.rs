@@ -3,8 +3,8 @@
 use sapphire_body::{Body, Frame, ProxyId, SegmentId};
 use sapphire_contact::ContactKind;
 use sapphire_contact_solver::{
-    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
-    solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start,
+    Unsolved, solve,
 };
 use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_from_rotation_arc, quat_rotate};
 use sapphire_math::{Quat, Vec3};
@@ -64,7 +64,7 @@ fn palms_lie_on_a_table() {
     for (top, edge) in [(0.95, 0.2), (1.05, 0.2), (1.15, 0.15)] {
         let mut scene = at_a_table(top, edge);
         let report = bench.solve(&scene, 200);
-        assert!(report.settled && report.deepest < 1e-4 && !report.gave_up, "{top}: {report:?}");
+        assert!(report.settled && report.deepest < 1e-4 && report.gave_up == 0, "{top}: {report:?}");
         assert!(bench.widest(&scene) < 1.2e-3, "{top}: {}", bench.widest(&scene));
         let deep = deepest(&scene, &bench.pose(0), |id| !is_hand(id));
         assert!(deep < 1e-3, "{top}: {deep} m deep");

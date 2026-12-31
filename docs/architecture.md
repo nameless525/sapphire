@@ -34,7 +34,7 @@ flowchart TB
         stage[sapphire_stage]
         controls[sapphire_controls]
         cues[sapphire_cues]
-        interaction["sapphire_interaction (nothing uses it yet)"]
+        interaction[sapphire_interaction]
     end
     subgraph L4["L4 framework"]
         gameplay[sapphire_gameplay]
@@ -49,7 +49,8 @@ flowchart TB
     subgraph L3["L3 subsystems"]
         render[sapphire_render]
         physics[sapphire_physics]
-        anim["sapphire_anim, sapphire_body_pose"]
+        anim[sapphire_anim]
+        body_pose[sapphire_body_pose]
         solver[sapphire_contact_solver]
         others3["sapphire_tod, sapphire_audio, sapphire_vfx, sapphire_ui, sapphire_text, sapphire_input, sapphire_nav"]
     end
@@ -81,13 +82,18 @@ flowchart TB
     stage --> world
     stage --> gameplay
     stage --> ragdoll
+    stage --> interaction
+    interaction --> solver
+    solver --> contact
+    contact --> body
     ragdoll --> body
     stage --> ground
     camera --> ground
     cues --> ground
     ground --> physics
     ragdoll --> physics
-    ragdoll --> anim
+    ragdoll --> body_pose
+    anim --> body_pose
     physics --> jolt
     game_combat --> cues
     controls --> gameplay
@@ -146,13 +152,13 @@ flowchart LR
 
 ### Where M7 takes the frame
 
-Of this the rules `check-layers` holds are built, the first two parts of the contact solver, the first of the groups, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Three crates arrive with it. Two are begun: the solver, and the groups that call it, which nothing calls yet:
+Of this the rules `check-layers` holds are built, the contact solver, the groups and the stage's frame around them, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. M7 has characters that touch, so one module, `sapphire_stage::bodies`, holds the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group is one job from start to finish. A group is one job more, which solves it and finishes its members. So far a handshake in the look-dev scene is all that uses one (`--graph handshake`). Three crates arrive with it, and two are begun:
 
 | Crate | Layer | Will hold |
 |---|---|---|
-| `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, and what keeps bodies out of each other and of obstacles. Every solve still starts at the clips |
+| `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, what keeps bodies out of each other and of obstacles, going on from the last tick's pose, and lanes |
 | `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
-| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far, ahead of the stage's use of it: members, clock, contacts, judging and events. No pushes, no easing, and nothing that keeps bodies apart |
+| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far: members, clock, contacts, judging, events, and poses that never jump. No pushes |
 
 ## The content pipeline
 
@@ -200,7 +206,7 @@ The simulation gives one checksum for one set of inputs, per architecture ([spec
 | Golden images | `cargo xtask golden`: the sandbox's offscreen `--capture` per scene in [tests/golden/scenes.ron](../tests/golden/scenes.ron), compared by FLIP (mean, 99th percentile, worst 16×16 tile) | Visual regressions in the renderer, content, UI and the game's screens, per backend | CI Golden images on Metal (2 shards, the last drawing the mobile cook's scenes too), lavapipe (14 shards) and WARP (22 shards) |
 | GPU tests | `cargo test -p sapphire_render --test gpu -- --ignored`, plus rhi, world, debug and the game's `dev` lib tests | Pass-level GPU behaviour measured from readbacks: cutouts, outlines, shadows, pipelines | CI GPU tests on lavapipe per PR; WARP on `main` and on a PR whose change against `main` touches what it tests (ci.yml's `pr-gates`) |
 | App tests | The offscreen `dev` sandbox and `game_app` integration tests cover replays beside the renderer, live tuning, live link, the editor's viewport, `zero_hitches`, `declares_every_setting`, `follows_the_ladder` and zone trips | First-use pipeline builds, hitches, the game's flow, tiers and settings, dev tooling | CI App tests on lavapipe, eleven lanes plus the selected flash checks |
-| Scale lane | `cargo xtask counts`: the benchmark's `ci` preset in 24 walks, one frame in seven drawn: the district at each tier's settings, dusk and night (8); the nature zone (M6 W1) down its rail and over all of it, at dusk on each tier (8); exit test 15's day and the fight with effects at their caps on Desktop-High and Mobile-Low (4); and the nature zone's moonlit walk at night on each tier (4); its count rows held exactly to [tests/counts/district-ci.txt](../tests/counts/district-ci.txt) | What the district submits at scale: draws, instances, triangles, culling, levels, lights, pools, the load's pipelines | CI on every PR and push, a job a walk on lavapipe: seven walks (the district's four on the desktops, the nature zone's walk down its rail on both desktops, its moonlit walk on Desktop-High), and nightly an eighth, `nature-all-desktop-low-dusk` (each held to the table plus [lavapipe's differences](../tests/counts/district-ci-vulkan-lavapipe.txt)); [district images by zone](../bench/README.md) on every PR |
+| Scale lane | `cargo xtask counts`: the benchmark's `ci` preset in 26 walks, one frame in seven drawn: the district at each tier's settings, dusk and night (8); the nature zone (M6 W1) down its rail and over all of it, at dusk on each tier (8); exit test 15's day and the fight with effects at their caps on Desktop-High and Mobile-Low (4); the nature zone's moonlit walk at night on each tier (4); and a yard of props on Desktop-High and Mobile-Low (2); its count rows held exactly to [tests/counts/district-ci.txt](../tests/counts/district-ci.txt) | What the district submits at scale: draws, instances, triangles, culling, levels, lights, pools, the load's pipelines | CI on every PR and push, a job a walk on lavapipe: seven walks (the district's four on the desktops, the nature zone's walk down its rail on both desktops, its moonlit walk on Desktop-High), and nightly an eighth, `nature-all-desktop-low-dusk` (each held to the table plus [lavapipe's differences](../tests/counts/district-ci-vulkan-lavapipe.txt)); [district images by zone](../bench/README.md) on every PR |
 | Benches at scale | `cargo xtask bench-scale`: every run in [bench/scale.ron](../bench/scale.ron) on the `budget` district at each tier, in sittings, reported beside the spec's budgets and B4's baseline ([development-iteration.md](development-iteration.md#the-benches-at-scale)) | Time, memory, streaming and counts at the spec's scale, and what each package's on/off pair costs | By hand on a quiet machine, never in CI |
 | Flash tests | `sapphire_testkit flashes` (a WCAG 2.3.1 analyser) over captured fights in default and reduced flashes | Screen effects that flash too much | CI nightly and on dispatch, every lane; on a PR whose change against `main` can reach a judged frame, the default setting's (ci.yml's `pr-gates`) |
 | Packages | `cargo xtask package` for all five platforms, with offline store checks; each desktop package draws its title | Packaging, signing layout, symbols, store validators | `packages.yml` nightly and on packaging PRs |

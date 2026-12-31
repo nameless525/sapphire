@@ -658,3 +658,66 @@ fn an_ordinary_arm_recovers_from_two_overlaps_at_a_feasible_corner() {
         }
     }
 }
+
+/// A crate taller than the camera, pushed up from behind it through where the eye is, left standing between it and the
+/// player, and then pushed off to the side. The camera is never in it, stays in front of it for as long as it's there, and
+/// goes back out after. A light one is nothing to it.
+#[test]
+fn a_crate_pushed_through_the_eye_keeps_the_camera_in_front_and_a_light_one_doesnt() {
+    use sapphire_ground::{GroundProp, PropNumber, Purpose, Weight};
+    use sapphire_physics::Pose;
+    const SPEED: f32 = 1.5;
+    /// Where it's left, and for how long.
+    const THERE: f32 = -1.9;
+    const LEFT: f32 = 2.0;
+    let half = Vec3::new(0.7, 1.4, 0.5);
+    let came = (8.0 + THERE) / SPEED;
+    let crate_at = |time: f32, weight| {
+        let along =
+            Vec3::new(((time - came - LEFT) * SPEED).max(0.0), half.y, (time * SPEED - 8.0).min(THERE));
+        GroundProp {
+            number: PropNumber(1),
+            named: None,
+            shape: Shape::Box { half_extents: half },
+            pose: Pose::at(along),
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            weight,
+        }
+    };
+    let moment = Moment::alone(Vec3::ZERO);
+    for rate in RATES {
+        let dt = 1.0 / rate as f32;
+        // How far behind the player the eye is, by the time.
+        let watch = |weight| {
+            let mut ground = ground_with(&[]);
+            let mut camera = director();
+            camera.cut();
+            let mut behind = Vec::new();
+            for frame in 0..rate * 12 {
+                let time = frame as f32 * dt;
+                ground.place_props(|props| props.put(&crate_at(time, weight)).expect("there's room"));
+                let pose = camera.update(&moment.frame(dt), &ground);
+                let overlap = ground.push_out(Purpose::Camera, camera.tuning().collision.radius, pose.eye);
+                assert!(
+                    overlap.is_none(),
+                    "{weight:?} at {rate} Hz, {time} s: {:?} in by {overlap:?}",
+                    pose.eye
+                );
+                behind.push((time, -pose.eye.z));
+            }
+            (behind, camera.take_stats())
+        };
+        let ((heavy, met), (light, _)) = (watch(Weight::Heavy), watch(Weight::Light));
+        let free = light[0].1;
+        println!("{rate} Hz: {met:?} {:?}", heavy.iter().step_by(rate as usize / 4).collect::<Vec<_>>());
+        assert!(free > half.z - THERE, "the eye's place is beyond it: {free}");
+        assert!(light.iter().all(|(_, depth)| (depth - free).abs() < 0.02), "at {rate} Hz: {light:?}");
+        let left = heavy.iter().filter(|(time, _)| (came..came + LEFT).contains(time));
+        assert!(
+            left.clone().count() > 50 && left.clone().all(|(_, depth)| *depth < -THERE - half.z),
+            "at {rate} Hz"
+        );
+        assert!((heavy[heavy.len() - 1].1 - free).abs() < 0.05, "at {rate} Hz, out again");
+    }
+}

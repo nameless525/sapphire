@@ -1,0 +1,15 @@
+// A barrel rolling over a stone floor (M7 D3b): a low rumble, and a hollow knock each time it goes over a seam, five a
+// second and four seconds round. A placeholder: a recording replaces it.
+(
+    type: "sapphire::soundgen::Sound",
+    version: 1,
+    data: (
+        path: "audio/generated/props/roll.ogg",
+        sound: Stem((
+            tempo_bpm: 150.0,
+            beats_per_bar: 5,
+            bars: 2,
+            part: Rub((corner_hz: 260.0, catches_per_beat: 2, knock: 0.45, knock_hz: 95.0, seed: 6211)),
+        )),
+    ),
+)

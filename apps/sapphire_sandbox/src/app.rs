@@ -362,6 +362,11 @@ impl App for SandboxApp {
                 }
                 scene.set_powered_reactions(!options.powered_reactions_off);
                 set_motion_tier(&mut scene, quality.active().id, &options);
+                if script == sapphire_stage::anim_graph::GraphScript::Handshake {
+                    scene
+                        .stand_partner(&content, playable.kind, options.springs != Some(false))
+                        .map_err(AppInitError::msg)?;
+                }
             }
             if let Some(meshes) = renderer.enemy {
                 let held = show.fight.show.held_enemy(&content)?;

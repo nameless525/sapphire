@@ -2,6 +2,9 @@
     type: "sapphire::assets::PhysiqueOverride",
     version: 1,
     data: (
+        // Its feet, 44 cm long, would weigh 1 kg each by a person's shares: as it's thrown, the ankles' limits press feet
+        // that light into the floor, and it came to rest with one 41 mm in.
+        masses: {LeftFoot: 4.5},
         skin: (
             // Its gold trim, its banners and what glows on it stand off the body, as the plates about its head, arms,
             // hips and thighs do.

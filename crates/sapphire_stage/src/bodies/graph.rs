@@ -21,12 +21,14 @@ use sapphire_anim::{
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::rig::ExpressionBinds;
+use sapphire_body::Body;
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4};
 
 use super::drawn::RenderPose;
 use super::finish::BodyParts;
+use super::joined::Membership;
 use super::list::{Listed, SpringTurn};
 use super::pose::FixedBodyRenderer;
 use crate::anim_graph::ClipTable;
@@ -75,13 +77,15 @@ pub struct GraphDriver {
     /// The playable kind it poses, when it was made for one ([`Self::for_kind`]).
     kind: Option<AssetId>,
     /// Its animation level and what it remembers of it (M5 C1): full unless a crowd's frame thins it.
-    level: LevelState,
+    pub(super) level: LevelState,
     /// Whether it stood on anything the last frame it was posed.
     pub(super) grounded: bool,
     /// What its owner's clock presented this frame, in ticks, and whether it's out of the fight, as the fight
     /// says ([`Self::set_owner`], M6 Y7): `None` until a fight says, and never cleared after: the fight's last word
     /// stands until it speaks again, so a flow that kept a fighter drawn but stopped posing it would leave it stale.
     pub(super) owner: Option<(f64, bool)>,
+    /// What it has of being joined with others.
+    pub(super) membership: Membership,
 }
 
 impl GraphDriver {
@@ -116,6 +120,7 @@ impl GraphDriver {
             level: LevelState::default(),
             grounded: true,
             owner: None,
+            membership: Membership::default(),
         }
     }
 
@@ -338,6 +343,11 @@ impl GraphDriver {
         Self { authored_head_look, ..self }
     }
 
+    /// What the groups call it: `None` if it's in none, and was in none lately.
+    pub(crate) fn who(&self) -> Option<sapphire_interaction::Who> {
+        self.membership.who()
+    }
+
     /// Its IK, for whatever drives it.
     pub fn ik_mut(&mut self) -> Option<&mut IkDriver> {
         self.ik.as_mut()
@@ -368,6 +378,14 @@ impl GraphDriver {
     pub fn fits(&self, render: &RenderPose) -> bool {
         render.palette().len() == self.player.pose().palette_len()
             && render.morph_weights().len() == self.player.pose().weights().len()
+    }
+
+    /// Whether `body` can be this character's: it's for as many joints.
+    pub(super) fn fits_body(&self, body: &Body) -> bool {
+        let last = self.player.pose().joint_count().checked_sub(1).and_then(|last| u16::try_from(last).ok());
+        last.is_some_and(|last| {
+            body.segment_of_joint(last).is_some() && body.segment_of_joint(last.saturating_add(1)).is_none()
+        })
     }
 
     /// The lighting/capsule shape of the same pose published with `render_pose`.

@@ -1,10 +1,10 @@
 //! The body's 19 segments, from its skeleton and that skeleton's ragdoll: which joints move each, where each
-//! stands at rest, and how the ragdoll's 13 or 14 masses divide over them.
+//! stands at rest, and where its middle of mass is. What it weighs is given ([`super::masses`]).
 //!
-//! The ragdoll is read as it cooked, after its override document, and never changed. A forearm's mass splits 4:1
-//! between forearm and hand, and the chest's 9:1:1:1 between chest, neck and clavicles, or 7:9:1:1:1 with the
-//! abdomen first on a skeleton with no chest. Each split keeps the mass and the first moment of the body it
-//! splits: a flexed wrist moves the hand's share, and at rest nothing has moved.
+//! The ragdoll is read as it cooked, after its override document, and never changed. Its 13 or 14 bodies say where the
+//! middle of what rides each is, and the segments that share one keep that together, at rest: a forearm's is halfway along
+//! it, and its hand's where the two keep the body's. So with the chest's, its neck's and its clavicles', and the abdomen's
+//! on a skeleton with no chest. A flexed wrist moves the hand's share, and at rest nothing has moved.
 //!
 //! Everything here is `f64` arithmetic and square roots, which every architecture rounds alike.
 
@@ -126,11 +126,13 @@ pub struct Body {
 }
 
 impl Body {
-    /// The body of `ragdoll` on `skeleton`, whose humanoid map is `bones`.
+    /// The body of `ragdoll` on `skeleton`, whose humanoid map is `bones` and whose segments weigh `masses`, in kilograms
+    /// by their numbers.
     pub fn new(
         skeleton: &ArchivedSkeleton,
         bones: &[(HumanBone, usize)],
         ragdoll: &CookedRagdoll,
+        masses: &[f64; SEGMENTS],
     ) -> Result<Self, RigError> {
         if ragdoll.bodies.is_empty() {
             return Err(RigError::NoRagdoll);
@@ -143,10 +145,12 @@ impl Body {
         let missing =
             |id: SegmentId| RigError::MissingBone(bones_of(id).next().expect("a segment is a bone"));
         let at = |id: SegmentId| place(id).ok_or_else(|| missing(id));
-        let donor = |id: SegmentId| {
+        let mass = |id: SegmentId| masses[id.index()];
+        // The middle of the ragdoll's body on a segment's joint.
+        let middle = |id: SegmentId| {
             let (of, joint) = moved_by(id).ok_or_else(|| missing(id))?;
             let body = ragdoll.bodies.iter().find(|body| usize::from(body.joint) == joint);
-            body.map(|body| Mass::of(body, &rest)).ok_or(RigError::MissingBody(of))
+            body.map(|body| middle_of(body, &rest)).ok_or(RigError::MissingBody(of))
         };
 
         let across = (at(SegmentId::LeftUpperArm)? + at(SegmentId::RightUpperArm)?) * 0.5;
@@ -160,52 +164,60 @@ impl Body {
 
         // Each segment's pivot and mass.
         let mut parts: Vec<Option<(DVec3, Mass)>> = vec![None; SEGMENTS];
-        let mut set = |id: SegmentId, pivot: DVec3, mass: Mass| parts[id.index()] = Some((pivot, mass));
+        let mut set = |id: SegmentId, pivot: DVec3, center: DVec3| {
+            parts[id.index()] = Some((pivot, Mass { mass: mass(id), center }));
+        };
         for id in [SegmentId::Pelvis, SegmentId::Head] {
-            set(id, at(id)?, donor(id)?);
+            set(id, at(id)?, middle(id)?);
         }
 
-        let torso = donor(if has_chest { SegmentId::Chest } else { SegmentId::Abdomen })?;
-        let share = torso.mass / if has_chest { 12.0 } else { 19.0 };
-        let mut rest_of_torso = torso.moment();
-        let mut give = |mass: f64, center: DVec3| {
-            rest_of_torso -= center * mass;
-            Mass { mass, center }
+        // The chest's middle is where it and what rides its body keep the body's.
+        let mut riders = vec![SegmentId::Neck, SegmentId::LeftClavicle, SegmentId::RightClavicle];
+        let torso = if has_chest {
+            set(SegmentId::Abdomen, spine, middle(SegmentId::Abdomen)?);
+            middle(SegmentId::Chest)?
+        } else {
+            riders.push(SegmentId::Abdomen);
+            middle(SegmentId::Abdomen)?
         };
-        let abdomen =
-            if has_chest { donor(SegmentId::Abdomen)? } else { give(share * 7.0, (spine + chest) * 0.5) };
-        set(SegmentId::Abdomen, spine, abdomen);
-        set(SegmentId::Neck, neck, give(share, (neck + head) * 0.5));
+        let weighs = mass(SegmentId::Chest) + riders.iter().map(|&id| mass(id)).sum::<f64>();
+        let mut left = torso * weighs;
+        let mut ride = |id: SegmentId, pivot: DVec3, center: DVec3| {
+            left -= center * mass(id);
+            set(id, pivot, center);
+        };
+        if !has_chest {
+            ride(SegmentId::Abdomen, spine, (spine + chest) * 0.5);
+        }
+        ride(SegmentId::Neck, neck, (neck + head) * 0.5);
         for (clavicle, arm) in [
             (SegmentId::LeftClavicle, SegmentId::LeftUpperArm),
             (SegmentId::RightClavicle, SegmentId::RightUpperArm),
         ] {
             let pivot = place(clavicle).unwrap_or(across);
-            set(clavicle, pivot, give(share, (pivot + at(arm)?) * 0.5));
+            ride(clavicle, pivot, (pivot + at(arm)?) * 0.5);
         }
-        let middle = rest_of_torso / (share * 9.0);
+        let own = left / mass(SegmentId::Chest);
         // The rest of the chest's mass has to lie inside a body whose joints are where these are.
-        let axis = line_distance(middle, chest, neck);
+        let axis = line_distance(own, chest, neck);
         if axis > (at(SegmentId::LeftUpperArm)? - at(SegmentId::RightUpperArm)?).length() * 0.5 {
             return Err(RigError::ChestOutside(axis));
         }
-        set(SegmentId::Chest, chest, Mass { mass: share * 9.0, center: middle });
+        set(SegmentId::Chest, chest, own);
 
         for right in [false, true] {
             let side = |left: SegmentId| if right { left.mirror() } else { left };
             let [upper_arm, forearm, hand] =
                 [SegmentId::LeftUpperArm, SegmentId::LeftForearm, SegmentId::LeftHand].map(side);
             let (elbow, wrist) = (at(forearm)?, at(hand)?);
-            let arm = donor(forearm)?;
-            let lower = Mass { mass: arm.mass * 0.8, center: (elbow + wrist) * 0.5 };
-            // What the forearm leaves: an eighth of the forearm past the wrist, wherever the donor's middle is.
-            let tip =
-                Mass { mass: arm.mass * 0.2, center: (arm.moment() - lower.moment()) / (arm.mass * 0.2) };
-            set(upper_arm, at(upper_arm)?, donor(upper_arm)?);
-            set(forearm, elbow, lower);
-            set(hand, wrist, tip);
+            let halfway = (elbow + wrist) * 0.5;
+            // What the forearm leaves of the ragdoll's body, past the wrist by a person's shares.
+            let both = middle(forearm)? * (mass(forearm) + mass(hand));
+            set(upper_arm, at(upper_arm)?, middle(upper_arm)?);
+            set(forearm, elbow, halfway);
+            set(hand, wrist, (both - halfway * mass(forearm)) / mass(hand));
             for id in [SegmentId::LeftThigh, SegmentId::LeftShin, SegmentId::LeftFoot].map(side) {
-                set(id, at(id)?, donor(id)?);
+                set(id, at(id)?, middle(id)?);
             }
         }
 
@@ -313,16 +325,10 @@ struct Mass {
     center: DVec3,
 }
 
-impl Mass {
-    fn of(body: &CookedBody, rest: &[Frame]) -> Self {
-        let joint = rest[usize::from(body.joint)];
-        let offset = glam::Vec3::from(body.offset).as_dvec3();
-        Self { mass: f64::from(body.mass), center: joint.position + joint.rotation * offset }
-    }
-
-    fn moment(self) -> DVec3 {
-        self.center * self.mass
-    }
+/// The middle of a ragdoll's body, in the model's space at rest.
+fn middle_of(body: &CookedBody, rest: &[Frame]) -> DVec3 {
+    let joint = rest[usize::from(body.joint)];
+    joint.position + joint.rotation * glam::Vec3::from(body.offset).as_dvec3()
 }
 
 /// Every joint's frame in the model's space as `skeleton` rests, in metres. A joint whose parents or whose own
@@ -349,11 +355,12 @@ pub fn rest_frames(skeleton: &ArchivedSkeleton) -> Result<Vec<Frame>, RigError> 
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use sapphire_anim::ragdoll::RagdollProfile;
-    use sapphire_assets::ragdoll::RagdollOverride;
+    use sapphire_assets::physique::PhysiqueOverride;
+    use sapphire_assets::ragdoll::RagdollProfile;
     use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
     use sapphire_serialize::cooked::AlignedVec;
 
+    use super::super::masses::masses;
     use super::*;
 
     /// The plan's exact points (`docs/m7/designs/tools/test_m7_rig_masses.py`), in millimetres: the arms aren't
@@ -457,20 +464,19 @@ pub(crate) mod tests {
         REQUIRED.iter().chain(optional).map(|&(bone, at)| (bone, DVec3::from_array(at) * 1e-3)).collect()
     }
 
-    /// The ragdoll the M6 cook gives, `masses` changed as its document would.
-    pub(crate) fn ragdoll(
-        skeleton: &[u8],
-        bones: &[(HumanBone, usize)],
-        masses: &[(HumanBone, f32)],
-    ) -> CookedRagdoll {
+    /// The ragdoll the cook gives.
+    pub(crate) fn ragdoll(skeleton: &[u8], bones: &[(HumanBone, usize)]) -> CookedRagdoll {
         let skeleton = Skeleton::read(skeleton).expect("reads");
-        let mut profile = RagdollProfile::humanoid(skeleton, bones).expect("a ragdoll");
-        let mut document = RagdollOverride::default();
-        for &(bone, mass) in masses {
-            document.bodies.entry(bone).or_default().mass = Some(mass);
+        RagdollProfile::humanoid(skeleton, bones).expect("a ragdoll").to_cooked()
+    }
+
+    /// What a body weighs whose document says nothing, but for what `changes` does.
+    pub(crate) fn weighing(changes: &[(SegmentId, f64)]) -> [f64; SEGMENTS] {
+        let mut masses = masses(&PhysiqueOverride::default());
+        for &(id, mass) in changes {
+            masses[id.index()] = mass;
         }
-        profile.apply(&document, bones, skeleton.len()).expect("the document applies");
-        profile.to_cooked()
+        masses
     }
 
     /// The mass and first moment, in kg and kg·mm, of `parts`.
@@ -489,9 +495,10 @@ pub(crate) mod tests {
         (a - b).abs().max_element() <= bound
     }
 
-    /// The plan's 256: every set of optional bones, with and without its overrides.
+    /// The plan's 256: every set of optional bones, by a person's masses and by others. Each segment weighs what it's given,
+    /// and those that ride one body of the ragdoll keep its middle.
     #[test]
-    fn every_split_keeps_its_donors_mass_and_moment() {
+    fn segments_that_share_a_body_keep_its_middle() {
         for flags in 0..1 << OPTIONAL.len() {
             let points = points(flags);
             let at = |bone| points.iter().find(|(named, _)| *named == bone).map(|&(_, at)| at);
@@ -501,15 +508,17 @@ pub(crate) mod tests {
                 .into_iter()
                 .find(|&bone| has(bone))
                 .unwrap_or(HumanBone::Spine);
-            for masses in
-                [&[][..], &[(donor, 20.0), (HumanBone::LeftLowerArm, 2.25), (HumanBone::RightLowerArm, 1.35)]]
-            {
-                let case = format!("{flags:07b} {masses:?}");
-                let ragdoll = ragdoll(&bytes, &bones, masses);
+            for changes in [
+                &[][..],
+                &[(SegmentId::Chest, 15.0), (SegmentId::LeftForearm, 1.8), (SegmentId::RightForearm, 1.08)],
+            ] {
+                let case = format!("{flags:07b} {changes:?}");
+                let ragdoll = ragdoll(&bytes, &bones);
+                let masses = weighing(changes);
                 let before = ragdoll.clone();
                 let read = Skeleton::read(&bytes).expect("reads");
-                let body =
-                    Body::new(read, &bones, &ragdoll).unwrap_or_else(|error| panic!("{case}: {error}"));
+                let body = Body::new(read, &bones, &ragdoll, &masses)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
                 assert_eq!(ragdoll, before, "the ragdoll stays as it was");
                 assert_eq!(ragdoll.bodies.len(), if donor == HumanBone::Spine { 13 } else { 14 });
 
@@ -518,14 +527,15 @@ pub(crate) mod tests {
                     let joint = bones.iter().find(|(named, _)| *named == bone).expect("mapped").1;
                     let body =
                         ragdoll.bodies.iter().find(|body| usize::from(body.joint) == joint).expect("a body");
-                    let mass = Mass::of(body, &rest);
-                    (mass.mass, mass.center)
+                    middle_of(body, &rest)
                 };
                 let part = |id: SegmentId| (body.segment(id).mass, body.segment(id).center);
-                let same = |parts: &[SegmentId], donor: (f64, DVec3)| {
+                for &id in SegmentId::ALL {
+                    assert_eq!(part(id).0, masses[id.index()], "{case}: {id:?}");
+                }
+                let same = |parts: &[SegmentId], middle: DVec3| {
                     let (mass, moment) = moments(parts.iter().map(|&id| part(id)));
-                    let (whole, whole_moment) = moments([donor]);
-                    assert!((mass - whole).abs() < 1e-12, "{case}: {parts:?} weigh {mass}, not {whole}");
+                    let (_, whole_moment) = moments([(mass, middle)]);
                     assert!(close(moment, whole_moment, 1e-9), "{case}: {parts:?} {moment} {whole_moment}");
                 };
                 let mut torso = vec![
@@ -534,19 +544,12 @@ pub(crate) mod tests {
                     SegmentId::LeftClavicle,
                     SegmentId::RightClavicle,
                 ];
-                let mut shares = vec![9.0, 1.0, 1.0, 1.0];
                 if donor == HumanBone::Spine {
                     torso.push(SegmentId::Abdomen);
-                    shares.push(7.0);
                 } else {
                     same(&[SegmentId::Abdomen], source(HumanBone::Spine));
                 }
                 same(&torso, source(donor));
-                let total: f64 = shares.iter().sum();
-                for (&id, share) in torso.iter().zip(shares) {
-                    let expected = source(donor).0 * share / total;
-                    assert!((part(id).0 - expected).abs() < 1e-12, "{case}: {id:?}");
-                }
                 for (forearm, bone) in [
                     (SegmentId::LeftForearm, HumanBone::LeftLowerArm),
                     (SegmentId::RightForearm, HumanBone::RightLowerArm),
@@ -557,10 +560,15 @@ pub(crate) mod tests {
                         SegmentId::RightHand
                     };
                     same(&[forearm, hand], source(bone));
-                    assert!((part(forearm).0 - 4.0 * part(hand).0).abs() < 1e-12);
                     let (elbow, wrist) = (body.pivot(forearm), body.pivot(hand));
                     assert!(close(part(forearm).1, (elbow + wrist) * 0.5, 1e-9));
-                    assert!(close(part(hand).1, wrist + (wrist - elbow) * 0.125, 1e-6), "{case}: {hand:?}");
+                    // An eighth of the forearm past the wrist, by a person's shares.
+                    if changes.is_empty() {
+                        assert!(
+                            close(part(hand).1, wrist + (wrist - elbow) * 0.125, 1e-6),
+                            "{case}: {hand:?}"
+                        );
+                    }
                 }
                 for (id, bone) in [
                     (SegmentId::Pelvis, HumanBone::Hips),
@@ -574,7 +582,7 @@ pub(crate) mod tests {
                     (SegmentId::LeftFoot, HumanBone::LeftFoot),
                     (SegmentId::RightFoot, HumanBone::RightFoot),
                 ] {
-                    assert_eq!(part(id), source(bone), "{case}: {id:?} is its body, unsplit");
+                    assert_eq!(part(id).1, source(bone), "{case}: {id:?} is its body, unsplit");
                 }
 
                 // Where the missing joints would be.
@@ -610,15 +618,15 @@ pub(crate) mod tests {
     #[test]
     fn the_plans_reference_moments_hold() {
         let chest = 1;
-        for (flags, masses, total, moment) in [
-            (0, &[][..], 63.2, DVec3::new(-67.5, 59_114.0, 645.0)),
-            (chest, &[], 63.2, DVec3::new(-85.0, 59_099.0, 635.0)),
-            (chest, &[(HumanBone::Chest, 20.0)], 71.2, DVec3::new(-65.0, 69_619.0, 795.0)),
-            ((1 << OPTIONAL.len()) - 1, &[], 63.2, DVec3::new(-106.64, 59_414.0, 641.8)),
+        for (flags, total, moment) in [
+            (0, 63.2, DVec3::new(-67.5, 59_114.0, 645.0)),
+            (chest, 63.2, DVec3::new(-85.0, 59_099.0, 635.0)),
+            ((1 << OPTIONAL.len()) - 1, 63.2, DVec3::new(-106.64, 59_414.0, 641.8)),
         ] {
             let (bytes, bones) = skeleton(&points(flags));
-            let ragdoll = ragdoll(&bytes, &bones, masses);
-            let body = Body::new(Skeleton::read(&bytes).unwrap(), &bones, &ragdoll).expect("a body");
+            let ragdoll = ragdoll(&bytes, &bones);
+            let body =
+                Body::new(Skeleton::read(&bytes).unwrap(), &bones, &ragdoll, &weighing(&[])).expect("a body");
             let (mass, sum) = moments(body.segments.iter().map(|part| (part.mass, part.center)));
             assert!((mass - total).abs() < 1e-5, "{mass} {total}");
             assert!(close(sum, moment, ROUNDING), "{flags:07b}: {sum} {moment}");
@@ -629,8 +637,9 @@ pub(crate) mod tests {
     #[test]
     fn both_chest_joints_are_one_segment_and_its_path() {
         let (bytes, bones) = skeleton(&points(0b11));
-        let ragdoll = ragdoll(&bytes, &bones, &[]);
-        let body = Body::new(Skeleton::read(&bytes).unwrap(), &bones, &ragdoll).expect("a body");
+        let ragdoll = ragdoll(&bytes, &bones);
+        let body =
+            Body::new(Skeleton::read(&bytes).unwrap(), &bones, &ragdoll, &weighing(&[])).expect("a body");
         let joint = |bone| bones.iter().find(|(named, _)| *named == bone).unwrap().1 as u16;
         let Moves::Joint { joint: moved, helpers } = body.segment(SegmentId::Chest).moves else {
             panic!("the chest has a joint");
@@ -644,11 +653,14 @@ pub(crate) mod tests {
 
     #[test]
     fn what_makes_no_body_is_refused() {
-        let refused = |points: &[(HumanBone, DVec3)], change: &dyn Fn(&mut CookedRagdoll)| {
+        let made = |points: &[(HumanBone, DVec3)], change: &dyn Fn(&mut CookedRagdoll), masses| {
             let (bytes, bones) = skeleton(points);
-            let mut ragdoll = ragdoll(&bytes, &bones, &[]);
+            let mut ragdoll = ragdoll(&bytes, &bones);
             change(&mut ragdoll);
-            Body::new(Skeleton::read(&bytes).unwrap(), &bones, &ragdoll).expect_err("refused")
+            Body::new(Skeleton::read(&bytes).unwrap(), &bones, &ragdoll, &masses).expect_err("refused")
+        };
+        let refused = |points: &[(HumanBone, DVec3)], change: &dyn Fn(&mut CookedRagdoll)| {
+            made(points, change, weighing(&[]))
         };
         let whole = points(0);
         assert_eq!(refused(&whole, &|ragdoll| ragdoll.bodies.clear()), RigError::NoRagdoll);
@@ -658,7 +670,7 @@ pub(crate) mod tests {
         );
         // A hand heavier than its share could be, and a chest whose middle is outside the body.
         assert!(matches!(
-            refused(&whole, &|ragdoll| ragdoll.bodies[2].mass = 60.0),
+            made(&whole, &|_| (), weighing(&[(SegmentId::Head, 60.0)])),
             RigError::Ratio { segment: SegmentId::Head, .. }
         ));
         assert!(matches!(

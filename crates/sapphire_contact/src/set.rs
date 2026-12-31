@@ -20,7 +20,8 @@
 //!   two ends by the same part, or grips something else with the same hand, or those before it fill a limit.
 //! - **A mandatory contact that isn't accepted refuses the batch**, and the group stays as it was. But mandatory
 //!   contacts of one kind that join the same ends by the same part are one: the first stands for them all and
-//!   holds with their flags together and the greatest of their weights. An optional contact is left out, and said to be.
+//!   holds with their flags together and the greatest of their weights. Of the [`Budget`] it keeps what the dearest of them
+//!   may come to alone. An optional contact is left out, and said to be.
 //!
 //! Then it's carried out:
 //!
@@ -35,6 +36,10 @@
 //! - **The same contact under another key is the same contact.** An accepted one that joins what one in force
 //!   joins, in the same way, takes over its weight, and its history too if it was still held
 //!   ([`Row::took_over`]).
+//! - **What a contact costs can change while it's in force,** with its facing and its slide. Like any other it's accepted
+//!   for what it costs now. If it isn't, it lets go, though what it had would still fit. If it is, and others that let
+//!   go still take too much of the [`Budget`], it keeps the facing and the slide it had until there's enough. What it lacks
+//!   is kept for it, so nobody new starts with that meanwhile, however often others come and go.
 //! - **What's letting go doesn't turn back while a mandatory contact waits for its place** under a limit, unless
 //!   it's mandatory too. Otherwise two that are asked for by turns could keep the place between them for good.
 //! - **Weights move by at most a sixth a tick**, both ways, and what's new starts from zero.
@@ -323,6 +328,21 @@ pub fn loaded_supports(rows: &[Row], member: MemberKey, met: impl Fn(&Row) -> bo
 
 const _: () = assert!(AnchorId::LIMIT <= u128::BITS as usize);
 
+/// What a group's contacts may cost whoever poses them, all together. What lets go counts until it's gone.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub most: usize,
+    /// What one contact costs. While it's in force, only [`ContactFlags::ALIGN_NORMAL`],
+    /// [`ContactFlags::ALIGN_FRAME`] and [`ContactSpec::slide`] may change that, none of which may make it cost less, and
+    /// [`ContactFlags::PIN_TANGENT`], with which it costs what one without a slide does.
+    pub cost: fn(&ContactSpec) -> usize,
+}
+
+impl Budget {
+    /// Nothing costs anything.
+    pub const ENDLESS: Self = Self { most: usize::MAX, cost: |_| 0 };
+}
+
 /// A limit a contact ran into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cap {
@@ -334,10 +354,12 @@ pub enum Cap {
     MemberSupports(usize),
     /// [`ContactSet::MAX_GRIPS`].
     Grips,
+    /// The [`Budget`] that the set was made with.
+    Budget,
 }
 
 impl Cap {
-    const COUNT: usize = 2 + 2 * MemberKey::SLOTS;
+    const COUNT: usize = 3 + 2 * MemberKey::SLOTS;
 
     /// The limits a contact counts towards.
     fn of(contact: &Contact) -> impl Iterator<Item = Self> + use<> {
@@ -354,17 +376,19 @@ impl Cap {
             b.filter(|_| a != b).map(Self::MemberRows),
             supported.and_then(|[acting, _]| member(acting)).map(Self::MemberSupports),
             (spec.kind == ContactKind::Grip).then_some(Self::Grips),
+            Some(Self::Budget),
         ]
         .into_iter()
         .flatten()
     }
 
-    const fn most(self) -> usize {
+    const fn most(self, budget: Budget) -> usize {
         match self {
             Self::Rows => ContactSet::MAX_ROWS,
             Self::MemberRows(_) => ContactSet::MAX_MEMBER_ROWS,
             Self::MemberSupports(_) => ContactSet::MAX_MEMBER_SUPPORTS,
             Self::Grips => ContactSet::MAX_GRIPS,
+            Self::Budget => budget.most,
         }
     }
 
@@ -372,8 +396,9 @@ impl Cap {
         match self {
             Self::Rows => 0,
             Self::Grips => 1,
-            Self::MemberRows(slot) => 2 + slot,
-            Self::MemberSupports(slot) => 2 + MemberKey::SLOTS + slot,
+            Self::Budget => 2,
+            Self::MemberRows(slot) => 3 + slot,
+            Self::MemberSupports(slot) => 3 + MemberKey::SLOTS + slot,
         }
     }
 }
@@ -475,6 +500,8 @@ struct Wanted {
     weight: ContactLoad,
     /// Its own, and those of the same contacts.
     flags: ContactFlags,
+    /// The longest that any of them slides.
+    slide: f32,
 }
 
 impl Wanted {
@@ -498,26 +525,56 @@ impl Wanted {
         Request { contact: request.contact.with(self.weight, self.flags), ..request }
     }
 
+    /// The dearest that it may come to hold as. If one of those it stands for is over, the others go on without what that
+    /// one asked, and may be free to slide then.
+    fn dearest(&self, batch: &Batch<'_>) -> Contact {
+        self.held(batch).contact.free_to_slide(self.slide)
+    }
+
     fn excludes(&self, other: &Self, batch: &Batch<'_>) -> bool {
         let of = |wanted: &Self| &wanted.request(batch).contact;
         exclude((of(self), self.grasp), (of(other), other.grasp))
     }
 }
 
-/// How many contacts count towards each limit, those a place is kept for included.
-#[derive(Default)]
-struct Room([usize; Cap::COUNT]);
+/// How much of each limit is taken, those a place is kept for included: one a contact, and of the budget what it
+/// costs.
+struct Room {
+    taken: [usize; Cap::COUNT],
+    budget: Budget,
+}
 
 impl Room {
+    fn new(budget: Budget) -> Self {
+        Self { taken: [0; Cap::COUNT], budget }
+    }
+
+    fn share(&self, cap: Cap, contact: &Contact) -> usize {
+        if cap == Cap::Budget { (self.budget.cost)(contact.spec()) } else { 1 }
+    }
+
     fn take(&mut self, contact: &Contact) {
         for cap in Cap::of(contact) {
-            self.0[cap.index()] += 1;
+            self.taken[cap.index()] += self.share(cap, contact);
         }
     }
 
     /// The limits that one more contact would go over.
     fn short_of(&self, contact: &Contact) -> impl Iterator<Item = Cap> {
-        Cap::of(contact).filter(|cap| self.0[cap.index()] >= cap.most())
+        let left = |cap: Cap| cap.most(self.budget).saturating_sub(self.taken[cap.index()]);
+        Cap::of(contact).filter(move |&cap| self.share(cap, contact) > left(cap))
+    }
+
+    /// Counts a contact that has its place as `now`. False, and nothing changes, if that costs too much.
+    fn change(&mut self, from: &Contact, now: &Contact) -> bool {
+        let [from, now] = [from, now].map(|contact| self.share(Cap::Budget, contact));
+        let taken = &mut self.taken[Cap::Budget.index()];
+        let changed = *taken - from + now;
+        let fits = changed <= self.budget.most;
+        if fits {
+            *taken = changed;
+        }
+        fits
     }
 }
 
@@ -536,11 +593,41 @@ impl Past {
     }
 }
 
-/// A group's contacts in force, and what it takes to decide the next tick's. It allocates when it's made and
-/// never again. The module's documentation has the rules.
+/// The memory that deciding a tick takes, for any number of groups that take turns. It holds nothing from one tick to the
+/// next, and allocates only when it's made.
+#[derive(Debug)]
+pub struct Draft {
+    /// The next rows, until they're committed or dropped.
+    rows: Vec<Row>,
+    wanted: Vec<Wanted>,
+    left_out: Vec<(ContactKey, LeftOut)>,
+}
+
+impl Draft {
+    /// How many requests one batch holds.
+    const MAX_WANTED: usize = 3 * ContactSet::MAX_ROWS;
+
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            rows: Vec::with_capacity(ContactSet::MAX_ROWS),
+            wanted: Vec::with_capacity(Self::MAX_WANTED),
+            left_out: Vec::with_capacity(Self::MAX_WANTED),
+        }
+    }
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A group's contacts in force. It allocates when it's made and never again. The module's documentation has the rules.
 #[derive(Debug)]
 pub struct ContactSet {
     group: GroupKey,
+    budget: Budget,
     members: [Place<EffectorMap>; MemberKey::SLOTS],
     props: [Place<()>; PropKey::SLOTS],
     next_tick: u64,
@@ -548,10 +635,6 @@ pub struct ContactSet {
     rows: Vec<Row>,
     /// By number.
     past: Vec<Past>,
-    /// The next rows, while they're being decided and until they're committed or dropped.
-    next: Vec<Row>,
-    wanted: Vec<Wanted>,
-    left_out: Vec<(ContactKey, LeftOut)>,
 }
 
 impl ContactSet {
@@ -564,22 +647,24 @@ impl ContactSet {
     pub const MAX_MEMBER_SUPPORTS: usize = 12;
     /// How many grips a group has.
     pub const MAX_GRIPS: usize = 16;
-    /// How many requests one batch holds.
-    const MAX_WANTED: usize = 3 * Self::MAX_ROWS;
 
     /// A group with nobody in it, whose first tick is the clock's next.
     #[must_use]
     pub fn new(clock: GroupClock) -> Self {
+        Self::within(clock, Budget::ENDLESS)
+    }
+
+    /// The same for a group that can't pose all it may ask for: the budget is one more limit.
+    #[must_use]
+    pub fn within(clock: GroupClock, budget: Budget) -> Self {
         Self {
             group: clock.group(),
+            budget,
             members: [const { Place::EMPTY }; MemberKey::SLOTS],
             props: [const { Place::EMPTY }; PropKey::SLOTS],
             next_tick: clock.tick(),
             rows: Vec::with_capacity(Self::MAX_ROWS),
             past: vec![Past::default(); ContactId::LIMIT],
-            next: Vec::with_capacity(Self::MAX_ROWS),
-            wanted: Vec::with_capacity(Self::MAX_WANTED),
-            left_out: Vec::with_capacity(Self::MAX_WANTED),
         }
     }
 
@@ -681,46 +766,53 @@ impl ContactSet {
     }
 
     /// Decides what's in force in `tick`, the one after the last committed. The group changes only when the
-    /// proposal is committed. Asked again for the same tick, it starts over from the same weights.
-    pub fn propose(&mut self, tick: GroupTick, batch: &Batch<'_>) -> Result<Proposal<'_>, BatchError> {
+    /// proposal is committed. Asked again for the same tick, it starts over from the same weights. What `draft` held before
+    /// is nothing to it.
+    pub fn propose<'a>(
+        &'a mut self,
+        tick: GroupTick,
+        batch: &Batch<'_>,
+        draft: &'a mut Draft,
+    ) -> Result<Proposal<'a>, BatchError> {
         if tick.group() != self.group {
             return Err(BatchError::OtherGroup);
         }
         if tick.number() != self.next_tick {
             return Err(BatchError::WrongTick { expected: self.next_tick, got: tick.number() });
         }
-        self.left_out.clear();
-        self.gather(batch)?;
-        self.sift(batch)?;
-        self.choose(batch)?;
-        self.carry_out(batch);
-        self.next.sort_unstable_by_key(|row| {
+        draft.left_out.clear();
+        Self::gather(batch, draft)?;
+        self.sift(batch, draft)?;
+        self.choose(batch, draft)?;
+        self.carry_out(batch, draft);
+        draft.rows.sort_unstable_by_key(|row| {
             let spec = row.contact.spec();
             (spec.kind, spec.priority, spec.id)
         });
-        self.left_out.sort_unstable_by_key(|&(key, _)| key);
-        Ok(Proposal { set: self })
+        draft.left_out.sort_unstable_by_key(|&(key, _)| key);
+        Ok(Proposal { set: self, draft })
     }
 
     /// Lists the batch's requests by number and generation, each once.
-    fn gather(&mut self, batch: &Batch<'_>) -> Result<(), BatchError> {
-        self.wanted.clear();
+    fn gather(batch: &Batch<'_>, Draft { wanted, .. }: &mut Draft) -> Result<(), BatchError> {
+        wanted.clear();
         for source in [Source::Runtime, Source::Authored, Source::Automatic] {
             if batch.of(source).len() > Self::MAX_ROWS {
                 return Err(BatchError::TooMany(source));
             }
-            self.wanted.extend(batch.of(source).iter().zip(0..).map(|(request, place)| Wanted {
+            wanted.extend(batch.of(source).iter().zip(0..).map(|(request, place)| Wanted {
                 source,
                 place,
                 row: None,
                 grasp: Grasp::default(),
                 weight: request.contact.spec().weight,
                 flags: request.contact.spec().flags,
+                slide: request.contact.slides(),
             }));
         }
-        self.wanted.sort_unstable_by_key(|wanted| (wanted.key(batch), wanted.source));
+        wanted.sort_unstable_by_key(|wanted| (wanted.key(batch), wanted.source));
         let mut twice = None;
-        self.wanted.dedup_by(|later, first| {
+        wanted.dedup_by(|later, first| {
             let same_key = later.key(batch) == first.key(batch);
             if same_key && later.request(batch) != first.request(batch) {
                 twice.get_or_insert(first.spec(batch).id);
@@ -731,8 +823,8 @@ impl ContactSet {
     }
 
     /// Finds each request's row, and drops what can't be had whoever else asks.
-    fn sift(&mut self, batch: &Batch<'_>) -> Result<(), BatchError> {
-        let mut wanted = std::mem::take(&mut self.wanted);
+    fn sift(&self, batch: &Batch<'_>, draft: &mut Draft) -> Result<(), BatchError> {
+        let Draft { wanted, left_out, .. } = draft;
         for (place, row) in self.rows.iter().enumerate().filter(|(_, row)| !row.is_over()) {
             let key = (row.key.contact, Reverse(row.key.generation));
             if let Ok(found) = wanted.binary_search_by_key(&key, |wanted| wanted.key(batch)) {
@@ -756,11 +848,10 @@ impl ContactSet {
                 refused.get_or_insert(BatchError::Mandatory { contact: self.key(&request.contact), why });
             }
             if wants_hold {
-                self.left_out.push((self.key(&request.contact), why));
+                left_out.push((self.key(&request.contact), why));
             }
             false
         });
-        self.wanted = wanted;
         refused.map_or(Ok(()), Err)
     }
 
@@ -816,19 +907,20 @@ impl ContactSet {
     }
 
     /// Accepts the contacts that may hold, and leaves the others out. What only lets go comes after them.
-    fn choose(&mut self, batch: &Batch<'_>) -> Result<(), BatchError> {
-        self.wanted.sort_unstable_by_key(|wanted| {
+    fn choose(&self, batch: &Batch<'_>, draft: &mut Draft) -> Result<(), BatchError> {
+        let Draft { wanted: all, left_out, .. } = draft;
+        all.sort_unstable_by_key(|wanted| {
             let (request, spec) = (wanted.request(batch), wanted.spec(batch));
             let rank = (wanted.source, Reverse(spec.priority), spec.id);
             (!request.wants_hold(), !request.is_mandatory(), rank)
         });
-        let mut room = Room::default();
+        let mut room = Room::new(self.budget);
         let mut accepted = 0;
-        for place in 0..self.wanted.len() {
-            let wanted = self.wanted[place];
+        for place in 0..all.len() {
+            let wanted = all[place];
             let request = wanted.request(batch);
             if request.wants_hold() {
-                let first = self.wanted[..accepted].iter_mut().find(|first| first.excludes(&wanted, batch));
+                let first = all[..accepted].iter_mut().find(|first| first.excludes(&wanted, batch));
                 let why = match &first {
                     Some(first) => Some(LeftOut::Outranked { by: first.spec(batch).id }),
                     None => room.short_of(&request.contact).next().map(LeftOut::NoRoom),
@@ -842,26 +934,32 @@ impl ContactSet {
                         let Some(first) = first.filter(same) else {
                             return Err(BatchError::Mandatory { contact: self.key(&request.contact), why });
                         };
+                        let before = first.dearest(batch);
                         first.weight = first.weight.max(wanted.weight);
                         first.flags = first.flags | wanted.flags;
+                        first.slide = first.slide.max(wanted.slide);
+                        if !room.change(&before, &first.dearest(batch)) {
+                            let (contact, why) = (self.key(&request.contact), LeftOut::NoRoom(Cap::Budget));
+                            return Err(BatchError::Mandatory { contact, why });
+                        }
                     }
-                    self.left_out.push((self.key(&request.contact), why));
+                    left_out.push((self.key(&request.contact), why));
                     continue;
                 }
                 room.take(&request.contact);
             }
-            self.wanted[accepted] = wanted;
+            all[accepted] = wanted;
             accepted += 1;
         }
-        self.wanted.truncate(accepted);
+        all.truncate(accepted);
         Ok(())
     }
 
     /// Steps what's in force, and starts what was accepted and has all it needs.
-    fn carry_out(&mut self, batch: &Batch<'_>) {
+    fn carry_out(&self, batch: &Batch<'_>, draft: &mut Draft) {
+        let Draft { rows: next, wanted: all, left_out } = draft;
         let mut heirs = [None; Self::MAX_ROWS];
-        for place in 0..self.wanted.len() {
-            let wanted = &mut self.wanted[place];
+        for wanted in &mut *all {
             if wanted.row.is_none() {
                 wanted.row = taken_over(&self.rows, &wanted.request(batch).contact);
             }
@@ -870,13 +968,24 @@ impl ContactSet {
                 heirs[row].get_or_insert(*wanted);
             }
         }
-        self.make_way(batch, &mut heirs);
-        self.next.clear();
-        let mut room = Room::default();
+        self.make_way(batch, all, left_out, &mut heirs);
+        next.clear();
+        let mut room = Room::new(self.budget);
+        for former in self.rows.iter().filter(|row| !row.is_over()) {
+            room.take(&former.contact);
+        }
+        // What those lack that are to cost more and have to wait for it.
+        let mut lacking = 0;
         for (former, heir) in self.rows.iter().zip(heirs).filter(|(row, _)| !row.is_over()) {
             let mut row = Row { took_over: None, ..*former };
             let request = heir.map(|wanted| wanted.held(batch));
-            if let (Some(wanted), Some(Request { contact, .. })) = (heir, request) {
+            if let (Some(wanted), Some(Request { mut contact, .. })) = (heir, request) {
+                if !room.change(&former.contact, &contact) {
+                    let [had, wanted] =
+                        [&former.contact, &contact].map(|contact| room.share(Cap::Budget, contact));
+                    lacking += wanted - had;
+                    contact = contact.as_exact_as(&former.contact);
+                }
                 let key = self.key(&contact);
                 if key != row.key {
                     let (weight, took_over) = (row.weight, (!former.is_leaving()).then_some(row.key));
@@ -886,29 +995,29 @@ impl ContactSet {
             }
             // What isn't held on to makes way as soon as what takes its place comes.
             let is_held = request.is_some_and(|request| request.wants_hold());
-            let newcomers = self.wanted.iter().filter(|wanted| {
+            let newcomers = all.iter().filter(|wanted| {
                 let contact = &wanted.request(batch).contact;
                 !is_held && wanted.row.is_none() && former.clashes_with(contact, wanted.grasp)
             });
             let newcomer = newcomers.map(|wanted| wanted.request(batch).comes_over()).min();
             row.step(request.as_ref(), newcomer);
-            room.take(&row.contact);
-            self.next.push(row);
+            next.push(row);
         }
-        for wanted in self.wanted.iter().filter(|wanted| wanted.row.is_none()) {
+        room.taken[Cap::Budget.index()] += lacking;
+        for wanted in all.iter().filter(|wanted| wanted.row.is_none()) {
             let request = wanted.held(batch);
             let contact = request.contact;
             let key = self.key(&contact);
             let waits = room.short_of(&contact).next().is_some()
-                || self.next.iter().any(|row| row.is_in_the_way_of(&contact, wanted.grasp));
+                || next.iter().any(|row| row.is_in_the_way_of(&contact, wanted.grasp));
             // One that waits has its place all the same, so none that comes after it can take it.
             room.take(&contact);
             if waits {
-                self.left_out.push((key, LeftOut::Waiting));
+                left_out.push((key, LeftOut::Waiting));
             } else {
                 let mut row = Row::start(key, wanted, contact);
                 row.step(Some(&request), None);
-                self.next.push(row);
+                next.push(row);
             }
         }
     }
@@ -916,14 +1025,20 @@ impl ContactSet {
     /// Takes back the optional requests for rows that were letting go already, where a mandatory contact waits for
     /// a place such a row has under a limit. Limits are all it has to look at: a contact that the waiting one
     /// excludes wasn't accepted, and one that takes over a row with the waiting one's number frees that number.
-    fn make_way(&mut self, batch: &Batch<'_>, heirs: &mut [Option<Wanted>; Self::MAX_ROWS]) {
-        let mut room = Room::default();
+    fn make_way(
+        &self,
+        batch: &Batch<'_>,
+        wanted: &[Wanted],
+        left_out: &mut Vec<(ContactKey, LeftOut)>,
+        heirs: &mut [Option<Wanted>; Self::MAX_ROWS],
+    ) {
+        let mut room = Room::new(self.budget);
         for row in self.rows.iter().filter(|row| !row.is_over()) {
             room.take(&row.contact);
         }
         let waiting = |wanted: &&Wanted| wanted.row.is_none() && wanted.request(batch).is_mandatory();
-        for first in self.wanted.iter().filter(waiting) {
-            let contact = &first.request(batch).contact;
+        for first in wanted.iter().filter(waiting) {
+            let contact = &first.held(batch).contact;
             for (row, heir) in self.rows.iter().zip(&mut *heirs).filter(|(row, _)| row.is_leaving()) {
                 let Some(request) = heir.map(|wanted| wanted.request(batch)) else { continue };
                 let has_its_place =
@@ -931,7 +1046,7 @@ impl ContactSet {
                 if request.wants_hold() && !request.is_mandatory() && has_its_place() {
                     *heir = None;
                     let why = LeftOut::Outranked { by: contact.spec().id };
-                    self.left_out.push((self.key(&request.contact), why));
+                    left_out.push((self.key(&request.contact), why));
                 }
             }
             room.take(contact);
@@ -953,39 +1068,39 @@ fn taken_over(rows: &[Row], contact: &Contact) -> Option<usize> {
 #[must_use = "a proposal does nothing until it's committed"]
 pub struct Proposal<'a> {
     set: &'a mut ContactSet,
+    draft: &'a Draft,
 }
 
 impl Proposal<'_> {
     /// What the tick solves: as [`ContactSet::rows`] will list it.
     #[must_use]
     pub fn rows(&self) -> &[Row] {
-        let ContactSet { next, .. } = &*self.set;
-        next
+        &self.draft.rows
     }
 
     /// The wanted contacts that aren't in force, by number and generation, and why.
     #[must_use]
     pub fn left_out(&self) -> &[(ContactKey, LeftOut)] {
-        &self.set.left_out
+        &self.draft.left_out
     }
 
     /// Puts the tick's contacts in force. The next proposal is for the next tick.
     pub fn commit(self) {
-        let set = self.set;
+        let Self { set, draft } = self;
         // What was in force and what is are over when they go, unless somebody asks for them and is left out.
-        for row in set.rows.iter().filter(|row| !row.is_over()).chain(&set.next) {
+        for row in set.rows.iter().filter(|row| !row.is_over()).chain(&draft.rows) {
             let past = &mut set.past[row.key.contact.index()];
             past.end(row.key.generation);
             past.used = past.over;
         }
-        for &(key, why) in &set.left_out {
+        for &(key, why) in &draft.left_out {
             // One that's waiting has nothing in force that could go.
             if matches!(why, LeftOut::Outranked { .. } | LeftOut::NoRoom(_)) {
                 let past = &mut set.past[key.contact.index()];
                 past.over = past.over.min(key.generation.into());
             }
         }
-        std::mem::swap(&mut set.rows, &mut set.next);
+        set.rows.clone_from(&draft.rows);
         set.next_tick += 1;
     }
 }

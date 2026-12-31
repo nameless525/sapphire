@@ -52,6 +52,13 @@
 //! more of them than it has cells, and a set in range holds back readiness as a cell does
 //! ([`Streamer::first_cells_in`], a hold): a zone's plants are in when its first cells are.
 //!
+//! # A zone's props (M7 D3b)
+//!
+//! Its crates and barrels ([`ZonePresentation::props`](sapphire_zone::ZonePresentation::props)) are in no cell, since a
+//! prop doesn't stay in the one it began in. They're a place of their own, there for as long as the zone is, as the
+//! backdrop: each is handed to the host once its mesh is in ([`CellHost::place_prop`]), which moves it from then on. A zone
+//! without any has no such place, and streams as it did before there were props.
+//!
 //! # Presentation only
 //!
 //! **The simulation streams nothing** (m3-plan §3). Nothing here runs in a fixed step, and no simulation
@@ -91,11 +98,12 @@ use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{
     AssetId, AssetKind, AssetServer, Handle, LoadError, LoadPriority, LoadState, Upload, UploadError,
 };
-use sapphire_math::Mat4;
+use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_time::Stopwatch;
 use sapphire_zone::{
-    ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedScatterSet,
-    ArchivedShelterTile, ArchivedZonePresentation, Bounds, Floats, ScatterSet, ShelterTile, Zone,
+    ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedCookedProp,
+    ArchivedCookedPropLook, ArchivedPlaceContents, ArchivedScatterSet, ArchivedShelterTile,
+    ArchivedZonePresentation, Bounds, Floats, ScatterSet, ShelterTile, Zone,
 };
 
 const LOG_TARGET: &str = "sapphire_world::streaming";
@@ -208,6 +216,13 @@ pub trait CellHost {
         self.place_mesh(mesh, transform, cell)
     }
 
+    /// Places one of the zone's props (M7 D3b), as `look` draws it, where its document stands it. What draws it moves it
+    /// from there, by the prop's ID. A host that moves nothing leaves it there.
+    fn place_prop(&mut self, prop: &ArchivedCookedProp, look: &ArchivedCookedPropLook) -> Self::Placed {
+        let turned = Quat::from_array(prop.rotation());
+        self.place_mesh(look.mesh, Mat4::from_rotation_translation(turned, Vec3::from(prop.position())), None)
+    }
+
     /// Places `light`, with its `beam` if it has one (M6 V10).
     fn place_light(&mut self, light: &ArchivedCookedLight, beam: Option<&ArchivedCookedBeam>)
     -> Self::Placed;
@@ -231,8 +246,8 @@ pub trait CellHost {
         self.place_scatter(coord, set)
     }
 
-    /// Removes what [`Self::place_mesh`], [`Self::place_light`], [`Self::place_effect`] or [`Self::place_scatter`]
-    /// gave.
+    /// Removes what [`Self::place_mesh`], [`Self::place_prop`], [`Self::place_light`], [`Self::place_effect`] or
+    /// [`Self::place_scatter`] gave.
     fn remove(&mut self, placed: Self::Placed);
 }
 
@@ -327,11 +342,11 @@ enum Want {
     Active,
 }
 
-/// A cell, or the backdrop.
+/// A cell, the backdrop, or the zone's props.
 struct StreamPlace<P> {
-    /// The contents' index: a cell's, or [`BACKDROP`]; a scatter place's is its set's among the zone's foliage
-    /// cells, which a cell's can equal, so its warnings name `scatter` too, and a shelter place's its tile's among
-    /// the zone's.
+    /// The contents' index: a cell's, or [`BACKDROP`]; the props' is [`PROPS`], who have none; a scatter place's is its
+    /// set's among the zone's foliage cells, which a cell's can equal, so its warnings name `scatter` too, and a
+    /// shelter place's its tile's among the zone's.
     index: u32,
     /// Its bounds' least and greatest corners, in XZ.
     least: [f32; 2],
@@ -369,6 +384,10 @@ struct StreamPlace<P> {
 
 /// Which [`StreamPlace`] is the backdrop.
 const BACKDROP: u32 = u32::MAX;
+
+/// Which one has the zone's props (M7 D3b). They're all in one, there for as long as the zone is, since a prop goes where
+/// it's pushed and belongs to no cell. A zone with none has no such place.
+const PROPS: u32 = u32::MAX - 1;
 
 impl<P> StreamPlace<P> {
     fn new(
@@ -472,7 +491,21 @@ impl<P> StreamPlace<P> {
         }
     }
 
-    /// Its contents in the zone: a cell's or the backdrop's, not a scatter or a shelter place's.
+    /// The place of a zone's props, if it has any. All it places is their meshes, one each, in the zone's order.
+    fn props(zone: &ArchivedZonePresentation) -> Option<Self> {
+        let first = zone.props.first()?.mesh;
+        let mut mesh_ids: Vec<AssetId> = zone.props.iter().map(|look| look.mesh).collect();
+        mesh_ids.sort_unstable();
+        mesh_ids.dedup();
+        Some(Self {
+            mesh_ids: mesh_ids.into_boxed_slice(),
+            items: zone.props.len() as u32,
+            scatter: None,
+            ..Self::scatter(PROPS, [0; 2], first, 0.0)
+        })
+    }
+
+    /// Its contents in the zone: a cell's or the backdrop's, not a scatter's, a shelter's or the props'.
     fn contents<'a>(&self, zone: &'a ArchivedZonePresentation) -> &'a ArchivedPlaceContents {
         if self.index == BACKDROP {
             zone.backdrop.as_ref().expect("a backdrop place is only made from a zone's backdrop")
@@ -973,6 +1006,7 @@ impl<P> Streamer<P> {
             StreamPlace::scatter(index as u32, coord, cell.scatter, cell_size)
         });
         self.places.extend(scatter);
+        self.places.extend(StreamPlace::props(zone));
         self.pending = Vec::with_capacity(self.places.len());
         self.stats_dirty = true;
         self.built = Some(generation);
@@ -992,7 +1026,7 @@ impl<P> Streamer<P> {
         self.pending.clear();
         for (index, place) in self.places.iter_mut().enumerate() {
             let from = |point: [f32; 2]| {
-                if place.index == BACKDROP {
+                if place.index == BACKDROP || place.index == PROPS {
                     return 0.0;
                 }
                 let past = |axis: usize| {
@@ -1063,7 +1097,8 @@ impl<P> Streamer<P> {
             poll_loading(&mut self.places[index as usize], server);
         }
 
-        let zone = &server.get(&self.zone).expect("the zone is ready").presentation;
+        let whole = server.get(&self.zone).expect("the zone is ready");
+        let zone = &whole.presentation;
         let (mut count, mut scatter_placed, mut replaced) = (0, 0, 0);
         'placing: for &index in &self.pending {
             let place = &mut self.places[index as usize];
@@ -1094,6 +1129,18 @@ impl<P> Streamer<P> {
             }
             // Nothing to place, and a shelter place has no contents to look in.
             if place.placed.len() == place.items as usize {
+                continue;
+            }
+            if place.index == PROPS {
+                while place.placed.len() < place.items as usize {
+                    if count > 0 && spent(count) {
+                        break 'placing;
+                    }
+                    // Both halves list them in one order, which the zone was checked for.
+                    let item = place.placed.len();
+                    place.placed.push(host.place_prop(&whole.simulation.props[item], &zone.props[item]));
+                    count += 1;
+                }
                 continue;
             }
             let contents = place.contents(zone);

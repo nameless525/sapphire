@@ -76,12 +76,12 @@ class CapacityIntegrationTests(unittest.TestCase):
     def test_presentation_sharing(self):
         # The contact solver's room for one group and two ghosts and its caller's lists, as measured, and of the persistent
         # prefix what it keeps.
-        four, six = 170_976 + 27_520, 212_756 + 28_352
-        regions = ((288, 34_560, six), (288, 25_216, six), (240, 20_224, four), (232, 16_128, four))
+        four, six = 165_600 + 27_520, 206_028 + 28_352
+        regions = ((304, 34_560, six), (288, 25_216, six), (240, 20_224, four), (232, 16_128, four))
         left = [region * KIB - (prefix - 9_728) - room for region, prefix, room in regions]
-        self.assertEqual(left, [28_972, 38_316, 36_768, 32_672])
-        self.assertIn("`28,972 / 38,316 / 36,768 / 32,672 B`", CAPACITY)
-        for size in (170_976, 212_756):
+        self.assertEqual(left, [52_084, 45_044, 42_144, 38_048])
+        self.assertIn("`52,084 / 45,044 / 42,144 / 38,048 B`", CAPACITY)
+        for size in (165_600, 206_028):
             self.check_bytes(size)
         tail = left[-1]
         one_batch = 512 * 32
@@ -89,9 +89,8 @@ class CapacityIntegrationTests(unittest.TestCase):
         controls = [instances * (128 + 64 * 8) for instances in (10, 5, 4, 2)]
         leases = [one_batch + host + control for control in controls]
         rest = [free - lease for free, lease in zip(left, leases)]
-        self.assertGreater(min(rest), 0)
-        self.assertLess(rest[0], 9_728)
-        self.assertGreater(min(rest[1:]), 9_728)
+        # Rings, creature IK and the like have no sizes yet.
+        self.assertGreater(min(rest), 10_000)
         for sizes in (controls, leases, rest):
             self.assertIn("`" + " / ".join(f"{size:,}" for size in sizes) + " B`", CAPACITY)
         hot = controls[-1]
@@ -100,6 +99,11 @@ class CapacityIntegrationTests(unittest.TestCase):
             self.check_bytes(size)
         self.assertGreater(4 * one_batch, tail)
         self.check_bytes(4 * one_batch - tail)
+        # What deciding the ticks takes doesn't fit beside those, so the persistent region has it, with what the groups keep.
+        deciding, keeps = 78_720, 146_960
+        self.assertGreater(deciding, rest[-1])
+        paid = [deciding + scenes * keeps for scenes in (4, 2, 2, 1)]
+        self.assertIn("`" + " / ".join(f"{size:,}" for size in paid) + " B`", CAPACITY)
 
     def test_group_contact_arrays(self):
         # Array capacity is determined by the largest contact record, not its mean.

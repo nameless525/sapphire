@@ -167,6 +167,7 @@ fn fight(sinks: &mut Sinks, samples: &mut Vec<Sample>) {
                     shakes: &mut camera,
                     view_projection: Mat4::IDENTITY,
                     stand_of: &stand_of,
+                    prop_of: &|_| None,
                 },
             );
             cues.advance_effects(sim, &mut vfx);

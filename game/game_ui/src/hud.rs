@@ -21,6 +21,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use sapphire_assets::AssetId;
 use sapphire_gameplay::{CueFrom, Simulation};
 use sapphire_look::UiPageState;
 use sapphire_math::{Mat4, Vec2, Vec3};
@@ -708,7 +709,7 @@ pub fn queue_damage(hud: &mut FightHud, sim: &Simulation) {
     for cue in sim.cues() {
         // What a broken guard or a defeat publishes after a hit's own cue doesn't land it again.
         let Some(hit) = cue.about.landed() else { continue };
-        let CueFrom::Actor(attacker) = cue.from;
+        let CueFrom::Actor(attacker) = cue.from else { continue };
         hud.queue_hit(hit.damage, hit.point, hit.weight);
         // So a run on a device can be read from its log, as the HUD's buttons are.
         tracing::info!(
@@ -767,8 +768,8 @@ impl SceneShow for ShownFight {
         self.fight.follow_content(scene, content, changes);
     }
 
-    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
-        self.fight.place_props(alpha, props);
+    fn place_props(&mut self, alpha: f32, zone: Option<AssetId>, props: &mut Placing<'_>) -> bool {
+        self.fight.place_props(alpha, zone, props)
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

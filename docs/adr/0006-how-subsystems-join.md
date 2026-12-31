@@ -54,7 +54,7 @@ The new crates, and what each takes away:
 
 | Crate | Layer | Holds | Why it's a crate |
 |---|---|---|---|
-| `sapphire_body` | 2 | `SegmentId`, `AnchorId`, `EffectorId`, `ProxyId`, `Physique`, and the way from joints to segments and back | Solvers read a body without linking the asset server and the 15 crates it names. It ends the second copy of the ids, and the test that holds the copies together |
+| `sapphire_body` | 2 | `SegmentId`, `AnchorId`, `EffectorId`, `ProxyId`, `Physique`, the way from joints to segments and back, the joint between two segments that a solver has bodies for, and a blow | Solvers read a body without linking the asset server and the 15 crates it names. It ends the second copy of the ids, and the test that holds the copies together |
 | `sapphire_contact` | 2 | I3: contacts and their weights (`ContactSet`, its `propose` and the proposal's `rows()`), a group's clock with each tick's `Crossing`, and the buffer poses are solved in | Physics, posing and the stage share it, and it's plain data and rules, in whole numbers where they decide |
 | `sapphire_contact_solver` | 3 | I4, I8, I10 and I18: from targets and contact rows to segments | It builds and tests with the two data crates and the maths alone |
 | `sapphire_ground` | 4 | `Ground`: the scenery round a scene and the props that lie in it, and what each purpose meets of them | `check-layers` can say who may not ask. The simulation and the solvers may not reach it, and the camera and the cues name it instead of physics, so neither can ask a world of its own |
@@ -151,7 +151,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 
 ### 4. One description of a body
 
-`Physique` owns size, thickness, mass, limits and anchors. Everything else is one of three kinds, and says which:
+`Physique` owns size, thickness, mass, limits, strength and anchors. Everything else is one of three kinds, and says which:
 
 | Kind | What | Held by |
 |---|---|---|
@@ -159,7 +159,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 | **Authored, checked** | Hurtbox, controller capsule, drawn height, eyes | The cook, which compares each with the body and refuses one that misses it, unless the document says why |
 | **An artist's** | Hair and cloth colliders | Nothing: they're left alone |
 
-- The seeds of the limits are the body's cook's, and a ragdoll has no limits but its body's: a character with no body has no ragdoll. So are the seeds of mass, and a ragdoll weighs what its body does.
+- The seeds of the limits are the body's cook's, and a ragdoll has no limits but its body's: a character with no body has no ragdoll. So are the seeds of mass, and a ragdoll weighs what its body does. So is how hard a segment pulls back to a pose (`Segment::strength`), for every solver that pulls one.
 - A fall that begins past a limit widens that limit to where it began, since a solver would yank the joint back.
 - A total weight is authored per kind in `.body.ron`. `PERSON`, which props are knocked by, stays: it isn't a character's weight but that of whoever knockbacks were written for.
 - One function maps bones to segments: `sapphire_assets::physique::segment_of`, since a bone is the skeleton's format's and `sapphire_body` doesn't name that. The ragdoll's own map goes with step 6.

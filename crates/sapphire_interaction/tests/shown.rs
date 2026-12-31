@@ -330,7 +330,12 @@ fn two_who_stand_15_cm_apart_come_to_hold() {
             play.ticks(150);
             let is_met = play.stage.happened(What::Met(key(play.group, &play.wishes()[0])));
             assert!(is_met && !play.lost(), "{clip:?}, {turned}: {:?}", play.stage.events);
-            assert!(clip == Clip::Plays || play.open() < HELD, "{turned}: {} m", play.open());
+            // Where both face the same way and their clips play, bodies that near push the hand off and on.
+            let most = if clip == Clip::Plays { 0.03 } else { HELD };
+            for _ in 0..450 {
+                play.ticks(1);
+                assert!(play.open() < most, "{clip:?}, {turned}: {} m", play.open());
+            }
             assert!(play.fastest < 1.0, "{clip:?}, {turned}: {}", play.fastest);
         }
     }

@@ -34,7 +34,7 @@
 //! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests, at the size drawn | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
 //! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
 //! | The ragdoll | Where each of its joints sits, a clavicle or a neck between, and how far it goes | [`Body::link`], [`Body::segment`], [`Body::rest`] |
-//! | | What each of its parts weighs, and how hard its joint pulls it ([`Segment::strength`]) | [`Body::segment`] |
+//! | | What each of its parts weighs, how hard its joint pulls it while it's held ([`Segment::strength`]), and where it comes to rest while it isn't ([`Segment::rest`]) | [`Body::segment`] |
 //! | | A limit that yanks no joint while two poses are pulled between | [`Body::limits_widened_to`], [`JointLimit::either`] |
 //! | | What a blow does to a body, and which segments it reaches | [`Blow`] |
 //! | A group's settle (M7 I5) | The body of whoever is drawn larger or smaller than they were made, and where their root has them | [`Body::at_size`], [`Body::placed`] |

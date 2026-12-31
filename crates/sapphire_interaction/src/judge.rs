@@ -8,6 +8,7 @@
 //! | A member's pose can't be read | 15 for which it was new | The last that could be stands, then they're torn out |
 //! | A member is over 256 m from most others | 15 | As above |
 //! | A contact at full weight, over 20 mm open | 15, and up to 40 more while its answer is on the way | It's let go ([`Notes`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
+//! | One that was met, and is over 10 cm open | | It's let go at once, as above |
 //! | A contact at full weight, within 5 mm | | It's met |
 //! | A contact at full weight, neither that near nor open | 15 | It's met too: it looks held, and gets no nearer |
 //!
@@ -35,6 +36,9 @@ const DEEP: f32 = 0.010;
 /// A contact this far open looks like none, and one this near like one, in metres.
 const OPEN: f32 = 0.020;
 const MET: f32 = 0.005;
+/// What was held and is this far open isn't any more. A hand would reach after somebody who runs off, for as long as
+/// [`PATIENCE`] has it.
+const GONE: f32 = 0.10;
 /// How long a hold that's open may be on its way before that counts. An answer goes no farther a tick than
 /// [`Kept::MOST_WAY`], and the longest way takes this long. It's on its way only while it comes nearer than it ever was: a
 /// hand on somebody who runs off isn't.
@@ -181,6 +185,8 @@ pub(crate) enum Finding {
 struct Note {
     key: ContactKey,
     met: bool,
+    /// Whether it was met, and has been held since: until it's counted anew.
+    is_held: bool,
     open: Patience,
     /// Since when it has been neither met nor open.
     near: Patience,
@@ -208,6 +214,7 @@ impl Notes {
             self.0.push(Note {
                 key,
                 met: false,
+                is_held: false,
                 open,
                 near,
                 read: 0,
@@ -251,18 +258,21 @@ impl Notes {
             note.on_its_way += ticks;
             note.open.pause(ticks);
         }
-        if note.open.is_over(tick, is_open) {
+        if (note.is_held && gap > GONE.max(tolerance)) || note.open.is_over(tick, is_open) {
             return Finding::Open;
         }
         let stays_near = note.near.is_over(tick, !note.met && !is_open);
         let is_met = note.met || gap <= MET.max(tolerance) || stays_near;
+        note.is_held |= is_met && !is_open;
         if is_met && !std::mem::replace(&mut note.met, true) { Finding::Met } else { Finding::Nothing }
     }
 
-    /// Another that it hangs together with was let go, so what it was open for is over: it's counted anew.
+    /// What it was open for is over: another that it hangs together with was let go, or a clip was cut. It's counted anew, and
+    /// has all its ticks to come back.
     pub(crate) fn begin_afresh(&mut self, key: ContactKey) {
         if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
             (note.open, note.on_its_way, note.nearest) = (Patience::default(), 0, f32::MAX);
+            note.is_held = false;
         }
     }
 
@@ -461,6 +471,27 @@ mod tests {
         for tick in 0..100 {
             assert_eq!(notes.judge(key(4), tick, Some(0.029), 0.03, false) == Finding::Met, tick == 0);
         }
+    }
+
+    #[test]
+    fn what_was_held_and_is_ten_centimetres_open_goes_at_once() {
+        let mut notes = Notes::with_room(4);
+        let mut judge = |tick, gap| notes.judge(key(1), tick, Some(gap), 0.0, true);
+        assert_eq!(judge(0, 0.3), Finding::Nothing, "it has never been held");
+        assert_eq!(
+            (judge(1, 0.004), judge(2, 0.099), judge(3, 0.101)),
+            (Finding::Met, Finding::Nothing, Finding::Open)
+        );
+        // Unless what kept it open is gone. Once it's near again it's as before.
+        notes.begin_afresh(key(1));
+        let mut judge = |tick, gap| notes.judge(key(1), tick, Some(gap), 0.0, true);
+        assert_eq!(
+            (judge(4, 0.101), judge(5, 0.015), judge(6, 0.101)),
+            (Finding::Nothing, Finding::Nothing, Finding::Open)
+        );
+        // By its own tolerance if that's wider.
+        assert_eq!(notes.judge(key(2), 0, Some(0.1), 0.2, true), Finding::Met);
+        assert_eq!(notes.judge(key(2), 1, Some(0.19), 0.2, true), Finding::Nothing);
     }
 
     #[test]

@@ -439,9 +439,9 @@ fn whoever_runs_past_is_let_go() {
         }
         let opened = play.stage.told(hold, HoldNews::Opened);
         assert_eq!(opened.len(), 1, "{span}: {:?}", play.stage.news);
-        // It's open after a tick or two, for 15.
+        // After 10 cm, so at once.
         assert!(leant < 0.26 && play.fastest < 1.0, "{span}: {leant} m, {}", play.fastest);
-        assert!(opened[0] - from < 20, "{span}: after {}", opened[0] - from);
+        assert!(opened[0] - from < 6, "{span}: after {}", opened[0] - from);
         // Nor is it tried again with whoever is out of reach.
         let left = people::apart(&play.stage.actors[0].drawn, &play.stage.actors[0].clip);
         assert!(left < 0.0005, "{span}: {left} m from their clip");

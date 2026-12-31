@@ -827,7 +827,7 @@ impl Group {
     /// The next solve then begins at the clips for them and for whoever they hold or are held by, and not where the last
     /// one ended. Whoever is moved away as a whole is [torn out](crate::Groups::tear) instead. A stale key does nothing.
     pub fn cut(&mut self, member: MemberKey) {
-        let Self { seats, contacts, .. } = self;
+        let Self { seats, contacts, notes, .. } = self;
         if !seats[member.slot()].as_ref().is_some_and(|seat| seat.key == member) {
             return;
         }
@@ -840,6 +840,10 @@ impl Group {
                 seat.start = None;
                 self.is_stale = true;
             }
+        }
+        // What's drawn takes its time to where the answer is now.
+        for row in contacts.rows().iter().filter(|row| names(row.contact().spec(), member)) {
+            notes.begin_afresh(row.key());
         }
     }
 

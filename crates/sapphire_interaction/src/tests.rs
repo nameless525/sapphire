@@ -467,12 +467,6 @@ fn a_group_at_rest_is_as_if_it_were_solved_every_frame() {
     for seed in 100..124 {
         let ((told, frames, nothing), (all_told, as_many, way)) = (rests(seed, false), rests(seed, true));
         if told != all_told {
-            for t in &told {
-                eprintln!("A {} {:?}", t.tick, t.what);
-            }
-            for t in &all_told {
-                eprintln!("B {} {:?}", t.tick, t.what);
-            }
             let is_told_as_well = |(one, other): (&GroupEvent, &GroupEvent)| {
                 one.what == other.what && one.tick.abs_diff(other.tick) <= 2
             };

@@ -113,7 +113,7 @@
 //!
 //! # Not built yet
 //!
-//! A touch doesn't slide, and nothing in the world is in anybody's way. The pages of `goals` and `group` say where that goes.
+//! Nothing in the world is in anybody's way. The page of `group` says where that goes.
 
 #![forbid(unsafe_code)]
 

@@ -354,6 +354,34 @@ fn whoever_is_told_to_part_gets_out_without_a_new_clip() {
     }
 }
 
+/// A hand with room to slide lies where in it the clip has it, and one that gets that room while it holds slides there.
+#[test]
+fn a_hand_slides_as_far_as_it_may() {
+    let holds = [[(0, "palm_r"), (1, "shoulder_top_l")]];
+    let slides = |request, slide| {
+        but(request, |spec| (spec.slide, spec.kind) = (slide, sapphire_contact::ContactKind::Touch))
+    };
+    for slide in [0.0, 0.04] {
+        for later in [false, true] {
+            let mut play = Play::new(&facing(0.45), false, &holds, Clip::Plays, TICK);
+            let wish = play.wishes()[0];
+            let first = slides(wish, if later { 0.0 } else { slide });
+            play.stage.want(play.group, &[first]);
+            play.ticks(60);
+            play.stage.want(play.group, &[slides(wish, slide)]);
+            play.ticks(60);
+            assert!(play.stage.happened(What::Met(key(play.group, &wish))), "{:?}", play.stage.events);
+            for _ in 0..60 {
+                play.frame();
+                let open = play.open();
+                let is_there = if slide > 0.0 { (0.02..0.045).contains(&open) } else { open < HELD };
+                assert!(is_there, "{open} m, {slide}, {later}");
+            }
+            assert!(!play.lost() && play.fastest < 1.0, "{slide}, {later}: {}", play.fastest);
+        }
+    }
+}
+
 /// The way that people cover is their clips', so a pace says nothing about it: a pair hand in hand who walk at 1.5 m/s,
 /// straight on and round a corner in a second.
 #[test]

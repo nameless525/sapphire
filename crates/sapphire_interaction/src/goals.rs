@@ -1,6 +1,4 @@
 //! From contacts and feet to what the solver is asked. Nothing else in the crate names an anchor of a body.
-//!
-//! **To come:** a contact's room to slide goes into its goal and into [`rows`] here. Until then each is a pin.
 
 use sapphire_body::{AnchorId, Body, EffectorId, SegmentId};
 use sapphire_contact::{
@@ -161,7 +159,7 @@ pub(crate) fn list(
 
 /// How many of a solve's rows a contact takes.
 pub(crate) fn rows(spec: &ContactSpec) -> usize {
-    Goal::rows(spec.kind, spec.flags, 0.0)
+    Goal::rows(spec.kind, spec.flags, spec.slide)
 }
 
 /// One contact as a goal, so far `out` from its place. None at no weight, and where an end is on nobody in the solve.
@@ -181,7 +179,7 @@ fn contact(row: &Row, weight: f32, out: f32, figures: &Figures<'_>) -> Option<Go
         kind: spec.kind,
         flags: spec.flags,
         gap: spec.gap + out,
-        slide: 0.0,
+        slide: spec.slide,
         weight,
         pulls: true,
         key: u64::from(key.contact.number()) << 32 | u64::from(key.generation),

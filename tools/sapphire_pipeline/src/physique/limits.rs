@@ -335,7 +335,7 @@ impl Axes<'_> {
             _ => bone,
         };
         let turn = self.ragdoll.bodies.iter().find(|body| body.joint == joint).map(|body| body.turn);
-        let turn = turn.expect("the segment got its mass from the ragdoll's body on this joint");
+        let turn = turn.expect("the segment got its middle of mass from the ragdoll's body on this joint");
         let body = quat_normalize(quat_mul(frame.rotation, Quat::from_array(turn)));
         let axis = quat_rotate(quat_conjugate(body), axis).as_dvec3();
         (self.rest[usize::from(joint)].rotation * (DQuat::from_array(turn.map(f64::from)) * axis)).normalize()

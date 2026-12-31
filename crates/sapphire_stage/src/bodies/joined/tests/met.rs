@@ -28,7 +28,7 @@ fn reels() -> RagdollDriver {
 }
 
 /// A heavy blow takes somebody out of a hold, the ragdoll gives them back to their clip, and they take the same hand
-/// again. The hand that let go of them doesn't jump, and theirs doesn't as they come back.
+/// again. Neither hand jumps, from the blow until they hold on again.
 #[test]
 fn whoever_was_struck_takes_the_hand_again() {
     let mut stage = Stage::pairs(SWAYS, 1);
@@ -47,7 +47,7 @@ fn whoever_was_struck_takes_the_hand_again() {
     });
     assert!(ragdoll.take_slot(&mut stage.slots));
     (stage.people[0].fall, stage.people[0].struck) = (Some(ragdoll), Some(stage.people[0].ticks + 1.0));
-    let mut most = stage.farthest(&[1], 1);
+    let mut most = stage.farthest(&[0, 1], 1);
     assert_eq!(stage.left(), Some(Some(Torn::Fell)));
     assert!(!stage.is_in(0) && stage.is_in(1));
 
@@ -56,7 +56,7 @@ fn whoever_was_struck_takes_the_hand_again() {
     let chest = |stage: &Stage| stage.joint(0, SegmentId::Chest.index());
     let (mut held, mut reeled) = (0, 0.0_f32);
     while stage.people[0].fall.as_ref().is_some_and(RagdollDriver::is_active) {
-        most = most.max(stage.farthest(&[1], 1));
+        most = most.max(stage.farthest(&[0, 1], 1));
         alone.frame(1.0);
         reeled =
             reeled.max(chest(&stage).transform_vector3(Vec3::Y).distance(chest(&alone).y_axis.truncate()));

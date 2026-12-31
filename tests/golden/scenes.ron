@@ -1987,7 +1987,7 @@
                 name: "lookdev-handshake-held",
                 ticks: 80,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake", "--view", "90,4",
-                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "40",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "80",
                        "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
             ),
             (

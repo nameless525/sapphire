@@ -63,7 +63,7 @@ mod maths;
 mod reactions;
 mod rig;
 
-use sapphire_body::{Body, Frame, JointLimit, Link};
+use sapphire_body::{Blow, Body, Frame, JointLimit, Link, SegmentId};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{
     held, max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_rotate, spin,
@@ -79,7 +79,7 @@ use sapphire_physics::dynamics::{
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
 
-pub use fall::{DeathFall, DeathFallError, RagdollThrow};
+pub use fall::{DeathFall, DeathFallError};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
 pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 use rig::{
@@ -319,15 +319,13 @@ impl Ragdoll {
         }
     }
 
-    /// A blow on a powered ragdoll: every torso body but the root (the spine, the chest, the head) moves at
-    /// `velocity` more and turns at `spin` more, about the root, so the upper body reels from it and the
-    /// arms follow on their joints. Allocates nothing.
+    /// A blow on a powered ragdoll: every body that one reaches ([`Blow::strikes`]) moves at `velocity` more and turns at
+    /// `spin` more, about the root. Allocates nothing.
     pub fn strike(&mut self, velocity: Vec3, spin: Vec3) {
         let pivot = self.limbs.states[0].position;
-        let bodies = self.limbs.states.iter_mut().zip(self.rig.groups()).skip(1);
-        for (body, _) in bodies.filter(|(_, group)| **group == BodyGroup::Torso) {
-            body.velocity = held(body.velocity + velocity + spin.cross(body.position - pivot), MAX_SPEED);
-            body.spin = held(body.spin + spin, MAX_SPIN);
+        let bodies = self.limbs.states.iter_mut().zip(&self.limbs.held.segments);
+        for (body, _) in bodies.filter(|&(_, &segment)| Blow::strikes(segment)) {
+            take(body, &Blow { velocity, spin }, pivot);
         }
     }
 
@@ -382,6 +380,12 @@ impl Ragdoll {
         self.is_powered() && is_back(self.aimed(), near, TICK)
     }
 
+    /// The segment that each body moves, in the profile's order.
+    #[must_use]
+    pub fn segments(&self) -> &[SegmentId] {
+        &self.limbs.held.segments
+    }
+
     /// Each body's drive group, in the profile's order.
     #[must_use]
     pub fn groups(&self) -> &[BodyGroup] {
@@ -400,8 +404,7 @@ impl Ragdoll {
             });
         let middle = weighted / mass;
         for body in states {
-            body.velocity = held(body.velocity + velocity + spin.cross(body.position - middle), MAX_SPEED);
-            body.spin = held(body.spin + spin, MAX_SPIN);
+            take(body, &Blow { velocity, spin }, middle);
         }
         self.rest.wake(self.limbs.places());
     }
@@ -638,6 +641,8 @@ struct Placed {
 #[derive(Debug)]
 struct Held {
     body: Arc<Body>,
+    /// The segment that each of the ragdoll's bodies moves.
+    segments: Vec<SegmentId>,
     /// One for each of [`Limbs::joints`].
     joints: Vec<HeldJoint>,
 }
@@ -675,8 +680,18 @@ impl Held {
         };
         let same = same && rig.weighed();
         let joints = same.then(|| rig.joints().iter().map(held).collect::<Option<Vec<_>>>()).flatten();
-        Ok(Self { joints: joints.ok_or(RagdollMakeError::OtherSkeleton)?, body })
+        let segments = rig.bodies().iter().map(|part| own(part.joint)).collect::<Option<_>>();
+        let (Some(joints), Some(segments)) = (joints, segments) else {
+            return Err(RagdollMakeError::OtherSkeleton);
+        };
+        Ok(Self { segments, joints, body })
     }
+}
+
+/// Adds `blow` to how a body moves, turning it about `from`, and holds what comes of it to what a step takes.
+fn take(body: &mut PartState, blow: &Blow, from: Vec3) {
+    let [velocity, spin] = blow.on([body.velocity, body.spin], body.position - from);
+    (body.velocity, body.spin) = (held(velocity, MAX_SPEED), held(spin, MAX_SPIN));
 }
 
 /// `limit` as a figure takes it, or `None` for a kind no joint of a ragdoll has.
@@ -721,7 +736,7 @@ impl Limbs {
     /// bit each: a joint between any others keeps what it had. So does one whose seat is as it was, to the bit, but at a
     /// start, which takes them all.
     fn carry(&mut self, locals: &[Transform], places: &[(Vec3, Quat)], taken: Option<u32>) {
-        let Held { body, joints } = &mut self.held;
+        let Held { body, joints, .. } = &mut self.held;
         if !joints.iter().any(|held| held.link.moves()) {
             return;
         }
@@ -744,7 +759,7 @@ impl Limbs {
 
     /// Opens the limits as far as the bodies at each of `ways`.
     fn open_to<const N: usize>(&mut self, ways: [&[(Vec3, Quat)]; N]) {
-        let Held { body, joints } = &self.held;
+        let Held { body, joints, .. } = &self.held;
         let widened = ways.map(|places| {
             // What no joint of the ragdoll moves stays at rest, where nothing reads it.
             let mut segments = *body.rest();

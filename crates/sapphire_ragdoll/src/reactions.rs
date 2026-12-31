@@ -5,13 +5,14 @@
 use std::sync::OnceLock;
 
 use bevy_reflect::TypePath;
+use sapphire_body::Blow;
 use sapphire_body_pose::HitTaken;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use crate::fall::{RagdollThrow, blow_in_world};
+use crate::fall::blow_in_world;
 use crate::rig::BodyGroup;
 
 /// The shipped numbers (see [`RagdollReactions::shipped`]).
@@ -145,10 +146,10 @@ impl RagdollReactions {
     /// [`crate::Ragdoll::strike`] takes it: along the blow's push, turned into the world, by its weight, and
     /// turning away from a blow from either side. Allocates nothing.
     #[must_use]
-    pub fn strike(&self, hit: &HitTaken, world_from_model: &Mat4) -> RagdollThrow {
+    pub fn strike(&self, hit: &HitTaken, world_from_model: &Mat4) -> Blow {
         let push = Vec3::new(hit.push.x, 0.0, hit.push.y);
         let (along, twist) = blow_in_world(push, hit.side, world_from_model, self.twist);
-        RagdollThrow { velocity: along * self.strike[usize::from(hit.weight.min(2))], spin: Vec3::Y * twist }
+        Blow { velocity: along * self.strike[usize::from(hit.weight.min(2))], spin: Vec3::Y * twist }
     }
 }
 

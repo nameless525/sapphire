@@ -69,6 +69,7 @@ use sapphire_assets::physique::body_on;
 use sapphire_assets::ragdoll::ArchivedCookedRagdoll;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_assets::{AssetId, Handle};
+pub use sapphire_body::Blow;
 use sapphire_body::{Body, Physique};
 use sapphire_ground::{Ground, Near, Purpose, Seen};
 use sapphire_math::det::{quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate};
@@ -77,7 +78,7 @@ use sapphire_physics::{
     Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
 use sapphire_platform::AppInitError;
-pub use sapphire_ragdoll::{DeathFall, RagdollReactions, RagdollThrow};
+pub use sapphire_ragdoll::{DeathFall, RagdollReactions};
 use sapphire_ragdoll::{
     MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality,
     RagdollShape, RagdollWork,
@@ -472,7 +473,7 @@ pub struct PoweredReaction {
     /// anchor, else the blow at its first tick.
     pub lands: Option<f64>,
     /// The blow, as [`Ragdoll::strike`] takes it.
-    pub strike: RagdollThrow,
+    pub strike: Blow,
     /// The drives, the counts and the hand-back.
     pub reactions: RagdollReactions,
 }
@@ -559,7 +560,7 @@ impl Motion {
 /// A ragdoll asked for and not yet started.
 #[derive(Clone, Copy, Debug)]
 enum Ask {
-    Fall(RagdollThrow),
+    Fall(Blow),
     Powered(PoweredReaction),
 }
 
@@ -629,7 +630,7 @@ impl RagdollDriver {
     /// pose already, throws it at once (a second blow on a falling body), waking it if it slept. A powered
     /// reaction it holds falls from where its body is, as it moves (M6 A12), forced; one asked and not yet
     /// started becomes this drop, its slot kept.
-    pub fn ask(&mut self, throw: RagdollThrow) {
+    pub fn ask(&mut self, throw: Blow) {
         if self.is_active() {
             if self.powered.take().is_some() {
                 self.events.forced = true;
@@ -967,7 +968,7 @@ impl RagdollDriver {
     fn start(
         &mut self,
         pose: &mut CharacterPose,
-        throw: RagdollThrow,
+        throw: Blow,
         seconds: f32,
         ticks: f64,
         (world_from_model, placed_before): (&Mat4, &Mat4),
@@ -1129,11 +1130,11 @@ impl RagdollBed {
 
     /// How the character is thrown as it drops: tipped back on the paving, toward the step, back against
     /// the wall.
-    pub fn throw(self) -> RagdollThrow {
+    pub fn throw(self) -> Blow {
         match self {
-            Self::Floor => RagdollThrow { velocity: Vec3::new(0.0, 0.0, -1.0), spin: Vec3::X * -1.5 },
-            Self::Step => RagdollThrow { velocity: Vec3::new(1.2, 0.0, 0.0), spin: Vec3::Z * -1.5 },
-            Self::Wall => RagdollThrow { velocity: Vec3::new(0.0, 1.0, -3.0), spin: Vec3::X * -2.0 },
+            Self::Floor => Blow { velocity: Vec3::new(0.0, 0.0, -1.0), spin: Vec3::X * -1.5 },
+            Self::Step => Blow { velocity: Vec3::new(1.2, 0.0, 0.0), spin: Vec3::Z * -1.5 },
+            Self::Wall => Blow { velocity: Vec3::new(0.0, 1.0, -3.0), spin: Vec3::X * -2.0 },
         }
     }
 }
@@ -1542,7 +1543,7 @@ mod tests {
         };
 
         place(&mut ground, &[table, can(3.0)]);
-        driver.ask(RagdollThrow { velocity: Vec3::X * 0.5, spin: Vec3::ZERO });
+        driver.ask(Blow { velocity: Vec3::X * 0.5, spin: Vec3::ZERO });
         assert!(driver.take_slot(&mut slots));
         let (_, on_the_table) = rest(&mut driver, &ground);
         assert!(on_the_table > 0.45, "{on_the_table}");
@@ -1628,7 +1629,7 @@ mod tests {
         let slid = |speed: f32| {
             let (mut pose, mut driver) = two_bodies();
             let ground = Ground::on(&bed);
-            driver.ask(RagdollThrow { velocity: Vec3::X * speed, spin: Vec3::ZERO });
+            driver.ask(Blow { velocity: Vec3::X * speed, spin: Vec3::ZERO });
             assert!(driver.take_slot(&mut RagdollSlots::new(1)));
             let asleep = (0..600).find(|&k| {
                 frame(&mut driver, &mut pose, &ground, k);
@@ -1698,7 +1699,7 @@ mod tests {
         PoweredReaction {
             serial,
             lands: None,
-            strike: RagdollThrow { velocity: Vec3::new(0.0, 0.0, -5.0), spin: Vec3::ZERO },
+            strike: Blow { velocity: Vec3::new(0.0, 0.0, -5.0), spin: Vec3::ZERO },
             reactions: *RagdollReactions::shipped(),
         }
     }
@@ -1714,7 +1715,7 @@ mod tests {
             let ground = Ground::on(&RagdollBed::Floor.world());
             let rest = pose.rest().to_vec();
             driver.ask_powered(PoweredReaction {
-                strike: RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO },
+                strike: Blow { velocity: Vec3::ZERO, spin: Vec3::ZERO },
                 ..heavy(1)
             });
             assert!(driver.take_slot(&mut RagdollSlots::new(1)));
@@ -1754,7 +1755,7 @@ mod tests {
         let lean = |ticks: f64| quat_from_axis_angle(Vec3::X, (ticks / f64::from(TICK_HZ)) as f32);
         let combat =
             Some(CombatInput { name: sapphire_core::Name::new("stagger_heavy"), serial: 1, position: 0.0 });
-        let still = RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
+        let still = Blow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
         let sets_off = |length: f64, (jumps, powered): (bool, bool)| {
             let (mut pose, mut driver) = two_bodies();
             let ground = Ground::on(&RagdollBed::Floor.world());
@@ -1808,7 +1809,7 @@ mod tests {
         let ground = Ground::on(&RagdollBed::Floor.world());
         let mut slots = RagdollSlots::new(1);
         let rest = pose.rest().to_vec();
-        driver.ask(RagdollThrow::default());
+        driver.ask(Blow::default());
         assert!(driver.take_slot(&mut slots));
         let posed = |ticks| PosedAt { ticks, root: Mat4::IDENTITY };
         // It leant forward a radian a second; the clip twists its spine round.

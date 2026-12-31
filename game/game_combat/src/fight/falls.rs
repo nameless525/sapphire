@@ -49,10 +49,9 @@ use sapphire_anim::{AnimStats, CharacterPose};
 use sapphire_assets::ragdoll::RagdollProfile;
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::RunKey;
-use sapphire_math::Vec3;
 use sapphire_stage::ragdolls::{
-    BodyLimits, DeathFall, PoweredEvents, PoweredReaction, RagdollDriver, RagdollReactions, RagdollSlots,
-    RagdollThrow,
+    Blow, BodyLimits, DeathFall, PoweredEvents, PoweredReaction, RagdollDriver, RagdollReactions,
+    RagdollSlots,
 };
 
 use crate::LOG_TARGET;
@@ -293,7 +292,7 @@ impl Falls {
         &mut self,
         kind: usize,
         fighter: Entity,
-        throw: RagdollThrow,
+        throw: Blow,
         slots: &mut RagdollSlots,
     ) -> bool {
         if !self.has_kind(kind) {
@@ -363,8 +362,8 @@ impl Falls {
             }
             let Some((reaction, hit)) = arena.take_powered(index) else { continue };
             let reactions = RagdollReactions::shipped();
-            let still = RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
-            let strike = hit.map_or(still, |hit| reactions.strike(&hit, &arena.drawn(index, alpha)));
+            let struck = hit.map(|hit| reactions.strike(&hit, &arena.drawn(index, alpha)));
+            let strike = struck.unwrap_or_default();
             let reaction = PoweredReaction {
                 serial: reaction.serial,
                 lands: reaction.lands.map(f64::from),

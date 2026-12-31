@@ -35,6 +35,7 @@
 //! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
 //! | The ragdoll | Where each of its joints sits, a clavicle or a neck between, and how far it goes | [`Body::link`], [`Body::segment`], [`Body::rest`] |
 //! | | A limit that yanks no joint while two poses are pulled between | [`Body::limits_widened_to`], [`JointLimit::either`] |
+//! | | What a blow does to a body, and which segments it reaches | [`Blow`] |
 //! | A group's settle (M7 I5) | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
@@ -71,6 +72,7 @@
 #![forbid(unsafe_code)]
 
 mod anchor;
+mod blow;
 mod body;
 mod capsule;
 mod effector;
@@ -88,6 +90,7 @@ mod plain;
 extern crate self as sapphire_body;
 
 pub use anchor::{ANCHORS, AnchorId};
+pub use blow::Blow;
 pub use body::{Body, Joints, Ride, segments_by_joint};
 pub use capsule::{Capsule, line_distance, line_share};
 pub use effector::{EffectorId, EffectorMap, EffectorMapError};

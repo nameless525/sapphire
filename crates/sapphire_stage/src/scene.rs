@@ -6490,14 +6490,14 @@ mod tests {
         /// the engine's older solver kept it to 20 mm.
         #[test]
         fn a_ragdoll_thrown_over_a_terrain_sleeps_on_it() {
-            use crate::ragdolls::{RagdollSlots, RagdollThrow};
+            use crate::ragdolls::{Blow, RagdollSlots};
             use sapphire_ragdoll::RagdollQuality;
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
             let (world, surface) = terrain_world();
             let ground = Ground::on(&world);
             let frame_ticks = f64::from(TICK_HZ) / 15.0;
-            let throw = RagdollThrow { velocity: Vec3::new(3.0, -6.0, 0.0), spin: Vec3::ZERO };
+            let throw = Blow { velocity: Vec3::new(3.0, -6.0, 0.0), spin: Vec3::ZERO };
             let heights = (0..=150).map(|centimetres| centimetres as f32 / 100.0);
             let qualities = [RagdollQuality::DESKTOP_HIGH, RagdollQuality::MOBILE_LOW];
             for (up, quality) in heights.flat_map(|up| qualities.map(|quality| (up, quality))) {
@@ -6525,7 +6525,7 @@ mod tests {
 
         #[test]
         fn a_drop_takes_the_current_clips_travel_and_launch_speed() {
-            use crate::ragdolls::RagdollThrow;
+            use crate::ragdolls::Blow;
             let bytes = clip().to_cooked().unwrap();
             let clip = Clip::read(&bytes).unwrap();
             let launch = |moving| {
@@ -6538,7 +6538,7 @@ mod tests {
                 }
                 scene.animate_clip(Some((clip, 0)), 1.0);
                 let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
-                player.ragdoll_mut().unwrap().ask(RagdollThrow::default());
+                player.ragdoll_mut().unwrap().ask(Blow::default());
                 [0, 1].map(|_| {
                     scene.step();
                     scene.animate_clip(Some((clip, 0)), 1.0);
@@ -6584,7 +6584,7 @@ mod tests {
         /// a key's time. So does one its owner moves, by that travel alone, whatever root its clip has.
         #[test]
         fn a_drop_sets_off_as_fast_at_any_frame_rate() {
-            use crate::ragdolls::RagdollThrow;
+            use crate::ragdolls::Blow;
             let bytes = clip().to_cooked().unwrap();
             let clip = Clip::read(&bytes).unwrap();
             let sets_off = |lengths: &[f64], moved: Option<bool>| {
@@ -6602,7 +6602,7 @@ mod tests {
                     }
                     let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
                     if at >= 20.0 && !std::mem::replace(&mut asked, true) {
-                        player.ragdoll_mut().unwrap().ask(RagdollThrow::default());
+                        player.ragdoll_mut().unwrap().ask(Blow::default());
                     }
                     if moved.is_some() {
                         // Its owner has it at 4 m/s the other way.
@@ -6660,7 +6660,7 @@ mod tests {
                     scene.step();
                     if tick == 110 {
                         let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
-                        player.ragdoll_mut().unwrap().ask(crate::ragdolls::RagdollThrow::default());
+                        player.ragdoll_mut().unwrap().ask(crate::ragdolls::Blow::default());
                     }
                     // 4 m/s, for a second at least.
                     let ran = if stops { tick.min(60) } else { tick };
@@ -6691,7 +6691,7 @@ mod tests {
 
         #[test]
         fn a_lost_fall_restores_a_zero_tick_clip() {
-            use crate::ragdolls::RagdollThrow;
+            use crate::ragdolls::Blow;
             let held = Clip {
                 name: "held".into(),
                 skeleton: clip().skeleton,
@@ -6704,7 +6704,7 @@ mod tests {
             let clip = Clip::read(&bytes).unwrap();
             let mut scene = stage();
             let mut driver = ragdoll();
-            driver.ask(RagdollThrow::default());
+            driver.ask(Blow::default());
             scene.play_clip(player().with_ragdoll(driver));
             for _ in 0..500 {
                 scene.step();
@@ -6722,14 +6722,14 @@ mod tests {
         /// where the clip has got to, and everyone who reads the frame is told so.
         #[test]
         fn a_lost_fall_leaves_its_character_where_the_clip_has_it() {
-            use crate::ragdolls::RagdollThrow;
+            use crate::ragdolls::Blow;
             let bytes = clip().to_cooked().unwrap();
             let clip = Clip::read(&bytes).unwrap();
             let [mut falling, mut walking] = [true, false].map(|falls| {
                 let mut scene = stage();
                 let mut driver = ragdoll();
                 if falls {
-                    driver.ask(RagdollThrow::default());
+                    driver.ask(Blow::default());
                 }
                 scene.play_clip(player().with_ragdoll(driver));
                 scene
@@ -6761,7 +6761,7 @@ mod tests {
         /// same way, stepping nothing (M6 A10).
         #[test]
         fn a_lost_drop_gives_its_slot_back_and_is_counted() {
-            use crate::ragdolls::{LOST_AFTER, RagdollSlots, RagdollThrow};
+            use crate::ragdolls::{Blow, LOST_AFTER, RagdollSlots};
             use sapphire_ragdoll::RagdollQuality;
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
@@ -6769,7 +6769,7 @@ mod tests {
             let quality = RagdollQuality::DESKTOP_HIGH;
             let frame_ticks = f64::from(TICK_HZ) / 30.0;
             let (mut driver, mut slots, mut pose) = (ragdoll(), RagdollSlots::new(1), skeleton_pose_rest());
-            driver.ask(RagdollThrow::default());
+            driver.ask(Blow::default());
             assert!(driver.take_slot(&mut slots));
             drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&Mat4::IDENTITY, &empty), quality);
             assert_eq!((driver.is_active(), slots.held()), (true, 1));
@@ -6787,7 +6787,7 @@ mod tests {
 
             // Started where nothing is finite: the next frame steps nothing and ends it.
             let nowhere = Mat4::from_translation(Vec3::NAN);
-            driver.ask(RagdollThrow::default());
+            driver.ask(Blow::default());
             assert!(driver.take_slot(&mut slots));
             drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&nowhere, &empty), quality);
             assert!(driver.is_active());
@@ -6801,7 +6801,7 @@ mod tests {
         /// against the new transform without a step, and is then not due again (M6 A10).
         #[test]
         fn a_sleeping_ragdoll_is_placed_again_when_its_character_moves() {
-            use crate::ragdolls::{RagdollBed, RagdollSlots, RagdollThrow};
+            use crate::ragdolls::{Blow, RagdollBed, RagdollSlots};
             use sapphire_ragdoll::RagdollQuality;
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
@@ -6810,7 +6810,7 @@ mod tests {
             let ground = Ground::on(&RagdollBed::Floor.world());
             let (mut driver, mut slots, mut pose) = (ragdoll(), RagdollSlots::new(1), skeleton_pose_rest());
             let place = Mat4::IDENTITY;
-            driver.ask(RagdollThrow::default());
+            driver.ask(Blow::default());
             assert!(driver.take_slot(&mut slots));
             drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&place, &ground), quality);
             let mut frames = 0_u32;

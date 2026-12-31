@@ -36,6 +36,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_gameplay::body::{BodySample, HeadAuthority};
 use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
 use sapphire_gameplay::{RunKey, Simulation};
+use sapphire_ground::{GroundProp, PropNumber, Weight};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
 use sapphire_platform::AppInitError;
@@ -600,6 +601,7 @@ pub struct FightShow {
     frame_focus: Focus,
     /// Fighters draw on the latest step, not between it and the one before: something has held the
     /// simulation, and the next step hasn't come. Past that, a frame can't draw earlier than this one did.
+    /// The fight's loops wait for that step too ([`Self::cue_sounds`]).
     draws_latest: bool,
     /// Made once: a query made each frame would allocate.
     graph_players: Option<GraphPlayers>,
@@ -616,6 +618,9 @@ pub struct FightShow {
     fighter_jobs: Vec<posing::FighterJob<'static>>,
     /// The run last followed.
     followed_run: Option<RunKey>,
+    /// The run whose props were placed last, and how many runs have had some placed: see [`Self::number_run`].
+    placed_run: Option<RunKey>,
+    placed_runs: u64,
     /// How long the last frame's camera took: the arena's director or plain follow.
     camera_time: Duration,
     /// Zone trips (M3 W4).
@@ -1013,16 +1018,16 @@ impl FightShow {
         let ground = ArenaGround::at(set, terrain, water, place).map_err(AppInitError::msg)?;
         // The kinds of ground its colliders are (M6 A6), by name against the set the world stands, so a footstep
         // hears grass over the lawn: presentation's half of the zone, read once here.
-        let surfaces = content.read(&zone).and_then(|zone| zone.presentation.surfaces.as_ref());
+        let presentation = content.read(&zone).map(|zone| &zone.presentation);
+        let surfaces = presentation.and_then(|presentation| presentation.surfaces.as_ref());
         let names = set.colliders.iter().map(|collider| collider.name.as_str());
         // Past the set and the terrain's cells, the ice reads no kind (M6 V6b).
         let cells = terrain.map_or(0, |field| field.cells.len());
-        let ground = match surfaces {
-            Some(surfaces) => {
-                ground.with_surfaces(SurfaceMap::new(surfaces, names).with_terrain_cells(cells))
-            }
-            None => ground,
-        };
+        let map = surfaces.map_or_else(SurfaceMap::default, |surfaces| {
+            SurfaceMap::new(surfaces, names).with_terrain_cells(cells)
+        });
+        // What its props are made of, in a zone that names no ground too (M7 D3b).
+        let ground = ground.with_surfaces(map.with_props(presentation.map_or(&[], |zone| &zone.props)));
         // The layers its terrain's tiles paint, where its surfaces name a layer's kind (M6 W13b), so a foot on the
         // rock hears rock: its tiles held until they're in and read once here, none for a zone naming none.
         let tiles = content
@@ -1694,8 +1699,9 @@ impl FightShow {
         }
     }
 
-    /// Draws the fighters and what's on their clocks on the latest step until the next one follows: for whoever
-    /// holds a step, since the frames' alphas go round through held steps as through any others.
+    /// Draws the fighters and what's on their clocks on the latest step until the next one follows, and has the
+    /// fight's loops wait for it: for whoever holds a step, since the frames' alphas go round through held steps as
+    /// through any others.
     pub fn draw_latest(&mut self) {
         self.draws_latest = true;
     }
@@ -1837,9 +1843,10 @@ impl FightShow {
         let place = scene.world().get::<RenderTransform>(scene.character());
         let stand = place.map_or(Vec3::ZERO, |place| place.0.w_axis.truncate());
         let (posed, player_blade) = (self.fighters_posed, self.blade.is_some_and(|blade| blade.shown));
+        let here = self.trips.shows(sim, scene.zone_on_stage());
         let stage = match &mut self.arena {
             Some(arena) => {
-                let (director, fighters, kinds) = arena.cue_stage();
+                let (director, fighters, kinds, surfaces) = arena.cue_stage();
                 let player = fighters.first().and_then(Option::as_ref).map(|actor| actor.id);
                 let elements = Elements {
                     kinds,
@@ -1847,7 +1854,13 @@ impl FightShow {
                     player: player.zip(self.player_name.as_deref()),
                 };
                 let fighters = if posed { fighters } else { &[] };
-                CueStage::Actors { director, fighters, player_blade, elements }
+                CueStage::Actors {
+                    director,
+                    fighters,
+                    player_blade,
+                    elements,
+                    props: here.then_some(surfaces),
+                }
             }
             None => CueStage::OneCharacter { stand },
         };
@@ -1868,9 +1881,20 @@ impl FightShow {
         self.cues.iter().flat_map(CueShow::captions)
     }
 
-    /// What a fight's cues ask of the audio system this frame.
+    /// What a fight's cues ask of the audio system this frame. While something holds the simulation its loops wait where
+    /// they are.
     pub fn cue_sounds(&self) -> CueSounds<'_> {
-        self.cues.as_ref().map_or(CueSounds::NONE, CueShow::sounds)
+        let sounds = self.cues.as_ref().map_or(CueSounds::NONE, CueShow::sounds);
+        CueSounds { held: self.draws_latest, ..sounds }
+    }
+
+    /// A number for `run` that no other run this shows ever has. A simulation counts its own restarts, and one that's put
+    /// in its place counts from 0 again, so its count wouldn't do.
+    fn number_run(&mut self, run: RunKey) -> u64 {
+        if self.placed_run.replace(run) != Some(run) {
+            self.placed_runs += 1;
+        }
+        self.placed_runs
     }
 
     /// Ends a frame's steps of a fight's cues, `dt` real seconds after the last frame's, for a frame drawn
@@ -2800,7 +2824,9 @@ impl SceneShow for FightShow {
         }
     }
 
-    fn place_props(&mut self, _: f32, _: &mut Placing<'_>) {}
+    fn place_props(&mut self, _: f32, _: Option<AssetId>, _: &mut Placing<'_>) -> bool {
+        false
+    }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.list_with_simulation(scene, list, (content, None), alpha);
@@ -3722,9 +3748,28 @@ impl SceneShow for Fight {
         }
     }
 
-    fn place_props(&mut self, alpha: f32, props: &mut Placing<'_>) {
-        // The simulation's go here once it has some: each by its `PropId::serial()`, and heavy unless `Prop::light()`.
-        self.show.place_props(alpha, props);
+    fn place_props(&mut self, alpha: f32, zone: Option<AssetId>, props: &mut Placing<'_>) -> bool {
+        let simulation = self.combat.as_ref().map(Combat::simulation);
+        let Some(here) = simulation.filter(|simulation| self.show.trips.shows(simulation, zone)) else {
+            return self.show.place_props(alpha, zone, props);
+        };
+        // As whoever stands on them is drawn.
+        let alpha = self.show.alpha_of_fighters(alpha);
+        // Another run has them where they were added, and they didn't move there.
+        let run = self.show.number_run(here.run()) << 32;
+        for prop in here.props() {
+            // The ground counts those it refuses.
+            let _ = props.put(&GroundProp {
+                number: PropNumber(run | u64::from(prop.id.serial())),
+                named: prop.name.map(sapphire_core::Name::as_u64),
+                shape: prop.shape,
+                pose: prop.drawn(alpha),
+                velocity: prop.velocity,
+                spin: prop.spin,
+                weight: if prop.light { Weight::Light } else { Weight::Heavy },
+            });
+        }
+        true
     }
 
     fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {

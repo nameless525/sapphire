@@ -643,9 +643,9 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-i4) · [Full requirements](m7-plan.md#pkg-i4) · [Effort](m7-estimates.md#estimate-i4)
 
-- **Lead** · prepare 8–9, implement 9–12.5. Freeze I1 row order, scratch boundaries and transform inputs. Implement coupled Jacobians, ordered Cayley corrections, warm starts and convergence.
+- **Lead** · prepare 8–9, implement 9–12.5. Freeze I1 row order, scratch boundaries and transform inputs. Implement coupled Jacobians, Cayley steps, warm starts and convergence.
 - **A02** · 9–12. Implement cumulative helper and segment motion bounds, swept pair generation, fixed-frame guards and overflow handling on frozen transforms.
-- **Lead** · integrate 12.5–13, verify 13–15.5. Join at each FK refresh. Check scalar G2 parity, cancelling rotations, seed invalidation, pinned diagonals and two stable sweeps. Refuse mandatory pair 257 and stream automatic hard pair 257.
+- **Lead** · integrate 12.5–13, verify 13–15.5. Join at each FK refresh. Check every bit against a number that's never in lanes, cancelling rotations, starts of another body and a settled answer run on. Refuse mandatory pair 257 and stream automatic hard pair 257.
 
 ### <a id="split-d3"></a>D3 · A03
 
@@ -661,8 +661,8 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 [Assignment](#job-i5) · [Full requirements](m7-plan.md#pkg-i5) · [Effort](m7-estimates.md#estimate-i5)
 
 - **Lead** · prepare 15.5–16, implement 16–18. Pin tick boundaries on drawn time. Build members, order and events in sapphire_interaction and its one line in sapphire_stage::bodies, instrumenting once-per-display spans.
-- **A02** · 16–17.5. Build crossing-local wind, the four-tick limit with what it drops, and per-solve timings.
-- **Lead** · integrate 18–18.5, verify 18.5–19.5. Join in the single writer and commit Step 8 together. Compare a frame of several ticks with single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Check S10 with 100 frozen frames, two groups and ungrouped bytes. Reconcile cold six-member traces including rejected work.
+- **A02** · 16–17.5. Build the four-tick limit with what it drops, and per-solve timings.
+- **Lead** · integrate 18–18.5, verify 18.5–19.5. Join in the single writer, commit contacts and events each tick and solve once a frame. Compare a frame of several ticks with single ticks: the same contacts and weights, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. Check S10 with 100 frozen frames, two groups and ungrouped bytes. Reconcile cold six-member traces including rejected work.
 
 ### <a id="split-q5"></a>Q5 · A01
 

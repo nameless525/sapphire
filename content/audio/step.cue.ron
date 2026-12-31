@@ -1,7 +1,7 @@
 // A foot taking the weight. Quiet: a string of them shouldn't tire. It switches on the surface under the
 // foot (M6 U4a): a clip event's footstep says the kind a zone's `surfaces` name the ground there (M6 A6),
-// stone or grass; a move's `step`, ground no row names and any other kind take the default, stone, as the
-// town's paving is. Below everything else when the mixer is full, and one of the mix's `footsteps`, which a
+// stone or grass, and on a prop what that is made of (M7 D3b), wood; a move's `step`, ground no row names and any
+// other kind take the default, stone, as the town's paving is. Below everything else when the mixer is full, and one of the mix's `footsteps`, which a
 // crowd's feet share (M6 U3).
 (
     type: "sapphire::assets::Cue",
@@ -23,6 +23,13 @@
                     Sound("b947197b-b335-4b41-bbd6-af312619f653"), // footstep_grass_002
                     Sound("ce490ab7-52a5-4636-8123-5e7255f4d702"), // footstep_grass_003
                     Sound("273203b4-dd7a-42d7-83cd-a42fb9a7f1c7"), // footstep_grass_004
+                ]))),
+                (when: "wood", play: Random((of: [
+                    Sound("d9d72e69-7571-4975-bbf4-95b531db39c4"), // kenney_impact_sounds: footstep_wood_000
+                    Sound("0bbf0a4e-77a8-464c-9838-bbdfad99873e"), // footstep_wood_001
+                    Sound("82c8f823-a7c5-428c-8756-23db0bc52e8f"), // footstep_wood_002
+                    Sound("def1b878-3484-4785-9352-0e98f9a0d1ab"), // footstep_wood_003
+                    Sound("4a4830f3-d228-4936-ae2a-b4a31b4c9dfa"), // footstep_wood_004
                 ]))),
             ],
             default: "stone",

@@ -8,15 +8,31 @@ use std::cmp::Ordering;
 
 use crate::real::Real;
 
-/// How many partial sums a dot product keeps. Lanes keep the same eight, which is how they give the scalar path's bits.
+/// How many partial sums a dot product keeps: two registers of four, on every processor that this runs on.
 const SUMS: usize = 8;
 
+/// The sum of each `a` times its `b`, as far as both go. Each product goes to the next of eight sums, and those are added up
+/// in the order below. That order is part of the answer: another gives other bits.
+///
+/// **The compiler puts this into lanes, and only as it's written.** The numbers must come in whole chunks of eight, of a
+/// length that it knows. When the last, shorter one ran through the same loop, all of it was done one by one. No count
+/// can tell, so look after any change here:
+/// `CARGO_PROFILE_RELEASE_LTO=off cargo rustc -p sapphire_contact_solver --release --lib -- --emit asm`, and in
+/// `target/release/deps/sapphire_contact_solver-*.s` the loop of `dot` has two `fmul.4s` and two `fadd.4s` (arm64), or
+/// `mulps` and `addps` (x86-64, with `--target x86_64-unknown-linux-gnu`). Where time is measured,
+/// `lanes::what_it_takes_by_the_clock` fails without them.
 pub(crate) fn dot<R: Real>(a: &[R], b: &[R]) -> R {
+    let both = a.len().min(b.len());
+    let (a, b) = (&a[..both], &b[..both]);
     let mut sums = [R::ZERO; SUMS];
-    for (a, b) in a.chunks(SUMS).zip(b.chunks(SUMS)) {
-        for ((sum, &a), &b) in sums.iter_mut().zip(a).zip(b) {
-            *sum = *sum + a * b;
+    let ((a, a_left), (b, b_left)) = (a.as_chunks::<SUMS>(), b.as_chunks::<SUMS>());
+    for (a, b) in a.iter().zip(b) {
+        for k in 0..SUMS {
+            sums[k] = sums[k] + a[k] * b[k];
         }
+    }
+    for ((sum, &a), &b) in sums.iter_mut().zip(a_left).zip(b_left) {
+        *sum = *sum + a * b;
     }
     let [a, b, c, d, e, f, g, h] = sums;
     ((a + e) + (c + g)) + ((b + f) + (d + h))
@@ -53,6 +69,8 @@ pub(crate) struct Factor<R> {
     answer: Vec<R>,
     /// By line, while one is taken out: how much it meets of what comes back, and how that changes the numbers below.
     back: Vec<[R; 2]>,
+    /// How many numbers were taken times another and off a third, since it was last set to none. Clearing keeps it.
+    pub work: usize,
 }
 
 impl<R: Real> Factor<R> {
@@ -63,7 +81,14 @@ impl<R: Real> Factor<R> {
             numbers: Vec::with_capacity(numbers + 1),
             answer: Vec::with_capacity(lines),
             back: Vec::with_capacity(lines),
+            work: 0,
         }
+    }
+
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(lines: usize, numbers: usize) -> usize {
+        let line = size_of::<Line<R>>() + size_of::<R>() + size_of::<[R; 2]>();
+        lines * line + (numbers + 1) * size_of::<R>()
     }
 
     pub fn clear(&mut self) {
@@ -117,6 +142,7 @@ impl<R: Real> Factor<R> {
             // Both lines have numbers from here on, up to `before` itself.
             let shared = before.first().max(first);
             let theirs = &done[before.start() + shared - before.first()..][..first + k - shared];
+            self.work += theirs.len();
             line[k] = line[k] - dot(&line[shared - first..k], theirs);
         }
         let (mut pivot, mut value) = (own, value);
@@ -149,6 +175,8 @@ impl<R: Real> Factor<R> {
             let (first, start) = (line.first(), line.start());
             let mut meets = R::ZERO;
             let kept = line.kept as usize;
+            // Two for each of its numbers, at most.
+            self.work += 2 * (at - first);
             self.numbers.copy_within(start - kept..start, to);
             to += kept;
             line.start = to as u32;

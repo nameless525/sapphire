@@ -1881,6 +1881,14 @@ impl SpringBones {
         }
     }
 
+    /// Something moved the body under the pose that the last update wrote, and its chains with it: the next update
+    /// puts them back as the animation had them and reads the pose again. For a frame whose
+    /// [`SpringFrame::pose_moved`] is false.
+    pub fn read_again(&mut self) {
+        self.rereads |= !self.targets_stale;
+        self.targets_stale = true;
+    }
+
     /// The one presentation-only morph owned by the loaded underarm clearance.
     pub fn underarm_morph(&self) -> Option<(&'static str, usize)> {
         self.clearance.as_ref()?.underarm_morph()

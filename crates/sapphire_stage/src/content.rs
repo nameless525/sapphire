@@ -5974,6 +5974,13 @@ impl Content {
         RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose)
     }
 
+    /// The body of the playable kind `kind`'s mesh, which [`Self::load_playable`] loaded, for a group that a
+    /// character of it joins ([`Scene::join`](crate::Scene::join)). `None` if the cook made none. Allocates.
+    pub fn body_of(&self, kind: AssetId) -> Result<Option<Arc<sapphire_body::Body>>, String> {
+        let Some(held) = self.held_playable(kind) else { return Ok(None) };
+        held.skeleton.as_ref().map_or(Ok(None), |skeleton| held.body.body(skeleton, self))
+    }
+
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
     /// ([`Self::load_playable`]).
     pub(crate) fn mesh_of(&self, kind: AssetId) -> Option<&Mesh> {
@@ -8108,7 +8115,14 @@ pub(crate) mod tests {
         #[derive(Default)]
         struct Heard(Option<(TierId, StreamSettings)>);
         impl crate::SceneShow for Heard {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn tier_changed(&mut self, _: &mut Scene, tier: TierId, streaming: StreamSettings) {
                 self.0 = Some((tier, streaming));
@@ -10191,7 +10205,14 @@ pub(crate) mod tests {
         }
 
         impl SceneShow for Watching {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn list(&mut self, scene: &mut Scene, list: &mut List, _: &Content, _: f32) {
                 assert!(list.of(self.character).is_some(), "the stage lists its own first");

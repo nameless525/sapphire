@@ -37,7 +37,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `bench/` | The benchmark's documents only (a district, prefabs, procedural texture specs, figure specs): `cargo xtask bench-content` generates and cooks them under `target/bench/`, never committed or shipped ([bench/README.md](bench/README.md)) |
 | `tests/` | `golden/` (scenes.ron and reference PNGs per backend), `replays/` (`.sreplay` files and per-architecture checksums), `saves/` (save fixtures) |
 | `platform/` | Per-platform packaging: `android/` (Gradle), `ios/`, `macos/`, `windows/`, the icon, `identity.toml`, `patch.toml`, `steam.toml` |
-| `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them, never edited in place ([its README](third_party/jolt/README.md)); `mlua-sys/`, the crates.io package with a change of ours, which its `SOURCE.md` explains |
+| `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them, never edited in place ([its README](third_party/jolt/README.md)); `mlua-sys/`, the crates.io package with a change of ours, which its `SOURCE.md` explains; `wgpu-hal/`, the same |
 | `docs/` | Spec, plans, runbooks, handoffs, ADRs, store checklists ([index](docs/README.md)) |
 | `research_notes/`, `reports/` | Background reading behind the packages (web research, marked unverified where it is) |
 | `.github/` | CI workflows, composite actions, CI scripts (the privacy guard among them) |
@@ -107,7 +107,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L4 | `sapphire_patch` | Patch download and install by hash |
 | L5 | `sapphire_controls` | Combat's bindings: input actions to the simulation's `TickActions`, remapping |
 | L5 | `sapphire_cues` | Gameplay cues to effects, sound, shake, screen effects, rumble |
-| L5 | `sapphire_interaction` | Groups of characters in contact: who is in one, its clock, what is let go and what is drawn (nothing uses it yet) |
+| L5 | `sapphire_interaction` | Groups of characters in contact: who is in one, its clock, what is let go and what is drawn |
 | L5 | `sapphire_stage` | A GPU, cooked content and a scene, stepped and drawn; shared by apps, the game and the editor |
 | L6 | `game_combat` | A fight's app side: arena, camera, enemies, cues, live tuning |
 | L6 | `game_ui` | The game's HUD, menus, settings and dialogue panel |

@@ -23,7 +23,7 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
     MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderSettings, RenderStats, Renderer,
-    SkyGradient, ToneCurve, ViewData, Vignette,
+    ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -292,6 +292,8 @@ struct Frames {
     ambient: AmbientLight,
     /// Sent with the next frame only.
     poses: Vec<(u64, Vec<Affine3A>)>,
+    /// Taken out with the next frame only.
+    removed: Vec<InstanceId>,
 }
 
 impl Frames {
@@ -306,6 +308,7 @@ impl Frames {
             sun: DirectionalLight { direction: Vec3::NEG_Z, color: Vec3::ONE, intensity: 1.0 },
             ambient: AmbientLight { sky: Vec3::splat(0.5), ground: Vec3::splat(0.5), intensity: 0.12 },
             poses: Vec::new(),
+            removed: Vec::new(),
         }
     }
 
@@ -348,6 +351,7 @@ impl Frames {
         packet.ambient = self.ambient;
         packet.post = passthrough();
         packet.instances.changed.extend_from_slice(changed);
+        packet.instances.removed.append(&mut self.removed);
         for (id, palette) in self.poses.drain(..) {
             packet.push_skinned(InstanceId(id), palette, []);
         }
@@ -843,6 +847,73 @@ fn hard_edges_keep_their_hulls_closed_static_and_skinned() {
 /// deeper hull points the line shows; and on a body turning about its own axis next to none,
 /// where those points slide by up to 3.4 px a frame (0.1 rad a frame; 3 rad/s at 60 fps is half
 /// that). The line measures 19–28% of the sliding at each pixel, 18% in all.
+/// A crate that's put somewhere else without moving there is taken out and put in again in one packet (M7 D3b). In that
+/// very frame it's drawn as if it had always been there: nothing has a motion vector, and there's one crate, one shadow and
+/// one outline. One that's taken out for good leaves none of them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_mesh_put_in_again_elsewhere_leaves_nothing_behind() {
+    let gpu = gpu();
+    let crate_at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.3, 0.0));
+    let view = looking(Vec3::new(0.0, 2.5, 4.0), Vec3::ZERO, 45.0);
+    let rig = |shadows: bool| {
+        let settings = RenderSettings { scene_velocity: true, ..RenderSettings::default() };
+        let shadows = shadows.then(ShadowSettings::default);
+        let mut frames = Frames::new(&gpu, RenderSettings { shadows, ..settings });
+        frames.sun.direction = Vec3::new(0.5, -1.0, -0.3).normalize();
+        let mut stone = flat(GREY, 0.0);
+        stone.regions[0].shade_color = [0.2; 3];
+        let slab = |half: Vec3, material: &AnimeCharacterMaterial| {
+            let (vertices, indices) = hard_box(half, 1);
+            baked(&vertices, &indices, material)
+        };
+        let floor = upload(&mut frames.renderer, &slab(Vec3::new(4.0, 0.05, 4.0), &stone));
+        let wood = upload(&mut frames.renderer, &slab(Vec3::splat(0.3), &flat([0.6, 0.3, 0.1], 8.0)));
+        let floor = instance(1, floor, Mat4::from_translation(Vec3::NEG_Y * 0.05));
+        (frames, floor, wood)
+    };
+    let drawn = |stats: RenderStats| (stats.outline_draws, stats.shadows.caster_draws > 0);
+    let velocity = Readback::new(&gpu);
+    let reads: [PrepassRead<'_>; 1] = [(|targets| targets.velocity.expect("asked for"), &velocity)];
+
+    // The same frames of a crate that was there all along, and of none.
+    let always = |at: Option<f32>, shadows: bool| {
+        let (mut frames, floor, wood) = rig(shadows);
+        let there = at.map(|x| instance(2, wood, crate_at(x)));
+        frames.render(&gpu, view, &[floor], &reads);
+        let all: Vec<_> = [floor].into_iter().chain(there).collect();
+        frames.render(&gpu, view, &all, &reads);
+        let picture = frames.render(&gpu, view, &[], &reads);
+        (picture, drawn(frames.stats()))
+    };
+    let (there, one) = always(Some(0.9), true);
+    let (empty, none) = always(None, true);
+    assert!(one.0 > none.0, "it has an outline: {one:?} {none:?}");
+    assert!(there != always(Some(0.9), false).0, "and a shadow");
+
+    let (mut frames, floor, wood) = rig(true);
+    frames.render(&gpu, view, &[floor, instance(2, wood, crate_at(-0.9))], &reads);
+    let before = frames.render(&gpu, view, &[], &reads);
+    assert!(before != there);
+    frames.removed.push(InstanceId(2));
+    let after = frames.render(&gpu, view, &[instance(2, wood, crate_at(0.9))], &reads);
+    let moving = |texels: Vec<[u8; 4]>| texels.into_iter().filter(|&texel| rg16f(texel) != [0.0; 2]).count();
+    assert_eq!(moving(velocity.texels(&gpu)), 0, "nothing came from where it was");
+    assert_eq!(drawn(frames.stats()), one);
+    let apart = |one: &[[u8; 4]], other: &[[u8; 4]]| one.iter().zip(other).filter(|(a, b)| a != b).count();
+    assert_eq!(apart(&after, &there), 0, "as if it had always been there");
+
+    // One that's sent again without being taken out has moved.
+    frames.render(&gpu, view, &[instance(2, wood, crate_at(0.8))], &reads);
+    assert!(moving(velocity.texels(&gpu)) > 100);
+
+    frames.removed.push(InstanceId(2));
+    let gone = frames.render(&gpu, view, &[], &reads);
+    assert_eq!(drawn(frames.stats()).0, none.0);
+    assert_eq!(apart(&gone, &empty), 0, "no shadow and no outline is left");
+    assert_eq!(moving(velocity.texels(&gpu)), 0);
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn hulls_move_with_their_silhouette() {

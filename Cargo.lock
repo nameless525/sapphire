@@ -5205,11 +5205,14 @@ dependencies = [
  "sapphire_audio",
  "sapphire_body",
  "sapphire_camera",
+ "sapphire_contact",
+ "sapphire_contact_solver",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_ecs",
  "sapphire_gameplay",
  "sapphire_ground",
+ "sapphire_interaction",
  "sapphire_jobs",
  "sapphire_livelink",
  "sapphire_loc",
@@ -6601,8 +6604,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
 dependencies = [
  "android_system_properties",
  "arrayvec",

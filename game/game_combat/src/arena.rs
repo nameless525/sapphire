@@ -1862,10 +1862,13 @@ impl ArenaActors {
         self.camera.as_mut().map(|camera| &mut camera.director)
     }
 
-    /// The director, if it's on, what the last step said of each fighter, the player first, and the kinds of
-    /// enemy that draw them: what a fight's cues read together.
-    pub(crate) fn cue_stage(&mut self) -> (Option<&mut CameraDirector>, &[Option<ActorView>], &[StagedKind]) {
-        (self.camera.as_mut().map(|camera| &mut camera.director), &self.seen, &self.kinds)
+    /// The director, if it's on, what the last step said of each fighter, the player first, the kinds of enemy that
+    /// draw them, and what the zone's ground and props are made of: what a fight's cues read together.
+    pub(crate) fn cue_stage(
+        &mut self,
+    ) -> (Option<&mut CameraDirector>, &[Option<ActorView>], &[StagedKind], &SurfaceMap) {
+        let director = self.camera.as_mut().map(|camera| &mut camera.director);
+        (director, &self.seen, &self.kinds, &self.place.surfaces)
     }
 
     /// Selects the meaning of the lock-on action before following a run.
@@ -1895,7 +1898,7 @@ impl ArenaActors {
         attacker: impl Fn(ActorId) -> Option<Vec3>,
     ) {
         for cue in cues {
-            let CueFrom::Actor(by) = cue.from;
+            let CueFrom::Actor(by) = cue.from else { continue };
             let Some(hit) = cue.about.landed() else { continue };
             let Some(place) = self.place_of(hit.target) else { continue };
             let Some(target) = &self.seen[place] else { continue };

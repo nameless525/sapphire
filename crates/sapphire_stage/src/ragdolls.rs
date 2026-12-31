@@ -405,9 +405,9 @@ pub fn cooked_profile(
         .map_err(|error| format!("the character's ragdoll: {error}"))
 }
 
-/// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where the limits that its ragdolls
-/// are held to come from. The stage and a game load it by this alone, so neither a fight nor its kinds
-/// of enemy know what a body is.
+/// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where its ragdolls' limits and masses
+/// come from, and what it joins a group with. The stage and a game load it by this alone, so neither a fight nor its
+/// kinds of enemy know what a body is.
 #[derive(Clone, Default)]
 pub struct MeshBody(Option<Handle<Physique>>);
 
@@ -435,25 +435,34 @@ impl MeshBody {
         self.0.as_ref().map_or(0, |body| content.version_of(body))
     }
 
-    /// Its limits on the mesh's skeleton, or none if the cook made no body and said why. A body made for another version of
-    /// the skeleton is an error, and so is a mesh that no body was cooked for: ask only for a character with a ragdoll.
-    /// Allocates: a kind's ragdolls share one.
+    /// Its limits on the mesh's skeleton, by [`Self::body`]. A mesh that no body was cooked for is an error: ask only for a
+    /// character with a ragdoll. A kind's ragdolls share one.
     pub fn limits(
         &self,
         skeleton: &Handle<Skeleton>,
         content: &Content,
     ) -> Result<Option<BodyLimits>, String> {
-        let body = self.0.as_ref().ok_or("its mesh cooked no body profile")?;
+        if self.0.is_none() {
+            return Err("its mesh cooked no body profile".to_owned());
+        }
+        Ok(self.body(skeleton, content)?.map(BodyLimits))
+    }
+
+    /// The body on the mesh's skeleton, for a [group](crate::Scene::join) that its character joins, or none if the cook
+    /// made none. A body made for another version of the skeleton is an error, and so is one that isn't loaded. Allocates.
+    pub fn body(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<Option<Arc<Body>>, String> {
+        let Some(body) = &self.0 else { return Ok(None) };
         let (Some(body), Some(joints)) = (content.read(body), content.read(skeleton)) else {
             return Err("its body profile or its skeleton isn't loaded".to_owned());
         };
         body_on(body.to_native(), skeleton.id(), joints)
-            .map(|body| body.map(BodyLimits::from))
+            .map(|body| body.map(Arc::new))
             .map_err(|error| format!("the character's body: {error}"))
     }
 }
 
-/// How far a character's joints go, by its body ([`MeshBody::limits`]): what a [`RagdollDriver`] is held to.
+/// How far a character's joints go and what its parts weigh, by its body ([`MeshBody::limits`]): what a
+/// [`RagdollDriver`] is held to.
 #[derive(Clone, Debug)]
 pub struct BodyLimits(Arc<Body>);
 
@@ -1506,6 +1515,7 @@ mod tests {
         });
         let prop = |number, half: Vec3, middle| GroundProp {
             number: PropNumber(number),
+            named: None,
             shape: Shape::Box { half_extents: half },
             pose: Pose::at(middle),
             velocity: Vec3::ZERO,
@@ -1608,6 +1618,7 @@ mod tests {
         let bed = RagdollBed::Floor.world();
         let can = |number, middle| GroundProp {
             number: PropNumber(number),
+            named: None,
             shape: Shape::Box { half_extents: Vec3::splat(CAN) },
             pose: Pose::at(middle),
             velocity: Vec3::ZERO,

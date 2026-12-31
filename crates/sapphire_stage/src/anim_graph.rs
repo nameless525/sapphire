@@ -98,7 +98,13 @@ pub enum GraphScript {
     /// landing 28 ticks on and lying, then `recover` forced [`RISE_TICKS`] into it. With `--ragdoll-drop`
     /// the knockdown is held on a powered ragdoll, as an enemy's is in a fight.
     Knockdown,
+    /// Stands, and shakes hands with a partner in front of it (M7 I5) from tick [`SHAKES_FROM`] to [`SHAKES_TO`].
+    Handshake,
 }
+
+/// When [`GraphScript::Handshake`] takes the partner's hand, and when it lets go again, in ticks.
+pub const SHAKES_FROM: u32 = 20;
+pub const SHAKES_TO: u32 = 140;
 
 /// When [`GraphScript::HitBehind`] is struck, in steps taken: the stagger it forces starts on that step.
 pub const HIT_TICK: u32 = 20;
@@ -118,7 +124,7 @@ const FROM_FRONT: Vec2 = Vec2::new(0.0, 1.0);
 pub const TURN_TICK: u32 = 40;
 
 impl GraphScript {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Stand,
         Self::Walk,
         Self::Run,
@@ -134,6 +140,7 @@ impl GraphScript {
         Self::HitBehind,
         Self::StrideWarp,
         Self::Knockdown,
+        Self::Handshake,
     ];
 
     pub fn name(self) -> &'static str {
@@ -153,6 +160,7 @@ impl GraphScript {
             Self::HitBehind => "hit-behind",
             Self::StrideWarp => "stride-warp",
             Self::Knockdown => "knockdown",
+            Self::Handshake => "handshake",
         }
     }
 
@@ -498,6 +506,11 @@ impl GraphShow {
         let cues = &self.simulation.move_library().get(current.at)?.cues;
         let lands = cues.iter().find(|cue| cue.name() == BODY_LAND).map(|cue| f64::from(cue.at));
         Some((hit, current.serial, lands))
+    }
+
+    /// Whether the script has the character shake hands with its partner now.
+    pub(crate) fn shakes_hands(&self) -> bool {
+        self.script == GraphScript::Handshake && (SHAKES_FROM..SHAKES_TO).contains(&self.tick)
     }
 
     /// The hits the script landed, latest first, for the player's `set_hits` (M6 A8): presentation's alone,

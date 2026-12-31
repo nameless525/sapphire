@@ -124,8 +124,8 @@ use sapphire_core::cvar::{AnyCvar, Cvar};
 
 pub use budget::{BudgetTier, CpuStage, CpuStages, budget_use, format_bytes, format_ms};
 pub use combat::{
-    ActorSnapshot, COMBAT_VIEW_CVARS, CombatSnapshot, IntentSnapshot, MoveSnapshot, RecorderControls,
-    RecorderRequest, RecorderSnapshot, RecorderState, TrackSnapshot,
+    ActorSnapshot, COMBAT_VIEW_CVARS, CombatSnapshot, IntentSnapshot, MoveSnapshot, PropsSnapshot,
+    RecorderControls, RecorderRequest, RecorderSnapshot, RecorderState, TrackSnapshot,
 };
 pub use counts::{CountRowView, groups as count_groups};
 pub use effects::EffectControls;

@@ -1,0 +1,23 @@
+// A prop slipping over what it lies on (M7 D3b), looped on the prop for as long as it does. `momentum`, in kg m/s, is how loud, and `speed`, in m/s,
+// how fast it goes round. Nobody has listened to it: it's a placeholder, and a recording replaces it.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Sound("6399e378-d1b3-4c68-ad6b-2a01a539f25e"), // generated/props/scrape
+        volume_db: (-10.0, -10.0),
+        attenuation: Some((near: 1.0, far: 20.0, curve: Inverse)),
+        bus: Sfx,
+        hitstop: Freeze,
+        priority: 36,
+        looped: true,
+        curves: [
+            (
+                on: "momentum",
+                target: Volume,
+                points: [(at: 0.0, value: -60.0), (at: 6.0, value: -24.0), (at: 60.0, value: -8.0), (at: 240.0, value: 0.0)],
+            ),
+            (on: "speed", target: Pitch, points: [(at: 0.2, value: 0.7), (at: 2.0, value: 1.0), (at: 6.0, value: 1.35)], default: 1.0),
+        ],
+    ),
+)

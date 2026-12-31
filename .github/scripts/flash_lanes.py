@@ -35,8 +35,6 @@ NO_FRAME = (
     "clippy.toml",
     "deny.toml",
     "bench/*",
-    # Groups of characters, which no build links yet (M7 I5). The graph test asks for this line to go the day one does.
-    "crates/sapphire_interaction/*",
     # The packaging's files: `game_app`'s build reads `identity.toml` and `patch.toml`, and the sandbox includes
     # `identity.toml`, but only the bundle's id, name and patch host, which reach no judged frame. The graph test
     # sees crates only, so this one is held by that reading.

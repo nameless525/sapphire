@@ -30,11 +30,11 @@ use sapphire_audio::{Emitter, EmitterId, HeardLine, LineKey};
 use sapphire_camera::{CameraDirector, CameraTuning, ShakeId, ShakeStack};
 use sapphire_core::Name;
 use sapphire_cues::{
-    CueDispatcher, CueMarks, CueStats, CueStep, CueTable, CueTableError, RumbleSink, ShakeSink, Stand,
-    Underfoot, actor_emitter, contacts_of, emitter_of, music_phases, owner_of,
+    CueDispatcher, CueMarks, CueStats, CueStep, CueTable, CueTableError, HeardProp, MAX_RUBS, PropRubs,
+    RumbleSink, ShakeSink, Stand, Underfoot, actor_emitter, contacts_of, emitter_of, music_phases, owner_of,
 };
 use sapphire_ecs::prelude::WorldClock;
-use sapphire_gameplay::{About, ActorId, ActorView, CueEvent, CueFrom, HitCue, RunKey, Simulation};
+use sapphire_gameplay::{About, ActorId, ActorView, CueEvent, HitCue, Prop, RunKey, Simulation};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_physics::RayTally;
 use sapphire_platform::{GamepadId, Platform};
@@ -43,6 +43,7 @@ use sapphire_sequencer::FiredCue;
 use sapphire_time::{Stopwatch, TICK_HZ};
 use sapphire_vfx::{EffectLibrary as VfxLibrary, MAX_PARTY, OwnerId, OwnerSteps, VfxBudget, VfxWorld};
 use sapphire_world::screen_effects::{EffectLibrary as ScreenLibrary, EffectStack};
+use sapphire_zone::SurfaceMap;
 
 use crate::elements::Elements;
 use crate::trails::BladeTrails;
@@ -98,6 +99,9 @@ pub(crate) enum CueStage<'a> {
         fighters: &'a [Option<ActorView>],
         player_blade: bool,
         elements: Elements<'a>,
+        /// What the zone's props are made of, while the simulation is in the zone on stage. `None` while it's elsewhere, or
+        /// for a stage with no props: none is heard then (M7 D3b).
+        props: Option<&'a SurfaceMap>,
     },
 }
 
@@ -256,8 +260,7 @@ const FOOTED: usize = 16;
 /// presentation plays and judged a foot's markers this frame, so its plants are heard from those. A fixed body is
 /// never footed.
 fn plays(cue: &CueEvent, footed: &[ActorId]) -> bool {
-    let CueFrom::Actor(actor) = cue.from;
-    cue.cue != Name::new(STEP) || !footed.contains(&actor)
+    cue.cue != Name::new(STEP) || !cue.from.actor().is_some_and(|actor| footed.contains(&actor))
 }
 
 /// The requested dev loads, independent of which optional names the current library can resolve.
@@ -325,6 +328,8 @@ pub struct CueShow {
     dispatcher: CueDispatcher,
     /// The cues no document names: a perfect dodge's window and a named phase, for their marks (M4 A5).
     marks: CueMarks,
+    /// The props heard sliding and rolling (M7 D3b).
+    rubs: PropRubs,
     world: VfxWorld,
     trails: BladeTrails,
     shakes: OrbitShakes,
@@ -427,6 +432,7 @@ impl CueShow {
             table,
             dispatcher,
             marks: CueMarks::default(),
+            rubs: PropRubs::default(),
             trails: BladeTrails::new(&effects),
             world: VfxWorld::new(effects, budget, SEED),
             shakes: OrbitShakes { stack: ShakeStack::new(SEED), tuning },
@@ -493,7 +499,7 @@ impl CueShow {
     /// Reserves actor-owned presentation storage before the first fixed step.
     pub(crate) fn prepare(&mut self, sim: &Simulation) {
         let capacity = sim.world().resource::<sapphire_gameplay::ActorRequests>().capacity() as usize;
-        self.emitters.reserve(capacity.saturating_sub(self.emitters.len()));
+        self.emitters.reserve((capacity + MAX_RUBS).saturating_sub(self.emitters.len()));
         self.dispatcher.reserve_actors(capacity);
         self.marks.reserve_actors(capacity);
     }
@@ -539,21 +545,31 @@ impl CueShow {
         }
         self.presented = Some((run, tick));
         let stopwatch = Stopwatch::start();
-        let (stand, shakes, fighters, player_blade, elements): (Option<Vec3>, &mut dyn ShakeSink, _, _, _) =
-            match stage {
-                CueStage::OneCharacter { stand } => {
-                    (Some(stand), &mut self.shakes, &[][..], false, Elements::default())
-                }
-                CueStage::Actors { director: Some(director), fighters, player_blade, elements } => {
-                    (None, director, fighters, player_blade, elements)
-                }
-                CueStage::Actors { director: None, fighters, player_blade, elements } => {
-                    (None, &mut self.shakes, fighters, player_blade, elements)
-                }
-            };
+        // One character plays every actor's part, on a stage with no zone of its own to have props.
+        let (stand, director, fighters, player_blade, elements, props) = match stage {
+            CueStage::OneCharacter { stand } => {
+                (Some(stand), None, &[][..], false, Elements::default(), None)
+            }
+            CueStage::Actors { director, fighters, player_blade, elements, props } => {
+                (None, director, fighters, player_blade, elements, props)
+            }
+        };
+        let shakes: &mut dyn ShakeSink = match director {
+            Some(director) => director,
+            None => &mut self.shakes,
+        };
         let stand_of = |id| standing(sim, id, stand).map(|at| at.tinted(elements.tint(sim, id)));
-        let mut step =
-            CueStep { vfx: &mut self.world, screen, presets, shakes, view_projection, stand_of: &stand_of };
+        let surface_of = |prop, surfaces: &SurfaceMap| surfaces.prop(sim.prop_name(prop)?.as_u64());
+        let prop_of = |prop| props.map(|surfaces| HeardProp { surface: surface_of(prop, surfaces) });
+        let mut step = CueStep {
+            vfx: &mut self.world,
+            screen,
+            presets,
+            shakes,
+            view_projection,
+            stand_of: &stand_of,
+            prop_of: &prop_of,
+        };
         // A move's `step` for a fighter whose pose judged its feet is heard from those (M6 A6), never twice.
         let footed = &self.footed;
         let cues = sim
@@ -603,6 +619,9 @@ impl CueShow {
             let emitter = actor_emitter(&actor);
             Emitter { position: stand.unwrap_or(emitter.position), ..emitter }
         }));
+        let heard = if props.is_some() { sim.props() } else { &[] };
+        let surface = |prop: &Prop| props.and_then(|surfaces| surface_of(prop.id, surfaces));
+        self.rubs.step(heard.iter(), surface, &mut self.dispatcher, &mut self.emitters);
         self.world_time_scale = sim.world().resource::<WorldClock>().0.effective_scale();
         let (phase, instead) = music_phases(sim);
         self.music_phase = Some(phase);
@@ -631,6 +650,7 @@ impl CueShow {
             shakes,
             view_projection: Mat4::IDENTITY,
             stand_of: &|_| None,
+            prop_of: &|_| None,
         };
         let said_before = self.dispatcher.said().len();
         for cue in fired {
@@ -967,13 +987,15 @@ impl CueShow {
         self.stepping = Duration::ZERO;
     }
 
-    /// What this frame's steps asked of the audio system.
+    /// What this frame's steps asked of the audio system. Whether one was held is [`FightShow`](crate::fight::FightShow)'s
+    /// to say.
     pub(crate) fn sounds(&self) -> CueSounds<'_> {
         CueSounds {
             requests: self.dispatcher.sounds(),
             lines: self.dispatcher.lines(),
             speech: None,
             emitters: &self.emitters,
+            held: false,
             controlled: self.controlled,
             world_time_scale: self.world_time_scale,
             started_over: self.started_over,
@@ -1062,7 +1084,7 @@ impl CueShow {
     /// Gets ready for this many fighters, the player among them: see [`BladeTrails::stand_by`].
     pub(crate) fn stand_by(&mut self, fighters: usize) {
         self.trails.stand_by(fighters);
-        self.emitters.reserve(fighters);
+        self.emitters.reserve(fighters + MAX_RUBS);
         self.dispatcher.stand_by(fighters);
     }
 
@@ -1076,6 +1098,7 @@ impl CueShow {
         self.shakes.stack = ShakeStack::new(SEED);
         self.dispatcher.start_over();
         self.marks.start_over();
+        self.rubs = PropRubs::default();
         self.emitters.clear();
         self.controlled = None;
         self.world_time_scale = 1.0;
@@ -1185,6 +1208,8 @@ fn on_stage(event: CueEvent, sim: &Simulation, stand: Vec3) -> CueEvent {
         About::Nothing => About::Nothing,
         About::Hit(hit) => About::Hit(moved(hit)),
         About::Outcome(hit) => About::Outcome(moved(hit)),
+        // The one character's stage has no props.
+        about @ (About::PropHit(_) | About::PropLanded(_)) => about,
     };
     CueEvent { about, ..event }
 }
@@ -1220,7 +1245,7 @@ fn lay_on(
 #[cfg(test)]
 mod tests {
     use sapphire_cues::Side;
-    use sapphire_gameplay::HitOutcome;
+    use sapphire_gameplay::{CueFrom, HitOutcome};
     use sapphire_moves::Weight;
     use sapphire_stage::audio::RUNNING;
     use sapphire_time::{SimDuration, SimTime};
@@ -1794,6 +1819,7 @@ mod tests {
                     fighters: &[None; 2],
                     player_blade: false,
                     elements: Elements::default(),
+                    props: None,
                 };
                 show.step(&sim, &mut screen, &presets, Mat4::IDENTITY, stage);
                 let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
@@ -2023,6 +2049,7 @@ mod tests {
                 fighters: &[],
                 player_blade: false,
                 elements: Elements::default(),
+                props: None,
             };
             show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
             let own = emitter_of(sim.party().active().expect("an active party member"));
@@ -2033,6 +2060,72 @@ mod tests {
             let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
         }
         panic!("the replay did not change the controlled fighter");
+    }
+
+    /// The cooper's yard, played as its script plays it: what its document says a prop is made of is what its sound is told.
+    /// While the zone on stage is another one, none is heard, and a run that starts over keeps no loop.
+    #[test]
+    fn the_yards_props_sound_of_what_theyre_made_of() {
+        use std::collections::BTreeSet;
+
+        use sapphire_audio::{ParameterValue, SURFACE};
+        use sapphire_gameplay::replay::{Recording, SCENARIOS, find_scenario, find_script};
+        use sapphire_zone::{PropKind, SurfaceMap, Zone, ZoneDocument, ZoneGeometry};
+
+        const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../content/zones/coopers_yard/");
+        let read = |file: &str| std::fs::read_to_string(format!("{FOLDER}{file}")).expect("there");
+        let document = ZoneDocument::from_ron(&read("coopers_yard.zone.ron")).expect("reads");
+        let prop_kinds = (document.prop_kinds().into_iter())
+            .map(|kind| PropKind::from_ron(&read(kind)).expect("reads"))
+            .collect();
+        let zone = document.cook(ZoneGeometry { prop_kinds, ..ZoneGeometry::default() }).expect("cooks");
+        let bytes = zone.to_cooked().expect("writes");
+        let made_of = &Zone::read(&bytes).expect("reads back").presentation.props;
+        let surfaces = SurfaceMap::default().with_props(made_of);
+
+        let scenario = find_scenario(&SCENARIOS, "coopers-yard").expect("listed");
+        let script = find_script("coopers-yard").expect("listed");
+        let presets = ScreenLibrary::default_effects();
+        // What sounds of props the yard asked for in `ticks`, by what they say they're made of, and the most loops at once and
+        // at the end.
+        let play = |on_stage: bool, ticks: u32, show: &mut CueShow| {
+            let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+            let mut run = Recording::new(scenario, scenario.config).expect("starts");
+            let (mut kinds, mut most, mut loops) = (BTreeSet::new(), 0, 0);
+            for tick in 1..=ticks {
+                run.run_script(script, tick).expect("runs");
+                let sim = run.simulation();
+                let stage = CueStage::Actors {
+                    director: None,
+                    fighters: &[],
+                    player_blade: false,
+                    elements: Elements::default(),
+                    props: on_stage.then_some(&surfaces),
+                };
+                show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
+                let sounds = show.sounds();
+                for request in sounds.requests {
+                    if let Some(ParameterValue::Case(surface)) = request.parameters.get(SURFACE) {
+                        kinds.insert(surface);
+                    }
+                }
+                loops = sounds.emitters.len() - sim.actors().count();
+                most = most.max(loops);
+                let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+            }
+            (kinds, most, loops)
+        };
+        let mut show = CueShow::new(VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+        // Until the crate's being pushed.
+        let named = |names: &[&str]| names.iter().map(|&name| Name::new(name)).collect::<BTreeSet<_>>();
+        let (kinds, most, loops) = play(true, 150, &mut show);
+        assert_eq!(kinds, named(&["wicker", "wood"]));
+        assert!(most <= MAX_RUBS && loops > 0, "the crate slides still: {loops} of {most}");
+        // Another run: nothing slides in its first step.
+        assert_eq!(play(true, 1, &mut show).2, 0, "nothing of the last run's is left");
+
+        let mut elsewhere = CueShow::new(VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+        assert_eq!(play(false, 150, &mut elsewhere), (BTreeSet::new(), 0, 0));
     }
 
     /// In the arena a cue lands where the simulation has its actor, no shake goes near the orbit camera's
@@ -2055,6 +2148,7 @@ mod tests {
                     fighters: &[],
                     player_blade: false,
                     elements: Elements::default(),
+                    props: None,
                 };
                 show.step(&sim, &mut screen, &presets, Mat4::IDENTITY, stage);
             }
@@ -2115,13 +2209,19 @@ mod tests {
         let mut seen = Vec::new();
         while player.step() {
             let sim = player.simulation();
-            let stage = CueStage::Actors { director: None, fighters: &[], player_blade: false, elements };
+            let stage = CueStage::Actors {
+                director: None,
+                fighters: &[],
+                player_blade: false,
+                elements,
+                props: None,
+            };
             show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
             let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
             let mut frame = VfxFrame::default();
             show.write(&mut frame, 1.0);
             for cue in sim.cues().filter(|cue| cue.about.hit_behind().is_some()) {
-                let CueFrom::Actor(by) = cue.from;
+                let by = cue.from.actor().expect("an actor's");
                 let tint = elements.tint(sim, by);
                 let in_it =
                     |color: Vec3| color.length() > 0.0 && color.normalize().dot(tint.normalize()) > 0.9999;
@@ -2160,13 +2260,14 @@ mod tests {
                     fighters: &[],
                     player_blade: false,
                     elements: Elements::default(),
+                    props: None,
                 };
                 screen.clear();
                 show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
                 let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
                 let mut on = [false; 2];
                 for cue in sim.cues() {
-                    let CueFrom::Actor(by) = cue.from;
+                    let by = cue.from.actor().expect("an actor's");
                     let hit = cue.about.hit_behind();
                     let subject = hit.map_or(by, |hit| hit.target);
                     let theirs = usize::from(Elements::side(sim, subject) != Some(Side::Ours));
@@ -2220,6 +2321,7 @@ mod tests {
                     fighters: &[],
                     player_blade: false,
                     elements: Elements::default(),
+                    props: None,
                 };
                 shows[index].step(sim, &mut screens[index], &presets, Mat4::IDENTITY, stage);
                 let _ = shows[index].end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
@@ -2248,7 +2350,7 @@ mod tests {
                 false
             });
             for cue in sim.cues().filter(|cue| cue.cue == Name::new("telegraph")) {
-                let CueFrom::Actor(by) = cue.from;
+                let by = cue.from.actor().expect("an actor's");
                 if let Some(current) = sim.actor(by).and_then(|view| view.moves.current) {
                     winding.push((by, current.serial, false));
                 }
@@ -2283,6 +2385,7 @@ mod tests {
                     fighters: &[],
                     player_blade: false,
                     elements: Elements::default(),
+                    props: None,
                 };
                 show.step(sim, screen, &presets, Mat4::IDENTITY, stage);
                 if !show.sounds().requests.is_empty() {
@@ -2362,6 +2465,7 @@ mod tests {
                 fighters: &[],
                 player_blade: false,
                 elements: Elements::default(),
+                props: None,
             };
             show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
             if crossed || sim.cues().any(|cue| cue.cue == Name::new("enraged")) {
@@ -2593,6 +2697,7 @@ mod tests {
             shakes: &mut fired,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| None,
         };
         show.dispatcher.read_step(tick, [event], &mut step);
         fired.0
@@ -2695,6 +2800,7 @@ mod tests {
                 fighters: &[],
                 player_blade: false,
                 elements: Elements::default(),
+                props: None,
             };
             show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
             if sim.cues().any(|cue| cue.from == CueFrom::Actor(boss) && cue.cue == enraged) {

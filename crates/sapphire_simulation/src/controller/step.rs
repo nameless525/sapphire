@@ -2,7 +2,8 @@
 
 use sapphire_math::{Quat, Vec2, Vec3, det};
 use sapphire_physics::{
-    BodyId, Group, HitTarget, MoveHit, MoveOptions, MoveOutcome, PhysicsWorld, Pose, QueryFilter, WorldError,
+    BodyId, Group, HitTarget, MoveHit, MoveOptions, MoveOutcome, PhysicsWorld, Pose, QueryFilter, UNDERFOOT,
+    WorldError,
 };
 use sapphire_time::SimDuration;
 use sapphire_zone::{WaterSample, WaterSurface};
@@ -16,7 +17,7 @@ use super::{
 };
 use super::{climb, glide, horizontal, swim, tires};
 use crate::movement::ActorTransform;
-use crate::props::{Met, STANDS, prop_of};
+use crate::props::{Met, prop_of};
 
 /// Moves one tick may make, each after turning along what the last one hit.
 const MAX_SLIDES: usize = 4;
@@ -50,9 +51,9 @@ const RISING: f32 = 0.01;
 /// Dividing by a surface's upward part stops meaning anything below this.
 const MIN_UPWARD: f32 = 0.05;
 
-/// What a ray for ground can stop on: other characters aren't ground, and a heavy prop is.
+/// What a ray for ground can stop on: what a foot does, and what only characters meet. Other characters aren't ground.
 fn ground_filter() -> QueryFilter {
-    QueryFilter::new(Group::World | Group::CharacterBlocker | STANDS)
+    QueryFilter::new(UNDERFOOT | Group::CharacterBlocker)
 }
 
 /// Runs one character for one tick of its owner's clock. A body that isn't in `world`, or isn't a

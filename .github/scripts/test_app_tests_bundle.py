@@ -226,7 +226,7 @@ class AppTestsBundleTests(unittest.TestCase):
         self.stub("walked the ward with no hitch\n")
         self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored"]), 0)
 
-    def fixture_tests_only(self):
+    def fixture_tests_only(self, with_symbols=False):
         """The GPU tests' bundle: an integration test and a library's unit tests, with no sandbox or cook."""
         self.fixture()
         (self.workspace / "target/debug/deps/sapphire_render-0a1b2c3d").write_bytes(b"unit test bytes")
@@ -239,7 +239,8 @@ class AppTestsBundleTests(unittest.TestCase):
             self.message("crates/sapphire_core", "sapphire_core", None, kind=("lib",)),
         ]
         self.messages.write_text("\n".join(lines) + "\n")
-        return app_tests_bundle.create(self.workspace, self.archive, self.commit, [self.messages], tests_only=True)
+        return app_tests_bundle.create(
+            self.workspace, self.archive, self.commit, [self.messages], tests_only=True, with_symbols=with_symbols)
 
     def test_tests_only_carries_unit_and_integration_tests_and_nothing_else(self):
         expected = self.fixture_tests_only()
@@ -257,6 +258,35 @@ class AppTestsBundleTests(unittest.TestCase):
         self.assertEqual((self.consumer / "target/debug/deps/sapphire_render-0a1b2c3d").read_bytes(), b"unit test bytes")
         self.assertFalse((self.consumer / "target/debug/sapphire_sandbox").exists())
         self.assertFalse((self.consumer / "target/content").exists())
+
+    def test_symbols_travel_beside_their_tests_and_a_missing_one_is_an_error(self):
+        without = self.fixture_tests_only()
+        pdbs = {app_tests_bundle.symbols(test["path"]) for test in without["tests"].values()}
+        self.assertIn("target/debug/deps/sapphire_render-0a1b2c3d.pdb", pdbs)
+        for pdb in pdbs:
+            (self.workspace / pdb).write_bytes(b"symbols")
+        # Another build's.
+        (self.workspace / "target/debug/deps/sapphire_render-99999999.pdb").write_bytes(b"old symbols")
+        self.assertEqual(self.fixture_tests_only()["files"], without["files"])
+        expected = self.fixture_tests_only(with_symbols=True)
+        self.assertEqual(set(expected["files"]) - set(without["files"]), pdbs)
+        self.assertEqual(app_tests_bundle.unpack(self.consumer, self.archive, self.commit), expected)
+        self.assertEqual((self.consumer / "target/debug/deps/sapphire_render-0a1b2c3d.pdb").read_bytes(), b"symbols")
+        (self.workspace / "target/debug/deps/sapphire_render-0a1b2c3d.pdb").unlink()
+        with self.assertRaisesRegex(ValueError, r"Missing or invalid app test input: .*sapphire_render-0a1b2c3d\.pdb"):
+            self.fixture_tests_only(with_symbols=True)
+
+    def test_tests_only_refuses_symbols_of_no_test(self):
+        self.fixture_tests_only()
+        name = "target/debug/deps/sapphire_render-99999999.pdb"
+        def mutate(entries):
+            metadata, encoded = entries[0]
+            manifest = json.loads(encoded)
+            data = b"old symbols"
+            manifest["files"][name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "mode": 0o644}
+            return [(metadata, json.dumps(manifest).encode())] + entries[1:] + [(tarfile.TarInfo(name), data)]
+        self.rewrite(mutate)
+        self.assert_refused()
 
     def test_tests_only_refuses_the_sandbox_or_the_cook(self):
         for name in (*app_tests_bundle.BINARIES, "target/content/desktop/shared.spack"):

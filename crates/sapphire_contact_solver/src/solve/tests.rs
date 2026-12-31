@@ -11,7 +11,7 @@ use sapphire_math::det::quat_from_axis_angle;
 use super::*;
 use crate::common::{
     Dice, Scene, Side, apart, cases, fingers, foot_under_way, goal, hand_on_a_shin, hand_slides, hand_turned,
-    handshake, heap, mirrored, on, palm_turned, ring_of_six, turn,
+    handshake, heap, huddle, mirrored, on, palm_turned, playing, ring_of_six, turn,
 };
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit, Why};
@@ -64,17 +64,23 @@ fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
     }
 }
 
+/// The longest way that the step moves anything, with a turn counted `arm` a radian.
+fn longest(work: &Work<f64>, arm: f32) -> f64 {
+    work.lengths(arm.into()).into_iter().fold(0.0, f64::max)
+}
+
 /// `work` after `iterations` more, whether it had settled or not. Gives how far the last step went, in metres.
 fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
-    let (mut omega, mut ended) = (1.0, Ended::default());
+    let mut ended = Ended::default();
+    let mut went = [STEP_ABSURD.into(); MEMBERS];
     work.spare = usize::MAX;
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
-        (omega, _) = work.go(omega, 0, &mut ended).expect("a step");
-        assert!(!ended.gave_up, "{ended:?}");
+        work.go(0, &[Began::default(); MEMBERS], &mut ended, &mut went).expect("a step");
+        assert!(ended.gave_up == 0, "{ended:?}");
     }
-    work.length(SETTLED_ARM.into())
+    longest(work, SETTLED_ARM)
 }
 
 /// Every case, and what none of them has: two whole frames that meet, a palm turned so far that the hand's twist is at
@@ -249,7 +255,7 @@ fn the_matrix_solves_its_rows() {
                 }
             }
             // And the rows are told what their goal's weight leaves open.
-            assert!(work.press());
+            assert_eq!(work.press(), 0);
             let goals = work.rows.of_goals();
             for (at, row) in work.rows.list[..goals].iter().enumerate().filter(|(_, row)| row.on) {
                 let wanted = loose(&work, at);
@@ -286,6 +292,20 @@ fn a_contact_gives_way_by_its_kind() {
             let left = size(|row| row.error) / size(|row| row.pull) / give;
             assert!((left / wanted - 1.0).abs() < 0.02, "{kind:?}: {left:e}, not {wanted:e}");
         }
+    }
+}
+
+/// A grip pulls with 3 at most, however far it is, and with a third of that at a third of its weight: from 30 m off it
+/// comes near that and no nearer.
+#[test]
+fn a_hold_out_of_reach_pulls_as_hard_as_it_may() {
+    for (apart, weight, least) in [(3.0, 1.0, 0.997), (30.0, 1.0 / 3.0, 0.9)] {
+        let work = after(&handshake(apart, weight), 200);
+        let goals = work.rows.of_goals();
+        // Three for the hands' place, and two for how the palms face.
+        let pulls = work.rows.list[goals - 5..goals - 2].iter().map(|row| row.pull * row.pull);
+        let share = pulls.sum::<f64>().sqrt() / (3.0 * f64::from(weight));
+        assert!((least..1.0033).contains(&share), "{apart} m, at {weight}: {share} of it");
     }
 }
 
@@ -353,7 +373,7 @@ fn a_limit_only_pushes() {
 fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     let mut work = after(&handshake(0.75, 1.0), 0);
     work.set_out();
-    assert!(work.press());
+    assert_eq!(work.press(), 0);
     let first = work.step.clone();
     let scaled = |by: f64| {
         let mut moves = first.clone();
@@ -364,24 +384,26 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
         moves
     };
     let [least, most] = RELAXATION.map(f64::from);
-    work.last = first.clone();
+    let last = |step: &[Moves<f64>], taken| step.iter().map(|moves| Some((*moves, taken))).collect();
+    work.last = last(&first, 1.0);
     for (next, wanted) in
         [(3.0, most), (1.2, most), (0.8, most), (-0.5, 1.0 / 1.5), (-1.0, 0.5), (-9.0, least)]
     {
         work.step = scaled(next);
-        let taken = work.relaxation(1.0);
+        let taken = work.relaxation(&Parts::of(&work.rows.list))[0];
         assert!((taken - wanted).abs() < 1e-6, "{next} times the last: {taken}, not {wanted}");
     }
 
     // Twice as long as one may be: half of it is taken, and of the same way back half as much again.
     work.step = scaled(1.0);
-    let long = 2.0 * f64::from(STEP_MOVE) / work.length((STEP_MOVE / STEP_TURN).into());
+    let long = 2.0 * f64::from(STEP_MOVE) / longest(&work, STEP_MOVE / STEP_TURN);
     work.step = scaled(long);
-    let taken = work.take_step(1.0);
-    work.last = work.step.clone();
+    let parts = Parts::of(&work.rows.list);
+    let taken = work.take_step(&parts, [1.0; MEMBERS], &[Began::default(); MEMBERS]).shares[0];
+    work.last = last(&work.step, taken);
     assert!((taken - 0.5).abs() < 1e-6, "{taken}");
     work.step = scaled(-long);
-    let back = work.relaxation(taken);
+    let back = work.relaxation(&parts)[0];
     assert!((back - 0.25).abs() < 1e-6, "{back}");
 }
 
@@ -425,6 +447,35 @@ fn what_makes_way_for_a_crossed_pair_is_counted() {
     assert!(wide.left_out == 0 && tight.left_out > 0, "{wide:?} and {tight:?}");
 }
 
+/// Whoever goes on is as stiff in the first step as at the end of the last solve, also when that step is taken back for what
+/// it would take through each other. Only where somebody comes from their clip is it worked out anew by then.
+#[test]
+fn a_first_step_taken_back_leaves_who_goes_on_as_stiff() {
+    let scene = huddle(4, 0.6, 0.3);
+    let stiff = |work: &Work<f64>| -> Vec<_> {
+        work.eases.iter().map(|eases| (eases.root.to_bits(), eases.turns.map(f64::to_bits))).collect()
+    };
+    let mut taken_back = 0;
+    for tick in (0..60).step_by(5) {
+        let mut work = after(&scene, 8);
+        let starts = (0..4).map(|m| Some(work.start(m))).collect();
+        // Clips that go so far in one tick make for a long step.
+        Scene { starts, ..playing(&scene, tick) }.problem(1, |problem| {
+            work.take(problem).expect("it's taken in");
+            let before = stiff(&work);
+            work.run(0);
+            let listed = work.rows.list.len();
+            work.take(problem).expect("it's taken in");
+            work.run(1);
+            assert_eq!(stiff(&work), before, "{tick}");
+            // What it would take through each other got rows, and what those want was then worked out as well. The list
+            // of rows itself is made anew after the step.
+            taken_back += usize::from(work.wanted.len() > listed);
+        });
+    }
+    assert!(taken_back > 2, "only {taken_back} were taken back");
+}
+
 /// The list of pairs is made anew as bodies go: two who come together half a centimetre at a time from beyond it are found,
 /// though no such step could take them through each other.
 #[test]
@@ -457,6 +508,10 @@ fn a_pose_stands_still_when_little_way_is_left() {
     }
     assert!(!stands_still(1.0, 3.0 * short, 100.0), "a long one isn't still, however it shrank");
     assert!(stands_still(1.0, 0.0, 0.0), "nothing moves");
+    // What rounding leaves of somebody who has arrived. It's as long each time.
+    let least = f64::from(SETTLED_WAY) / 255.0;
+    assert!(stands_still(1.0, 0.9 * least, 0.5 * least), "a whole solve of such steps comes to little");
+    assert!(!stands_still(1.0, 1.1 * least, least), "one of longer ones may not");
 }
 
 /// Two or three near each other, in poses that nobody made for it, who hold each other at places drawn by lot, some of
@@ -504,7 +559,7 @@ fn the_rows_that_push_are_found() {
             scene.problem(iterations, |problem| single.take(problem)).expect("it's taken in");
             single.spare = 2000;
             let ended = single.run(iterations);
-            assert!(!ended.gave_up, "{k}");
+            assert!(ended.gave_up == 0, "{k}");
             assert!(ended.settled || ended.iterations == iterations, "{k}: {ended:?}");
             let mut double = Work::<f64>::new(Room::EIGHT);
             scene.problem(iterations, |problem| double.take(problem)).expect("it's taken in");

@@ -167,6 +167,7 @@ impl Fight {
             shakes: &mut self.camera,
             view_projection: Mat4::IDENTITY,
             stand_of: &stand_of,
+            prop_of: &|_| None,
         };
         self.cues.read_step(sim.tick(), sim.cues(), &mut step);
         let player = self.player.cast().first().map(|&id| sim.party().on_field(id));

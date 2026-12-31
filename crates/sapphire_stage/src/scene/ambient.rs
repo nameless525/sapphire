@@ -1139,7 +1139,9 @@ impl Scene {
             let mut listed = Listed::standing(entity, root);
             listed.draw_at_root(&mut transform);
             stats.characters += 1;
-            let clock = LevelClock { tick: ticks.max(0.0) as u64, place: person.index, cut: !person.posed };
+            listed.ticks = Some(ticks + crowd.people[person.index as usize].clock);
+            listed.cut = !person.posed;
+            let clock = LevelClock { tick: ticks.max(0.0) as u64, place: person.index, cut: listed.cut };
             listed.pace = levels.pace(driver.level_mut(), root, &figure, clock);
             springs += u32::from(driver.has_springs());
             list.add(listed);

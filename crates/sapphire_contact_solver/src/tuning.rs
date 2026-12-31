@@ -116,6 +116,11 @@ pub(crate) const LET_GO: f32 = 1e-3;
 pub(crate) const TAKE_UP: f32 = 5e-5;
 /// From a cold start it's taken up at once when it has less room than this, in metres or radians.
 pub(crate) const TOUCHING: f32 = 1e-6;
+/// How many pairs that push a member's start remembers. The softest that there's no room for begin anew. In the held poses
+/// of six shipped bodies, up to eight people with clips playing, no member had more than 19.
+pub(crate) const MOST_PUSHES: usize = 24;
+/// How many obstacles that push it remembers.
+pub(crate) const MOST_OBSTACLES: usize = 4;
 /// How often a whole solve may solve its rows again with others in force: this often, and so much more an iteration and a
 /// member. The same groups took at most 137 of 160 in four iterations and 158 of 192 in eight, both for eight people.
 pub(crate) const SPARE_ROUNDS: usize = 64;

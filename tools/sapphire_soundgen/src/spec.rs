@@ -90,6 +90,9 @@ pub enum Part {
     /// A thunderclap (M6 W8b): a crack, then a low rumble rolling a few times as it dies away by the stem's end, its
     /// noise and its rolls from `seed`. A lightning strike's one-shot.
     Thunder(Thunder),
+    /// Wood rubbing over a floor (M7 D3b): a bed's softened noise that catches again and again, with a hollow knock at
+    /// each catch. A crate's scrape, or a barrel's rolling. Its loop has no seam.
+    Rub(Rub),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -153,6 +156,21 @@ pub struct Bed {
 #[serde(deny_unknown_fields)]
 pub struct Thunder {
     /// The noise's and the rolls' seed, not 0.
+    pub seed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rub {
+    /// The noise's corner, in hertz: high for wood dragged over stone, low for a barrel's rumble.
+    pub corner_hz: f64,
+    /// How many times a beat it catches: many for a scrape's chatter, few for the seams a barrel rolls over.
+    pub catches_per_beat: u32,
+    /// How loud the knock at each catch is beside the noise, from 0 (none) to 1.
+    pub knock: f64,
+    /// The knock's pitch, in hertz: a hollow body's is low.
+    pub knock_hz: f64,
+    /// The noise's and the catches' seed, not 0.
     pub seed: u64,
 }
 
@@ -394,6 +412,29 @@ impl Stem {
             }
             Part::Thunder(thunder) => {
                 if thunder.seed == 0 {
+                    return problem("sound.part.seed", "0 makes no noise");
+                }
+            }
+            Part::Rub(rub) => {
+                for (field, hz) in [("corner_hz", rub.corner_hz), ("knock_hz", rub.knock_hz)] {
+                    if !(hz.is_finite() && CORNER_RANGE.contains(&hz)) {
+                        let (least, most) = (CORNER_RANGE.start(), CORNER_RANGE.end());
+                        return problem(
+                            format!("sound.part.{field}"),
+                            format!("{hz} isn't from {least} to {most}"),
+                        );
+                    }
+                }
+                if !(1..=MAX_PER_BEAT).contains(&rub.catches_per_beat) {
+                    return problem(
+                        "sound.part.catches_per_beat",
+                        format!("{} isn't from 1 to {MAX_PER_BEAT}", rub.catches_per_beat),
+                    );
+                }
+                if !(rub.knock.is_finite() && (0.0..=1.0).contains(&rub.knock)) {
+                    return problem("sound.part.knock", format!("{} isn't from 0 to 1", rub.knock));
+                }
+                if rub.seed == 0 {
                     return problem("sound.part.seed", "0 makes no noise");
                 }
             }

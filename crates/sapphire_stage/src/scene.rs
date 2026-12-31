@@ -184,6 +184,7 @@ use crate::lookdev::{self, Shot, TownMeshes};
 use crate::orbit::OrbitCamera;
 #[cfg(feature = "samples")]
 use crate::outlines::{self, ROW};
+use crate::props::PropMeshes;
 use crate::rims::{self, Panel, RimKey, RimLayout, RimRigMeshes};
 #[cfg(feature = "samples")]
 use crate::shadow_party::{self, OTHERS};
@@ -735,6 +736,8 @@ pub struct Scene {
     /// which has the list.
     lines: Vec<Listed>,
     finished: Option<Finished>,
+    /// The characters who are joined together, and with whom.
+    joined: joined::Joined,
     /// The stage's own characters' share of a frame.
     own: own::OwnPass,
     /// The zone's ambient characters (M5 C10), boxed: a scene moves on the main thread.
@@ -829,6 +832,8 @@ pub struct Scene {
     /// The zone's floating instances riding the twin (M6 H5), the tier's nearest the eye. Boxed, so a scene keeps
     /// room on the main thread.
     floaters: Box<Floaters>,
+    /// What the zone's props are drawn by (M7 D3b).
+    prop_meshes: PropMeshes,
     /// The rings a swimmer leaves on the water, and its splashes (M6 W5), the tier's that show most. Boxed, as the
     /// floaters are.
     wakes: Box<Wakes>,
@@ -1111,6 +1116,7 @@ impl Scene {
             anim_stats: AnimStats::default(),
             lines: Vec::new(),
             finished: None,
+            joined: joined::Joined::default(),
             own: own::OwnPass::default(),
             ambient: Box::default(),
             spring_quality: SpringQuality::DESKTOP_HIGH,
@@ -1164,6 +1170,7 @@ impl Scene {
             water_stamp: 0,
             water_stats: WaterTwinStats::default(),
             floaters: Box::default(),
+            prop_meshes: PropMeshes::default(),
             wakes: Box::default(),
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
@@ -2332,6 +2339,7 @@ impl Scene {
     /// as it stands, with its turntable gone, since root motion writes its transform now. The clip
     /// runs on its clock: hitstop and pause freeze its pose.
     pub fn play_clip(&mut self, player: ClipPlayer) {
+        self.leave_partner();
         self.graph_show = None;
         self.character_plays_graph = false;
         self.character_waits = false;
@@ -2507,6 +2515,7 @@ impl Scene {
     /// simulation says ([`crate::anim_graph`]): from its transform as it stands, with its turntable gone,
     /// since its actor places it now.
     pub fn play_graph(&mut self, driver: GraphDriver, show: GraphShow) {
+        self.leave_partner();
         let figure = self.figure;
         let character = self.character;
         let world = self.ecs.world_mut();
@@ -2631,6 +2640,9 @@ impl Scene {
                 return;
             }
         };
+        if character_changed {
+            self.leave_partner();
+        }
         let in_use = self.clips_in_use(Some(self.character));
         if let Err(error) = content.hold_graph_clips(&[(GraphKey::playable(kind), &in_use)]) {
             tracing::warn!(target: LOG_TARGET, %error, "the character's graph lost a clip");
@@ -3228,6 +3240,7 @@ impl Scene {
     /// stands and what it does each frame, and which evaluates it. The character takes in new versions of
     /// itself and of its graph from then on, as it does with [`Self::play_graph`].
     pub fn pose_character_by_graph(&mut self, driver: GraphDriver) {
+        self.leave_partner();
         let figure = self.figure;
         let mut character = self.ecs.world_mut().entity_mut(self.character);
         character.remove::<ClipPlayer>();
@@ -3404,7 +3417,7 @@ impl Scene {
     /// It's said between frames. A debug build panics if anyone is listed or posed, who'd be on the old one: in a
     /// release build they stay there until the next frame.
     pub fn stand_on(&mut self, place: &PhysicsWorld) {
-        self.ground_to_change().stand_on(place);
+        to_change(&mut self.ground).stand_on(place);
     }
 
     /// Gives each of the ground's colliders the height field beside it, between frames as [`Self::stand_on`]: a terrain
@@ -3414,16 +3427,7 @@ impl Scene {
         if cells.is_empty() {
             return Ok(());
         }
-        self.ground_to_change().edit(cells)
-    }
-
-    /// The ground, for a change to it. No frame has it between two.
-    fn ground_to_change(&mut self) -> &mut Ground {
-        assert_settled("the ground changed while others are listed or posed on it: change it between frames");
-        if Arc::get_mut(&mut self.ground).is_none() {
-            self.ground = Arc::new(self.ground.scenery_copy());
-        }
-        Arc::get_mut(&mut self.ground).expect("just made where a frame had the last one")
+        to_change(&mut self.ground).edit(cells)
     }
 
     /// Sets the meshes the look-dev town's plants and its mountains draw again: after GPU device loss.
@@ -3905,6 +3909,7 @@ impl Scene {
     /// freshly stood stage's. A zone's look taken or its close clears the prints and lays its plan on its own.
     /// Allocates nothing: the sandbox's restarts reach it inside a fixed step (rule R6).
     pub fn start_run_over(&mut self) {
+        self.end_groups();
         self.footprints.clear();
         self.ground_starts_over = true;
         self.wakes.start_over();
@@ -5060,7 +5065,11 @@ pub use footprints::{Footfall, FootprintStats};
 mod layout;
 // Everyone's poses, in order, and the stage's own characters' part of it.
 mod animate;
+mod joined;
 mod own;
+mod partner;
+#[cfg(test)]
+pub(crate) use partner::handshake;
 // The characters' breath in the cold (M6 Y7).
 mod breath;
 mod under_water;
@@ -5210,6 +5219,15 @@ impl FogVolumeCount {
     }
 }
 
+/// A scene's ground, for a change to it. No frame has it between two.
+fn to_change(ground: &mut Arc<Ground>) -> &mut Ground {
+    assert_settled("the ground changed while others are listed or posed on it: change it between frames");
+    if Arc::get_mut(ground).is_none() {
+        *ground = Arc::new(ground.scenery_copy());
+    }
+    Arc::get_mut(ground).expect("just made where a frame had the last one")
+}
+
 #[cfg(test)]
 mod tests {
     use crate::anim_graph::ClipTable;
@@ -5242,7 +5260,14 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct Marks(Vec<(WaterMark, Vec3, f32)>);
         impl SceneShow for Marks {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<sapphire_assets::AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 for &(mark, at, age) in &self.0 {
@@ -5322,7 +5347,14 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct OnThePond;
         impl SceneShow for OnThePond {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<sapphire_assets::AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 let on = Vec3::new(1.0, 0.0, 2.0);
@@ -5367,7 +5399,14 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct Walker(Option<(u64, Vec3, Option<f32>)>);
         impl SceneShow for Walker {
-            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+            fn place_props(
+                &mut self,
+                _: f32,
+                _: Option<sapphire_assets::AssetId>,
+                _: &mut sapphire_ground::Placing<'_>,
+            ) -> bool {
+                false
+            }
 
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 if let Some((id, feet, surface)) = self.0 {
@@ -6667,7 +6706,7 @@ mod tests {
                     let place = Mat4::from_translation(Vec3::X * f32::from(ran) / 15.0);
                     scene.pose_frame(
                         &mut (),
-                        |_, _| {},
+                        |_, _, _| false,
                         |scene, (), list| {
                             scene.list_own(list, Some((clip, 0)), false, 1.0);
                             list.stand(entity, place);
@@ -7805,7 +7844,7 @@ mod tests {
             assert_ne!(scene.ground().scenery_revision(), Ground::default().scenery_revision());
             scene.pose_frame(
                 &mut (),
-                |_, _| {},
+                |_, _, _| false,
                 |scene, (), list| assert!(std::ptr::eq(scene.ground(), list.ground())),
                 |scene, (), listed| assert!(std::ptr::eq(scene.ground(), listed.ground())),
                 |scene, (), _| assert!(std::ptr::eq(scene.ground(), ground)),
@@ -7823,6 +7862,7 @@ mod tests {
             scene.stand_on(&IkGround::Flat.world());
             let barrel = GroundProp {
                 number: PropNumber(3),
+                named: None,
                 shape: sapphire_physics::Shape::Sphere { radius: 0.4 },
                 pose: sapphire_physics::Pose::at(Vec3::new(2.0, 0.4, 0.0)),
                 velocity: Vec3::ZERO,
@@ -7837,10 +7877,12 @@ mod tests {
                     (everywhere(scene.ground()), scene.ground().prop(barrel.number).is_some());
                 scene.pose_frame(
                     &mut (),
-                    |(), props| {
+                    |(), zone, props| {
+                        assert_eq!(zone, None);
                         if there {
                             props.put(&barrel).expect("there's room");
                         }
+                        true
                     },
                     |_, (), list| assert_eq!(list.ground().prop(barrel.number).is_some(), there),
                     |_, (), listed| assert_eq!(listed.ground().prop(barrel.number).is_some(), there),
@@ -7864,7 +7906,7 @@ mod tests {
             let step = IkGround::Step.world();
             scene.pose_frame(
                 &mut (),
-                |_, _| {},
+                |_, _, _| false,
                 |scene, (), list| {
                     let caught = catch_unwind(AssertUnwindSafe(|| scene.stand_on(&step))).is_err();
                     assert_eq!(caught, cfg!(debug_assertions));
@@ -7878,7 +7920,7 @@ mod tests {
             let new = scene.ground().scenery_revision();
             scene.pose_frame(
                 &mut (),
-                |_, _| {},
+                |_, _, _| false,
                 |_, (), list| assert_eq!(list.ground().scenery_revision(), new),
                 |_, (), _| {},
                 |_, (), _| {},

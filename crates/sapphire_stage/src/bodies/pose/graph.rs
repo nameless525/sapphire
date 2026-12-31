@@ -84,6 +84,7 @@ impl GraphDriver {
         }
         if jumped {
             self.teleports = teleports;
+            self.membership.jump();
             // It didn't move here from there.
             self.before.at = None;
             if let Some(springs) = &mut self.springs {
@@ -178,10 +179,13 @@ impl<'a> GraphEvaluation<'a> {
         self.driver.pose_frame(input, clips, self.root, ground);
     }
 
-    /// The character's whole frame on `ground`: its pose, then what's drawn of it ([`super::super`]). Allocates
-    /// nothing.
+    /// The character's whole frame on `ground`: its pose, then what's drawn of it ([`super::super`]). For one in a
+    /// group that's the pose alone, as the group moves it before it's finished. Allocates nothing.
     pub fn run(&mut self, clips: &ClipTable<'_>, ground: &Ground) {
         let input = self.pose(clips, ground);
+        if self.driver.membership.leave_finish(input) {
+            return;
+        }
         self.outcome.finished(finish(self.driver.body(), &mut self.drawn, &self.root, &input, ground));
     }
 
@@ -212,8 +216,14 @@ impl<'a> GraphEvaluation<'a> {
         {
             driver.suspended_defeat = Some((movement, self.input.ticks - movement.position));
         }
+        let waits = self.ragdoll.as_deref().is_some_and(RagdollDriver::waits);
         self.outcome.evaluated = !held && driver.pose_joints(&self.input, clips, self.root, ground);
-        let mut pose = if self.outcome.evaluated { PoseChange::Joints } else { PoseChange::None };
+        let moved = !held && driver.join_pose(self.outcome.evaluated, self.input.ticks, &self.root, waits);
+        let mut pose = match (self.outcome.evaluated, moved) {
+            (true, _) => PoseChange::Joints,
+            (false, true) => PoseChange::Carried,
+            (false, false) => PoseChange::None,
+        };
         // On a frozen clock a drop waits for it to move.
         let frozen = !self.input.cut && last.is_some_and(|last| last.ticks == self.input.ticks);
         if let Some(ragdoll) = self.ragdoll.as_deref_mut().filter(|ragdoll| !(frozen && ragdoll.waits())) {

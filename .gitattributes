@@ -100,3 +100,7 @@ docs/m7/** -text
 third_party/jolt/Jolt/** -text
 third_party/jolt/LICENSE -text
 third_party/jolt/patches/** -text
+
+# wgpu-hal stays as crates.io ships it but for the change its SOURCE.md names, so `diff -r` shows that alone.
+third_party/wgpu-hal/** -text
+third_party/wgpu-hal/SOURCE.md text

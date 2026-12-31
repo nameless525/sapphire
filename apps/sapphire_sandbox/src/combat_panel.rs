@@ -7,8 +7,8 @@ use game_combat::combat::SCENARIOS;
 use sapphire_core::Name;
 use sapphire_core::debug_draw::Color;
 use sapphire_debug::{
-    ActorSnapshot, CombatSnapshot, IntentSnapshot, MoveSnapshot, RecorderSnapshot, RecorderState,
-    TrackSnapshot,
+    ActorSnapshot, CombatSnapshot, IntentSnapshot, MoveSnapshot, PropsSnapshot, RecorderSnapshot,
+    RecorderState, TrackSnapshot,
 };
 use sapphire_gameplay::{ActorView, CurrentMove, LiveWindows, Simulation};
 use sapphire_moves::{Move, MoveSet, Phase, Span};
@@ -23,9 +23,11 @@ const WARP: Color = Color::ORANGE;
 const ARMOUR: Color = Color::rgb(90, 200, 200);
 const CUE: Color = Color::WHITE;
 
-/// The fight as it stands, and the recorder. `can_record` says whether someone's there to play.
+/// The fight as it stands, and the recorder. `can_record` says whether someone's there to play, and `props_refused` how
+/// many props the scene's ground didn't take.
 pub(crate) fn snapshot(
     combat: Option<&Combat>,
+    props_refused: u32,
     recorder: &SessionRecorder,
     can_record: bool,
 ) -> CombatSnapshot {
@@ -33,6 +35,16 @@ pub(crate) fn snapshot(
     CombatSnapshot {
         tick: sim.map_or(0, Simulation::tick),
         actors: sim.map_or_else(Vec::new, |sim| sim.actors().map(|actor| actor_of(sim, &actor)).collect()),
+        props: sim.and_then(|sim| {
+            let stats = sim.stats();
+            let props = PropsSnapshot {
+                there: sim.props().len() as u32,
+                awake: stats.props_awake,
+                lost: stats.props_lost,
+                refused: props_refused,
+            };
+            (props != PropsSnapshot::default()).then_some(props)
+        }),
         recorder: RecorderSnapshot {
             state: combat.map_or(RecorderState::Idle, recorder_state),
             scenarios: SCENARIOS.iter().map(|scenario| scenario.name.to_owned()).collect(),
@@ -273,7 +285,7 @@ mod tests {
             std::env::temp_dir().join(format!("sapphire-sandbox-panel-party-{}.sreplay", std::process::id()));
         let option = CombatOption::Record { path, scenario: "party".to_owned(), script: None };
         let combat = Combat::new(&option).expect("sets up");
-        let snapshot = snapshot(Some(&combat), &recorder(), true);
+        let snapshot = snapshot(Some(&combat), 0, &recorder(), true);
         let bodies: Vec<_> = snapshot.actors.iter().map(|actor| actor.body.0).collect();
         assert_eq!(bodies, ["can be hit", "can be hit", "off the field", "off the field"], "by ID");
     }
@@ -282,7 +294,7 @@ mod tests {
     #[test]
     fn a_dodge_reads_as_its_windows_and_its_tracks_say() {
         let combat = fight(4, pressing(Buttons::DODGE, 0));
-        let snapshot = snapshot(Some(&combat), &recorder(), true);
+        let snapshot = snapshot(Some(&combat), 0, &recorder(), true);
         assert_eq!(snapshot.tick, 4);
         assert_eq!(snapshot.actors.len(), 2);
         let actor = &snapshot.actors[0];
@@ -318,7 +330,7 @@ mod tests {
             let first = pressed(tick, cast);
             if first == TickActions::NEUTRAL { second(tick, cast) } else { first }
         });
-        let snapshot = snapshot(Some(&combat), &recorder(), true);
+        let snapshot = snapshot(Some(&combat), 0, &recorder(), true);
         let actor = &snapshot.actors[0];
         assert_eq!(actor.current.as_ref().expect("swinging").name, "light_1");
         assert_eq!(actor.intents.len(), 1, "{:?}", actor.intents);
@@ -337,7 +349,7 @@ mod tests {
             actions.set(cast[0], held).expect("room");
             actions
         });
-        let snapshot = snapshot(Some(&combat), &recorder(), true);
+        let snapshot = snapshot(Some(&combat), 0, &recorder(), true);
         assert_eq!(snapshot.actors[0].held, ["skill"]);
     }
 
@@ -380,7 +392,7 @@ mod tests {
 
     #[test]
     fn the_recorder_reads_as_what_is_running() {
-        let idle = snapshot(None, &recorder(), true);
+        let idle = snapshot(None, 0, &recorder(), true);
         assert_eq!(idle.recorder.state, RecorderState::Idle);
         assert!(idle.actors.is_empty());
         assert_eq!(idle.tick, 0);
@@ -388,7 +400,7 @@ mod tests {
         assert!(idle.recorder.can_record);
 
         let combat = fight(3, |_, _: &[sapphire_gameplay::ActorId]| TickActions::NEUTRAL);
-        let running = snapshot(Some(&combat), &recorder(), false);
+        let running = snapshot(Some(&combat), 0, &recorder(), false);
         let RecorderState::Recording { scenario, path, ticks, at_limit, scripted } = running.recorder.state
         else {
             panic!("{:?}", running.recorder.state);

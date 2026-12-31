@@ -24,7 +24,8 @@
 //! device is thread-safe and wgpu-hal takes no lock around it; Vulkan's pipeline creation is
 //! thread-safe and its pipeline cache internally synchronized, and where a driver breaks that promise the creations
 //! take turns (`GpuCaps::one_pipeline_at_a_time`); DX12's shader cache is locked only
-//! to look an entry up and to store one, not while compiling. naga's parse and validation are
+//! to look an entry up and to store one, not while compiling, and what it hands out is counted atomically only in our
+//! copy of wgpu-hal (`third_party/wgpu-hal/SOURCE.md`). naga's parse and validation are
 //! pure functions of the text. Error scopes are per thread (wgpu's `std` feature), so the
 //! worker's catch exactly what it built, and the frame thread's never see them.
 //!

@@ -57,6 +57,7 @@ pub use authored_support::AuthoredFootMotion;
 pub use face::{HeldFace, LimbProbe};
 pub use feet::{
     FeetInput, FootContact, FootGround, FootPlacement, FootProbe, FootSettings, GroundHit, LegBones,
+    sole_stands,
 };
 pub use hands::{ArmBones, Grip, Hand, HeldWeapon, WeaponPlace};
 pub use look::{EyeDrive, EyeRig, LookAt, LookBones, LookSettings, RangeMap};

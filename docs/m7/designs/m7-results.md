@@ -86,7 +86,7 @@ The [active schedule](m7-delivery.md) takes **207 working days (41.4 weeks)** fr
 | B1–S | 30 | 142.5 | Reach V1–V4 on days 111.5, 123.5, 126.5 and 181.5 before evidence waits. |
 | H | 4 | 25.5 | Start after S sign-off. Seal the final candidate after L36. |
 
-The graph retains 2,745 unique scheduling edges and 74 early interfaces. Separately, 128 declared links from 46 M6 inputs reach 81 packages or interfaces directly. Another 194 links cover 75 additional source rows.
+The graph retains 2,745 unique scheduling edges and 74 early interfaces. Separately, 127 declared links from 46 M6 inputs reach 80 packages or interfaces directly. Another 194 links cover 75 additional source rows.
 
 **Five-owner comparison.** On the [unsplit package graph](m7-schedule.md#workload-and-timing), the unlimited-staff path takes 246.0 days when parents carry interface work and 245.5 days with fixed interface prices.
 

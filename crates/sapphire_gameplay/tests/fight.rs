@@ -358,7 +358,7 @@ fn hit_cues(sim: &Simulation) -> Vec<CueEvent> {
 
 /// The hit one of [`hit_cues`] carries, and who landed it.
 fn blow(cue: &CueEvent) -> (ActorId, HitCue) {
-    let CueFrom::Actor(by) = cue.from;
+    let by = cue.from.actor().expect("an actor's");
     (by, cue.about.hit_behind().unwrap())
 }
 

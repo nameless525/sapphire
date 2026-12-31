@@ -4,38 +4,31 @@
 //! could meet soon are listed once, and measured again only when their capsules have moved as far as lay between them.
 //! When something has gone farther than the list allowed for, it's made anew.
 //!
-//! **How deep one may be in the other.** Two capsules keep off each other, but for how deep their flesh gives. Two of one
-//! body may also be as deep in each other as their clip has them. A keep-out goal says it for all pairs of its two
-//! segments. Capsules of one body that lie a joint or two apart always touch, and are no pair.
+//! **How near two may come** is what [`joins`](crate::joins) says.
 //!
 //! **An obstacle is one of a pair as well** ([`obstacles`]). It's in the list of each member that it's near.
-//!
-//! **A contact says itself how near two capsules come.** The one that acts and those on or beside the touched place
-//! aren't kept apart, as far as the contact's weight goes.
 
 use std::ops::Range;
 
-use sapphire_body::ProxyId;
-use sapphire_contact::{ContactKind, ContactLoad};
-
-use crate::capsule::{Balls, Between, Bounds, CAPSULES, Capsule, Line, RIDDEN, Roll, touched};
-use crate::figure::{Figure, PARENT};
+use crate::capsule::{Balls, Between, Bounds, CAPSULES, Line, RIDDEN, Roll};
+use crate::figure::Figure;
+use crate::joins::{Each, Joins, beside, boxes_of, capsule, place};
 use crate::maths::Vector;
-use crate::obstacles::{self, Meeting, Standing};
-use crate::problem::{Goal, Problem, Site};
+use crate::obstacles::{self, Meeting};
+use crate::problem::Problem;
 use crate::real::Real;
 use crate::report::Room;
 use crate::rows::MEMBERS;
-use crate::tuning::{BESIDE, CLOSE, CLOSE_STILL, ENDS_APART, JOINED, LISTED_BY, LISTED_LESS};
+use crate::tuning::{CLOSE, CLOSE_STILL, ENDS_APART, JOINED, LISTED_BY, LISTED_LESS};
 
 /// A capsule of the problem: `CAPSULES` for each member, by member. And after those of the most members an obstacle, by
 /// the order of their keys. A pair has it second.
 pub(crate) type Name = u8;
 
-const OBSTACLES: usize = MEMBERS * CAPSULES;
+pub(crate) const OBSTACLES: usize = MEMBERS * CAPSULES;
 const _: () = assert!(OBSTACLES + obstacles::MOST <= Name::MAX as usize + 1);
 
-const fn name(member: usize, capsule: usize) -> Name {
+pub(crate) const fn name(member: usize, capsule: usize) -> Name {
     (member * CAPSULES + capsule) as Name
 }
 
@@ -80,32 +73,6 @@ impl Listed {
     }
 }
 
-/// What a contact joins, and how far.
-#[derive(Clone, Copy, Debug)]
-struct Joined<R> {
-    joins: Joins,
-    weight: R,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Joins {
-    /// The capsule that acts at each end, and those of the other end's member that are on or beside the place it touches.
-    Two { acts: [Name; 2], near: [u32; 2] },
-    /// The capsule that acts, and the obstacles on or beside the place in the world that it touches, in two halves.
-    World { acts: Name, near: [u32; 2] },
-}
-
-/// How near a goal lets two segments come.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Kept<R> {
-    /// Its goal's place in the problem.
-    pub goal: usize,
-    /// By member and number.
-    segments: [(u8, u8); 2],
-    gap: R,
-    weight: R,
-}
-
 /// One place at which a pair is near.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Near<R> {
@@ -127,49 +94,11 @@ pub(crate) struct Near<R> {
 pub(crate) const NEAREST: u8 = 0;
 pub(crate) const PAST: u8 = 3;
 
-/// How many pairs a body's own capsules make.
-const OWN_PAIRS: usize = CAPSULES * (CAPSULES - 1) / 2;
-
-/// The place of a body's own pair among those, the lower number first.
-const fn own_pair([low, high]: [usize; 2]) -> usize {
-    high * (high - 1) / 2 + low
-}
-
-/// Whether two segments are at most two joints apart: they always touch, or nearly, and their joints' limits say how.
-const fn beside(a: usize, b: usize) -> bool {
-    joined_by_a_joint(a, b)
-        || (a > 0 && b > 0 && PARENT[a] == PARENT[b])
-        || PARENT[PARENT[a]] == b
-        || PARENT[PARENT[b]] == a
-}
-
-/// Whether a segment has a capsule of its own.
-pub(crate) fn has_capsule(segment: usize) -> bool {
-    RIDDEN.contains(&segment)
-}
-
-/// Whether two are one, or meet at a joint.
-pub(crate) const fn joined_by_a_joint(a: usize, b: usize) -> bool {
-    a == b || PARENT[a] == b || PARENT[b] == a
-}
-
-/// A number for each capsule of each member.
-type Each<T> = Vec<[T; CAPSULES]>;
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pairs<R> {
     /// Whether anything is kept apart.
     keep_out: bool,
-    joined: Vec<Joined<R>>,
-    /// Which capsules of each member act for a contact: a bit each.
-    acting: [u32; MEMBERS],
-    pub kept: Vec<Kept<R>>,
-    obstacles: Vec<Standing<R>>,
-    /// The capsules of each member's hands, left and right. One that holds or touches is as long as its palm: its
-    /// fingers bend round what they meet, and that isn't this solver's.
-    hands: Vec<[Capsule<R>; 2]>,
-    /// How near each own pair may come, for its flesh and as its target has it.
-    own_room: Vec<[R; OWN_PAIRS]>,
+    pub joins: Joins<R>,
     /// Where the pose has the capsules, and where the step takes them.
     lines: Each<Line<R>>,
     next: Each<Line<R>>,
@@ -191,16 +120,14 @@ pub(crate) struct Pairs<R> {
     pub left_out: usize,
     /// How much too near the nearest two are, as far as no contact joins them.
     pub deepest: R,
+    /// The same for each member, in anybody or anything.
+    pub depths: [R; MEMBERS],
 }
 
 impl<R: Real> Pairs<R> {
     pub fn with_room(room: Room) -> Self {
         Self {
-            joined: Vec::with_capacity(room.goals),
-            kept: Vec::with_capacity(room.goals),
-            obstacles: Vec::with_capacity(room.obstacles),
-            hands: Vec::with_capacity(room.members),
-            own_room: Vec::with_capacity(room.members),
+            joins: Joins::with_room(room),
             lines: Vec::with_capacity(room.members),
             next: Vec::with_capacity(room.members),
             boxes: Vec::with_capacity(room.members),
@@ -212,15 +139,20 @@ impl<R: Real> Pairs<R> {
         }
     }
 
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(room: Room) -> usize {
+        let capsule = 2 * size_of::<Line<R>>() + size_of::<Bounds<R>>() + 2 * size_of::<R>();
+        Joins::<R>::bytes(room)
+            + room.members * CAPSULES * capsule
+            + room.pairs * size_of::<Listed>()
+            + room.rows * size_of::<(Listed, u8)>()
+    }
+
     /// Takes a problem in, with `figures` as their targets have them.
     pub fn take(&mut self, problem: &Problem<'_>, figures: &[Figure<R>]) {
         let count = figures.len();
         self.keep_out = problem.keep_out;
-        self.joined.clear();
-        self.acting = [0; MEMBERS];
-        self.kept.clear();
-        self.hands.clear();
-        self.hands.extend(figures.iter().map(|figure| HANDS.map(|hand| figure.capsules[hand])));
+        self.joins.take(problem, figures);
         for lines in [&mut self.lines, &mut self.next] {
             lines.clear();
             lines.resize(count, [Line::default(); CAPSULES]);
@@ -231,191 +163,22 @@ impl<R: Real> Pairs<R> {
             numbers.clear();
             numbers.resize(count, [R::ZERO; CAPSULES]);
         }
-        for (at, goal) in
-            problem.goals.iter().enumerate().filter(|(_, goal)| goal.kind == ContactKind::KeepOut)
-        {
-            if let [Some(a), Some(b)] = goal.ends.map(|site| on(&site)) {
-                let (gap, weight) = (R::of(goal.gap), R::of(goal.weight.share()));
-                self.kept.push(Kept { goal: at, segments: [a, b], gap, weight });
-            }
-        }
-        self.obstacles.clear();
-        self.obstacles.extend(problem.obstacles.iter().map(Standing::new));
-        self.obstacles.sort_unstable_by_key(Standing::key);
         self.list.clear();
         (self.own, self.shared) = (std::array::from_fn(|_| 0..0), 0..0);
-        (self.left_out, self.deepest, self.close) = (0, R::ZERO, R::of(CLOSE));
-        self.own_room.clear();
-        self.own_room.resize(count, [R::ZERO; OWN_PAIRS]);
-        if !self.keep_out {
-            return;
-        }
-        place(figures, &self.hands, &mut self.lines);
-        let touches = |goal: &&Goal| goal.kind != ContactKind::KeepOut && goal.weight != ContactLoad::ZERO;
-        for goal in problem.goals.iter().filter(touches) {
-            self.join(goal, R::of(goal.weight.share()), figures);
-        }
-        // The hands are as long as they'll stay.
-        place(figures, &self.hands, &mut self.lines);
-        for m in 0..count {
-            let boxes = boxes_of(figures, &self.hands, &self.lines, m);
-            let own_room = &mut self.own_room[m];
-            let capsules = |c| capsule(figures, &self.hands, m, c);
-            for (high, low) in (1..CAPSULES).flat_map(|high| (0..high).map(move |low| (high, low))) {
-                let pair = [capsules(low), capsules(high)];
-                let gives = -(pair[0].gives + pair[1].gives);
-                let lines = [&self.lines[m][low], &self.lines[m][high]];
-                let no_pair = self.kept.is_empty() && beside(RIDDEN[low], RIDDEN[high]);
-                let clear = no_pair || !boxes[low].meets(&boxes[high]);
-                own_room[own_pair([low, high])] =
-                    if clear { gives } else { gives.min(Between::new(pair, lines).nearest().gap) };
-            }
+        (self.left_out, self.close) = (0, R::of(CLOSE));
+        (self.deepest, self.depths) = (R::ZERO, [R::ZERO; MEMBERS]);
+        if self.keep_out {
+            place(figures, &self.joins.hands, &mut self.lines);
+            self.joins.take_own(figures, &self.lines);
         }
     }
 
     /// Lists what's near, with everybody where the solve begins.
     pub fn set_out(&mut self, figures: &[Figure<R>]) {
         if self.keep_out {
-            place(figures, &self.hands, &mut self.lines);
+            place(figures, &self.joins.hands, &mut self.lines);
             self.list(figures, R::of(CLOSE + LISTED_BY));
         }
-    }
-
-    /// Takes in what `goal` joins: which capsules touch, and which others are on or beside the place.
-    fn join(&mut self, goal: &Goal, weight: R, figures: &[Figure<R>]) {
-        let acts = goal.ends.map(|site| {
-            let Site::On { member, segment, place } = site else { return None };
-            let member = usize::from(member);
-            let (c, _) = touched(&figures[member].capsules, segment.index(), Vector::of(place.point))?;
-            if let Some(hand) = HANDS.iter().position(|&hand| hand == c) {
-                // Up to the palm, as far as the contact counts.
-                let whole = &figures[member].capsules[c];
-                let palm = whole.nearest(&Line::own(whole), Vector::of(place.point)).share;
-                let holds = whole.up_to(R::ONE - (R::ONE - palm) * weight);
-                let held = &mut self.hands[member][hand];
-                if holds.squared() < held.squared() {
-                    *held = holds;
-                }
-            }
-            Some(name(member, c))
-        });
-        let near = [1, 0].map(|other| {
-            let Site::On { member, segment, place } = &goal.ends[other] else { return 0 };
-            let figure = &figures[usize::from(*member)];
-            let point = figure.point(segment.index(), Vector::of(place.point));
-            let mut near = 0u32;
-            for (c, capsule) in figure.capsules.iter().enumerate() {
-                let line = Line::of(figure, c);
-                let is_it = acts[other] == Some(name(usize::from(*member), c));
-                if is_it || capsule.nearest(&line, point).gap < R::of(BESIDE) {
-                    near |= 1 << c;
-                }
-            }
-            near
-        });
-        let joins = match (acts, &goal.ends) {
-            ([Some(a), Some(b)], _) => Joins::Two { acts: [a, b], near },
-            ([Some(acts), None], [_, Site::At(place)]) | ([None, Some(acts)], [Site::At(place), _]) => {
-                let mut near = [0; 2];
-                for (at, obstacle) in self.obstacles.iter().enumerate() {
-                    if obstacle.is_near(Vector::of(place.point), R::of(BESIDE)) {
-                        near[at / 32] |= 1 << (at % 32);
-                    }
-                }
-                if near == [0; 2] {
-                    return;
-                }
-                Joins::World { acts, near }
-            }
-            _ => return,
-        };
-        for (member, c) in acts.into_iter().flatten().map(whose) {
-            self.acting[member] |= 1 << c;
-        }
-        self.joined.push(Joined { joins, weight });
-    }
-
-    /// How far a contact joins `pair`: nothing keeps it apart at 1.
-    fn joined(&self, pair: [Name; 2]) -> R {
-        let acting = |name| {
-            let (member, c) = whose(name);
-            self.acting[member] >> c & 1 != 0
-        };
-        if let Some(at) = obstacle(pair[1]) {
-            let mut most = R::ZERO;
-            for joined in self.joined.iter().filter(|_| acting(pair[0])) {
-                if let Joins::World { acts, near } = joined.joins
-                    && acts == pair[0]
-                    && near[at / 32] >> (at % 32) & 1 != 0
-                {
-                    most = most.max(joined.weight);
-                }
-            }
-            return most;
-        }
-        if !pair.into_iter().any(acting) {
-            return R::ZERO;
-        }
-        let mut most = R::ZERO;
-        for joined in &self.joined {
-            let Joins::Two { acts: both, near } = joined.joins else { continue };
-            for (end, acts) in both.into_iter().enumerate() {
-                let on = whose(both[1 - end]).0;
-                for (hand, other) in [(pair[0], pair[1]), (pair[1], pair[0])] {
-                    let (member, c) = whose(other);
-                    if acts == hand && on == member && near[end] >> c & 1 != 0 {
-                        most = most.max(joined.weight);
-                    }
-                }
-            }
-        }
-        // What's asked to keep a gap keeps it, whatever touches there.
-        most * (R::ONE - self.kept(pair).fold(R::ZERO, |most, kept| most.max(kept.weight)))
-    }
-
-    /// How much nearer than `kept` asks its two segments are, each hand as long as the solve has it.
-    pub fn missed(&self, kept: &Kept<R>, figures: &[Figure<R>]) -> R {
-        let capsules = |(member, segment): (u8, u8)| {
-            let own = (0..CAPSULES).filter(move |&c| RIDDEN[c] == usize::from(segment));
-            own.map(move |c| (usize::from(member), c))
-        };
-        let [a, b] = kept.segments;
-        let pairs = capsules(a).flat_map(|a| capsules(b).map(move |b| [a, b]));
-        pairs.fold(R::ZERO, |most, pair| {
-            let shapes = pair.map(|(m, c)| capsule(figures, &self.hands, m, c));
-            let lines = [0, 1].map(|k| Line::placed(shapes[k], &figures[pair[k].0], RIDDEN[pair[k].1]));
-            most.max(kept.gap - Between::new(shapes, [&lines[0], &lines[1]]).nearest().gap)
-        })
-    }
-
-    /// The goals that say how near `pair` may come.
-    fn kept(&self, pair: [Name; 2]) -> impl Iterator<Item = &Kept<R>> {
-        let [a, b] = pair.map(|name| {
-            let (member, c) = whose(name);
-            (member as u8, RIDDEN[c] as u8)
-        });
-        let counts = self.kept.iter().filter(|kept| kept.weight > R::ZERO);
-        counts.filter(move |kept| kept.segments == [a, b] || kept.segments == [b, a])
-    }
-
-    /// How far off each other `pair` has to be: below zero that's how deep one may be in the other.
-    fn wanted(&self, pair: [Name; 2], figures: &[Figure<R>], asked: bool) -> R {
-        if obstacle(pair[1]).is_some() {
-            let (m, c) = whose(pair[0]);
-            return -figures[m].capsules[c].gives;
-        }
-        let [(m, a), (n, b)] = pair.map(whose);
-        let own = if m == n {
-            self.own_room[m][own_pair([a.min(b), a.max(b)])]
-        } else {
-            -(figures[m].capsules[a].gives + figures[n].capsules[b].gives)
-        };
-        if !asked {
-            return own;
-        }
-        // Of two goals the one that keeps them farther apart.
-        let kept = self.kept(pair).map(|kept| own + (kept.gap - own) * kept.weight);
-        kept.reduce(R::max).unwrap_or(own)
     }
 
     /// Lists every pair that has less than `reach` between it and being too near, from where the capsules are. With no
@@ -428,26 +191,29 @@ impl<R: Real> Pairs<R> {
         let mut boxes = [[Bounds::default(); CAPSULES]; MEMBERS];
         let mut whole = [Bounds::default(); MEMBERS];
         for (m, (own, whole)) in boxes.iter_mut().zip(&mut whole).enumerate().take(figures.len()) {
-            *own = boxes_of(figures, &self.hands, &self.lines, m);
+            *own = boxes_of(figures, &self.joins.hands, &self.lines, m);
             *whole = own.iter().skip(1).fold(own[0], |whole, bounds| whole.with(bounds));
         }
         let movers = movers(figures);
         let most_asked = self.most_asked();
         let mut add = |this: &mut Self, m: usize, a: usize, n: usize, b: usize| {
             let pair = [name(m, a), name(n, b)];
-            let kept = this.kept(pair).next().is_some();
+            let kept = this.joins.kept(pair).next().is_some();
             if can_meet(pair, &movers, kept) {
                 left_out += this.enlist(pair, boxes[m][a].apart(&boxes[n][b]), kept, figures);
             }
         };
         for (m, own) in boxes.iter().enumerate().take(figures.len()) {
+            if !self.joins.is_solid(m) {
+                continue;
+            }
             for a in 0..CAPSULES {
                 let near = own[a].widened(self.reach + most_asked);
                 for b in (a + 1..CAPSULES).filter(|&b| near.meets(&own[b])) {
                     add(self, m, a, m, b);
                 }
-                for at in 0..self.obstacles.len() {
-                    let bounds = &self.obstacles[at].bounds;
+                for at in 0..self.joins.obstacles.len() {
+                    let bounds = &self.joins.obstacles[at].bounds;
                     let pair = [name(m, a), (OBSTACLES + at) as Name];
                     if near.meets(bounds) && can_meet(pair, &movers, false) {
                         beyond += self.enlist(pair, own[a].apart(bounds), false, figures);
@@ -456,10 +222,13 @@ impl<R: Real> Pairs<R> {
             }
         }
         for m in 0..figures.len() {
+            if !self.joins.is_solid(m) {
+                continue;
+            }
             for n in m + 1..figures.len() {
                 // Nothing that this doesn't meet is as near as the list goes.
                 let wide = whole[n].widened(self.reach + most_asked);
-                if !wide.meets(&whole[m]) {
+                if !self.joins.is_solid(n) || !wide.meets(&whole[m]) {
                     continue;
                 }
                 for a in (0..CAPSULES).filter(|&a| wide.meets(&boxes[m][a])) {
@@ -488,12 +257,12 @@ impl<R: Real> Pairs<R> {
     /// Lists a pair whose boxes are so far `apart`, unless it's farther off than the list goes or a contact joins it wholly.
     /// Gives 1 where there's no room for it.
     fn enlist(&mut self, pair: [Name; 2], apart: R, kept: bool, figures: &[Figure<R>]) -> usize {
-        let room = apart - self.wanted(pair, figures, kept);
+        let room = apart - self.joins.wanted(pair, figures, kept);
         if room >= self.reach {
             return 0;
         }
         // No contact makes a pair's room less, so it's asked last.
-        let joined = self.joined(pair);
+        let joined = self.joins.joined(pair);
         if joined > R::of(JOINED) {
             return 0;
         }
@@ -514,12 +283,12 @@ impl<R: Real> Pairs<R> {
 
     /// Makes ready to measure, as the capsules are now. Whatever is asked after is by the same pose.
     pub fn begin(&mut self, figures: &[Figure<R>]) {
-        self.deepest = R::ZERO;
+        (self.deepest, self.depths) = (R::ZERO, [R::ZERO; MEMBERS]);
         if !self.keep_out {
             return;
         }
         for (m, boxes) in self.boxes.iter_mut().enumerate() {
-            *boxes = boxes_of(figures, &self.hands, &self.lines, m);
+            *boxes = boxes_of(figures, &self.joins.hands, &self.lines, m);
         }
         let gone = self.farthest(|m, c| self.moved[m][c]);
         if gone + gone > self.reach - R::of(CLOSE) {
@@ -538,7 +307,7 @@ impl<R: Real> Pairs<R> {
             if listed.room(gone) >= self.close {
                 continue;
             }
-            let wanted = self.wanted(pair, figures, listed.asked());
+            let wanted = self.joins.wanted(pair, figures, listed.asked());
             let [a, b] = pair.map(|name| self.bounds(name, &self.boxes));
             let room = a.apart(b) - wanted;
             if room >= self.close {
@@ -553,11 +322,16 @@ impl<R: Real> Pairs<R> {
                 continue;
             }
             let (m, c) = whose(pair[0]);
-            let run = |share| capsule(figures, &self.hands, m, c).run(share, nearest.shares[0]);
+            let run = |share| capsule(figures, &self.joins.hands, m, c).run(share, nearest.shares[0]);
             let ends = meeting.stretch(&nearest).map(|end| (end, run(end.shares[0])));
             let rolls = meeting.rolls(&nearest);
-            let joined = if listed.asked() { self.joined(pair) } else { R::ZERO };
-            self.deepest = self.deepest.max(-room * (R::ONE - joined));
+            let joined = if listed.asked() { self.joins.joined(pair) } else { R::ZERO };
+            let depth = -room * (R::ONE - joined);
+            self.deepest = self.deepest.max(depth);
+            for name in pair.into_iter().filter(|&name| obstacle(name).is_none()) {
+                let of = &mut self.depths[whose(name).0];
+                *of = of.max(depth);
+            }
             each(Near { pair, place: NEAREST, balls: nearest, room, joined, rolls });
             for (place, (balls, apart)) in (1..).zip(ends) {
                 let room = balls.gap - wanted;
@@ -575,7 +349,7 @@ impl<R: Real> Pairs<R> {
         if !self.keep_out {
             return;
         }
-        place(figures, &self.hands, &mut self.next);
+        place(figures, &self.joins.hands, &mut self.next);
         for ((step, from), to) in self.step.iter_mut().zip(&self.lines).zip(&self.next) {
             for (c, step) in step.iter_mut().enumerate() {
                 let begins = to[c].from - from[c].from;
@@ -589,8 +363,9 @@ impl<R: Real> Pairs<R> {
     /// as much as the two go. Those that somebody `knows` at that place don't count. False if there's none.
     ///
     /// Where they are nearest doesn't tell all: an arm that turns takes its hand over a bar that lay at its elbow. So its
-    /// ends count too, against the plane between the two, but only if it's on the bar's other side afterwards. Between two
-    /// limbs that didn't come up once in 1,200 groups, thick as they are, so it isn't asked of them.
+    /// ends count too, against the plane between the two, but only if it's on the bar's other side afterwards. It isn't
+    /// asked of two limbs, thick as they are: nothing went through that way in 1,200 groups, but see
+    /// [`Report::left_out`](crate::Report::left_out) for heaps.
     pub fn find_crossed(&mut self, figures: &[Figure<R>], knows: impl Fn([Name; 2], u8) -> bool) -> bool {
         self.found.clear();
         let farthest = self.farthest(|m, c| self.step[m][c]);
@@ -604,7 +379,7 @@ impl<R: Real> Pairs<R> {
         // The box round the way that each capsule goes.
         let mut ways = [[Bounds::default(); CAPSULES]; MEMBERS];
         for (m, ways) in ways.iter_mut().enumerate().take(figures.len()) {
-            *ways = boxes_of(figures, &self.hands, &self.next, m);
+            *ways = boxes_of(figures, &self.joins.hands, &self.next, m);
             for (way, before) in ways.iter_mut().zip(&self.boxes[m]) {
                 *way = way.with(before);
             }
@@ -635,23 +410,20 @@ impl<R: Real> Pairs<R> {
         for (m, a) in (0..figures.len()).flat_map(|m| (0..CAPSULES).map(move |a| (m, a))) {
             let own = gone(self, m, a);
             let way = ways[m][a].widened(most_asked);
-            for at in (0..self.obstacles.len()).filter(|_| own > reach) {
-                if way.meets(&self.obstacles[at].bounds) {
+            for at in (0..self.joins.obstacles.len()).filter(|_| own > reach) {
+                if way.meets(&self.joins.obstacles[at].bounds) {
                     self.look_unlisted([name(m, a), (OBSTACLES + at) as Name], &movers, figures, ways, knows);
                 }
             }
             if own + farthest <= reach {
-                // Two of which neither goes that far don't either, and of two that one does, that one looks.
+                // No two with it do either.
                 continue;
             }
-            for (n, b) in (0..figures.len()).flat_map(|n| (0..CAPSULES).map(move |b| (n, b))) {
-                let other = gone(self, n, b);
-                let other_looks = other + farthest > reach && (n, b) < (m, a);
-                if (n, b) == (m, a) || other_looks || own + other <= reach || !way.meets(&ways[n][b]) {
-                    continue;
+            let later = (m..figures.len()).flat_map(|n| (0..CAPSULES).map(move |b| (n, b)));
+            for (n, b) in later.filter(|&other| other > (m, a)) {
+                if own + gone(self, n, b) > reach && way.meets(&ways[n][b]) {
+                    self.look_unlisted([name(m, a), name(n, b)], &movers, figures, ways, knows);
                 }
-                let (low, high) = if (m, a) < (n, b) { ((m, a), (n, b)) } else { ((n, b), (m, a)) };
-                self.look_unlisted([name(low.0, low.1), name(high.0, high.1)], &movers, figures, ways, knows);
             }
         }
     }
@@ -665,14 +437,31 @@ impl<R: Real> Pairs<R> {
         ways: &[[Bounds<R>; CAPSULES]; MEMBERS],
         knows: &impl Fn([Name; 2], u8) -> bool,
     ) {
-        let kept = obstacle(pair[1]).is_none() && self.kept(pair).next().is_some();
-        if !can_meet(pair, movers, kept) || self.list.iter().any(|listed| listed.pair == pair) {
+        let kept = obstacle(pair[1]).is_none() && self.joins.kept(pair).next().is_some();
+        let solid = |name| obstacle(name).is_some() || self.joins.is_solid(whose(name).0);
+        if !pair.into_iter().all(solid) || !can_meet(pair, movers, kept) {
             return;
         }
-        let joined = self.joined(pair);
+        if self.is_listed(pair) {
+            return;
+        }
+        let joined = self.joins.joined(pair);
         if joined <= R::of(JOINED) {
             self.look(Listed::new(pair, R::ZERO, R::ZERO, kept || joined > R::ZERO), figures, ways, knows);
         }
+    }
+
+    /// Whether `pair` is on the list. That's in the order in which [`Self::list`] looks at them, so it's found by halves:
+    /// a solve can ask this of a hundred thousand far pairs, and the list has hundreds.
+    fn is_listed(&self, pair: [Name; 2]) -> bool {
+        // Each one's own come first, with the obstacles that they're near, and then by which two they're of.
+        let order = |[a, b]: [Name; 2]| {
+            let m = whose(a).0;
+            (m, if obstacle(b).is_some() { m } else { whose(b).0 }, a, b)
+        };
+        let (m, n, ..) = order(pair);
+        let among = if m == n { &self.own[m] } else { &self.shared };
+        self.list[among.clone()].binary_search_by_key(&order(pair), |listed| order(listed.pair)).is_ok()
     }
 
     /// Whether the step takes `listed` through each other, or into each other, where nobody `knows` of it. Then it's found.
@@ -688,7 +477,7 @@ impl<R: Real> Pairs<R> {
         if go < self.close || listed.room(self.gone(pair)) >= go {
             return;
         }
-        let wanted = self.wanted(pair, figures, listed.asked());
+        let wanted = self.joins.wanted(pair, figures, listed.asked());
         let [a, b] = pair.map(|name| self.bounds(name, ways));
         if a.apart(b) >= wanted.max(R::ZERO) {
             return;
@@ -726,7 +515,7 @@ impl<R: Real> Pairs<R> {
     /// `nearest`: as it was before that, and how far it's apart that way after it.
     fn past(&self, pair: [Name; 2], figures: &[Figure<R>], nearest: &Balls<R>) -> (Balls<R>, R) {
         let (m, c) = whose(pair[0]);
-        let (shape, out) = (capsule(figures, &self.hands, m, c), nearest.apart);
+        let (shape, out) = (capsule(figures, &self.joins.hands, m, c), nearest.apart);
         let far = |lines: &Each<Line<R>>, share: R| lines[m][c].at(share).dot(out) - shape.thick(share);
         // Nothing of the obstacle is farther that way than its nearest place.
         let surface = far(&self.lines, nearest.shares[0]) - nearest.gap;
@@ -737,6 +526,12 @@ impl<R: Real> Pairs<R> {
         (Balls { shares: [share, nearest.shares[1]], at, gap, ..*nearest }, left)
     }
 
+    /// Whose are the pairs that [`Self::find_crossed`] found, a bit each.
+    pub fn who_crossed(&self) -> u8 {
+        let names = self.found.iter().flat_map(|(listed, _)| listed.pair);
+        names.filter(|&name| obstacle(name).is_none()).fold(0, |who, name| who | 1 << whose(name).0)
+    }
+
     /// What [`Self::find_crossed`] found, as it was before the step.
     pub fn crossed(&self, figures: &[Figure<R>]) -> impl Iterator<Item = Near<R>> {
         self.found.iter().map(|&(listed, place)| {
@@ -745,8 +540,8 @@ impl<R: Real> Pairs<R> {
             if place == PAST {
                 balls = self.past(pair, figures, &balls).0;
             }
-            let room = balls.gap - self.wanted(pair, figures, listed.asked());
-            let joined = if listed.asked() { self.joined(pair) } else { R::ZERO };
+            let room = balls.gap - self.joins.wanted(pair, figures, listed.asked());
+            let joined = if listed.asked() { self.joins.joined(pair) } else { R::ZERO };
             Near { pair, place, balls, room, joined, rolls: [None; 2] }
         })
     }
@@ -769,7 +564,7 @@ impl<R: Real> Pairs<R> {
 
     /// The widest gap that a goal asks for: more than the list goes, it may be.
     fn most_asked(&self) -> R {
-        self.kept.iter().fold(R::ZERO, |most, kept| most.max(kept.gap))
+        self.joins.kept.iter().fold(R::ZERO, |most, kept| most.max(kept.gap))
     }
 
     /// How far the two of `pair` have gone together since the list was made.
@@ -784,7 +579,7 @@ impl<R: Real> Pairs<R> {
                 let (m, c) = whose(name);
                 &boxes[m][c]
             },
-            |at| &self.obstacles[at].bounds,
+            |at| &self.joins.obstacles[at].bounds,
         )
     }
 
@@ -797,11 +592,11 @@ impl<R: Real> Pairs<R> {
     ) -> Meeting<'a, R> {
         let of = |name| {
             let (m, c) = whose(name);
-            (capsule(figures, &self.hands, m, c), &lines[m][c])
+            (capsule(figures, &self.joins.hands, m, c), &lines[m][c])
         };
         let (own, line) = of(pair[0]);
         if let Some(at) = obstacle(pair[1]) {
-            return self.obstacles[at].against(own, line);
+            return self.joins.obstacles[at].against(own, line);
         }
         let (other, to) = of(pair[1]);
         Meeting::Two(Between::new([own, other], [line, to]))
@@ -835,43 +630,39 @@ fn far<R: Real>(pair: [Name; 2], each: &Each<R>) -> R {
         .fold(R::ZERO, |sum, (m, c)| sum + each[m][c])
 }
 
-/// The two hands' capsules.
-const HANDS: [usize; 2] = [ProxyId::LeftHand.index(), ProxyId::RightHand.index()];
+#[cfg(test)]
+mod tests {
+    use sapphire_math::Vec3;
 
-/// Capsule `c` of member `m`, with a hand that holds something as long as its palm.
-fn capsule<'a, R: Real>(
-    figures: &'a [Figure<R>],
-    hands: &'a [[Capsule<R>; 2]],
-    m: usize,
-    c: usize,
-) -> &'a Capsule<R> {
-    let hand = HANDS.iter().position(|&hand| hand == c);
-    hand.map_or(&figures[m].capsules[c], |hand| &hands[m][hand])
-}
+    use super::*;
+    use crate::common::{block, seven_hold_one};
 
-/// The box round each capsule of member `m`, by their `lines`.
-fn boxes_of<R: Real>(
-    figures: &[Figure<R>],
-    hands: &[[Capsule<R>; 2]],
-    lines: &Each<Line<R>>,
-    m: usize,
-) -> [Bounds<R>; CAPSULES] {
-    std::array::from_fn(|c| capsule(figures, hands, m, c).bounds(&lines[m][c]))
-}
-
-/// Works out where the poses have every capsule.
-fn place<R: Real>(figures: &[Figure<R>], hands: &[[Capsule<R>; 2]], lines: &mut Each<Line<R>>) {
-    for (m, (figure, lines)) in figures.iter().zip(lines).enumerate() {
-        for (c, line) in lines.iter_mut().enumerate() {
-            *line = Line::placed(capsule(figures, hands, m, c), figure, RIDDEN[c]);
+    /// A pair is found on the list if it's there, and no other is: with room for all that's near, and with less.
+    #[test]
+    fn a_listed_pair_is_found_by_halves() {
+        let mut scene = seven_hold_one();
+        scene.obstacles.push(block(Vec3::new(0.0, 0.5, 0.0), Vec3::splat(0.2)));
+        scene.obstacles.push(block(Vec3::new(0.6, 1.0, 0.2), Vec3::splat(0.3)));
+        for room in [6000, 300] {
+            let mut pairs = Pairs::<f32>::with_room(Room { pairs: room, ..Room::EIGHT });
+            scene.problem(0, |problem| {
+                let figures: Vec<_> = (problem.members.iter())
+                    .map(|member| Figure::new(member, member.target.try_into().expect("a frame a segment")))
+                    .collect();
+                pairs.take(problem, &figures);
+                pairs.set_out(&figures);
+            });
+            let capsules = || (0..8).flat_map(|m| (0..CAPSULES).map(move |c| name(m, c)));
+            let obstacles = [OBSTACLES as Name, (OBSTACLES + 1) as Name];
+            let mut found = 0;
+            for a in capsules() {
+                for b in capsules().filter(|&b| b > a).chain(obstacles) {
+                    let there = pairs.list.iter().any(|listed| listed.pair == [a, b]);
+                    assert_eq!(pairs.is_listed([a, b]), there, "{a} and {b}, with room for {room}");
+                    found += usize::from(there);
+                }
+            }
+            assert!(found == pairs.list.len() && found > 200, "{found} of {}", pairs.list.len());
         }
-    }
-}
-
-/// The segment a goal's end is on, by member and number.
-fn on(site: &Site) -> Option<(u8, u8)> {
-    match site {
-        Site::On { member, segment, .. } => Some((*member, segment.number())),
-        Site::At(_) => None,
     }
 }

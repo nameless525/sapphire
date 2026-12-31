@@ -275,6 +275,23 @@ fn a_blow_runs_through_both() {
     }
 }
 
+/// A cut in the tick of a blow takes everybody's bodies and gives them new ones. The hands that go on holding still don't meet
+/// whom they hold, or a back would get thinner by them and the chest with it, where the other stands.
+#[test]
+fn a_cut_leaves_hands_where_they_hold() {
+    let mut stage = embrace(0.0);
+    stage.frames(5);
+    stage.actors[0].blow = Some(blow(1, 1));
+    stage.frames(3);
+    stage.clock = stage.clock.cut().expect("one more");
+    stage.actors[0].blow = Some(blow(2, 1));
+    for tick in 0..40 {
+        stage.frame(TICK);
+        let deep = deepest(&stage.actors[0], &stage.actors[1]);
+        assert!(deep < 0.003, "tick {tick}: {deep} m");
+    }
+}
+
 /// A clip that has a hand in its own trunk: nothing presses it out, struck or not.
 #[test]
 fn a_hand_in_ones_own_trunk_stays_there() {

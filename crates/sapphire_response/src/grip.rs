@@ -177,7 +177,10 @@ impl Grips {
         for place in self.0.iter_mut() {
             *place = place.and_then(|grip| {
                 let tie = ties.iter().find(|tie| tie.is_firm && tie.key == grip.key)?;
-                grip.goes_on(tie, people)
+                let grip = grip.goes_on(tie, people)?;
+                // Again, since whoever has new bodies after a cut has lost what they had in others.
+                grip.let_through(tie, apart);
+                Some(grip)
             });
         }
         for tie in ties.iter().filter(|tie| tie.is_firm) {

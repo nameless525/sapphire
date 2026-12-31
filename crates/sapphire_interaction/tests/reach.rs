@@ -122,6 +122,26 @@ fn run(scene: &Scene) -> (Option<usize>, f32) {
     ((stage.is_held(hold) && closed < 140).then_some(closed), fastest)
 }
 
+/// An embrace from hanging arms at 0.3 m, which nobody finds, is there soon after the clips bring the arms round, however
+/// late: with the next try, or with the one after if they come round in the middle of one. Nobody moves from their place.
+#[test]
+fn a_hold_that_rests_is_tried_again_once_the_clips_reach_round() {
+    for (late, most) in [(120, 60), (300, 150), (330, 150), (600, 60)] {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.3, PI)]);
+        let both =
+            |a, b| [grip((a, "palm_r"), (b, "upper_back"), 0), grip((a, "palm_l"), (b, "mid_back"), 0)];
+        let hold = stage.hold(&[both(0, 1), both(1, 0)].concat());
+        (0..late).for_each(|_| stage.frame(TICK));
+        assert!(!stage.is_held(hold) && stage.told(hold, HoldNews::Begun).is_empty(), "{late}");
+        stage.actors.iter_mut().for_each(|actor| arms_round(&mut actor.clip));
+        let begun = (0..most).find(|_| {
+            stage.frame(TICK);
+            stage.is_held(hold)
+        });
+        assert!(begun.is_some(), "brought round after {late} ticks, it isn't held after {most} more");
+    }
+}
+
 #[test]
 fn what_can_be_held_round_somebody() {
     let mut wrong = Vec::new();

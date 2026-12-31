@@ -25,11 +25,12 @@ use sapphire_contact::{
     Batch, Cap, Contact, ContactId, ContactKey, ContactSet, ContactSpec, GroupKey, LeftOut, MemberKey,
     Motion, Request, Row, Source,
 };
+use sapphire_math::Vec3;
 
 use crate::approach::ramp_ticks;
 use crate::event::{Ending, HoldEvent, HoldNews};
 use crate::goals::{self, Figures};
-use crate::group::{Group, Places, Seat, Standing, have_moved, key_of, others_around};
+use crate::group::{ELSEWHERE, Group, Places, Seat, Standing, have_moved, key_of, others_around};
 use crate::hold::{Hold, HoldKey};
 use crate::judge::{Notes, WAITS};
 use crate::leave::Pose;
@@ -79,13 +80,18 @@ struct Turns {
     /// How many tries have failed since it was held, and when the last one did.
     failed: usize,
     failed_at: Option<u64>,
+    /// Whether a try began with the last tick, unless that was taken back.
+    begins: bool,
+    /// Whether somebody has moved since the last try began, though they're back by now: what was in its way may have been
+    /// just that.
+    has_moved: bool,
 }
 
 impl Turns {
     /// What `tick` has for it. A try begins and goes on only while it's `in_reach`: a hand would go after somebody who has
-    /// run off for as long as its ramp takes. After the longest wait one begins only if somebody has moved since the last:
-    /// it would come out as that did. What's held and drawn apart is found by how far it's open.
-    fn next(&mut self, tick: u64, in_reach: impl Fn() -> bool, has_moved: impl Fn() -> bool) -> Turn {
+    /// run off for as long as its ramp takes. After the longest wait one begins only if somebody has moved since the last
+    /// began, or their clip has: it would come out as that did. What's held and drawn apart is found by how far it's open.
+    fn next(&mut self, tick: u64, in_reach: impl Fn() -> bool) -> Turn {
         if self.state == State::Held {
             return Turn::Now;
         }
@@ -102,12 +108,20 @@ impl Turns {
             if tick < failed_at + WAITS[place] {
                 return Turn::Soon;
             }
-            if place + 1 == WAITS.len() && !has_moved() {
+            if place + 1 == WAITS.len() && !self.has_moved {
                 return Turn::Rests;
             }
         }
+        self.begins = self.state == State::Off;
         self.state = State::Tried;
         Turn::Now
+    }
+
+    /// Whether the last tick had a new try, and nothing took it back. From then on it counts who moves.
+    fn has_begun(&mut self) -> bool {
+        let has_begun = std::mem::take(&mut self.begins) && self.is_on();
+        self.has_moved &= !has_begun;
+        has_begun
     }
 
     /// Whether the next try begins at the clips.
@@ -120,7 +134,7 @@ impl Turns {
     }
 
     fn has_failed(&mut self, tick: u64) {
-        *self = Self { state: State::Off, failed: self.failed + 1, failed_at: Some(tick) };
+        (self.state, self.failed, self.failed_at) = (State::Off, self.failed + 1, Some(tick));
     }
 
     /// Another has what it needs, so it's no fault of its own.
@@ -143,6 +157,8 @@ struct Part {
     is_required: bool,
     /// Its own, if the hold can do without it.
     turns: Turns,
+    /// Where its place was from its hand in the clips, as its last try began.
+    then: Option<Vec3>,
     /// Whether the last tick asked for it.
     is_asked: bool,
     /// Whether it was said that there's no room for it.
@@ -186,7 +202,7 @@ struct Held {
     members: Vec<MemberKey>,
     parts: Vec<Part>,
     turns: Turns,
-    /// Where the others were against the first of its people in the tick from which on it, or something of it, was off last.
+    /// Where the others were against the first of its people as the last try began, its own or of something of it.
     then: Places,
     told: Told,
     /// Whether everybody was ready in the last tick.
@@ -222,13 +238,27 @@ impl Held {
         let before = asked.len();
         let seats = present.seats.iter().flatten().filter(|seat| members.contains(&seat.key));
         *readiness = seats.map(Readiness::of).max().unwrap_or(Readiness::Ready);
+        let around = present.around(members[0]);
+        let has_begun = turns.has_begun();
+        for part in &mut *parts {
+            if part.turns.has_begun() || has_begun {
+                (part.then, *then) = (goals::apart(&part.spec, present.figures), around);
+            }
+        }
         // Whoever holds only themselves has nobody to wait for.
-        let has_moved = || members.len() == 1 || have_moved(present.seats, then, &present.around(members[0]));
+        let has_moved = members.len() == 1 || have_moved(present.seats, then, &around);
+        for part in &mut *parts {
+            // Arms that a clip brings round somebody may be all that a hold waits for, while everybody stands still.
+            let now = goals::apart(&part.spec, present.figures);
+            let is_elsewhere = part.then.zip(now).is_some_and(|(then, now)| then.distance(now) > ELSEWHERE);
+            part.turns.has_moved |= has_moved || is_elsewhere;
+            turns.has_moved |= has_moved || is_elsewhere && part.is_required;
+        }
         let in_reach = |part: &Part| !goals::is_out_of_reach(&part.spec, present.figures);
         let turn = match readiness {
             Readiness::Ready => {
                 let all_in_reach = || parts.iter().filter(|part| part.is_required).all(in_reach);
-                turns.next(tick, all_in_reach, has_moved)
+                turns.next(tick, all_in_reach)
             }
             Readiness::Soon | Readiness::Waits => Turn::Rests,
         };
@@ -237,7 +267,7 @@ impl Held {
             part.spec.priority = priority;
             let turn = if turn == Turn::Now && !part.is_required {
                 let in_reach = in_reach(part);
-                part.turns.next(tick, || in_reach, has_moved)
+                part.turns.next(tick, || in_reach)
             } else {
                 turn
             };
@@ -250,10 +280,6 @@ impl Held {
             if turn == Turn::Soon {
                 kept.push(contact);
             }
-        }
-        let has_just_failed = |turns: &Turns| turns.failed_at == Some(tick);
-        if std::iter::once(&*turns).chain(parts.iter().map(|part| &part.turns)).any(has_just_failed) {
-            *then = present.around(members[0]);
         }
         if turn == Turn::Now && !self.is_asked() {
             asked.truncate(before);
@@ -497,6 +523,7 @@ impl Group {
             goes: contact.goes,
             is_required: contact.required,
             turns: Turns::default(),
+            then: None,
             is_asked: false,
             lacks_room: false,
         };

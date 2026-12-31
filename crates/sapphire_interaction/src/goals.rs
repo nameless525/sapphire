@@ -127,8 +127,20 @@ pub(crate) fn out(spec: &ContactSpec, figures: &Figures<'_>) -> f32 {
     between(spec, figures).filter(goes_round).map_or(0.0, |(way, _)| out_of(way))
 }
 
+/// Where the place of a contact is from the end that comes to it, as the clips have them.
+pub(crate) fn apart(spec: &ContactSpec, figures: &Figures<'_>) -> Option<Vec3> {
+    let [(from, _), (to, _)] = ends(spec, figures)?;
+    Some(to - from)
+}
+
 /// How far the ends of a contact are from meeting, and whether both are hands.
 fn between(spec: &ContactSpec, figures: &Figures<'_>) -> Option<(f32, bool)> {
+    let [(from, one_is_hand), (to, other_is_hand)] = ends(spec, figures)?;
+    Some((from.distance(to), one_is_hand && other_is_hand))
+}
+
+/// The end of a contact that comes, and the point it comes to, each with whether it's of a hand.
+fn ends(spec: &ContactSpec, figures: &Figures<'_>) -> Option<[(Vec3, bool); 2]> {
     let end = |end: &ContactEnd| {
         let ContactEnd::Anchor { member, anchor } = *end else { return None };
         let figure = figure(figures, member)?;
@@ -137,7 +149,7 @@ fn between(spec: &ContactSpec, figures: &Figures<'_>) -> Option<(f32, bool)> {
     };
     let [a, b] = in_order(spec);
     let ((a, a_is_hand), (b, b_is_hand)) = (end(&a)?, end(&b)?);
-    Some((a.point.distance(b.point + b.normal * spec.gap), a_is_hand && b_is_hand))
+    Some([(a.point, a_is_hand), (b.point + b.normal * spec.gap, b_is_hand)])
 }
 
 /// A contact's ends, the acting one first.

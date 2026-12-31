@@ -33,8 +33,8 @@ const FAR: f32 = 16.0;
 /// Within how much of somebody who is tried others make room for them at once, in metres. Whoever stands farther off goes on
 /// at their pace: a hand on its way round somebody would come through them otherwise, whoever joins, and wherever.
 const BESIDE: f32 = 1.0;
-/// How far somebody has to move against the others for another try to be worth it, in metres.
-const ELSEWHERE: f32 = 0.10;
+/// How far somebody has to move against the others for another try to be worth it, or a hand against its place, in metres.
+pub(crate) const ELSEWHERE: f32 = 0.10;
 /// The most iterations a solve has, for any number of members. Whoever has just come in begins at their clip. With four, a
 /// hand that could reach a neighbour's shoulder from there stops so far short that the hold is let go as open.
 const STEPS: u8 = 8;

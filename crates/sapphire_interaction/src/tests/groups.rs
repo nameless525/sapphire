@@ -811,7 +811,24 @@ fn whoever_stands_still_isnt_tried_again_at_48() {
     stage.actors[1].root.translation.x += 0.05;
     assert!(tries_of(&mut stage, hold, 200, false).is_empty());
     stage.actors[1].root.translation.x += 0.07;
-    assert_eq!(tries_of(&mut stage, hold, 200, false).len(), 1);
+    assert_eq!(tries_of(&mut stage, hold, 400, false).len(), 1);
+}
+
+/// A clip that moves somebody's foot has the hand tried again that's to go there, if they stand still, and nothing else.
+#[test]
+fn what_a_clip_moves_is_tried_again_at_48() {
+    let low = grip((0, "palm_l"), (1, "ball_l"), 0);
+    let can_do_without = |contact| HoldContact { required: false, ..contact };
+    // It's the one that the hold can do without, and then the other is.
+    for contacts in [[can_do_without(low), handshake()], [low, can_do_without(handshake())]] {
+        let (mut stage, _, _) = Stage::pair(0.75);
+        let hold = stage.hold(&contacts);
+        assert_eq!(tries_of(&mut stage, hold, 800, false).len(), 5);
+        for (segment, tries) in [(SegmentId::RightUpperArm, 0), (SegmentId::LeftThigh, 1)] {
+            people::turn(&mut stage.actors[1].clip, segment, Vec3::X, 0.4);
+            assert_eq!(tries_of(&mut stage, hold, 400, false).len(), tries, "{contacts:?}, {segment:?}");
+        }
+    }
 }
 
 /// They have nobody who could move, and their own clip does.

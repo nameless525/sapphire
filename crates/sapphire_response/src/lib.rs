@@ -30,7 +30,7 @@
 //!    of one's own don't meet once they did. Neither changes back until everybody's home (`press`).
 //! 3. *Who holds whom* has a joint for it ([`Tie`]), where the pose has the hand and turned as it has it, give or take 10°. So
 //!    nothing tugs at what the pose has open. A hand doesn't meet what it's on, and one that grips an arm none of that arm, nor
-//!    does its forearm.
+//!    does its forearm. The arms of two hands that hold each other do meet.
 //! 4. *Whose time stands still* is held as they are, against the pose, from the second tick after a blow on. So a hitstop
 //!    shows them bent as far as the blow takes them. They get their speeds back when it's over.
 //! 5. *All are carried:* what the pose's speed changes by, each part's does. Bodies that only follow trail a clip by

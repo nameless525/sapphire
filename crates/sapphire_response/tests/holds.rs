@@ -318,6 +318,23 @@ fn a_cut_that_takes_two_apart_ends_their_hold() {
     }
 }
 
+/// Two hand in hand are struck toward each other: what holds are their hands, so their arms stay out of each other.
+#[test]
+fn arms_of_hands_that_hold_each_other_meet() {
+    let mut stage = Stage::of(&hand_in_hand());
+    stage.frames(5);
+    let toward = (stage.actors[1].is[0].translation - stage.actors[0].is[0].translation).normalize();
+    for (actor, way) in stage.actors.iter_mut().zip([toward, -toward]) {
+        let heavy = blow(2, 0);
+        actor.blow = Some(Blow { velocity: way * heavy.velocity.length(), ..heavy });
+    }
+    for tick in 0..40 {
+        stage.frame(TICK);
+        let deep = deepest(&stage.actors[0], &stage.actors[1]);
+        assert!(deep < 0.002, "tick {tick}: {deep} m");
+    }
+}
+
 /// A clip that has a hand in its own trunk: nothing presses it out, struck or not.
 #[test]
 fn a_hand_in_ones_own_trunk_stays_there() {

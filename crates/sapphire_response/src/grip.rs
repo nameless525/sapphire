@@ -144,13 +144,15 @@ impl Grip {
     }
 
     /// Puts what it has in each other into `apart`: a hand and what it's on, and of a grip on an arm all of that arm with the
-    /// hand that grips it and its forearm.
+    /// hand that grips it and its forearm. Of two hands that hold each other the arms go on meeting.
     fn let_through(&self, tie: &Tie, apart: &mut Pairs) {
         let [held, hand] = self.ends.map(|end| end.part);
         apart.insert(held, hand);
         if let [Some(held_arm), Some([_, forearm, palm])] = tie.ends.map(|(_, segment, _)| arm_of(segment)) {
             let part = |of: usize, id| Some(of / PARTS * PARTS + SEGMENTS.iter().position(|&it| it == id)?);
-            for (one, other) in held_arm.into_iter().flat_map(|id| [(id, forearm), (id, palm)]) {
+            let is_hand = tie.ends[0].1.is_hand();
+            let pairs = held_arm.into_iter().flat_map(|id| [(id, forearm), (id, palm)]);
+            for (one, other) in pairs.filter(|(one, other)| !is_hand || one.is_hand() || other.is_hand()) {
                 if let (Some(one), Some(other)) = (part(held, one), part(hand, other))
                     && one != other
                 {
@@ -246,6 +248,8 @@ mod tests {
         let mut all: Vec<_> = arm.iter().flat_map(|&held| grips.map(|grips| [held, grips])).collect();
         all.sort_unstable();
         assert_eq!(let_through(SegmentId::RightForearm), all);
+        // The arms of two hands that hold each other meet.
+        all.retain(|&[held, grips]| held == arm[2] || grips == PARTS + place(SegmentId::LeftHand));
         assert_eq!(let_through(SegmentId::RightHand), all);
     }
 }

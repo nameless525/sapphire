@@ -432,11 +432,18 @@ fn a_hand_on_a_chest_holds_nobody_up() {
     );
 }
 
-/// A foot that stands stays where it is, and one that's lifted goes along.
+/// A foot that stands stays where it is, on its heel or its toes alone too, and one that's lifted goes along.
 #[test]
 fn a_foot_that_stands_isnt_moved() {
+    for left in [[1.0, 0.6], [1.0, 0.0], [0.0, 1.0]] {
+        stays_on(left);
+    }
+}
+
+/// Strikes somebody whose left heel and ball stand so firmly, and whose right foot is all but lifted.
+fn stays_on([heel, ball]: [f32; 2]) {
     let (mut stage, ..) = shaking(1);
-    stage.actors[0].stands = [1.0, 0.6, 0.3, 0.0];
+    stage.actors[0].stands = [heel, ball, 0.3, 0.0];
     stage.frames(2);
     let feet = |stage: &Stage| ["heel_l", "heel_r"].map(|heel| stage.at(0, heel).point);
     let stood = feet(&stage);
@@ -449,7 +456,7 @@ fn a_foot_that_stands_isnt_moved() {
         }
     }
     // Turns are all that's drawn, so what the solver leaves open in a knee is in the foot.
-    assert!(most[0] < 5e-4 && most[1] > 0.005, "{most:?} m");
+    assert!(most[0] < 5e-4 && most[1] > 0.005, "on {heel} and {ball}: {most:?} m");
 }
 
 /// Over four ticks owed the clock is cut, and nobody's body can go on from where it was: what's left of a blow fades.

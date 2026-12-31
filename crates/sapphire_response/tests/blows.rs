@@ -202,6 +202,22 @@ fn a_blow_in_a_hitstop_has_its_own_two_ticks() {
     assert!(!stage.response.is_awake());
 }
 
+/// So has the second, which comes while the first holds them bent.
+#[test]
+fn a_second_blow_in_a_hitstop_bends_them_further() {
+    let mut stage = Stage::alone(1.0);
+    stage.frames(30);
+    stage.actors[0].is_frozen = true;
+    let (once, ..) = stage.struck(blow(1, 0), 6);
+    let (twice, ..) = stage.struck(blow(1, 0), 6);
+    assert!(twice > 1.5 * once, "{once} m, then {twice}");
+    let last = &stage.ticks[stage.ticks.len() - 4..];
+    assert!(last.windows(2).all(|two| two[0] == two[1]), "held to the bit");
+    stage.actors[0].is_frozen = false;
+    stage.frames(80);
+    assert!(!stage.response.is_awake());
+}
+
 #[test]
 fn a_second_blow_adds_up() {
     let run = |second: bool| {

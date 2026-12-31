@@ -49,7 +49,9 @@ use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_interaction::{Caps, GroupSize, Groups, Who, Work};
-use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin, sin_cos};
+use sapphire_math::det::{
+    quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin, sin_cos,
+};
 use sapphire_math::{Mat4, Quat, Transform, Vec2, Vec3};
 use sapphire_pipeline::cook::{Cook, CookReport};
 use sapphire_ragdoll::RagdollReactions;
@@ -703,7 +705,7 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
     for (pair, struck) in everybody().chunks(2).flat_map(|pair| [(pair, 0), (pair, 1)]) {
         let pair = [&pair[0], &pair[1]];
         for (weight, (least, most, ticks)) in
-            [(0.012, 0.03, 26), (0.022, 0.045, 32), (0.035, 0.065, 38)].into_iter().enumerate()
+            [(0.012, 0.03, 24), (0.022, 0.045, 30), (0.035, 0.065, 36)].into_iter().enumerate()
         {
             for from in [Vec2::Y, Vec2::X, Vec2::NEG_Y] {
                 let [mut hit, mut quiet] = [(); 2].map(|()| Pair::shaking(pair));
@@ -719,7 +721,9 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
                     let off = now.iter().zip(&without).map(|(a, b)| a.translation.distance(b.translation));
                     let off = off.fold(0.0, f32::max);
                     far = far.max(off);
-                    if off > 0.005 {
+                    let turned =
+                        now.iter().zip(&without).map(|(a, b)| quat_angle_between(a.rotation, b.rotation));
+                    if off > 0.005 || turned.fold(0.0, f32::max) > 1.0_f32.to_radians() {
                         back = tick;
                     }
                     open = open.max(hit.hands() - quiet.hands());
@@ -727,7 +731,7 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
                 }
                 let name = pair[struck].name;
                 eprintln!(
-                    "{name}, weight {weight}, from {from}: {:.1} mm, under 5 after {back} ticks, hands {:.2} mm",
+                    "{name}, weight {weight}, from {from}: {:.1} mm, under 5 and 1° after {back} ticks, hands {:.2} mm",
                     far * 1e3,
                     open * 1e3
                 );

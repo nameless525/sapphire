@@ -51,6 +51,48 @@ fn whoever_is_hit_in_a_hold_gives_way_and_comes_back() {
     }
 }
 
+/// Four pairs in jobs, with somebody struck again, and the two of a pair at once: everybody is drawn as without jobs, to the
+/// bit. The bodies are one group's at a time, so for others there are none until it's done.
+#[test]
+fn groups_struck_in_jobs_draw_the_same() {
+    // When, who, how hard, and whether there are bodies for it.
+    let blows = [
+        (0, 2, 2, true),
+        (3, 5, 1, false),
+        (4, 2, 0, true),
+        (60, 0, 2, true),
+        (61, 7, 2, false),
+        (62, 1, 1, true),
+        (110, 6, 1, true),
+    ];
+    let [mut one, mut many, mut quiet] = [false, true, false].map(|jobs| {
+        let mut stage = Stage::pairs(SWAYS, 4);
+        stage.scene.set_anim_jobs(jobs);
+        stage.frame(1.0);
+        (0..4).for_each(|pair| _ = stage.shake(2 * pair, 2 * pair + 1));
+        stage.frames(40, 1.0);
+        stage
+    });
+    let mut far = [0.0_f32; 8];
+    for frame in 0..160 {
+        for (_, who, weight, is_taken) in blows.into_iter().filter(|&(at, ..)| at == frame) {
+            let taken = [&mut one, &mut many].map(|stage| strike(stage, who, weight));
+            assert_eq!(taken, [is_taken; 2], "frame {frame}, {who}");
+        }
+        for stage in [&mut one, &mut many, &mut quiet] {
+            stage.frame(1.0);
+        }
+        for (who, far) in far.iter_mut().enumerate() {
+            assert!(one.drawn(who) == many.drawn(who), "frame {frame}, {who}");
+            *far = far.max(off(&many, &quiet, who));
+        }
+    }
+    for (who, far) in far.into_iter().enumerate() {
+        assert_eq!(far > 0.01, [0, 1, 2, 6].contains(&who), "{who}: {far} m");
+        assert!(is_home(&many, &quiet, who));
+    }
+}
+
 /// The look-dev scene: three hits while the hands hold, each over before the next, and the hands stay together.
 #[test]
 fn the_look_dev_character_is_hit_three_times() {

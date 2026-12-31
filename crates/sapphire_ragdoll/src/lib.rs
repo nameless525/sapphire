@@ -36,6 +36,9 @@
 //! An open limit still holds what a blow or a wall does to the limb: it reaches the pose and goes no further. The solver
 //! makes a joint anew only when its limit has moved.
 //!
+//! While nobody holds it, a joint that its body gives a rest sinks there on the body's spring: a slack foot's toes hang
+//! down. A powered one's muscles hold it, so it feels none.
+//!
 //! # Time and sleep
 //!
 //! The clock is the owner's: a frame of 0 seconds (a frozen clock, hitstop) steps nothing and the pose holds to the
@@ -74,7 +77,7 @@ use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, Led, MAX_GROUND_PIECES,
-    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState, Pull, REACH, damp_joint, pull,
+    MAX_PARTS, MOST_SLACK, Part, PartSet, PartState, Pull, REACH, damp_joint, ease, pull,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
@@ -85,7 +88,8 @@ use maths::turned;
 pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 use rig::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
-    MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig, swept_box,
+    MIN_FRAME_SECONDS, REST_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig,
+    swept_box,
 };
 pub use rig::{BodyGroup, MAX_FRAME_SECONDS};
 
@@ -448,6 +452,10 @@ impl Ragdoll {
         let mut pushing = false;
         for count in 1..=steps {
             self.limbs.damp(step, settling, self.touching, self.powered.is_some());
+            // A powered one's muscles hold it.
+            if self.powered.is_none() {
+                self.limbs.ease(step);
+            }
             let hold = self.powered.map(|drives| {
                 let (position, rotation) = self.drive(&drives, step, count as f32 / steps as f32);
                 Led { part: 0, position, rotation }
@@ -665,6 +673,8 @@ struct HeldJoint {
     seat: Frame,
     /// The parent body's turn in its segment, and the child's.
     turns: [Quat; 2],
+    /// Where the child's segment comes to rest in its parent's, and its spring's stiffness, if it does.
+    rest: Option<(Quat, f32)>,
 }
 
 impl Held {
@@ -699,7 +709,8 @@ impl Held {
             let moves =
                 of_a_joint(id) > Some(0) || between.iter().any(|&between| of_a_joint(between).is_some());
             let seat = seat(&segments, &between, id);
-            Some(HeldJoint { id, between, moves, seat, turns: [parent.turn, child.turn] })
+            let rest = body.segment(id).rest.map(|rest| (Quat::from_array(rest.turn), rest.stiffness));
+            Some(HeldJoint { id, between, moves, seat, turns: [parent.turn, child.turn], rest })
         };
         let same = same && rig.weighed();
         let joints = same.then(|| rig.joints().iter().map(held).collect::<Option<Vec<_>>>()).flatten();
@@ -904,6 +915,19 @@ impl Limbs {
 
     fn places(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
         self.states.iter().map(|body| (body.position, body.rotation))
+    }
+
+    /// Turns each joint that comes to rest somewhere toward it, by the body's spring.
+    fn ease(&mut self, step: f32) {
+        for (held, joint) in self.held.joints.iter().zip(&self.joints) {
+            let Some((rest, stiffness)) = held.rest else { continue };
+            // From the segments, as the body has it, to the two bodies.
+            let above = quat_mul(quat_conjugate(held.turns[0]), held.seat.rotation);
+            let rest = quat_normalize(quat_mul(quat_mul(above, rest), held.turns[1]));
+            let states = self.states.get_disjoint_mut([joint.parent, joint.child]);
+            let parts = [&self.parts[joint.parent], &self.parts[joint.child]];
+            ease(parts, states.expect("a joint is between two bodies"), rest, stiffness, REST_SECONDS, step);
+        }
     }
 
     /// Slows how each joint's two bodies turn against each other, and every body. A powered one's root is led.

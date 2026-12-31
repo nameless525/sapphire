@@ -29,7 +29,8 @@ pub enum SegmentBinding {
     FixedParent { translation: Vec3, rotation: Quat }, // parent_from_segment, rigid, metres
 }
 pub struct Segment { pub id: SegmentId, pub parent: Option<SegmentId>, pub binding: SegmentBinding, pub has_solved_translation: bool,
-    pub strength: SegmentStrength, pub mass: f32, pub inertia: Vec3, pub inertia_turn: Quat, pub com_offset: Vec3, pub limit: JointLimit, pub pose_weight: f32 }
+    pub strength: SegmentStrength, pub mass: f32, pub inertia: Vec3, pub inertia_turn: Quat, pub com_offset: Vec3, pub limit: JointLimit, pub rest: Option<JointRest>, pub pose_weight: f32 }
+pub struct JointRest { pub turn: Quat, pub stiffness: f32 } // where a loose joint comes to rest and its spring, N m/rad: a foot's alone, for whoever is limp
 pub struct SegmentStrength { pub frequency_hz: f32, pub damping_ratio: f32, pub max_torque: f32 } // per-segment drive, distinct from D3 posture-level StrengthProfile
 pub enum JointLimit {
     SwingTwist { twist_axis: Vec3, swing_axis: Vec3, reference: Quat, swing: [f32; 4], twist: [f32; 2], margin: f32 }, // each bound its own angle; D7 converts them for Jolt

@@ -125,6 +125,16 @@ pub struct SegmentStrength {
     pub max_torque: f32,
 }
 
+/// Where a joint comes to rest that nobody holds, and the spring that takes it there.
+#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct JointRest {
+    /// The segment's rotation in its parent's frame.
+    pub turn: [f32; 4],
+    /// In newton metres a radian.
+    pub stiffness: f32,
+}
+
 /// One segment of the body.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
@@ -143,6 +153,8 @@ pub struct Segment {
     /// Its middle of mass.
     pub com_offset: [f32; 3],
     pub limit: JointLimit,
+    /// Within `limit`. None for a joint that stays as it falls, as all but an ankle do.
+    pub rest: Option<JointRest>,
     /// How much a solver resists moving it away from its pose, against the others.
     pub pose_weight: f32,
 }
@@ -246,7 +258,8 @@ pub struct Physique {
 
 impl Versioned for Physique {
     /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own.
-    const VERSION: u32 = 2;
+    /// 3: a joint may come to rest somewhere.
+    const VERSION: u32 = 3;
 }
 
 /// A body profile that can't be read.
@@ -443,6 +456,9 @@ impl Physique {
             if !limit_holds(&segment.limit) {
                 return Err(format!("{name:?}'s limit isn't unit axes and angles in order"));
             }
+            if segment.rest.is_some_and(|rest| !rests(&rest, name, &segment.limit)) {
+                return Err(format!("{name:?}'s rest isn't a turn within its limit, held by a spring"));
+            }
         }
         if paths != self.joint_paths.len() {
             return Err("a joint path belongs to no segment".into());
@@ -602,6 +618,15 @@ fn unit(values: &[f32]) -> bool {
     (values.iter().map(|value| value * value).sum::<f32>() - 1.0).abs() < 1e-3
 }
 
+/// Whether segment `id` can come to `rest` within `limit`. A hand's counts its forearm's turn, so none of its own can be told
+/// to be within it.
+fn rests(rest: &JointRest, id: SegmentId, limit: &JointLimit) -> bool {
+    let read = || limit.read(&limit.turn(Quat::from_array(rest.turn), 0.0)?);
+    // What rounding leaves of a rest at the limit itself.
+    let is_within = || read().is_some_and(|read| read.past() < 1e-3);
+    !id.is_hand() && unit(&rest.turn) && within(rest.stiffness, MOST_TORQUE) && is_within()
+}
+
 pub(crate) fn limit_holds(limit: &JointLimit) -> bool {
     // Bounds each side of the rest pose, which is 0.
     let around = |least: f32, most: f32| {
@@ -669,12 +694,28 @@ pub(crate) mod tests {
         assert_ne!(Physique::id(mesh(1)), Physique::id(mesh(2)));
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "as a segment has it")]
+    const fn resting(turn: [f32; 4], stiffness: f32) -> Option<JointRest> {
+        Some(JointRest { turn, stiffness })
+    }
+
+    /// One within its limit cooks and reads back.
+    #[test]
+    fn a_joint_rests_within_its_limit() {
+        let (mut profile, _) = body();
+        for foot in [SegmentId::LeftFoot, SegmentId::RightFoot] {
+            profile.segments[foot.index()].rest = resting([0.195, 0.0, 0.0, 0.981], 3.0);
+        }
+        let bytes = profile.to_cooked().expect("cooks");
+        assert_eq!(Physique::from_cooked(&bytes).expect("reads"), profile);
+    }
+
     /// A change that breaks a profile, and a word of what the check says of it.
     type Damage = (&'static str, fn(&mut Physique));
 
     #[test]
     fn damage_is_refused() {
-        let damages: [Damage; 55] = [
+        let damages: [Damage; 60] = [
             ("19", |p| p.segments.truncate(18)),
             ("19", |p| p.segments.swap(3, 4)),
             ("wrong segment", |p| p.segments[4].parent = None),
@@ -767,6 +808,18 @@ pub(crate) mod tests {
                     *margin = 3.2;
                 }
             }),
+            // An eighth of a turn, where it swings by 0.5 either way.
+            ("LeftFoot's rest", |p| {
+                p.segments[SegmentId::LeftFoot.index()].rest = resting([0.0, 0.0, 0.383, 0.924], 3.0)
+            }),
+            ("LeftFoot's rest", |p| p.segments[SegmentId::LeftFoot.index()].rest = resting([0.0; 4], 3.0)),
+            ("LeftFoot's rest", |p| {
+                p.segments[SegmentId::LeftFoot.index()].rest = resting([0.0, 0.0, 0.0, 1.0], 0.0)
+            }),
+            ("LeftHand's rest", |p| {
+                p.segments[SegmentId::LeftHand.index()].rest = resting([0.0, 0.0, 0.0, 1.0], 3.0)
+            }),
+            ("Pelvis's rest", |p| p.segments[0].rest = resting([0.0, 0.0, 0.0, 1.0], 3.0)),
             ("18", |p| p.proxies.swap(0, 1)),
             ("capsule", |p| p.proxies[0].radius_a = 0.011),
             ("capsule", |p| p.proxies[0].segment = SegmentId::Head),

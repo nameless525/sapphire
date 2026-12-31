@@ -247,9 +247,9 @@ impl Group {
     /// Clears a seat. What's still in force on it ends now.
     pub(crate) fn empty(&mut self, member: MemberKey, because: Why) {
         let (group, tick) = (self.key, self.clock.tick());
-        let Self { contacts, holds, events, seats, .. } = self;
+        let Self { contacts, notes, events, seats, .. } = self;
         for row in contacts.rows().iter().filter(|row| names(row.contact().spec(), member)) {
-            let noted = holds.ended(row.key());
+            let noted = notes.ended(row.key());
             if !has_let_go(row) {
                 let what = What::Ended(row.key(), noted.unwrap_or(because));
                 events.push(GroupEvent { group, tick, what });

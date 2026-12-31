@@ -21,7 +21,7 @@ use crate::approach::Approaches;
 use crate::event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
 use crate::goals::{self, Asked, Figure, Figures};
 use crate::groups::GroupSize;
-use crate::judge::{Answer, Finding, Holds, Patience, Tries};
+use crate::judge::{Answer, Finding, Notes, Patience, Tries};
 use crate::leave::{Kept, Pose, Torn};
 use crate::wishes::{Wishes, names, ramp_ticks};
 
@@ -224,7 +224,7 @@ pub struct Group {
     pub(crate) is_stale: bool,
     /// Whether this frame was solved.
     is_drawn_anew: bool,
-    pub(crate) holds: Holds,
+    pub(crate) notes: Notes,
     pub(crate) approaches: Approaches,
     pub(crate) tries: Tries,
     /// How many places may be taken, ghosts among them.
@@ -309,7 +309,7 @@ impl Group {
                 || seat.trouble.is_counting()
                 || seat.is_let_go
         };
-        self.living().any(waits) || self.holds.are_counting()
+        self.living().any(waits) || self.notes.are_counting()
     }
 
     /// Step 1: everybody's target in the group's own frame, whose origin stays near them. Whoever is in and has no new pose,
@@ -436,7 +436,7 @@ impl Group {
 
     /// One tick's contacts. A mandatory wish that can't be had is asked for as an optional one, and holds up nobody else's.
     fn tick(&mut self, tick: GroupTick) {
-        let Self { key, contacts, before, wishes, holds, events, is_stale, .. } = self;
+        let Self { key, contacts, before, wishes, notes, events, is_stale, .. } = self;
         let mut say = |what| events.push(GroupEvent { group: *key, tick: tick.number(), what });
         before.clear();
         before.extend_from_slice(contacts.rows());
@@ -464,7 +464,7 @@ impl Group {
                     key == ended && matches!(why, LeftOut::Outranked { .. } | LeftOut::NoRoom(_))
                 });
                 let by_itself = if gave_way { Why::GaveWay } else { Why::Asked };
-                say(What::Ended(ended, holds.ended(ended).unwrap_or(by_itself)));
+                say(What::Ended(ended, notes.ended(ended).unwrap_or(by_itself)));
             }
             for &(wish, why) in proposal.left_out() {
                 let LeftOut::NoRoom(cap) = why else { continue };
@@ -602,7 +602,7 @@ impl Group {
                 self.seats.iter().flatten().any(|seat| {
                     solved.held_back >> seat.key.slot() & 1 != 0 && self.is_on(asked.key, seat.key)
                 });
-            match self.holds.judge(asked.key, now, gap, asked.tolerance, goes_on) {
+            match self.notes.judge(asked.key, now, gap, asked.tolerance, goes_on) {
                 Finding::Nothing => {}
                 Finding::Met => self.say(What::Met(asked.key)),
                 Finding::Open => open[place] = gap,
@@ -617,7 +617,7 @@ impl Group {
     /// its body holds, and often the others close once it's gone. So first the least important, of those the widest, and what
     /// else is on the same two is counted anew. `open` has the gap of each contact that the solve was asked for.
     fn let_go_of_the_open(&mut self, work: &Work, open: &[Option<f32>; ContactSet::MAX_ROWS * 2]) {
-        let Self { seats, contacts, holds, .. } = &mut *self;
+        let Self { seats, contacts, notes, .. } = &mut *self;
         let rows = contacts.rows();
         let mut open = open.iter().zip(&work.asked).filter_map(|(gap, asked)| {
             let row = rows.iter().find(|row| row.key() == asked.key && !row.is_leaving())?;
@@ -640,7 +640,7 @@ impl Group {
                 *beside = beside.filter(|(row, _)| !hangs_together(row));
             }
             for beside in rows.iter().filter(|row| hangs_together(row)) {
-                holds.begin_afresh(beside.key());
+                notes.begin_afresh(beside.key());
             }
         }
         self.let_go(work, |row| picked.contains(&Some(row.key())), Why::Open);
@@ -737,12 +737,12 @@ impl Group {
     /// drawn, as whoever they held may have run off. What the group has let go of before goes on as it does, but for a
     /// ghost's: that has to be gone in time.
     fn let_go(&mut self, work: &Work, of: impl Fn(&Row) -> bool, because: Why) {
-        let Self { seats, contacts, holds, .. } = self;
+        let Self { seats, contacts, notes, .. } = self;
         let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
         let is_torn = because == Why::Torn;
         let mut picked = [None; ContactSet::MAX_ROWS];
         for (picked, row) in picked.iter_mut().zip(contacts.rows()) {
-            if of(row) && !has_let_go(row) && (is_torn || !holds.are_let_go(row.key())) {
+            if of(row) && !has_let_go(row) && (is_torn || !notes.was_let_go(row.key())) {
                 let spec = row.contact().spec();
                 let home = seats.iter().flatten().map(|seat| seat.way_home(spec)).fold(0.0, f32::max);
                 let ticks = ramp_ticks(DEFAULT_RAMP_TICKS, goals::way(spec, &figures).min(home));
@@ -751,7 +751,7 @@ impl Group {
         }
         for (key, ticks) in picked.into_iter().flatten() {
             if contacts.release(key, ticks).is_ok() {
-                holds.let_go(key, because);
+                notes.let_go(key, because);
             }
         }
     }
@@ -889,7 +889,7 @@ impl Group {
             has_news: false,
             is_stale: true,
             is_drawn_anew: false,
-            holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
+            notes: Notes::with_room(2 * ContactSet::MAX_ROWS),
             approaches: Approaches::with_room(2 * ContactSet::MAX_ROWS),
             tries: Tries::default(),
             most: size.seats(),

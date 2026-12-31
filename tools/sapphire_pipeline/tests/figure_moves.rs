@@ -105,6 +105,9 @@ impl Figure {
 
 /// A root goes from zero to its first key in a straight line, so a move whose clip stands before it travels needs a
 /// key where it leaves: without one the fighter slides over the ground all through its wind-up.
+///
+/// It sees a clip's first stand, and only where a move has a clip of its own name with a root in it. The warrior's
+/// have none.
 #[test]
 fn a_fighter_stands_while_its_clip_stands() {
     let (mut slides, mut stood) = (Vec::new(), 0);

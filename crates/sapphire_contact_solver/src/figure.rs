@@ -67,8 +67,19 @@ impl<R: Real> Half<R> {
     fn on(self, more: R) -> Self {
         let half = more * R::of(0.5);
         let (cos, sin) = (self.cos - self.sin * half, self.sin + self.cos * half);
-        let by = R::ONE / (cos * cos + sin * sin).sqrt();
-        Self { cos: cos * by, sin: sin * by }
+        Self { cos, sin }.normalized()
+    }
+
+    /// The turn about `axis` that takes `from` as near to `to` as it can.
+    fn between(from: Vector<R>, to: Vector<R>, axis: Vector<R>) -> Self {
+        let across = axis.cross(from);
+        let (cos, sin) = (across.dot(axis.cross(to)), across.dot(to));
+        Self { cos: cos + (cos * cos + sin * sin).sqrt(), sin }.normalized()
+    }
+
+    fn normalized(self) -> Self {
+        let by = R::ONE / (self.cos * self.cos + self.sin * self.sin).sqrt();
+        Self { cos: self.cos * by, sin: self.sin * by }
     }
 
     /// Turned by exactly `more` radians, however many.
@@ -395,6 +406,29 @@ impl<R: Real> Figure<R> {
         });
         for (now, then) in hinges.zip(pose.hinges) {
             now.into_iter().zip(then).for_each(|(now, then)| *now = then);
+        }
+        self.place();
+    }
+
+    /// Puts it at `pose`, each segment under its parent, as near as its joints come to that.
+    pub fn put(&mut self, pose: &[Frame; SEGMENTS]) {
+        self.root = Vector::of(pose[0].translation);
+        for (s, frame) in pose.iter().enumerate() {
+            let turn = Rotation::of(frame.rotation).after(self.target[s].inverse());
+            match &mut self.joints[s] {
+                Joint::Held => {}
+                Joint::Ball => self.local[s] = Rotation::of(frame.rotation),
+                Joint::Hinge { axis, along, bent, turned, .. } => {
+                    // Only the bend moves the axis that it turns about, and what's left is the turn.
+                    let own = self.target[s].turn(*along);
+                    *bent = Half::between(own, turn.turn(own), *axis);
+                    let left = bent.about(*axis).inverse().after(turn);
+                    // Both signs are the same turn, and the short way round is the one that's told.
+                    let sign = if left.w < R::ZERO { -R::ONE } else { R::ONE };
+                    *turned = Half { cos: left.w * sign, sin: left.v.dot(own) * sign }.normalized();
+                    self.set_hinge(s);
+                }
+            }
         }
         self.place();
     }

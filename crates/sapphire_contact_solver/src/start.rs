@@ -10,11 +10,14 @@
 //! again. Which limits and pairs pressed, and how hard: a solve finds that by itself, but in a ring of six at half as many
 //! operations more. And the last step, for the next to be judged by.
 
+use sapphire_body::{Body, Frame};
+
 use crate::capsule::Capsule;
 use crate::curvature::stiffened;
 use crate::figure::{Eases, Figure, Moves, SEGMENTS, Turned};
 use crate::maths::Vector;
 use crate::pairs::{self, Name, Pairs};
+use crate::problem::{Free, Member};
 use crate::real::Real;
 use crate::rows::{MEMBERS, Rows};
 use crate::tuning::{MOST_OBSTACLES, MOST_PUSHES};
@@ -76,16 +79,11 @@ impl Start {
             kept.turns[s] = (eases.turns[s] / figure.eases.turns[s]).get();
         }
         let mut start = Self {
-            shape: shape(figure),
             seat: m as u8,
-            root: figure.root_moved().to(),
-            turned: std::array::from_fn(|s| figure.turned(s).to()),
             kept,
             pressed: rows.pressed(m),
-            pushes: [Pushed { own: 0, other: 0, capsule: 0, place: 0, pull: 0.0 }; MOST_PUSHES],
-            count: 0,
-            obstacles: [None; MOST_OBSTACLES],
             last: last.map(|(step, taken)| (step.to(), taken.get())),
+            ..Self::bare(figure)
         };
         for (pair, place, pull) in rows.pushed() {
             let (member, own) = pairs::whose(pair[0]);
@@ -106,6 +104,33 @@ impl Start {
             start.push(Pushed { own, other, capsule, place, pull: pull.get() });
         }
         start
+    }
+
+    /// One that begins at `pose`, for `body` with its clip at `target`: for somebody who is drawn elsewhere than a solve left
+    /// them. Nothing is known of what holds them there, so the first step finds that out. None where a pose isn't one of
+    /// that body.
+    #[must_use]
+    pub fn at(body: &Body, target: &[Frame], pose: &[Frame]) -> Option<Self> {
+        let member = Member { body, target, free: Free::ALL, solid: true, start: None, pace: None };
+        let mut figure = Figure::<f32>::new(&member, target.try_into().ok()?);
+        figure.put(pose.try_into().ok()?);
+        figure.is_somewhere().then(|| Self::bare(&figure))
+    }
+
+    /// Where `figure` stands, and nothing else.
+    fn bare<R: Real>(figure: &Figure<R>) -> Self {
+        Self {
+            shape: shape(figure),
+            seat: 0,
+            root: figure.root_moved().to(),
+            turned: std::array::from_fn(|s| figure.turned(s).to()),
+            kept: Eases { root: 1.0, turns: [1.0; SEGMENTS] },
+            pressed: [0; SEGMENTS],
+            pushes: [Pushed { own: 0, other: 0, capsule: 0, place: 0, pull: 0.0 }; MOST_PUSHES],
+            count: 0,
+            obstacles: [None; MOST_OBSTACLES],
+            last: None,
+        }
     }
 
     /// Keeps `pushed`, or with no room the harder one of it and the softest.
@@ -180,6 +205,7 @@ fn shape<R: Real>(figure: &Figure<R>) -> u64 {
 #[cfg(test)]
 mod tests {
     use sapphire_math::Vec3;
+    use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize};
 
     use super::*;
     use crate::common::{Bench, Dice, Scene, block, heap};
@@ -237,5 +263,42 @@ mod tests {
         let mut pulls = start.pushes.map(|pushed| pushed.pull);
         pulls.sort_unstable_by(f32::total_cmp);
         assert_eq!(pulls, std::array::from_fn(|k| (40 - MOST_PUSHES + k) as f32));
+    }
+
+    /// A start made of a pose begins at that pose, however far its joints have turned from the clip. A clip bends an elbow
+    /// about other axes than the solver does, so it has crooked ones here.
+    #[test]
+    fn a_start_of_a_pose_is_at_it() {
+        let mut dice = Dice(5);
+        let scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+        let body = &scene.body;
+        for (most, crooked) in [(0.1, 0.0), (1.0, 0.0), (1.0, 0.6), (2.0, 0.6)] {
+            for _ in 0..50 {
+                let mut clip = scene.targets[0];
+                let mut turn = |most: f32| Vec3::new(dice.next(), dice.next(), dice.next()) * most;
+                for frame in &mut clip {
+                    let by = quat_from_axis_angle(turn(1.0).normalize_or(Vec3::X), crooked);
+                    frame.rotation = quat_normalize(quat_mul(by, frame.rotation));
+                }
+                let member =
+                    Member { body, target: &clip, free: Free::ALL, solid: true, start: None, pace: None };
+                let on_the_clip = || Figure::<f32>::new(&member, &clip);
+                let mut figure = on_the_clip();
+                figure.step(
+                    &Moves { turns: std::array::from_fn(|_| Vector::of(turn(most))), ..Moves::default() },
+                    1.0,
+                );
+                let pose = figure.frames();
+                let mut again = on_the_clip();
+                Start::at(body, &clip, &pose).expect("they're of its body").lay_on(&mut again);
+                for (s, (is, was)) in again.frames().iter().zip(&pose).enumerate() {
+                    let off = quat_angle_between(is.rotation, was.rotation);
+                    assert!(
+                        off < 2e-3 && is.translation.distance(was.translation) < 1e-6,
+                        "{most}, {s}: {off}"
+                    );
+                }
+            }
+        }
     }
 }

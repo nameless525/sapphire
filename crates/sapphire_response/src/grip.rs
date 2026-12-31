@@ -19,6 +19,8 @@ pub const MAX_TIES: usize = ContactSet::MAX_GRIPS;
 /// edge would be let go and held again by turns.
 const PATIENCE: u32 = 2;
 const PLAY: f32 = 1.5;
+/// Over this many times that is no swaying: one of the two was put elsewhere, and a joint would tear them together.
+const GONE: f32 = 3.0;
 
 /// How far a hand turns on what it's on against how the pose has it, in radians: 10°. Nothing else keeps its fingers out of
 /// that, as the two don't meet.
@@ -100,13 +102,14 @@ impl Tie {
 }
 
 impl Grip {
-    /// It takes hold, if the hand is near enough to its place both in the pose and between the bodies.
+    /// It takes hold, if the hand is near enough to its place between the bodies, and in the pose as the tick begins and as it ends.
     fn new(tie: &Tie, people: &[Option<Person>], states: &[PartState]) -> Option<Self> {
         let ends = tie.on(people)?;
         let [held, hand] = ends.map(|end| way(people, end.part));
-        let from = [held?[0], hand?[0]];
+        let [[held, held_to], [hand, hand_to]] = [held?, hand?];
+        let (from, to) = ([held, hand], [held_to, hand_to]);
         let states = ends.map(|end| &states[end.part]);
-        let is_near = [from, states].iter().all(|two| gap(&ends, *two) <= tie.tolerance);
+        let is_near = [from, to, states].iter().all(|two| gap(&ends, *two) <= tie.tolerance);
         let slip = on_held(&ends, states) - on_held(&ends, from);
         is_near.then_some(Self { key: tie.key, ends, tolerance: tie.tolerance, slip, apart: 0 })
     }
@@ -116,13 +119,13 @@ impl Grip {
         self.ends = tie.on(people)?;
         self.tolerance = tie.tolerance;
         let [held, hand] = self.ends.map(|end| way(people, end.part));
-        let is_open = gap(&self.ends, [held?[1], hand?[1]]) > PLAY * self.tolerance;
-        self.apart = if is_open { self.apart + 1 } else { 0 };
+        let gap = gap(&self.ends, [held?[1], hand?[1]]);
+        self.apart = if gap > PLAY * self.tolerance { self.apart + 1 } else { 0 };
         let is_stopped = |end: End| people[end.part / PARTS].as_ref().is_some_and(|person| person.is_stopped);
         if !self.ends.into_iter().any(is_stopped) {
             self.slip = if self.slip.length() < NONE_LEFT { Vec3::ZERO } else { self.slip * LEFT };
         }
-        (self.apart <= PATIENCE).then_some(self)
+        (self.apart <= PATIENCE && gap <= GONE * self.tolerance).then_some(self)
     }
 
     /// Its joint in this tick: where the pose has the hand as that ends, and turned as it has it, so nothing tugs at what the pose

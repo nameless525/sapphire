@@ -318,6 +318,33 @@ fn a_cut_that_takes_two_apart_ends_their_hold() {
     }
 }
 
+/// Nor need it be a cut. Whoever is put elsewhere within a tick, more slowly than what counts as one, takes nobody along, and what
+/// the blow did to the two goes on as if they stood there still.
+#[test]
+fn whoever_is_put_elsewhere_is_let_go_of() {
+    let run = |away: f32| {
+        let mut stage = Stage::of(&handshake(0.7, 1.0));
+        stage.frames(5);
+        stage.actors[0].blow = Some(blow(2, 1));
+        stage.frames(3);
+        let mut stands = stage.actors[1].is;
+        stands[0].translation.x += away;
+        stage.actors[1].clip = Box::new(move |_| stands);
+        (0..40).fold([0.0_f32; 2], |most, _| {
+            stage.frame(TICK);
+            [0, 1].map(|slot| most[slot].max(stage.actors[slot].off().0))
+        })
+    };
+    let still = run(0.0);
+    for away in [0.07, 0.15, 0.3, 0.6] {
+        let gone = run(away);
+        assert!(
+            (0..2).all(|slot| gone[slot] < still[slot] + 0.002),
+            "{away}: {gone:?} m off, and {still:?} if not"
+        );
+    }
+}
+
 /// Two hand in hand are struck toward each other: what holds are their hands, so their arms stay out of each other.
 #[test]
 fn arms_of_hands_that_hold_each_other_meet() {

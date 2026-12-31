@@ -251,6 +251,8 @@ pub struct Report {
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
     pub past_limit: f32,
+    /// The same for each member.
+    pub past_limits: [f32; MEMBERS],
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
     pub root_stopped: u8,
     /// Whom their [pace](crate::Member::pace) or that of somebody joined to them stopped on the way, a bit each. What a goal of
@@ -287,10 +289,10 @@ impl Report {
         for aim in &rows.aims {
             cost = cost + aim.cost(&rows.list);
         }
-        let (mut past_limit, mut root_stopped) = (R::ZERO, 0);
+        let (mut past_limits, mut root_stopped) = ([0.0; MEMBERS], 0);
         for (m, figure) in figures.iter().enumerate() {
             cost = cost + figure.cost();
-            past_limit = past_limit.max(work.limits[m].past(figure));
+            past_limits[m] = work.limits[m].past(figure).get();
             root_stopped |= u8::from(figure.root_stopped()) << m;
         }
         Self {
@@ -299,7 +301,8 @@ impl Report {
             cost: cost.get(),
             deepest: work.pairs.deepest.get(),
             depths: work.pairs.depths.map(R::get),
-            past_limit: past_limit.get(),
+            past_limit: past_limits.into_iter().fold(0.0, f32::max),
+            past_limits,
             root_stopped,
             held_back: ended.held_back,
             crossing: ended.crossing,

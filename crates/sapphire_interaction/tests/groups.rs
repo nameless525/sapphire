@@ -1943,3 +1943,33 @@ fn whoever_parts_keeps_what_is_left() {
     stage.frame(TICK);
     assert_eq!(stage.kept.len(), usize::from(left > 1e-4), "{left} m were left");
 }
+
+/// Four who hold on to each other come to stand in each other, bent and turned as they may be, and two shake hands beside
+/// them.
+#[test]
+fn a_heap_costs_nobody_beside_it_their_hold() {
+    let mut dice = people::Dice(9);
+    let mut trouble = 0;
+    for run in 0..30 {
+        let places = [(0.0, 0.0), (0.0, 0.75), (4.0, 0.0), (5.0, 0.0), (6.0, 0.0), (7.0, 0.0)];
+        let mut stage = Stage::new(&places.map(|(x, z)| (x, z, if z > 0.0 { PI } else { 0.0 })));
+        let (group, members) = stage.together(&[0, 1, 2, 3, 4, 5]);
+        let hands = handshake([members[0], members[1]]);
+        let mut wishes = vec![hands];
+        for (number, pair) in (2..).zip(members[2..].windows(2)) {
+            wishes.push(grip(number, (pair[0], "palm_r"), (pair[1], "shoulder_top_l"), 0));
+        }
+        stage.want(group, &wishes);
+        stage.until("met", |stage| stage.happened(What::Met(key(group, &hands))));
+        stage.frames(60);
+        for actor in &mut stage.actors[2..] {
+            actor.root = root(4.0 + 0.12 * dice.next(), 0.12 * dice.next(), PI * dice.next());
+            people::turn(&mut actor.clip, SegmentId::Chest, Vec3::X, 0.6 * dice.next());
+            people::turn(&mut actor.clip, SegmentId::LeftThigh, Vec3::X, 1.2 * dice.next());
+        }
+        stage.frames(60);
+        trouble += usize::from(stage.events.iter().any(|event| matches!(event.what, What::Waits(_))));
+        assert!(stage.hands() < HELD, "{run}: {:?}", stage.events);
+    }
+    assert!(trouble > 5, "only {trouble} heaps were any");
+}

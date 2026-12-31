@@ -2048,7 +2048,7 @@ fn a_heap_costs_nobody_beside_it_their_hold() {
 /// the other has its time from then, however long it was open before.
 #[test]
 fn of_open_holds_the_least_important_goes_and_the_others_are_counted_anew() {
-    let mut second = Vec::new();
+    let mut after = [[0_u64; 2]; 2];
     for (least, later) in [(0, 0), (1, 0), (0, 8), (1, 8)] {
         let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 3.0, PI), (0.0, -3.0, 0.0)]);
         // The longest way has a ramp of 112 ticks.
@@ -2064,8 +2064,16 @@ fn of_open_holds_the_least_important_goes_and_the_others_are_counted_anew() {
         stage.frames(300);
         let ended = holds.map(|hold| stage.when(What::Ended(key(group, &hold), Why::Open)));
         assert!(ended.iter().all(|ended| ended.len() == 1), "{ended:?}");
-        assert!(ended[1 - least][0] >= ended[least][0] + 15, "{least}, {later}: {ended:?}");
-        second.push(ended[1 - least][0]);
+        let more = ended[1 - least][0] - ended[least][0];
+        assert!(more >= 15, "{least}, {later}: {ended:?}");
+        after[least][usize::from(later > 0)] = more;
     }
-    assert_eq!(second[0], second[2], "open eight ticks longer or not, it goes when it would have");
+    for [at_once, later] in after {
+        // Eight ticks fewer, if what it was open for before counted. Not to the tick: the poses that
+        // it's let go from aren't the same.
+        assert!(
+            at_once.abs_diff(later) <= 3,
+            "after the first, the second goes when it would have: {after:?}"
+        );
+    }
 }

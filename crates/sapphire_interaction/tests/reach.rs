@@ -16,9 +16,6 @@ enum Way {
     Straight,
     /// Round somebody, as fast as anybody may be drawn elsewhere.
     Round,
-    /// The arms hang, and the way to the place goes through a body: not found with 200 iterations either. The clip has to
-    /// bring the arms round.
-    ClipsToSolve,
 }
 
 /// Arms that hang, or that the clip has round whoever stands in front, the right one high and the left one low, so that
@@ -70,19 +67,19 @@ fn scenes() -> Vec<Scene> {
     };
     vec![
         scene("a handshake", Hang, &facing(0.75), &hands, Straight, Some(22)),
-        scene("an embrace at 0.3 m", Arms::Round, &facing(0.3), &both_arms, Round, Some(26)),
+        scene("an embrace at 0.3 m", Arms::Round, &facing(0.3), &both_arms, Round, Some(22)),
         scene("an embrace at 0.35 m", Arms::Round, &facing(0.35), &both_arms, Round, Some(21)),
         scene("an embrace at 0.4 m", Arms::Round, &facing(0.4), &both_arms, Round, Some(20)),
         scene("an embrace at 0.5 m", Arms::Round, &facing(0.5), &both_arms, Round, Some(21)),
-        scene("a hand on the back beside, 0.35 m", Hang, &beside(0.35), &on_the_back, ClipsToSolve, None),
+        scene("a hand on the back beside, 0.35 m", Hang, &beside(0.35), &on_the_back, Round, Some(52)),
         scene("a hand on the back beside, 0.5 m", Hang, &beside(0.5), &on_the_back, Round, Some(40)),
         scene("two beside one", Hang, &inward, &on_one, Round, Some(43)),
-        scene("across to the far shoulder, 0.4 m", Hang, &facing(0.4), &across, Round, Some(48)),
+        scene("across to the far shoulder, 0.4 m", Hang, &facing(0.4), &across, Round, Some(54)),
         scene("across to the far shoulder, 0.5 m", Hang, &facing(0.5), &across, Round, Some(47)),
         scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Round, Some(32)),
-        scene("an embrace from hanging arms, 0.3 m", Hang, &facing(0.3), &both_arms, ClipsToSolve, None),
-        scene("an embrace from hanging arms, 0.4 m", Hang, &facing(0.4), &both_arms, ClipsToSolve, None),
-        scene("an embrace from hanging arms, 0.5 m", Hang, &facing(0.5), &both_arms, ClipsToSolve, None),
+        scene("an embrace from hanging arms, 0.3 m", Hang, &facing(0.3), &both_arms, Round, Some(54)),
+        scene("an embrace from hanging arms, 0.4 m", Hang, &facing(0.4), &both_arms, Round, Some(44)),
+        scene("an embrace from hanging arms, 0.5 m", Hang, &facing(0.5), &both_arms, Round, Some(47)),
         scene("one arm each from hanging, 0.4 m", Hang, &facing(0.4), &one_arm, Round, Some(38)),
     ]
 }

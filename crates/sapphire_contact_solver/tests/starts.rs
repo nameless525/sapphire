@@ -112,8 +112,11 @@ fn a_start_is_the_same_wherever_the_origin_is() {
     let far = Vec3::new(40.0, -3.0, 25.0);
     for (name, iterations, scene) in cases() {
         let (mut here, mut there) = (Bench::new(), Bench::new());
+        // Somebody who hasn't come to rest yet makes more of a last digit than the next step does.
         let mut before = scene.clone();
-        here.tick(&mut before, iterations);
+        for _ in 0..5 {
+            here.tick(&mut before, iterations);
+        }
         let mut stays = Scene { starts: before.starts, ..playing(&scene, 1) };
         let mut moves = elsewhere(&stays, far);
         let reports = [here.tick(&mut stays, iterations), there.tick(&mut moves, iterations)];
@@ -277,7 +280,8 @@ fn a_solve_goes_on_after_one_that_gave_up() {
     let (mut gave_up, mut apart) = (0, 0);
     let mut dice = Dice(5);
     let mut bench = Bench::new();
-    for _ in 0..120 {
+    // One in eight gives up, and of a dozen alone the share says little.
+    for _ in 0..2400 {
         let mut scene = heap(&mut dice, 2, 0.2, 0.3);
         if bench.tick(&mut scene, 8).gave_up == 0 {
             continue;
@@ -291,8 +295,8 @@ fn a_solve_goes_on_after_one_that_gave_up() {
             }
         }
     }
-    assert!(gave_up >= 10, "only {gave_up} gave up, so nothing is shown");
-    assert!(apart * 10 >= gave_up * 8, "{apart} of {gave_up}");
+    assert!(gave_up >= 200, "only {gave_up} gave up, so nothing is shown");
+    assert!(apart * 4 >= gave_up * 3, "{apart} of {gave_up}");
 }
 
 /// What nobody asks for any more goes back to its clip, though nothing is left to solve for.

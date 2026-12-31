@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use sapphire_contact::{ContactFlags, ContactKind};
 
+use crate::arms::gives;
 use crate::capsule::{RIDDEN, Roll};
 use crate::figure::{Eases, Figure, PATH, SEGMENTS};
 use crate::limits::{LimitRow, Limits, SIDES};
@@ -470,13 +471,15 @@ pub(crate) struct Miss<R> {
 
 impl<R: Real> Aim<R> {
     fn new(at: usize, goal: &Goal, figures: &[Figure<R>]) -> Self {
+        let mut hold = hold(goal.kind);
+        hold.softness /= gives(figures, goal);
         Self {
             goal: at as u16,
             ends: [Spot::new(&goal.ends[0], figures), Spot::new(&goal.ends[1], figures)],
             gap: R::of(goal.gap),
             slides: Slides::new(goal, figures),
             facing: Facing::of(goal.flags),
-            hold: hold(goal.kind),
+            hold,
             weight: R::of(goal.weight.share()),
             rows: 0..0,
             softness: [R::ZERO; 2],

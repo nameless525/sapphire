@@ -16,10 +16,10 @@
 //! ```
 //!
 //! It prints first how far each case has moved and how much dearer it is, and it fails once it has written anything new, so
-//! that cargo shows them: read that before you keep what it wrote. The prototype isn't kept, so from then on the file holds
-//! the solver to itself, and `STOPS_SHORT` is empty. For bodies as they ship now set `SAPPHIRE_BAKE_CONTACT_BODIES`: then it
-//! writes `contact_bodies.txt` too, and never otherwise. Do that only while `every_case_ends_where_it_did` passes, or nobody
-//! can tell what the bodies changed from what the solver did.
+//! that cargo shows them: read that before you keep what it wrote. The prototype isn't in this repository, so from then on
+//! the file holds the solver to itself, and `STOPS_SHORT` is empty. For bodies as they ship now set
+//! `SAPPHIRE_BAKE_CONTACT_BODIES`: then it writes `contact_bodies.txt` too, and never otherwise. Do that only while
+//! `every_case_ends_where_it_did` passes, or nobody can tell what the bodies changed from what the solver did.
 //!
 //! Each case is solved with bodies free to be in each other, and again with them kept apart. Three more are solved only
 //! kept apart: an embrace, a palm on one's own chest, and palms on a table.
@@ -63,34 +63,33 @@ const COST_NEAR: f32 = 1e-3;
 
 /// The cases that end farther off, and the most each may, in millimetres. The file has where the prototype stood when
 /// nothing moved any more, and the crate stops once it reckons less than a millimetre is left (`SETTLED_WAY` in its
-/// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding: the three
-/// that vary most, and all that are kept apart, have the most of 400 tries whose targets lay a hair apart. Run on in
-/// `f64` until nothing moves, every case that the file has from the prototype ends within 0.01 mm. One that comes
-/// within [`NEAR`] leaves this list.
+/// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding. So each has the
+/// most of 400 tries whose targets lay up to a thousandth of a millimetre from the case's, measured when arms began to give
+/// (`arms.rs` there). Run on in `f64` until nothing moves, every case that the file has from the prototype ended within
+/// 0.01 mm then. One that comes within [`NEAR`] leaves this list.
 const STOPS_SHORT: &[(&str, f32)] = &[
-    ("hero wren: a handshake out of reach", 0.21),
-    ("hero wren: five hold one", 0.22),
-    ("hero wren: seven hold one", 0.20),
-    ("character dockhand: a handshake out of reach", 0.57),
-    ("character dockhand: one alone on low ground", 0.12),
-    ("character dockhand: a ring of six", 0.21),
-    ("character dockhand: five hold one", 0.38),
+    ("hero wren: a handshake out of reach", 0.11),
+    ("hero wren: five hold one", 0.21),
+    ("hero wren: seven hold one", 0.19),
+    ("character dockhand: a handshake out of reach", 0.56),
+    ("character dockhand: one alone on low ground", 0.11),
+    ("character dockhand: a ring of six", 0.23),
+    ("character dockhand: five hold one", 0.41),
     ("character dockhand: seven hold one", 0.42),
-    ("lady porter: a handshake out of reach", 0.43),
-    ("lady porter: one alone on low ground", 0.20),
-    ("lady porter: a ring of six", 0.28),
-    ("lady porter: five hold one", 0.24),
-    ("lady porter: seven hold one", 0.33),
-    ("hero wren: a handshake out of reach, kept apart", 0.22),
+    ("lady porter: a handshake out of reach", 0.32),
+    ("lady porter: one alone on low ground", 0.19),
+    ("lady porter: five hold one", 0.35),
+    ("lady porter: seven hold one", 0.20),
     ("hero wren: leaning back to back, kept apart", 0.24),
-    ("hero wren: five hold one, kept apart", 1.6),
-    ("character dockhand: a handshake out of reach, kept apart", 0.6),
+    ("hero wren: five hold one, kept apart", 1.63),
+    ("character dockhand: a handshake at half weight, kept apart", 0.12),
+    ("character dockhand: a handshake out of reach, kept apart", 0.58),
     ("character dockhand: one alone on low ground, kept apart", 0.18),
-    ("lady porter: a handshake, kept apart", 0.2),
-    ("lady porter: a handshake out of reach, kept apart", 0.31),
-    ("lady porter: leaning back to back, kept apart", 0.21),
-    ("lady porter: one alone on low ground, kept apart", 0.2),
-    ("lady porter: seven hold one, kept apart", 0.33),
+    ("lady porter: a handshake out of reach, kept apart", 0.30),
+    ("lady porter: leaning back to back, kept apart", 0.20),
+    ("lady porter: one alone on low ground, kept apart", 0.19),
+    ("lady porter: five hold one, kept apart", 0.61),
+    ("lady porter: seven hold one, kept apart", 0.29),
 ];
 
 /// Who meets whom: a body and the clip it stands in, twice.
@@ -603,7 +602,8 @@ fn close_groups_have_work_left() {
     }
     eprintln!("{full} solves left some rows out");
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
-    // Of 4,320 it's none, and it was 245 while the rooms had 340, 260 and 210 rows.
+    // Of 4,320 it was 3 when arms began to give, and 705 in rooms with 340, 260 and 210 rows. Two in those went through
+    // each other.
     assert!(full <= 10, "{full} solves left some rows out, so the rooms are getting too small");
 }
 

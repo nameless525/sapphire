@@ -9,6 +9,29 @@ use sapphire_contact::ContactKind;
 /// reach between its joints and its hips.
 pub(crate) const LEVER: f32 = 0.3;
 
+/// How much more easily an arm turns than its pose weights say while its hand holds somebody within reach, and how much
+/// less easily the belly and chest that carry it.
+///
+/// Of 900 drawn holds, how many are held, and how far the chest of whoever holds is tilted from its clip: in the middle for
+/// places within 0.9 of an arm's length, in the middle and in the worst tenth for all. The last is the chest of whoever is
+/// held, in the worst tenth:
+///
+/// | Arm, trunk | Held | Near | All | Who is held |
+/// |---|---|---|---|---|
+/// | 1, 1 | 853 | 22.5° | 20.3°, 47.0° | 32.6° |
+/// | 4, 1 | 858 | 15.1° | 15.5°, 42.5° | |
+/// | 1, 1/6 | 858 | 11.1° | 9.6°, 20.0° | 42.7° |
+/// | 3, 0.4 | 855 | 10.6° | | |
+/// | **4, 0.4** | 855 | 9.0° | 9.9°, 28.7° | 37.4° |
+///
+/// The second was tried with an arm that gives as much out of its reach. With a little more or less of either a pose that's
+/// held may shiver.
+pub(crate) const ARM_GIVES: f32 = 4.0;
+pub(crate) const TRUNK_GIVES: f32 = 0.4;
+/// Up to where the place is in the arm's reach, and from where it's wholly out of it: from the shoulder, as the clips have
+/// both, in lengths of the arm to the palm. In between the arm gives less and less.
+pub(crate) const IN_REACH: [f32; 2] = [1.0, 1.4];
+
 /// How firmly a contact holds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hold {

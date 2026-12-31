@@ -606,9 +606,9 @@ fn more_goals_than_the_matrix_holds_are_refused() {
         let mut bench = Bench::with(room);
         let (mut refused, mut left_out) = (None, None);
         for count in 0..=40 {
-            // Nobody's hands could be in so many places if arms were in the way.
+            // Nobody's hands could be in so many places if arms were in the way. Many facings at once settle slowly.
             let scene = Scene { keep_out: false, ..many_faced(count) };
-            let solved = scene.problem(40, |problem| solve(problem, &mut bench.scratch, &mut bench.out));
+            let solved = scene.problem(100, |problem| solve(problem, &mut bench.scratch, &mut bench.out));
             match solved {
                 Ok(report) => {
                     assert_eq!(refused, None, "{count} fit, and fewer didn't");

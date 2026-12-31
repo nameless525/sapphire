@@ -855,6 +855,7 @@ impl RoomLook {
                 cast: ANYONE,
                 gestures: Vec::new(),
                 every: [5.0, 6.0],
+                greets: None,
             };
             let walk = CookedWalk {
                 name: "past the posts".to_owned(),
@@ -5748,6 +5749,42 @@ fn a_crowd_poses_its_recooked_cast() {
         frames += 1;
         assert!(frames < 5_000, "the crowd kept its old cast: {:?} joints", joints(&mut walk));
         std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// A zone's people are listed with their clock, and as cut until they've been posed. By that clock a group goes in which
+/// nobody else is, and whoever is cut is taken out of theirs.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_people_are_listed_with_their_clock_and_cut_until_theyre_posed() {
+    let look = RoomLook { crowd: Some(Some(2)), ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    walk.trip(0, small_settings());
+    walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+    let mut frames = 0;
+    while walk.scene.ambient_stats().spawned != 2 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "{:?}", walk.scene.ambient_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    // Everyone's ticks a step later, and whether they're cut.
+    let listed = |walk: &mut Walk| {
+        walk.scene.step();
+        walk.scene.animate(&walk.content, 1.0, &mut ());
+        let world = walk.scene.ecs.world_mut();
+        let mut people = world.query_filtered::<Entity, With<AmbientPerson>>();
+        let people: Vec<_> = people.iter(world).collect();
+        let lines = walk.scene.finished.as_mut().expect("a frame").lines_mut();
+        let of = |who| lines.iter().find(|line| line.entity == who).map(|line| (line.ticks, line.cut));
+        people.into_iter().filter_map(of).collect::<Vec<_>>()
+    };
+    let (first, next) = (listed(&mut walk), listed(&mut walk));
+    assert_eq!((first.len(), next.len()), (2, 2));
+    for (first, next) in first.into_iter().zip(next) {
+        assert_eq!((first.1, next.1), (true, false), "cut, and then not");
+        assert_eq!(next.0.expect("a clock") - first.0.expect("a clock"), 1.0, "a tick a step");
     }
 }
 

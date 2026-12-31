@@ -8,6 +8,7 @@
 
 use sapphire_ecs::prelude::Entity;
 use sapphire_math::Mat4;
+use sapphire_render::MeshHandle;
 
 /// The blade's entity, where the held pose has the hand that holds it, and where it sits in that hand.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,6 +17,15 @@ pub(crate) struct HeldBlade {
     pub(crate) held_hand: Mat4,
     /// Its mesh in the right hand's space.
     pub(crate) socket: Mat4,
-    /// Whether it's drawn: not while the character draws as a kind that holds no weapon (M5 C8).
-    pub(crate) shown: bool,
+    /// What draws it: none while the character draws as a kind that holds no weapon (M5 C8).
+    pub(crate) mesh: Option<MeshHandle>,
+    /// Whether it's put away, as the hand is somebody else's to take (M7 I6).
+    pub(crate) away: bool,
+}
+
+impl HeldBlade {
+    /// What draws it now, if it's drawn.
+    pub(crate) fn shown(&self) -> Option<MeshHandle> {
+        self.mesh.filter(|_| !self.away)
+    }
 }

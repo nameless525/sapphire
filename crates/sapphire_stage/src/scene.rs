@@ -5058,7 +5058,7 @@ pub(crate) fn mesh_bounds(mesh: &ArchivedMesh) -> [[f32; 3]; 2] {
 }
 
 mod ambient;
-pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, ambient_cap};
+pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, Greeter, ambient_cap};
 // The footprints' pool (M6 V7).
 mod footprints;
 pub use footprints::{Footfall, FootprintStats};

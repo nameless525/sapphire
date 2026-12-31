@@ -9,6 +9,7 @@
 //! trip there goes home the same way, its run waiting at its first tick until the stage is there (M3 G1b).
 //! And a game sent to the background while its trip swaps the zone (M6 Z3), whose scene the pause's screen holds
 //! (M6 F7), draws the hub it comes back to as one whose renderer never holds.
+//! In the hub its porter shakes hands with whoever stops in front of them, and the run is the same without (M7 I6).
 //! And a run in a yard of crates and barrels (M7 D3b) starts over, and is left for one elsewhere and come back to, while a
 //! stack of them falls: each is drawn where the ground has it, from the first frame of whichever run it's in.
 //! Each trip brings its zone's look (M5 M6): the hub's day, rigs and probe grid in it, and the stage's day and
@@ -43,12 +44,16 @@ use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_ui::menus::{MenuDocument, PlayerSettings};
 use game_ui::wipe::SLOW_AFTER;
-use sapphire_gameplay::Prop;
 use sapphire_gameplay::replay::RunStart;
-use sapphire_math::{Mat4, Vec3};
-use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, Timestamp};
+use sapphire_gameplay::{ActorView, Prop};
+use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_platform::{
+    App, AppControl, AppInitError, AppMetadata, Event, GamepadAxis, GamepadButton, GamepadEvent, GamepadId,
+    GamepadType, Platform, Timestamp,
+};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
+use sapphire_stage::scene::joined::{Ending, HoldNews};
 use sapphire_stage::{
     CaptureTextures, Content, Readback, RenderMesh, RenderTransform, Stage, StageDesc, headless_gpu,
 };
@@ -427,6 +432,7 @@ impl App for OutsideCaller {
         to_the_title_mid_trip(platform)?;
         restart_after_a_trip(platform)?;
         suspended_mid_trip(platform)?;
+        the_hubs_porter_shakes_hands(platform)?;
         crates_stay_in_their_zone(platform)?;
         Ok(Self)
     }
@@ -557,10 +563,8 @@ fn step_and_draw(stage: &mut Stage<GameShow>) -> Result<Drawn, AppInitError> {
     Ok(Drawn { phase, covered: covered_before && wipe_state(stage) == "covered" })
 }
 
-/// A game's run out through the proving ground's exit into the hub, then restarted there as a game's flow
-/// restarts one, with no wipe of the flow's over it: the new run stands in the proving ground, and the stage
-/// goes back there by a trip of its own, under the trip's wipe, the run waiting at its first tick.
-fn restart_after_a_trip(platform: &mut Platform) -> Result<(), AppInitError> {
+/// A run of `ground-trip` on its stage, and what started it.
+fn stand_a_run(platform: &mut Platform) -> Result<(Stage<GameShow>, CombatOption), AppInitError> {
     let gpu = headless_gpu()?;
     let documents = FightDocuments::read(platform.content()).map_err(AppInitError::msg)?;
     let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
@@ -578,6 +582,14 @@ fn restart_after_a_trip(platform: &mut Platform) -> Result<(), AppInitError> {
     let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
     show.stand(combat, scene, content, renderer, gpu, quality.active().id)?;
     stage.show.open_fight();
+    Ok((stage, option))
+}
+
+/// A game's run out through the proving ground's exit into the hub, then restarted there as a game's flow
+/// restarts one, with no wipe of the flow's over it: the new run stands in the proving ground, and the stage
+/// goes back there by a trip of its own, under the trip's wipe, the run waiting at its first tick.
+fn restart_after_a_trip(platform: &mut Platform) -> Result<(), AppInitError> {
+    let (mut stage, option) = stand_a_run(platform)?;
     let ground = stage.scene.zone_on_stage().expect("the run stands in the proving ground");
 
     let Stage { show, scene, content, .. } = &mut stage;
@@ -969,6 +981,131 @@ fn suspended_mid_trip_on(platform: &mut Platform, tier: TierId, after: u32) -> R
             "frame {index} from the return is the one a renderer that never holds draws: bytes apart"
         );
     }
+    Ok(())
+}
+
+/// Where the hub's porter stands (`east_post`), and which way they face.
+const PORTER: (Vec3, f32) = (Vec3::new(8.0, 0.0, 7.5), 227.0);
+
+/// The tick at which the player sets out for the porter, well after the trip to the hub.
+const SETS_OUT: u64 = 300;
+
+fn player(stage: &Stage<GameShow>) -> ActorView {
+    let combat = stage.show.shown.fight.combat.as_ref().expect("the run stands");
+    combat.simulation().actor(combat.cast()[0]).expect("the player stands")
+}
+
+/// Pushes the pad's stick `way` across the ground. A stage that's only stepped has told the controls of no camera, so
+/// they go by one that looks along +Z.
+fn push_stick(stage: &mut Stage<GameShow>, way: Vec3) {
+    for (axis, value) in [(GamepadAxis::LeftX, -way.x), (GamepadAxis::LeftY, -way.z)] {
+        pad(stage, GamepadEvent::Axis { axis, value });
+    }
+    stage.show.controls.update(now(stage));
+}
+
+/// A pad's clock, which goes by the run's ticks.
+fn now(stage: &Stage<GameShow>) -> Timestamp {
+    Timestamp::from_nanos((tick(stage) + 1) * FRAME.as_nanos() as u64)
+}
+
+fn pad(stage: &mut Stage<GameShow>, event: GamepadEvent) {
+    let (gamepad, timestamp) = (GamepadId::from_raw(1), now(stage));
+    stage.show.handle_event(&Event::Gamepad { timestamp, gamepad, event });
+}
+
+/// What a visit to the porter came to.
+#[derive(Default)]
+struct Visit {
+    /// The run's checksum after each step from [`SETS_OUT`] on.
+    run: Vec<u64>,
+    /// What became of the hold, and in which of those steps.
+    news: Vec<(usize, HoldNews)>,
+    /// When the player stopped in front of them, and when they set off again.
+    stood: Range<usize>,
+}
+
+impl Visit {
+    /// A step with a picture of it.
+    fn step(&mut self, stage: &mut Stage<GameShow>) -> Result<(), AppInitError> {
+        play(stage)?;
+        self.run.push(stage.show.shown.fight.combat.as_ref().expect("it stands").simulation().checksum());
+        self.news.extend(stage.scene.hold_events().iter().map(|event| (self.run.len(), event.what)));
+        Ok(())
+    }
+
+    /// Goes to the hub, walks up to its porter, stands there for five seconds, walks off and strikes, with the hub's
+    /// `people` or without them.
+    fn pay(platform: &mut Platform, people: bool) -> Result<Self, AppInitError> {
+        let (mut stage, _) = stand_a_run(platform)?;
+        stage.scene.set_ambient_on(people);
+        pad(&mut stage, GamepadEvent::Added { kind: GamepadType::Standard });
+        let Stage { show, scene, content, .. } = &mut stage;
+        show.shown.fight.take_exit(scene, content, "to_proving_hub").map_err(AppInitError::msg)?;
+        while tick(&stage) < SETS_OUT {
+            play(&mut stage)?;
+        }
+        assert_eq!(stage.show.shown.fight.show.trip_phase(), None, "the trip's over");
+        let Stage { scene, content, renderer, gpu, .. } = &mut stage;
+        scene.finish_ambient(content, renderer, gpu);
+        assert_eq!(scene.ambient_stats().people > 0, people);
+
+        let mut visit = Self::default();
+        let (porter, yaw) = PORTER;
+        let faces = Quat::from_rotation_y(yaw.to_radians()) * Vec3::Z;
+        // To a place in front of them, then turned to them.
+        let place = porter + faces * 0.7;
+        let mut turns = false;
+        loop {
+            let player = player(&stage);
+            let (to, facing) = (place - player.position, Quat::from_rotation_y(player.yaw) * Vec3::Z);
+            turns |= to.with_y(0.0).length() < 0.1;
+            if turns && facing.dot(-faces) > 0.97 {
+                break;
+            }
+            let way = if turns { -faces * 0.3 } else { to.with_y(0.0).normalize() * 0.4 };
+            push_stick(&mut stage, way);
+            visit.step(&mut stage)?;
+            assert!(visit.run.len() < 1_000, "at {} on the way to {place}", player.position);
+        }
+        push_stick(&mut stage, Vec3::ZERO);
+        visit.stood.start = visit.run.len();
+        for _ in 0..300 {
+            visit.step(&mut stage)?;
+        }
+        visit.stood.end = visit.run.len();
+        push_stick(&mut stage, faces);
+        for _ in 0..120 {
+            visit.step(&mut stage)?;
+        }
+        push_stick(&mut stage, Vec3::ZERO);
+        pad(&mut stage, GamepadEvent::Button { button: GamepadButton::West, down: true });
+        stage.show.controls.update(now(&stage));
+        let mut strikes = false;
+        for _ in 0..60 {
+            visit.step(&mut stage)?;
+            strikes |= player(&stage).moves.current.is_some();
+        }
+        assert!(strikes, "the blade's in hand again");
+        Ok(visit)
+    }
+}
+
+/// The hub's porter shakes the hand of whoever stops in front of them, once, and lets go though they still stand there
+/// (M7 I6). The run knows nothing of it: to the tick it's the one of a hub without people.
+fn the_hubs_porter_shakes_hands(platform: &mut Platform) -> Result<(), AppInitError> {
+    let (with, without) = (Visit::pay(platform, true)?, Visit::pay(platform, false)?);
+    println!("zone_trip: the porter's hand: {:?}, the player there in {:?}", with.news, with.stood);
+    let [(begun, HoldNews::Begun), (ended, HoldNews::Ended(Ending::LetGo))] = with.news[..] else {
+        panic!("not a handshake from its begin to its end: {:?}", with.news)
+    };
+    let took = begun - with.stood.start;
+    assert!((30..=90).contains(&took), "half a second, and as long as a hand takes: {took} ticks");
+    let held = ended - begun;
+    assert!((110..=130).contains(&held), "two seconds: {held} ticks");
+    assert!(ended + 100 < with.stood.end, "and they stood there long enough to be offered another");
+    assert!(without.news.is_empty(), "{:?}", without.news);
+    assert!(with.run == without.run, "the hub's checksums are the same with and without the handshake");
     Ok(())
 }
 

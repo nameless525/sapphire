@@ -46,6 +46,11 @@ fn named(name: Name) -> Option<Hold> {
     Some(Hold::new(2, vec![hands]).expect("a hand of each"))
 }
 
+/// Whether the name is a hold's that two take: one who greets and one who's greeted.
+pub(super) fn is_a_greeting(name: Name) -> bool {
+    named(name).is_some_and(|hold| hold.people() == 2)
+}
+
 const ENDED_MIDWAY: &str = "a hold ended while others are listed or posed: end it between frames";
 
 /// Where the stage's groups are.

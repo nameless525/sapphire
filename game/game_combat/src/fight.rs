@@ -9,6 +9,7 @@
 //! order.
 
 mod falls;
+mod greeting;
 mod listing;
 #[cfg(feature = "dev")]
 mod live_terrain;
@@ -614,6 +615,8 @@ pub struct FightShow {
     /// The ragdolls its enemies fall as when their defeats land (M6 A11), a few for each kind.
     falls: falls::Falls,
     fighter_jobs: Vec<posing::FighterJob<'static>>,
+    /// The hand that one of a zone's people offers the player.
+    greeting: greeting::Greeting,
     /// The run last followed.
     followed_run: Option<RunKey>,
     /// How long the last frame's camera took: the arena's director or plain follow.
@@ -1155,6 +1158,7 @@ impl FightShow {
             // The last run's prints, weather and characters' soaking and breath aren't this one's, though they're in
             // the same zone (M6 V7, after M6 Z3's review).
             scene.start_run_over();
+            self.greeting = greeting::Greeting::default();
         }
         self.follow_slow_motion(scene, simulation);
         if let Some(cues) = &mut self.cues {
@@ -1193,7 +1197,18 @@ impl FightShow {
         if let Some(mesh) = self.party_looks.as_mut().and_then(|drawn| drawn.follow(simulation.party())) {
             scene.set_character_mesh(mesh);
         }
+        self.greet(scene, simulation, cast);
         followed
+    }
+
+    /// Has whoever of the zone's people greets offer the player a hand ([`greeting`]), if the player plays a graph.
+    fn greet(&mut self, scene: &mut Scene, simulation: &Simulation, cast: &[sapphire_gameplay::ActorId]) {
+        let player = cast.first().filter(|_| self.fighters_posed && self.arena.is_some());
+        let player = player.and_then(|&player| simulation.actor(simulation.party().on_field(player)));
+        let Some(player) = player else { return };
+        let guest = greeting::Guest::of(&player, self.timeline.is_some());
+        self.greeting.follow(scene.character(), &guest, scene);
+        self.put_blade_away(scene, self.greeting.is_unarmed());
     }
 
     /// Stands a warrior for each actor `simulation` has that needs one, and takes off those whose actors
@@ -1471,11 +1486,27 @@ impl FightShow {
 
     fn equip_blade(&mut self, scene: &mut Scene, weapon: Option<(MeshHandle, Mat4, Mat4)>) {
         let Some(held) = &mut self.blade else { return };
-        let mut blade = scene.world_mut().entity_mut(held.entity);
-        held.shown = weapon.is_some();
-        if let Some((mesh, hand, socket)) = weapon {
+        held.mesh = weapon.map(|(mesh, ..)| mesh);
+        if let Some((_, hand, socket)) = weapon {
             held.socket = socket;
             held.held_hand = hand;
+        }
+        self.draw_blade(scene);
+    }
+
+    /// Puts the player's blade away, or takes it in hand again.
+    fn put_blade_away(&mut self, scene: &mut Scene, away: bool) {
+        if let Some(held) = self.blade.as_mut().filter(|held| held.away != away) {
+            held.away = away;
+            self.draw_blade(scene);
+        }
+    }
+
+    /// Has the scene draw the blade as it's held now, or not at all.
+    fn draw_blade(&self, scene: &mut Scene) {
+        let Some(held) = &self.blade else { return };
+        let mut blade = scene.world_mut().entity_mut(held.entity);
+        if let Some(mesh) = held.shown() {
             blade.insert(RenderMesh(mesh));
         } else {
             blade.remove::<RenderMesh>();
@@ -1767,20 +1798,22 @@ impl FightShow {
     /// `held_hand` is where the character's held pose has that hand, for when no clip plays.
     fn hold_blade(&mut self, scene: &mut Scene, mesh: MeshHandle, held_hand: Mat4, socket: Mat4) {
         let held = scene.spawn_held(mesh, Grip::RightHand, held_hand, socket);
-        self.blade = Some(HeldBlade { entity: held.entity, held_hand, socket, shown: true });
+        let mesh = Some(mesh);
+        self.blade = Some(HeldBlade { entity: held.entity, held_hand, socket, mesh, away: false });
     }
 
-    /// Sets the mesh the blade draws again: after GPU device loss. Not while it's hidden.
+    /// Sets the mesh the blade draws again: after GPU device loss. Not for a kind that holds none.
     pub fn set_blade_mesh(&mut self, scene: &mut Scene, mesh: MeshHandle) {
-        if let Some(held) = self.blade.filter(|held| held.shown) {
-            scene.world_mut().entity_mut(held.entity).insert(RenderMesh(mesh));
+        if let Some(held) = self.blade.as_mut().filter(|held| held.mesh.is_some()) {
+            held.mesh = Some(mesh);
+            self.draw_blade(scene);
         }
     }
 
     /// Moves the blade to where the character's hand is this frame: after whatever poses and places
     /// the character, and before extraction.
     fn follow_hand(&mut self, scene: &mut Scene) {
-        let Some(held) = self.blade.filter(|held| held.shown) else { return };
+        let Some(held) = self.blade.filter(|held| held.shown().is_some()) else { return };
         let grip = Grip::RightHand;
         scene.place_held(&HeldItem { entity: held.entity, grip, rest: held.held_hand, socket: held.socket });
     }
@@ -1791,7 +1824,7 @@ impl FightShow {
         let Some(cues) = self.cues.as_mut().filter(|cues| cues.trails_are_running()) else { return };
         let world = scene.world();
         let drawn = |entity| world.get::<RenderTransform>(entity).map(|transform| transform.0);
-        let player = self.blade.filter(|held| held.shown).and_then(|held| drawn(held.entity));
+        let player = self.blade.filter(|held| held.shown().is_some()).and_then(|held| drawn(held.entity));
         let warriors = self.arena.iter().flat_map(|arena| arena.blades().skip(1));
         let blades = std::iter::once(player).chain(warriors.map(|blade| blade.and_then(drawn)));
         cues.follow_blades(blades, alpha);
@@ -1843,7 +1876,8 @@ impl FightShow {
         let view_projection = camera.proj * camera.view;
         let place = scene.world().get::<RenderTransform>(scene.character());
         let stand = place.map_or(Vec3::ZERO, |place| place.0.w_axis.truncate());
-        let (posed, player_blade) = (self.fighters_posed, self.blade.is_some_and(|blade| blade.shown));
+        let (posed, player_blade) =
+            (self.fighters_posed, self.blade.is_some_and(|blade| blade.shown().is_some()));
         let stage = match &mut self.arena {
             Some(arena) => {
                 let (director, fighters, kinds) = arena.cue_stage();
@@ -3682,7 +3716,7 @@ impl VisiblePose for DrawnBlades<'_> {
         }
         let arena = self.show.arena.as_ref()?;
         let blade = match arena.place_of(actor)? {
-            0 => self.show.blade.filter(|held| held.shown)?.entity,
+            0 => self.show.blade.filter(|held| held.shown().is_some())?.entity,
             place => self.show.warriors.get(place - 1)?.blade?,
         };
         let world = self.scene.world();

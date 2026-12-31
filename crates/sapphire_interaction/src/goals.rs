@@ -8,7 +8,7 @@ use sapphire_contact_solver::{Goal, Place, Site};
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_rotate;
 
-use crate::approach::{Approaches, is_former, out_of};
+use crate::approach::{Approaches, out_of};
 use crate::leave::Pose;
 
 /// What the feet stand by: the left heel and ball, then the right.
@@ -133,8 +133,10 @@ pub(crate) fn list(
     // How much of each foot the contacts have.
     let mut taken = [[0.0_f32; 2]; MemberKey::SLOTS];
     for row in rows {
-        let former =
-            before.iter().find(|former| is_former(former, row)).map_or(0.0, |former| former.weight().share());
+        let former = before
+            .iter()
+            .find(|former| row.goes_on_from(former))
+            .map_or(0.0, |former| former.weight().share());
         let weight = former + (row.weight().share() - former) * share;
         if let Some(effector) = row.effector() {
             for (foot, taken) in FEET.iter().zip(&mut taken[effector.member.slot()]) {

@@ -45,7 +45,7 @@ impl Approaches {
     pub(crate) fn step(&mut self, [before, rows]: [&[Row]; 2], out: impl Fn(&ContactSpec) -> f32) {
         self.0.retain(|approach| before.iter().any(|row| row.key() == approach.key));
         for row in rows {
-            let former = before.iter().find(|former| is_former(former, row));
+            let former = before.iter().find(|former| row.goes_on_from(former));
             let known = former.and_then(|former| self.0.iter_mut().find(|known| known.key == former.key()));
             let spec = row.contact().spec();
             let Some(approach) = known else {
@@ -74,9 +74,4 @@ impl Approaches {
 
 fn is_full(row: &Row) -> bool {
     !row.is_leaving() && row.weight() == row.contact().spec().weight
-}
-
-/// Whether `former` is what `row` was in the tick before, perhaps under another number.
-pub(crate) fn is_former(former: &Row, row: &Row) -> bool {
-    former.key() == row.key() || Some(former.key()) == row.took_over()
 }

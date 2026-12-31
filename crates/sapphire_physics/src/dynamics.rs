@@ -276,6 +276,8 @@ pub struct FigureWork {
     pub touching: PartSet,
     /// Pairs of surfaces that met, the figure's own among them.
     pub contacts: u32,
+    /// Its joints, once for each pass over what's still apart that one took.
+    pub joint_passes: u32,
     /// Whether more met than there was room for, and some were left out.
     pub overflowed: bool,
     /// The most of the step's own memory it used, and what there is, in bytes.

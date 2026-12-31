@@ -247,8 +247,9 @@ public:
     JPH_OVERRIDE_NEW_DELETE
 
     // Of the settings, which could be any joint's, only the passes and the priority are read.
-    explicit FirmJoint(TwoBodyConstraint &joint) :
-        TwoBodyConstraint(*joint.GetBody1(), *joint.GetBody2(), HingeConstraintSettings()), mJoint(joint) { SetEmbedded(); }
+    // It adds each pass it takes over its place to `passes`.
+    FirmJoint(TwoBodyConstraint &joint, uint32 &passes) :
+        TwoBodyConstraint(*joint.GetBody1(), *joint.GetBody2(), HingeConstraintSettings()), mJoint(joint), mPasses(passes) { SetEmbedded(); }
 
     EConstraintSubType GetSubType() const override { return mJoint.GetSubType(); }
     void NotifyShapeChanged(const BodyID &body, Vec3Arg by) override { mJoint.NotifyShapeChanged(body, by); }
@@ -262,6 +263,7 @@ public:
     bool SolveVelocityConstraint(float seconds) override { return mJoint.SolveVelocityConstraint(seconds); }
     bool SolvePositionConstraint(float seconds, float) override
     {
+        ++mPasses;
         FaceSwing();
         return mJoint.SolvePositionConstraint(seconds, cJointCorrection);
     }
@@ -300,6 +302,7 @@ private:
     }
 
     TwoBodyConstraint &mJoint;
+    uint32 &mPasses;
     SwingTwistConstraint *mBall = nullptr; // it, if it's a ball
     float mSwing[4] = {}; // about its Y, least and most, then its Z
     uint mSide = 4; // none yet
@@ -321,13 +324,13 @@ public:
         mFirm.reset();
         Unmake();
     }
-    TwoBodyConstraint *Get() { return mFirm ? &*mFirm : nullptr; }
+    FirmJoint *Get() { return mFirm ? &*mFirm : nullptr; }
 
-    void Make(const SjJoint &from, Body &parent, Body &child, uint place)
+    void Make(const SjJoint &from, Body &parent, Body &child, uint place, uint32 &passes)
     {
         Clear();
         MakeInside(from, parent, child);
-        mFirm.emplace(*mMade);
+        mFirm.emplace(*mMade, passes);
         // Jolt solves joints by priority and then by their order in its list, and fills a gap there with the last.
         mFirm->SetConstraintPriority(place + 1);
         SetSwing(from);
@@ -670,6 +673,7 @@ public:
                 stood[i] = { mParts[i].body->GetPosition(), mParts[i].body->GetRotation() };
         std::memset(mTouching, 0, sizeof(mTouching));
         mContacts = 0;
+        mJointPasses = 0;
         SjStepReport stepped;
         world.Step(step.seconds, stepped);
         // One with no room for a contact may have kept an old impulse of it.
@@ -678,7 +682,7 @@ public:
         std::memcpy(out.touching, mTouching, sizeof(mTouching));
         out.contacts = mContacts;
         out.overflow = stepped.overflow;
-        out.reserved = 0;
+        out.joint_passes = mJointPasses;
         out.temp_peak = stepped.temp_peak;
         out.temp_capacity = stepped.temp_capacity;
 
@@ -775,7 +779,7 @@ private:
         any.axis[0][0] = any.axis[1][0] = any.reference[0][1] = any.reference[1][1] = 1.0f;
         for (uint i = 0; i < mJoints.size(); ++i)
         {
-            mJoints[i].Make(any, *mParts[0].body, *mParts[1].body, i);
+            mJoints[i].Make(any, *mParts[0].body, *mParts[1].body, i, mJointPasses);
             mSystem.AddConstraint(mJoints[i].Get());
         }
     }
@@ -842,7 +846,7 @@ private:
             if (!HasJoint(figure, i) || mJoints[i].Get() != nullptr)
                 continue;
             const SjJoint &from = figure.joints[i];
-            mJoints[i].Make(from, *mParts[from.parent].body, *mParts[from.child].body, i);
+            mJoints[i].Make(from, *mParts[from.parent].body, *mParts[from.child].body, i, mJointPasses);
             mSystem.AddConstraint(mJoints[i].Get());
         }
     }
@@ -945,6 +949,7 @@ private:
     float mOverlap = 0.0f;
     uint32 mTouching[SJ_PART_WORDS] = {};
     uint32 mContacts = 0;
+    uint32 mJointPasses = 0;
 };
 
 // Runs `visit` on a world's figure.

@@ -2935,7 +2935,7 @@ fight-effects-heavy-desktop-high-noon | probe sets held | p50 1 p95 1 worst 1 to
 fight-effects-heavy-desktop-high-noon | probes composed | p50 0 p95 0 worst 24 total 24
 fight-effects-heavy-desktop-high-noon | ragdoll contacts | p50 0 p95 0 worst 2 total 8
 fight-effects-heavy-desktop-high-noon | ragdoll ground dropped | not exercised
-fight-effects-heavy-desktop-high-noon | ragdoll joint solves | p50 0 p95 0 worst 260 total 1040
+fight-effects-heavy-desktop-high-noon | ragdoll joint solves | p50 0 p95 0 worst 338 total 1352
 fight-effects-heavy-desktop-high-noon | ragdoll sub-steps | p50 0 p95 0 worst 2 total 8
 fight-effects-heavy-desktop-high-noon | ragdolls held | p50 0 p95 0 worst 1 total 6
 fight-effects-heavy-desktop-high-noon | ragdolls lost | not exercised
@@ -3372,7 +3372,7 @@ fight-effects-heavy-mobile-low-noon | probe sets held | p50 1 p95 1 worst 1 tota
 fight-effects-heavy-mobile-low-noon | probes composed | p50 0 p95 0 worst 24 total 24
 fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 8 total 26
 fight-effects-heavy-mobile-low-noon | ragdoll ground dropped | not exercised
-fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 312 total 1404
+fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 416 total 1872
 fight-effects-heavy-mobile-low-noon | ragdoll sub-steps | p50 0 p95 0 worst 4 total 18
 fight-effects-heavy-mobile-low-noon | ragdolls held | p50 0 p95 0 worst 1 total 4
 fight-effects-heavy-mobile-low-noon | ragdolls lost | not exercised

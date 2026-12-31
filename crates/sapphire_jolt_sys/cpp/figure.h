@@ -133,7 +133,7 @@ typedef struct SjFigureReport
     uint32_t touching[SJ_PART_WORDS]; // the parts that touch the ground, a bit each
     uint32_t contacts;      // pairs of surfaces the solver took, the figure's own among them
     uint32_t overflow;      // as SjStepReport::overflow
-    uint32_t reserved;
+    uint32_t joint_passes;  // the joints, once for each position pass that one took
     uint64_t temp_peak;     // as SjStepReport's
     uint64_t temp_capacity;
 } SjFigureReport;

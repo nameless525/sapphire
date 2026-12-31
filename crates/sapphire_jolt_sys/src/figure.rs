@@ -175,7 +175,8 @@ pub struct FigureReport {
     pub contacts: u32,
     /// As [`StepReport::overflow`](crate::StepReport::overflow).
     pub overflow: u32,
-    pub reserved: u32,
+    /// The joints, once for each position pass that one took.
+    pub joint_passes: u32,
     pub temp_peak: u64,
     pub temp_capacity: u64,
 }

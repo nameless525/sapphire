@@ -391,6 +391,7 @@ impl NativeFigure {
         Ok(FigureWork {
             touching: PartSet(report.touching),
             contacts: report.contacts,
+            joint_passes: report.joint_passes,
             overflowed: report.overflow != 0,
             memory_used: report.temp_peak as usize,
             memory: report.temp_capacity as usize,

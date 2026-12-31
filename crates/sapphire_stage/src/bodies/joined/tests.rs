@@ -19,7 +19,7 @@ use sapphire_contact_solver::{
 };
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
-use sapphire_ground::GroundProp;
+use sapphire_ground::{Ground, GroundProp};
 use sapphire_interaction::{Torn, What};
 use sapphire_math::{Affine3A, Mat4, Quat, Transform, Vec3};
 use sapphire_ragdoll::RagdollQuality;
@@ -899,8 +899,6 @@ fn with_legs(driver: GraphDriver) -> GraphDriver {
 /// rest. In the air none does, whether there's IK or not.
 #[test]
 fn soles_stand_where_ik_has_them() {
-    use sapphire_ground::Ground;
-
     // Their soles are farther from the floor at rest than a sole that stands ever is.
     const THICK: f32 = 0.06;
     let thick = body_with(|profile| {

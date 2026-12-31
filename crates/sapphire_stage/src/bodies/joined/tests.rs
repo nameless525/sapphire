@@ -32,8 +32,9 @@ use crate::anim_graph::{ClipTable, GraphScript, GraphShow};
 use crate::anim_levels::AnimPace;
 use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, Listed, RenderPose, SpringTurn};
 use crate::extract::RenderTransform;
+use crate::ik::{IkControls, IkDriver};
 use crate::lookdev::FigureJoints;
-use crate::ragdolls::{RagdollDriver, RagdollSlots, RagdollThrow};
+use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, RagdollThrow};
 use crate::scene::{Figure, handshake};
 
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
@@ -80,8 +81,13 @@ fn places() -> Vec<Vec3> {
 
 /// The made-up person's body, on a skeleton with hair.
 fn body() -> Arc<Body> {
+    body_with(|_| ())
+}
+
+/// The same, after `change`.
+fn body_with(change: impl FnOnce(&mut Physique)) -> Arc<Body> {
     let bald = people::person(1.0);
-    let profile = Physique {
+    let mut profile = Physique {
         joint_count: JOINTS as u16,
         segments: SegmentId::ALL.iter().map(|&id| *bald.segment(id)).collect(),
         proxies: ProxyId::ALL.iter().map(|&id| *bald.proxy(id)).collect(),
@@ -89,6 +95,7 @@ fn body() -> Arc<Body> {
         measures: *bald.measures(),
         ..Physique::none(bald.rig())
     };
+    change(&mut profile);
     let rest: Vec<_> = places().into_iter().map(Transform::from_translation).collect();
     let joints = Joints { parents: &parents(), rest: &rest };
     Arc::new(Body::new(profile, bald.rig(), joints).expect("a sound profile").expect("a body"))
@@ -634,6 +641,8 @@ enum Leaves {
     Forced,
     /// They stand somewhere else at once.
     Jumps,
+    /// Their own clock goes back, and only their graph knows that it jumped.
+    Rewinds,
     Dies,
     /// A new version of their mesh, or another's: they have another driver.
     SwapsBody,
@@ -648,7 +657,7 @@ enum Leaves {
 #[test]
 fn each_way_out_of_a_hold() {
     use Leaves::*;
-    for way in [Parts, Forced, Jumps, Dies, SwapsBody, StartsOver] {
+    for way in [Parts, Forced, Jumps, Rewinds, Dies, SwapsBody, StartsOver] {
         let mut stage = Stage::shaking(SWAYS);
         let entity = stage.people[0].entity;
         let who = stage.scene.who(entity).expect("in a group");
@@ -665,6 +674,11 @@ fn each_way_out_of_a_hold() {
             }
             Jumps => {
                 stage.people[0].cut = true;
+                watched = Vec::new();
+                Some(Torn::Moved)
+            }
+            Rewinds => {
+                stage.people[0].ticks -= 60.0;
                 watched = Vec::new();
                 Some(Torn::Moved)
             }
@@ -704,6 +718,7 @@ fn each_way_out_of_a_hold() {
             let mut alone = Stage::pairs(SWAYS, 1);
             alone.frames(63, 1.0);
             alone.people[0].cut = way == Jumps;
+            alone.people[0].ticks -= if way == Rewinds { 60.0 } else { 0.0 };
             alone.frames(60, 1.0);
             let hand = SegmentId::RightHand.index();
             let [own, there] = [&alone, &stage].map(|stage| stage.joint(0, hand).w_axis);
@@ -797,6 +812,118 @@ fn whoever_is_out_of_sight_still_parts() {
         !stage.is_in(0)
     });
     assert!(gone.is_some(), "still there after 40 ticks");
+}
+
+/// Somebody who has left and is stood elsewhere before what they kept has faded is drawn by their clip there at once.
+#[test]
+fn nothing_is_kept_of_a_hold_elsewhere() {
+    let mut stage = Stage::shaking(SWAYS);
+    let who = stage.scene.who(stage.people[0].entity).expect("in a group");
+    stage.scene.groups_mut().expect("there").tear(who, Torn::Forced);
+    let mut alone = Stage::pairs(SWAYS, 1);
+    alone.frames(63, 1.0);
+    let off = [&mut stage, &mut alone].map(|stage| {
+        stage.frames(2, 1.0);
+        let before = stage.palm(0);
+        stage.people[0].cut = true;
+        stage.frame(1.0);
+        (before, stage.palm(0))
+    });
+    let [(before, after), (own_before, own_after)] = off;
+    assert!(before.distance(own_before) > 0.05, "it had faded already");
+    assert!(after.distance(own_after) < 1e-4, "{} m from the clip", after.distance(own_after));
+}
+
+/// Whose mesh has changed while their graph is still the old one's is out, before anything is written to it.
+#[test]
+fn whoever_no_longer_fits_their_mesh_is_out() {
+    let mut stage = Stage::shaking(SWAYS);
+    let entity = stage.people[0].entity;
+    let other = RenderPose::new(vec![Affine3A::IDENTITY; JOINTS - 1], Vec::new());
+    stage.scene.world_mut().entity_mut(entity).insert(other);
+    stage.people[0].pace = AnimPace::Hold { off_screen: false };
+    stage.frame(1.0);
+    assert_eq!(stage.left(), Some(Some(Torn::Gone)));
+}
+
+/// With IK a sole stands by the ground that its foot was put on, wherever that is, and by how far it has risen since
+/// rest. In the air none does, whether there's IK or not.
+#[test]
+fn soles_stand_where_ik_has_them() {
+    use sapphire_anim::{BodyTuning, CharacterMotion, IkRig};
+    use sapphire_assets::rig::HumanBone;
+    use sapphire_ground::Ground;
+
+    // Their soles are farther from the floor at rest than a sole that stands ever is.
+    const THICK: f32 = 0.06;
+    let thick = body_with(|profile| {
+        let soles = super::member::SOLES.map(|name| AnchorId::named(name).expect("its name").number());
+        for anchor in profile.anchors.iter_mut().filter(|anchor| soles.contains(&anchor.id)) {
+            anchor.point[1] += THICK;
+        }
+    });
+    let clip = clip(SWAYS);
+    let table = ClipTable::new(0, [(TURNS, Clip::read(&clip).ok())].into_iter());
+    let plain = driver(&table);
+    let bones = [
+        (HumanBone::Hips, SegmentId::Pelvis),
+        (HumanBone::Head, SegmentId::Head),
+        (HumanBone::LeftUpperLeg, SegmentId::LeftThigh),
+        (HumanBone::LeftLowerLeg, SegmentId::LeftShin),
+        (HumanBone::LeftFoot, SegmentId::LeftFoot),
+        (HumanBone::RightUpperLeg, SegmentId::RightThigh),
+        (HumanBone::RightLowerLeg, SegmentId::RightShin),
+        (HumanBone::RightFoot, SegmentId::RightFoot),
+    ]
+    .map(|(bone, id)| (bone, id.index()));
+    let rig = IkRig::new(plain.pose_to_fit(), &bones, Vec3::ZERO, None, 0.0);
+    let (motion, tuning) = (CharacterMotion::shipped(), BodyTuning::shipped());
+    let with_ik = plain.clone().with_ik(IkDriver::new(rig, IkControls::default(), motion, tuning));
+
+    let floor = RagdollBed::Floor.world();
+    let ground = Ground::on(&floor);
+    for mut driver in [plain, with_ik] {
+        let has_ik = driver.ik.is_some();
+        for tick in 0..120 {
+            let input = GraphInput { ticks: f64::from(tick), ..GraphInput::default() };
+            driver.pose_joints(&input, &table, Mat4::IDENTITY, &ground);
+        }
+        let segments = thick.segments_from_joints(driver.player.pose().locals());
+        let stands = |driver: &GraphDriver, lift: f32| {
+            let mut segments = segments;
+            segments[SegmentId::Pelvis.index()].translation.y += lift;
+            driver.stands(&thick, &segments, &Mat4::IDENTITY)
+        };
+        let on = stands(&driver, 0.0);
+        assert!(on.iter().all(|&stands| stands > 0.99), "IK {has_ik}: {on:?}");
+        assert_eq!(stands(&driver, 0.1), [0.0; 4], "IK {has_ik}, 0.1 m up");
+        driver.grounded = false;
+        assert_eq!(stands(&driver, 0.0), [0.0; 4], "IK {has_ik}, in a jump");
+    }
+}
+
+/// The look-dev character's own defeat takes it out of its partner's hand as it falls.
+#[test]
+fn the_look_dev_character_leaves_as_it_falls() {
+    let clip = clip(SWAYS);
+    let table = ClipTable::new(0, [(TURNS, Clip::read(&clip).ok())].into_iter());
+    let bounds = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
+    let mut scene = Scene::with_character(MeshHandle::from_raw(0), bounds, false);
+    scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
+    scene.stand_on(&RagdollBed::Floor.world());
+    scene.fall_on_defeat(fall());
+    scene.add_partner(driver(&table), &body()).expect("they're alike");
+    let who = scene.who(scene.character()).expect("in a group");
+    let left = (0..40).find_map(|_| {
+        scene.step();
+        scene.animate_graph(&table, 1.0);
+        let left = scene.group_events().iter().find_map(|event| match event.what {
+            What::Left(_, who, why) => Some((who, why)),
+            _ => None,
+        });
+        left.map(|left| (left, scene.anim_stats().ragdolls))
+    });
+    assert_eq!(left, Some(((who, Some(Torn::Fell)), 1)), "with the frame it falls in");
 }
 
 /// Somebody new whose clock isn't known yet owes nothing for the time before it is.

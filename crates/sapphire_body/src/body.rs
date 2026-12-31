@@ -588,12 +588,18 @@ mod tests {
 
     #[test]
     fn a_body_at_a_size_has_every_length_at_it_and_its_own_weight() {
-        let (body, _) = worn();
+        let (mut profile, parents) = body();
+        profile.soft[0].center = [0.01, 0.02, 0.03];
+        let rest = pose(parents.len(), 0);
+        let joints = Joints { parents: &parents, rest: &rest };
+        let body = Body::new(profile, RIG, joints).expect("its own skeleton").expect("a body");
         let small = body.at_size(0.5).expect("a size");
         assert_eq!((small.size(), body.size()), (0.5, 1.0));
         assert_eq!(small.at_size(1.0).expect("a size"), body, "a half is no rounding");
-        assert_eq!(small.measures().stature, body.measures().stature * 0.5);
-        assert_eq!(small.measures().mass, body.measures().mass);
+        let (near, far) = (small.measures(), body.measures());
+        assert_eq!((near.stature, near.hip_height), (far.stature * 0.5, far.hip_height * 0.5));
+        assert_eq!(near.mass, far.mass);
+        assert!(far.hip_height > 0.0);
         for &id in ProxyId::ALL {
             let point = Vec3::new(0.3, -0.2, 0.1);
             let (near, far) = (small.proxy(id).distance(point * 0.5), body.proxy(id).distance(point));
@@ -612,9 +618,11 @@ mod tests {
             assert_eq!((near.mass, near.limit), (far.mass, far.limit));
             assert_eq!(near.inertia, far.inertia.map(|about| about * 0.25));
             assert_eq!(near.strength.max_torque, far.strength.max_torque * 0.5);
+            assert_eq!(near.com_offset, far.com_offset.map(|along| along * 0.5));
         }
         let (near, far) = (small.soft()[0], body.soft()[0]);
-        assert_eq!((near.compression_m, near.bulge), (far.compression_m * 0.5, far.bulge));
+        assert_eq!((near.compression_m, near.falloff_m), (far.compression_m * 0.5, far.falloff_m * 0.5));
+        assert_eq!((near.center, near.bulge), (far.center.map(|along| along * 0.5), far.bulge));
         for size in [0.0, -1.0, f32::NAN, f32::INFINITY, 1000.0] {
             assert!(body.at_size(size).is_none(), "{size}");
         }

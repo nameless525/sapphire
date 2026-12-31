@@ -222,7 +222,7 @@ impl GraphDriver {
 
     /// How much each sole stands, the left heel and ball and then the right, for a body at `place`: by the ground
     /// that IK has the foot on, and without IK by the floor that the clip was made on. Nothing stands in the air.
-    fn stands(&self, body: &Body, segments: &Segments, place: &Mat4) -> [f32; 4] {
+    pub(super) fn stands(&self, body: &Body, segments: &Segments, place: &Mat4) -> [f32; 4] {
         if !self.grounded {
             return [0.0; 4];
         }
@@ -246,7 +246,7 @@ impl GraphDriver {
 }
 
 /// As [`Group::pose`](sapphire_interaction::Group::pose) takes them.
-const SOLES: [&str; 4] = ["heel_l", "ball_l", "heel_r", "ball_r"];
+pub(super) const SOLES: [&str; 4] = ["heel_l", "ball_l", "heel_r", "ball_r"];
 
 /// What a group is told of a member: their segments and how much their soles stand if those are new, and how many
 /// subticks have gone by for them.

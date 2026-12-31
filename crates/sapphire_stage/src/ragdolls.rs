@@ -38,11 +38,11 @@
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
-//! - **Its limits and masses are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
-//!   character's mesh, which says what each segment weighs and how far its joints go, so the clips are read against and
-//!   a ragdoll is held to one set of numbers. The ragdoll opens the limits itself where a pose goes further: nothing
-//!   here has to know. A mesh the cook made no body for, whose why it warned of, has no ragdoll either and keeps its
-//!   authored motion.
+//! - **Its limits, masses and strength are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
+//!   character's mesh, which says what each segment weighs, how far its joints go and how hard they pull it, so the
+//!   clips are read against and a ragdoll is held to one set of numbers. The ragdoll opens the limits itself where a
+//!   pose goes further: nothing here has to know. A mesh the cook made no body for, whose why it warned of, has no
+//!   ragdoll either and keeps its authored motion.
 //! - **[`gather_ground`]** reads what a fall meets of the ground near a box ([`Ground::near`]), in ID order,
 //!   into a [`RagdollGround`]:
 //!   boxes, spheres and capsules as themselves, a mesh's triangles one by one, and a terrain's squares
@@ -462,8 +462,8 @@ impl MeshBody {
     }
 }
 
-/// How far a character's joints go and what its parts weigh, by its body ([`MeshBody::limits`]): what a
-/// [`RagdollDriver`] is held to.
+/// How far a character's joints go, how hard they pull and what its parts weigh, by its body ([`MeshBody::limits`]): what
+/// a [`RagdollDriver`] is held to.
 #[derive(Clone, Debug)]
 pub struct BodyLimits(Arc<Body>);
 

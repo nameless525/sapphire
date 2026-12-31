@@ -444,10 +444,10 @@ impl Response {
     /// what came before it fades.
     fn end(&mut self, tick: &Tick<'_>, is_good: bool) {
         let mut are_home = true;
-        for (place, states) in self.people.iter_mut().zip(&self.states) {
+        for (number, (place, states)) in self.people.iter_mut().zip(&self.states).enumerate() {
             let Some(person) = place else { continue };
             if person.has_bodies() && is_good && person.end(states) {
-                are_home &= person.is_home(states);
+                are_home &= person.is_home(states, |part| self.grips.is_hand(number * PARTS + part));
                 continue;
             }
             person.let_go();

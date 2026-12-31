@@ -820,8 +820,9 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A palm on a shoulder or on a breastbone goes with it, and two who embrace go together, whichever of the two takes a heavy
-/// hit. No trunk goes into the other, and an arm between them by little.
+/// A palm on a shoulder or on a breastbone goes with it, and two who embrace go together, whichever of the two is hit, light to
+/// heavy. No trunk goes into the other, and an arm between them by little. All are back in time, but for one thing: after a hit
+/// that isn't heavy a palm may turn for a little longer, as it does with what both arms are off.
 #[test]
 fn hands_stay_on_whoever_is_hit() {
     let touch = ContactKind::Touch;
@@ -832,19 +833,22 @@ fn hands_stay_on_whoever_is_hit() {
         hand((1, "palm_r"), (0, "shoulder_top_l"), touch),
     ];
     let holds = [
-        ("a palm on a shoulder", 0.5, vec![hand((0, "palm_r"), (1, "shoulder_top_l"), touch)]),
-        ("a palm on a breastbone", 0.45, vec![hand((0, "palm_r"), (1, "sternum"), touch)]),
-        ("an embrace", 0.32, embrace),
+        ("a palm on a shoulder", 0.5, vec![hand((0, "palm_r"), (1, "shoulder_top_l"), touch)], [30, 31, 36]),
+        ("a palm on a breastbone", 0.45, vec![hand((0, "palm_r"), (1, "sternum"), touch)], [25, 30, 36]),
+        ("an embrace", 0.32, embrace, [24, 30, 36]),
     ];
     let mut wrong = Vec::new();
-    for (name, apart, contacts) in holds {
-        hits(&contacts, apart, 2, |line, felt| {
-            eprintln!("{name}: {line}");
-            let [trunk, arm] = felt.deeper;
-            if felt.open > 0.01 || trunk > 0.001 || arm > 0.01 || !felt.is_home {
-                wrong.push(format!("{name}: {line}"));
-            }
-        });
+    for (name, apart, contacts, turns) in holds {
+        for ((weight, ticks), turn) in WEIGHTS.into_iter().zip([24, 30, 36]).zip(turns) {
+            hits(&contacts, apart, weight, |line, felt| {
+                eprintln!("{name}: {line}");
+                let [trunk, arm] = felt.deeper;
+                let is_back = felt.back.iter().all(|&back| back <= ticks) && felt.hands_back <= turn;
+                if felt.open > 0.01 || trunk > 0.001 || arm > 0.01 || !is_back || !felt.is_home {
+                    wrong.push(format!("{name}: {line}"));
+                }
+            });
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

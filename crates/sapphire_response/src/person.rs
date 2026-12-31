@@ -23,6 +23,9 @@ const HOME: f32 = 2.5;
 const RECOIL: u32 = 2;
 /// How near its pose every part has to be, and stay for a tick, for somebody's bodies to go.
 const HOME_AGAIN: Near = Near { metres: 0.005, radians: 3.0 * std::f32::consts::PI / 180.0 };
+/// The same for a hand that holds somebody. It turns with what both arms are off, so it's the last to come home, and what's left
+/// of all the others would wait for it.
+const HOLDING: Near = Near { radians: 5.0 * std::f32::consts::PI / 180.0, ..HOME_AGAIN };
 /// And after so many ticks from the last blow they go wherever they are: a clip that swings twice a second is never near.
 const LONGEST: u32 = 60;
 /// Over how many ticks what's left then fades.
@@ -396,12 +399,16 @@ impl Person {
         })
     }
 
-    /// Whether they're as near the pose as they need to be, or had their time. `states` are their parts' as a tick ended.
-    pub fn is_home(&self, states: &[PartState; PARTS]) -> bool {
+    /// Whether they're as near the pose as they need to be, or had their time. `states` are their parts' as a tick ended, and
+    /// `holds` says of a part whether it's a hand that holds somebody.
+    pub fn is_home(&self, states: &[PartState; PARTS], holds: impl Fn(usize) -> bool) -> bool {
         let Phase::Pushed { since } = self.phase else { return true };
-        let loose = self.parts().filter(|&place| !self.is_held(place));
-        let is_near = || is_back(loose.map(|place| (&states[place], self.to[place])), HOME_AGAIN, TICK);
-        !self.is_free || !self.is_stopped && (since >= LONGEST || is_near())
+        let is_near = |place: usize| {
+            let near = if holds(place) { HOLDING } else { HOME_AGAIN };
+            is_back(std::iter::once((&states[place], self.to[place])), near, TICK)
+        };
+        let are_near = || self.parts().filter(|&place| !self.is_held(place)).all(is_near);
+        !self.is_free || !self.is_stopped && (since >= LONGEST || are_near())
     }
 
     /// Whether they stand where the pose has them, to the bit.

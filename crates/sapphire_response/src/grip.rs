@@ -210,6 +210,11 @@ impl Grips {
         }
     }
 
+    /// Whether the part in this place of the figure is a hand that holds something.
+    pub fn is_hand(&self, part: usize) -> bool {
+        self.0.iter().flatten().any(|grip| grip.ends[1].part == part)
+    }
+
     /// Their joints, each in its grip's place.
     pub fn joints(&self, people: &[Option<Person>]) -> impl Iterator<Item = Option<Joint>> {
         self.0.iter().map(|grip| grip.as_ref()?.joint(people))

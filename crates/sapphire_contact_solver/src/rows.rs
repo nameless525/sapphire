@@ -709,6 +709,8 @@ pub(crate) struct Crossed {
     pub left_out: usize,
     /// Whether one went that others stood behind on the list.
     pub moved_up: bool,
+    /// Whose they are, a bit each.
+    pub members: u8,
 }
 
 /// Every row of a solve, in the order they are solved in: goals by member and then key, those between members last,
@@ -975,9 +977,12 @@ impl<R: Real> Rows<R> {
         pairs: &Pairs<R>,
         spreads: &mut [[Spread<R>; SEGMENTS]],
     ) -> Crossed {
-        let mut crossed = Crossed { left_out: 0, moved_up: false };
+        let mut crossed = Crossed { left_out: 0, moved_up: false, members: 0 };
         let mut added = 0;
         for near in pairs.crossed(figures) {
+            for name in near.pair.into_iter().filter(|&name| pairs::obstacle(name).is_none()) {
+                crossed.members |= 1 << pairs::whose(name).0;
+            }
             // One that waited has waited long enough.
             if let Some(row) = self.list.iter_mut().find(|row| row.waits && row.is_of(near.pair, near.place))
             {

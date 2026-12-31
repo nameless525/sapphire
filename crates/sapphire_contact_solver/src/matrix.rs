@@ -12,6 +12,11 @@
 //! **From round to round only what changes is worked out.** Which rows push is found by trying. A row that's let go comes
 //! out of the matrix again, and one that's taken up goes in last. The folded rows are always in force.
 //!
+//! **It isn't taken apart member by member.** The rows go in by member already, each one's own before what joins two, so
+//! all that could still be saved is a product with a zero. With clips playing that's 18 % of the operations for seven who
+//! hold one, 6 to 9 % for a ring of six and 2 % for five who hold one, and there's none for one or two people. That isn't
+//! worth a second form of it.
+//!
 //! **A goal that ramps in** has weight w, and where two of its own rows meet, the entry counts 1 / w times. It's as if
 //! that goal's bodies gave that much more to it alone, so it closes about w of the way that it would at full weight,
 //! straight and with its facing. One softness for all its rows couldn't: an arm that's nearly straight gives far more to

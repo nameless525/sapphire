@@ -87,13 +87,14 @@
 //!    few rows a member, solved for all of them at once. A goal that ramps in has its weight here. Limits and pairs that
 //!    would pull are let go and those that break are taken up, until none is wrong (`solve`).
 //! 4. **The step** (`sweeps`, `figure`). The pulls go through each body once, from the tips in, and give every joint's
-//!    turn. How much of it is taken depends on how it agrees with the last. Where it would take two capsules through
-//!    each other, or one through an obstacle, they get a row and it's worked out again, a few times over
-//!    ([`Report::crossing`]).
+//!    turn. How much of it is taken depends on how it agrees with the last, for each part of the group by itself
+//!    (`parts`): people whom no row joins don't slow each other. Where it would take two capsules through each other, or
+//!    one through an obstacle, they get a row and it's worked out again, a few times over ([`Report::crossing`]).
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
 //! has had its iterations. It gives up when it can't find in its share of rounds what presses, and says so
-//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]).
+//! ([`Report::gave_up`]). It also ends when it has done the work that its room allows ([`Room::work`]). All of these are
+//! the whole group's: it goes on until its last part is done, and one that can't be solved ends it for the others.
 //!
 //! Every number that was chosen is in `tuning`, with its unit and its reason. What only keeps a length of nothing from
 //! being divided by stands beside the shapes that need it. Everything is written over a number type (`real`), so that a
@@ -101,16 +102,20 @@
 //!
 //! **To add a kind of row,** see the page of `rows`.
 //!
-//! # Not built yet (M7 I4's next steps)
-//!
-//! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight
-//!   partial sums.
+//! **Lanes** are the compiler's: nothing here is written for one processor. A dot product keeps eight partial sums and takes
+//! its numbers in whole chunks of eight, which it puts into two registers of four (`factor`). `lanes`, a test, holds every
+//! bit of a solve to a number that's never in lanes, and says how to time one. The crate's tests are built with
+//! `opt-level = 3` for that.
 //!
 //! # Determinism
 //!
 //! An answer depends on the problem alone: not on what the scratch solved before, on the order of the goals or the
 //! obstacles, or on the thread. Angles go through `sapphire_math::det`. `[simulation]` in `xtask/layers.toml` forbids it
 //! to the simulation all the same, as poses are what is drawn.
+//!
+//! **The order of the members is part of the problem.** Where two limbs lie across each other, the places that keep them
+//! apart are read along the first one's (`capsule`), so people in a huddle who are seated otherwise can end in another
+//! pose. Keep who comes before whom from tick to tick.
 
 #![forbid(unsafe_code)]
 
@@ -124,6 +129,7 @@ mod maths;
 mod matrix;
 mod obstacles;
 mod pairs;
+mod parts;
 mod problem;
 mod real;
 mod report;
@@ -139,6 +145,8 @@ mod tuning;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[cfg(test)]
+mod lanes;
 #[cfg(test)]
 mod operations;
 

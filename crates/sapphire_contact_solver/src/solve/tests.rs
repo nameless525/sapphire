@@ -64,17 +64,23 @@ fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
     }
 }
 
+/// The longest way that the step moves anything, with a turn counted `arm` a radian.
+fn longest(work: &Work<f64>, arm: f32) -> f64 {
+    work.lengths(arm.into()).into_iter().fold(0.0, f64::max)
+}
+
 /// `work` after `iterations` more, whether it had settled or not. Gives how far the last step went, in metres.
 fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
     let mut ended = Ended::default();
+    let mut went = [STEP_ABSURD.into(); MEMBERS];
     work.spare = usize::MAX;
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
-        work.go(0, &mut ended).expect("a step");
+        work.go(0, &mut ended, &mut went).expect("a step");
         assert!(!ended.gave_up, "{ended:?}");
     }
-    work.length(SETTLED_ARM.into())
+    longest(work, SETTLED_ARM)
 }
 
 /// Every case, and what none of them has: two whole frames that meet, a palm turned so far that the hand's twist is at
@@ -370,19 +376,20 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
         [(3.0, most), (1.2, most), (0.8, most), (-0.5, 1.0 / 1.5), (-1.0, 0.5), (-9.0, least)]
     {
         work.step = scaled(next);
-        let taken = work.relaxation();
+        let taken = work.relaxation(&Parts::of(&work.rows.list))[0];
         assert!((taken - wanted).abs() < 1e-6, "{next} times the last: {taken}, not {wanted}");
     }
 
     // Twice as long as one may be: half of it is taken, and of the same way back half as much again.
     work.step = scaled(1.0);
-    let long = 2.0 * f64::from(STEP_MOVE) / work.length((STEP_MOVE / STEP_TURN).into());
+    let long = 2.0 * f64::from(STEP_MOVE) / longest(&work, STEP_MOVE / STEP_TURN);
     work.step = scaled(long);
-    let taken = work.take_step(1.0);
+    let parts = Parts::of(&work.rows.list);
+    let taken = work.take_step(&parts, [1.0; MEMBERS])[0];
     work.last = last(&work.step, taken);
     assert!((taken - 0.5).abs() < 1e-6, "{taken}");
     work.step = scaled(-long);
-    let back = work.relaxation();
+    let back = work.relaxation(&parts)[0];
     assert!((back - 0.25).abs() < 1e-6, "{back}");
 }
 
@@ -487,6 +494,10 @@ fn a_pose_stands_still_when_little_way_is_left() {
     }
     assert!(!stands_still(1.0, 3.0 * short, 100.0), "a long one isn't still, however it shrank");
     assert!(stands_still(1.0, 0.0, 0.0), "nothing moves");
+    // What rounding leaves of somebody who has arrived. It's as long each time.
+    let least = f64::from(SETTLED_WAY) / 255.0;
+    assert!(stands_still(1.0, 0.9 * least, 0.5 * least), "a whole solve of such steps comes to little");
+    assert!(!stands_still(1.0, 1.1 * least, least), "one of longer ones may not");
 }
 
 /// Two or three near each other, in poses that nobody made for it, who hold each other at places drawn by lot, some of

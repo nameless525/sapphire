@@ -491,6 +491,11 @@ debug = "line-tables-only"
 [profile.dev.package.sapphire_crash]
 debug = "line-tables-only"
 
+# The compiler puts sapphire_contact_solver's sums into lanes, and only from this level on. Its tests hold them to the bits
+# of one number at a time, and below it there'd be nothing to hold.
+[profile.dev.package.sapphire_contact_solver]
+opt-level = 3
+
 # Internal profiling builds.
 [profile.release]
 lto = "thin"

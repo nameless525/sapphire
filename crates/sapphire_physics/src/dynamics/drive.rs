@@ -1,10 +1,11 @@
-//! What changes how a figure's parts move between two steps: a joint's own damping, a pull toward a pose, a blow.
+//! What changes how a figure's parts move between two steps: a joint's own damping and its spring, a pull toward a pose, a
+//! blow.
 //!
 //! Each takes a part as [`Figure`](super::Figure) has it and changes its state's velocity and spin, never its place. A part
 //! that's led gives way to nobody: hand over one with an infinite mass and inertia.
 
 use glam::{Quat, Vec3};
-use sapphire_math::det::{held, quat_conjugate, quat_rotate, spin};
+use sapphire_math::det::{held, quat_conjugate, quat_mul, quat_rotate, spin};
 
 use super::{Part, PartState};
 
@@ -47,6 +48,34 @@ pub fn damp_joint(parts: [&Part; 2], states: [&mut PartState; 2], share: f32) {
     }
 }
 
+/// Turns two jointed parts toward where the child is `rest` in the parent's frame, over a step, by a spring of `stiffness`
+/// N m a radian. It gives slowly: with no other push, 1/e of the way is left after `seconds`. What they turn together stays.
+///
+/// The spring and what slows it are solved where the step ends, so it's stable however stiff it is and never overshoots.
+pub fn ease(
+    parts: [&Part; 2],
+    states: [&mut PartState; 2],
+    rest: Quat,
+    stiffness: f32,
+    seconds: f32,
+    step: f32,
+) {
+    let [parent, child] = states;
+    // How fast the child would turn against the parent, had neither any weight.
+    let slowly = seconds + step;
+    let wanted = spin(child.rotation, quat_mul(parent.rotation, rest), slowly) - (child.spin - parent.spin);
+    let speed = wanted.length();
+    if speed < 1e-7 {
+        return;
+    }
+    let along = wanted / speed;
+    let turned = |part: &Part, state: &PartState, v: Vec3| through_inertia(part, state.rotation, v);
+    let give = along.dot(turned(parts[0], parent, along) + turned(parts[1], child, along));
+    let impulse = wanted / (give + 1.0 / (stiffness * step * slowly));
+    parent.spin -= turned(parts[0], parent, impulse);
+    child.spin += turned(parts[1], child, impulse);
+}
+
 /// Pulls a part toward `target`'s turn over a step, and its speed and spin toward the target's own. `target`'s place isn't
 /// read: joints put a part where it belongs, and a caller with a softer hold in mind sets a velocity itself.
 ///
@@ -80,7 +109,7 @@ pub fn strike(part: &Part, state: &mut PartState, impulse: Vec3, at: Vec3) {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_math::det::{quat_angle_between, quat_from_axis_angle};
+    use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_normalize};
 
     use super::*;
     use crate::Shape;
@@ -115,6 +144,55 @@ mod tests {
         assert_eq!(parent, held, "a led part gives way");
     }
 
+    /// Two parts that nothing else turns come to rest at the spring's angle, whatever its stiffness and the step, and neither
+    /// that nor their damping gives the two together a turn. A stiff one takes the time it's given, not a step.
+    #[test]
+    fn a_spring_turns_both_parts_and_adds_no_spin() {
+        let other = Part { inertia: Vec3::new(0.003, 0.001, 0.002), ..PART };
+        let rest = quat_from_axis_angle(Vec3::X, 0.4);
+        for (stiffness, step) in [0.1, 3.0, 1e3, 1e8]
+            .into_iter()
+            .flat_map(|stiffness| [240.0, 120.0, 15.0].map(|a| (stiffness, 1.0 / a)))
+        {
+            let mut states = [turned(0.7), turned(-0.4)];
+            let off = |[parent, child]: &[PartState; 2]| {
+                quat_angle_between(child.rotation, quat_mul(parent.rotation, rest))
+            };
+            let (began, mut most) = (off(&states), 0.0_f32);
+            for count in 0..(20.0 / step) as u32 {
+                if count == (0.1 / step) as u32 && stiffness > 1e2 && step < 0.01 {
+                    let left = off(&states) / began;
+                    assert!((0.35..0.45).contains(&left), "{stiffness} N m/rad at {step} s: {left} is left");
+                }
+                let [parent, child] = &mut states;
+                let turn = momentum(&PART, parent) + momentum(&other, child);
+                ease([&PART, &other], [parent, child], rest, stiffness, 0.1, step);
+                damp_joint([&PART, &other], [parent, child], 0.1);
+                let after = momentum(&PART, parent) + momentum(&other, child);
+                // Against what goes from one to the other.
+                let room = 1e-6 + 1e-5 * momentum(&other, child).length();
+                assert!((after - turn).length() < room, "{stiffness}: {turn} became {after}");
+                for state in [parent, child] {
+                    let by = state.spin * step;
+                    if by.length() > 0.0 {
+                        let turn = quat_from_axis_angle(by.normalize(), by.length());
+                        state.rotation = quat_normalize(quat_mul(turn, state.rotation));
+                    }
+                }
+                most = most.max(off(&states));
+            }
+            assert!(most < 1.05 * began, "{stiffness} N m/rad at {step} s: {most} from {began}");
+            assert!(off(&states) < 0.02, "{stiffness} N m/rad at {step} s ends {} off", off(&states));
+        }
+
+        // One that's led gives way to nobody.
+        let still = Part { mass: f32::INFINITY, inertia: Vec3::INFINITY, ..PART };
+        let (mut parent, mut child) = (turned(0.0), turned(0.0));
+        ease([&still, &other], [&mut parent, &mut child], rest, 3.0, 0.1, 0.01);
+        assert_eq!(parent, turned(0.0));
+        assert!(child.spin.x > 0.0);
+    }
+
     /// However stiff, a pull ends at its target and not past it, and a weak one gives no more than it may.
     #[test]
     fn a_pull_turns_toward_its_target_and_no_further() {
@@ -138,7 +216,7 @@ mod tests {
         for _ in 0..120 {
             pull(&PART, &mut state, &target, &drive, step);
             let turn = quat_from_axis_angle(Vec3::Y, state.spin.y * step);
-            state.rotation = sapphire_math::det::quat_mul(turn, state.rotation);
+            state.rotation = quat_mul(turn, state.rotation);
         }
         assert!(quat_angle_between(state.rotation, target.rotation) < 0.01);
     }

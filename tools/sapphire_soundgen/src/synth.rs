@@ -4,7 +4,9 @@
 use std::f64::consts::TAU;
 
 use crate::SAMPLE_RATE;
-use crate::spec::{Bed, Bells, Chirp, Drums, Line, Pad, Part, Pulse, Stem, Syllable, Thunder, Toll, Vowel};
+use crate::spec::{
+    Bed, Bells, Chirp, Drums, Line, Pad, Part, Pulse, Rub, Stem, Syllable, Thunder, Toll, Vowel,
+};
 
 const NYQUIST: f64 = SAMPLE_RATE as f64 / 2.;
 const CHIRP_LENGTH: f64 = 0.09;
@@ -37,6 +39,7 @@ pub(crate) fn stem(stem: &Stem) -> Vec<f32> {
         Part::Bed(bed) => play_bed(&mut ring, &clock, bed),
         Part::Chirp(chirp) => play_chirp(&mut ring, &clock, chirp),
         Part::Thunder(thunder) => play_thunder(&mut ring, thunder),
+        Part::Rub(rub) => play_rub(&mut ring, &clock, rub),
     }
     ring.0
 }
@@ -247,6 +250,36 @@ fn play_bed(ring: &mut Ring, clock: &Clock, bed: &Bed) {
         };
         let swell = 1.0 - bed.swell * 0.5 * (1.0 + (TAU * frame as f64 / bar).cos());
         *slot += (sample * swell) as f32;
+    }
+}
+
+/// A steady bed of noise that jumps up at each catch and dies down after it, and a knock there that rings a twentieth of
+/// a second. No two catches come evenly or as hard as each other. The noise is a bed's, so the loop has no seam, and a
+/// catch near its end rings on into its start.
+fn play_rub(ring: &mut Ring, clock: &Clock, rub: &Rub) {
+    let rate = f64::from(SAMPLE_RATE);
+    let mut hiss = Ring(vec![0.0; ring.0.len()]);
+    play_bed(&mut hiss, clock, &Bed { corner_hz: rub.corner_hz, swell: 0.0, seed: rub.seed });
+    let mut noise = Noise(rub.seed ^ 0x5eed);
+    let apart = clock.beat / f64::from(rub.catches_per_beat);
+    let catches = clock.bars * clock.beats_per_bar * rub.catches_per_beat;
+    let mut held = Ring(vec![0.35; ring.0.len()]);
+    for catch in 0..catches {
+        let start = (f64::from(catch) + 0.3 * (noise.next() + 1.0)) * apart;
+        let hard = 0.7 + 0.3 * noise.next();
+        // It rises over 3 ms, so that it doesn't click.
+        let shape = |t: f64, dies: f64| (t / 0.003).min(1.0) * (-t / dies).exp() * hard;
+        held.decaying(start, apart, |t| shape(t, apart / 3.0));
+        ring.decaying(start, 0.25, |t| {
+            let body = (TAU * rub.knock_hz * t).sin() + 0.4 * (TAU * 2.76 * rub.knock_hz * t).sin();
+            rub.knock * body * shape(t, 0.05)
+        });
+    }
+    // A bed softened further down is quieter, by the square root of what's left of it. The knock is beside a hiss that is
+    // as loud at any corner.
+    let level = (rate / (TAU * rub.corner_hz)).sqrt() * 0.5;
+    for ((slot, hiss), held) in ring.0.iter_mut().zip(&hiss.0).zip(&held.0) {
+        *slot += hiss * held * level as f32;
     }
 }
 

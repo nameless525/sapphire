@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use sapphire_anim::GraphPlayer;
+use sapphire_assets::AssetId;
 use sapphire_ecs::prelude::*;
 use sapphire_ground::{Ground, Placing};
 use sapphire_time::TICK_HZ;
 
-use super::Scene;
+use super::{Scene, to_change};
 use crate::animate::SpringAir;
 use crate::bodies::{Finished, List, Listed, Midway, Posed, Posing};
 use crate::content::Content;
@@ -39,7 +40,7 @@ impl Scene {
         }
         self.pose_frame(
             show,
-            |show, props| show.place_props(alpha, props),
+            |show, zone, props| show.place_props(alpha, zone, props),
             |scene, show, list| {
                 if plays_clip || plays_graph {
                     scene.list_own(list, clip, plays_graph, alpha);
@@ -66,11 +67,12 @@ impl Scene {
 
     /// One frame of everyone `list` lists, whom `pose` then poses and `read` reads, each given `with`: the order of
     /// a frame, for [`Self::animate`] and for whoever poses their characters with nobody else about. Before any of
-    /// them `place` puts every prop where it's drawn ([`Ground::place_props`]), so all of them find it there.
+    /// them `place` puts every prop of the zone on stage where it's drawn ([`SceneShow::place_props`], whose words these
+    /// are), so all of them find it there, and its mesh is drawn there.
     pub fn pose_frame<W: ?Sized>(
         &mut self,
         with: &mut W,
-        place: impl FnOnce(&mut W, &mut Placing<'_>),
+        place: impl FnOnce(&mut W, Option<AssetId>, &mut Placing<'_>) -> bool,
         list: impl FnOnce(&mut Self, &mut W, &mut List),
         pose: impl FnOnce(&mut Self, &mut W, &mut Posing),
         read: impl FnOnce(&mut Self, &mut W, &Finished),
@@ -78,7 +80,14 @@ impl Scene {
         // The last frame ends here: nobody's pose can be read until it's what's drawn again, once it's finished.
         let lines = std::mem::take(self.kept_lines());
         self.finished = None;
-        self.ground_to_change().place_props(|props| place(with, props));
+        let zone = self.zone_on_stage();
+        let (meshes, world) = (&mut self.prop_meshes, self.ecs.world_mut());
+        to_change(&mut self.ground).place_props(|props| {
+            if !place(with, zone, props) {
+                meshes.lie(world, props);
+            }
+        });
+        self.prop_meshes.follow(self.ecs.world_mut(), &self.ground);
         let mut everyone = List::new(lines, Arc::clone(&self.ground));
         let midway = Midway::start();
         list(self, with, &mut everyone);

@@ -27,20 +27,22 @@
 //! - **Powered reactions (M6 A12):** [`RagdollDriver::ask_powered`] asks for a heavy-hit reaction held on
 //!   a powered ragdoll: it starts from the graph's pose as a drop does, struck by the blow, and while it
 //!   holds the graph evaluates every frame, its pose the drives' target ([`Ragdoll::drive_toward`]), the
-//!   ragdoll's pose drawn in its place. Back on the graph's pose ([`ComingBack`]: near it, and not on its way past)
+//!   ragdoll's pose drawn in its place. Back on the graph's pose ([`Ragdoll::is_back`]: near it, and not on its way past)
 //!   no sooner than its `least` after its anchor (the blow, or its move's landing), or at its `count` regardless
 //!   (counted late), it hands the pose back over the document's `hand_back` ticks and gives its slot back.
 //!   The move it holds ending or another starting hands it back on that frame, the graph's pose shown
 //!   (counted forced), so a knockdown's `recover` starts on the simulation's tick. A drop asked of a powered
 //!   reaction falls from where the powered body is ([`Ragdoll::let_loose`]).
 //! - **Its profile is cooked (M6 A13):** [`cooked_profile`] reads the profile the cook made for the
-//!   character's skeleton ([`CookedRagdoll`](sapphire_anim::ragdoll::CookedRagdoll), from its humanoid map
+//!   character's skeleton ([`CookedRagdoll`](sapphire_assets::ragdoll::CookedRagdoll), from its humanoid map
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
-//! - **Its limits are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the character's mesh,
-//!   and [`Ragdoll::held_to`] takes how far its joints go from there, so the clips are read against and a ragdoll is held
-//!   to one set of numbers. The ragdoll opens them itself where a pose goes further: nothing here has to know.
+//! - **Its limits and masses are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
+//!   character's mesh, which says what each segment weighs and how far its joints go, so the clips are read against and
+//!   a ragdoll is held to one set of numbers. The ragdoll opens the limits itself where a pose goes further: nothing
+//!   here has to know. A mesh the cook made no body for, whose why it warned of, has no ragdoll either and keeps its
+//!   authored motion.
 //! - **[`gather_ground`]** reads what a fall meets of the ground near a box ([`Ground::near`]), in ID order,
 //!   into a [`RagdollGround`]:
 //!   boxes, spheres and capsules as themselves, a mesh's triangles one by one, and a terrain's squares
@@ -60,13 +62,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
-pub use sapphire_anim::RagdollThrow;
-use sapphire_anim::ragdoll::{
-    ArchivedCookedRagdoll, ComingBack, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile, RagdollReactions,
-};
-use sapphire_anim::{CharacterPose, CombatInput, RagdollGround, RagdollShape, Transform};
+use sapphire_anim::{AnimStats, CharacterPose, CombatInput, Transform};
 use sapphire_assets::physique::body_on;
+use sapphire_assets::ragdoll::ArchivedCookedRagdoll;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_assets::{AssetId, Handle};
 use sapphire_body::{Body, Physique};
@@ -77,7 +77,11 @@ use sapphire_physics::{
     Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
 use sapphire_platform::AppInitError;
-use sapphire_ragdoll::{Ragdoll, RagdollQuality, RagdollWork};
+pub use sapphire_ragdoll::{DeathFall, RagdollReactions, RagdollThrow};
+use sapphire_ragdoll::{
+    MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality,
+    RagdollShape, RagdollWork,
+};
 use sapphire_render::Renderer;
 use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
@@ -85,6 +89,20 @@ use sapphire_time::TICK_HZ;
 
 use crate::content::Content;
 use crate::ik::IkGround;
+
+/// Adds what a ragdoll did, in `time`, to a frame's counts. The ragdolls held and refused are counted by who holds them.
+pub(crate) fn count_work(work: &RagdollWork, stats: &mut AnimStats, time: Duration) {
+    if work.stepped {
+        stats.ragdolls_stepped += 1;
+        stats.ragdoll_bodies += work.bodies;
+        stats.ragdoll_dropped += work.overflowed + work.shapes_dropped;
+    }
+    stats.ragdoll_substeps += work.steps;
+    stats.ragdoll_contacts += work.contacts;
+    stats.ragdoll_joint_solves += work.joint_solves;
+    stats.ragdoll_most_contacts = stats.ragdoll_most_contacts.max(work.most_contacts);
+    stats.ragdoll_time += time;
+}
 
 /// How many ragdolls a tier holds at once (spec §5.13's decision).
 pub fn ragdoll_cap(tier: TierId) -> u32 {
@@ -387,14 +405,14 @@ pub fn cooked_profile(
         .map_err(|error| format!("the character's ragdoll: {error}"))
 }
 
-/// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where the limits that its ragdolls
-/// are held to come from. The stage and a game load it by this alone, so neither a fight nor its kinds
-/// of enemy know what a body is.
+/// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where its ragdolls' limits and masses
+/// come from, and what it joins a group with. The stage and a game load it by this alone, so neither a fight nor its
+/// kinds of enemy know what a body is.
 #[derive(Clone, Default)]
 pub struct MeshBody(Option<Handle<Physique>>);
 
 impl MeshBody {
-    /// Loads the body cooked for `mesh`. A mesh with none, as one that isn't a humanoid's, gives no limits.
+    /// Loads the body cooked for `mesh`, if there is one: only a humanoid's has one.
     pub fn load(
         mesh: AssetId,
         content: &mut Content,
@@ -431,19 +449,26 @@ impl MeshBody {
         self.0.as_ref().map_or(0, |body| content.version_of(body))
     }
 
-    /// Its limits on the mesh's skeleton, as [`Self::body`] has the body: none if there's none. A kind's ragdolls share
-    /// one.
-    pub fn limits(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<BodyLimits, String> {
-        self.body(skeleton, content).map(BodyLimits)
+    /// Its limits on the mesh's skeleton, by [`Self::body`]. A mesh that no body was cooked for is an error: ask only for a
+    /// character with a ragdoll. A kind's ragdolls share one.
+    pub fn limits(
+        &self,
+        skeleton: &Handle<Skeleton>,
+        content: &Content,
+    ) -> Result<Option<BodyLimits>, String> {
+        if self.0.is_none() {
+            return Err("its mesh cooked no body profile".to_owned());
+        }
+        Ok(self.body(skeleton, content)?.map(BodyLimits))
     }
 
     /// The body on the mesh's skeleton, for a character that may [take hold](crate::Scene::hold) of others, or none if the
-    /// cook made none. A body made for another version of the skeleton is an error. Allocates.
+    /// cook made none. A body made for another version of the skeleton is an error, and so is one that isn't loaded.
+    /// Allocates.
     pub fn body(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<Option<Arc<Body>>, String> {
-        let (Some(body), Some(joints)) =
-            (self.0.as_ref().and_then(|body| content.read(body)), content.read(skeleton))
-        else {
-            return Ok(None);
+        let Some(body) = &self.0 else { return Ok(None) };
+        let (Some(body), Some(joints)) = (content.read(body), content.read(skeleton)) else {
+            return Err("its body profile or its skeleton isn't loaded".to_owned());
         };
         body_on(body.to_native(), skeleton.id(), joints)
             .map(|body| body.map(Arc::new))
@@ -451,10 +476,16 @@ impl MeshBody {
     }
 }
 
-/// How far a character's joints go, by its body ([`MeshBody::limits`]), for [`RagdollDriver::held_to`].
-/// The default is none: its ragdoll profile's stay.
-#[derive(Clone, Debug, Default)]
-pub struct BodyLimits(Option<Arc<Body>>);
+/// How far a character's joints go and what its parts weigh, by its body ([`MeshBody::limits`]): what a
+/// [`RagdollDriver`] is held to.
+#[derive(Clone, Debug)]
+pub struct BodyLimits(Arc<Body>);
+
+impl From<Body> for BodyLimits {
+    fn from(body: Body) -> Self {
+        Self(Arc::new(body))
+    }
+}
 
 /// A heavy-hit reaction to hold on a powered ragdoll (M6 A12, [`RagdollDriver::ask_powered`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -498,8 +529,6 @@ enum Phase {
 #[derive(Clone, Copy, Debug)]
 struct Powered {
     reaction: PoweredReaction,
-    /// How it comes back from the last blow.
-    coming: ComingBack,
     phase: Phase,
     /// Last weight of the graph pose in the blend back from the fall.
     shown: f32,
@@ -587,10 +616,10 @@ pub struct RagdollDriver {
 }
 
 impl RagdollDriver {
-    /// A ragdoll of `profile` for a character posed as `pose` is. Allocates; nothing after it does.
-    pub fn new(profile: &RagdollProfile, pose: &CharacterPose) -> Result<Self, String> {
-        let ragdoll =
-            Ragdoll::new(profile, pose).map_err(|error| format!("the character's ragdoll: {error}"))?;
+    /// A ragdoll of `profile` for a character posed as `pose` is, held to `limits`. Allocates; nothing after it does.
+    pub fn new(profile: &RagdollProfile, limits: BodyLimits, pose: &CharacterPose) -> Result<Self, String> {
+        let ragdoll = Ragdoll::new(profile, limits.0, pose)
+            .map_err(|error| format!("the character's ragdoll: {error}"))?;
         Ok(Self {
             ragdoll,
             ground: RagdollGround::new(),
@@ -608,23 +637,15 @@ impl RagdollDriver {
         })
     }
 
-    /// A ragdoll of the profile cooked for the character's skeleton ([`cooked_profile`]), held to its body
-    /// ([`Self::held_to`]), or `None` for the cook's none.
+    /// A ragdoll of the profile cooked for the character's skeleton ([`cooked_profile`]), held to its `limits`, or `None`
+    /// where the cook made no profile or no body.
     pub fn cooked(
         cooked: &ArchivedCookedRagdoll,
-        limits: BodyLimits,
+        limits: Option<BodyLimits>,
         pose: &CharacterPose,
     ) -> Result<Option<Self>, String> {
-        cooked_profile(cooked, pose)?.map(|profile| Self::new(&profile, pose)?.held_to(limits)).transpose()
-    }
-
-    /// Holds its joints to the character's body's `limits`. For one that hasn't started yet.
-    pub fn held_to(mut self, limits: BodyLimits) -> Result<Self, String> {
-        if let Some(body) = limits.0 {
-            self.ragdoll =
-                self.ragdoll.held_to(body).map_err(|error| format!("the character's ragdoll: {error}"))?;
-        }
-        Ok(self)
+        let (Some(profile), Some(limits)) = (cooked_profile(cooked, pose)?, limits) else { return Ok(None) };
+        Self::new(&profile, limits, pose).map(Some)
     }
 
     /// Asks for a drop on the next frame the character's clip is evaluated (or, posed by a graph, the next
@@ -652,7 +673,6 @@ impl RagdollDriver {
             (Some(powered), None) if self.slot.is_some() => {
                 self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
                 powered.reaction = reaction;
-                powered.coming = ComingBack::default();
                 powered.phase = Phase::Driving;
             }
             (None, None) if self.slot.is_none() => self.asked = Some(Ask::Powered(reaction)),
@@ -860,8 +880,7 @@ impl RagdollDriver {
         let moving = (pose.locals(), &self.motion.before[..], seconds);
         self.ragdoll.start_powered(moving, world_from_model, placed_before, drives);
         self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
-        self.powered =
-            Some(Powered { reaction, coming: ComingBack::default(), phase: Phase::Driving, shown: 0.0 });
+        self.powered = Some(Powered { reaction, phase: Phase::Driving, shown: 0.0 });
         self.events.started = true;
         self.seen = ticks;
         self.target.copy_from_slice(pose.locals());
@@ -883,7 +902,7 @@ impl RagdollDriver {
         (world_from_model, ground): (&Mat4, &Ground),
         quality: RagdollQuality,
     ) -> (bool, RagdollWork) {
-        let Some(Powered { reaction, mut coming, phase, shown: previous }) = self.powered else {
+        let Some(Powered { reaction, phase, shown: previous }) = self.powered else {
             return (false, RagdollWork::default());
         };
         let held = combat.filter(|combat| combat.serial == reaction.serial);
@@ -917,8 +936,8 @@ impl RagdollDriver {
         let since = position - reaction.lands.unwrap_or(0.0);
         let phase = match phase {
             Phase::Driving => {
-                let back = coming.is_back(reactions, position, self.ragdoll.off_targets());
-                if since >= f64::from(timing.least) && back {
+                // Nothing has moved on a frame that no time passed on, whatever has struck it or its pose since.
+                if work.stepped && since >= f64::from(timing.least) && self.ragdoll.is_back(reactions) {
                     self.events.back = Some(since);
                     Phase::HandingBack(position)
                 } else if since >= f64::from(timing.count) {
@@ -940,7 +959,7 @@ impl RagdollDriver {
             pose.locals_mut().copy_from_slice(&self.target);
             return (true, work);
         }
-        self.powered = Some(Powered { reaction, coming, phase, shown });
+        self.powered = Some(Powered { reaction, phase, shown });
         // A graph evaluation overwrote the pose even on a frozen clock. Without one, a stationary
         // reaction already draws the right pose unless its blend or placement changed.
         if !evaluated && !work.stepped && previous == shown && self.drawn_at == *world_from_model {
@@ -1164,7 +1183,8 @@ mod tests {
     use super::*;
 
     /// The cook's none (no bodies) reads as no profile, so a kind with one plays its authored defeat and
-    /// nothing warns at run time; a profile that doesn't fit the pose's joints is still an error.
+    /// nothing warns at run time; a profile that doesn't fit the pose's joints is still an error. So does a good profile
+    /// whose mesh the cook made no body for.
     #[test]
     fn the_cooks_none_reads_as_no_profile_and_only_a_damaged_one_fails() {
         let joints = [Joint { name: "hips".to_owned(), parent: None, rest: JointTransform::IDENTITY }];
@@ -1173,19 +1193,27 @@ mod tests {
         let none = CookedRagdoll::default().to_cooked().expect("cooks");
         let none = CookedRagdoll::read(&none).expect("the cook's none reads");
         assert!(cooked_profile(none, &pose).expect("not an error").is_none());
-        assert!(RagdollDriver::cooked(none, BodyLimits::default(), &pose).expect("not an error").is_none());
-        let past = CookedRagdoll {
+        let bone = |parent| Joint { name: String::new(), parent, rest: JointTransform::IDENTITY };
+        let (_, body) = crate::limbed::limbed([None, Some(0), Some(1)].map(bone).into());
+        for limits in [None, Some(body.into())] {
+            let driver = RagdollDriver::cooked(none, limits, &pose);
+            assert!(driver.expect("not an error").is_none());
+        }
+        let one_body = |joint| CookedRagdoll {
             bodies: vec![CookedBody {
-                joint: 5,
+                joint,
                 shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
-                mass: 1.0,
                 offset: [0.0; 3],
                 turn: [0.0, 0.0, 0.0, 1.0],
             }],
             joints: Vec::new(),
-        }
-        .to_cooked()
-        .expect("cooks");
+        };
+        let good = one_body(0).to_cooked().expect("cooks");
+        let good = CookedRagdoll::read(&good).expect("a profile of one body");
+        assert!(cooked_profile(good, &pose).expect("it fits").is_some());
+        let bodiless = RagdollDriver::cooked(good, None, &pose).expect("not an error");
+        assert!(bodiless.is_none(), "nothing says how far its joints go");
+        let past = one_body(5).to_cooked().expect("cooks");
         let past = CookedRagdoll::read(&past).expect("its bytes are sound by themselves");
         let error = cooked_profile(past, &pose).expect_err("a body on a joint the pose hasn't");
         assert!(error.starts_with("the character's ragdoll: "), "{error}");
@@ -1441,30 +1469,28 @@ mod tests {
         }
     }
 
-    /// A character of two joints (its hips a metre up, its spine 40 cm above them) and its ragdoll of two
-    /// bodies.
+    /// A character (its hips a metre up, its spine 40 cm above them) and its ragdoll of two bodies.
     fn two_bodies() -> (CharacterPose, RagdollDriver) {
-        use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+        use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
         let at = |y: f32| JointTransform { translation: [0.0, y, 0.0], ..JointTransform::IDENTITY };
-        let joints = [
+        let (skeleton, body) = crate::limbed::limbed(vec![
             Joint { name: "hips".to_owned(), parent: None, rest: at(1.0) },
             Joint { name: "spine".to_owned(), parent: Some(0), rest: at(0.4) },
-        ];
-        let skeleton = Skeleton::new(&joints).to_cooked().expect("cooks");
+            Joint { name: "head".to_owned(), parent: Some(1), rest: at(0.3) },
+        ]);
+        let skeleton = skeleton.to_cooked().expect("cooks");
         let pose = CharacterPose::new(Skeleton::read(&skeleton).expect("reads"), &[], &[], Vec::new());
         let profile = RagdollProfile {
             bodies: vec![
                 RagdollBody {
                     joint: 0,
                     shape: BodyShape::Box { half_extents: Vec3::new(0.15, 0.1, 0.1) },
-                    mass: 9.0,
                     offset: Vec3::ZERO,
                     turn: Quat::IDENTITY,
                 },
                 RagdollBody {
                     joint: 1,
                     shape: BodyShape::Capsule { half_height: 0.1, radius: 0.1 },
-                    mass: 7.0,
                     offset: Vec3::new(0.0, 0.2, 0.0),
                     turn: Quat::IDENTITY,
                 },
@@ -1474,14 +1500,9 @@ mod tests {
                 child: 1,
                 anchor_in_parent: Vec3::new(0.0, 0.4, 0.0),
                 anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
-                axis_in_parent: Vec3::Y,
-                axis_in_child: Vec3::Y,
-                reference_in_parent: Vec3::Z,
-                reference_in_child: Vec3::Z,
-                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             }],
         };
-        let driver = RagdollDriver::new(&profile, &pose).expect("a valid ragdoll");
+        let driver = RagdollDriver::new(&profile, body.into(), &pose).expect("a valid ragdoll");
         (pose, driver)
     }
 
@@ -1509,6 +1530,7 @@ mod tests {
         });
         let prop = |number, half: Vec3, middle| GroundProp {
             number: PropNumber(number),
+            named: None,
             shape: Shape::Box { half_extents: half },
             pose: Pose::at(middle),
             velocity: Vec3::ZERO,
@@ -1611,6 +1633,7 @@ mod tests {
         let bed = RagdollBed::Floor.world();
         let can = |number, middle| GroundProp {
             number: PropNumber(number),
+            named: None,
             shape: Shape::Box { half_extents: Vec3::splat(CAN) },
             pose: Pose::at(middle),
             velocity: Vec3::ZERO,
@@ -1703,6 +1726,42 @@ mod tests {
             lands: None,
             strike: RagdollThrow { velocity: Vec3::new(0.0, 0.0, -5.0), spin: Vec3::ZERO },
             reactions: *RagdollReactions::shipped(),
+        }
+    }
+
+    /// A pause hands nothing back: a blow in it hasn't moved the body yet, however near its pose that was as the pause
+    /// began. The frame after it says how the body moves.
+    #[test]
+    fn a_pause_hands_no_reaction_back() {
+        use sapphire_core::Name;
+        let least = f64::from(RagdollReactions::shipped().timing(false).least);
+        for struck in [false, true] {
+            let (mut pose, mut driver) = two_bodies();
+            let ground = Ground::on(&RagdollBed::Floor.world());
+            let rest = pose.rest().to_vec();
+            driver.ask_powered(PoweredReaction {
+                strike: RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO },
+                ..heavy(1)
+            });
+            assert!(driver.take_slot(&mut RagdollSlots::new(1)));
+            let mut frame = |driver: &mut RagdollDriver, position: f64, ticks: f64| {
+                graph_pose(&mut pose, &rest, position);
+                let combat = CombatInput { name: Name::new("stagger_heavy"), serial: 1, position };
+                let quality = RagdollQuality::MOBILE_LOW;
+                let at = (&Mat4::IDENTITY, &ground);
+                let (_, work) = driver.frame_posed(&mut pose, (true, Some(combat)), ticks, at, quality);
+                (work.stepped, driver.take_powered().back.is_some())
+            };
+            assert_eq!(frame(&mut driver, 0.0, 0.0), (false, false));
+            for tick in 1..least as u32 {
+                assert_eq!(frame(&mut driver, f64::from(tick), f64::from(tick)), (true, false), "too soon");
+            }
+            assert!(driver.ragdoll.is_back(RagdollReactions::shipped()), "it never left its pose");
+            if struck {
+                driver.ragdoll.strike(Vec3::Z * 5.0, Vec3::ZERO);
+            }
+            assert_eq!(frame(&mut driver, least, least - 1.0), (false, false), "a pause");
+            assert_eq!(frame(&mut driver, least, least), (true, !struck), "struck: {struck}");
         }
     }
 

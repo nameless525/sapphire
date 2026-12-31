@@ -41,15 +41,19 @@
 //! [`FightShow::load_kinds`]: super::FightShow::load_kinds
 //! [`ArenaActors::take_fall`]: crate::arena::ArenaActors::take_fall
 //! [`ArenaActors::lie_down`]: crate::arena::ArenaActors::lie_down
-//! [`DeathFall::throw`]: sapphire_anim::DeathFall::throw
+//! [`DeathFall::throw`]: sapphire_stage::ragdolls::DeathFall::throw
 //! [`ArenaActors::take_powered`]: crate::arena::ArenaActors::take_powered
-//! [`RagdollReactions::strike`]: sapphire_anim::RagdollReactions::strike
+//! [`RagdollReactions::strike`]: sapphire_stage::ragdolls::RagdollReactions::strike
 
-use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, RagdollReactions, RagdollThrow};
+use sapphire_anim::{AnimStats, CharacterPose};
+use sapphire_assets::ragdoll::RagdollProfile;
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::RunKey;
 use sapphire_math::Vec3;
-use sapphire_stage::ragdolls::{BodyLimits, PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
+use sapphire_stage::ragdolls::{
+    BodyLimits, DeathFall, PoweredEvents, PoweredReaction, RagdollDriver, RagdollReactions, RagdollSlots,
+    RagdollThrow,
+};
 
 use crate::LOG_TARGET;
 use crate::arena::{ArenaActors, FighterKind};
@@ -79,7 +83,7 @@ struct Fall {
 /// Makes falls of the kind at `kind` from `mold` until `pool` has `count` of them or one can't be made.
 fn fill(pool: &mut Vec<Fall>, kind: usize, mold: &Mold, count: usize) -> Result<(), String> {
     for _ in pool.iter().filter(|fall| fall.kind == kind).count()..count {
-        let driver = RagdollDriver::new(&mold.profile, &mold.pose)?.held_to(mold.limits.clone())?;
+        let driver = RagdollDriver::new(&mold.profile, mold.limits.clone(), &mold.pose)?;
         pool.push(Fall { kind, fighter: None, driver, powered: None });
     }
     Ok(())
@@ -189,11 +193,11 @@ impl Falls {
             .collect()
     }
 
-    /// How far forward the back of each of the kind at `kind`'s falls bends, by the body that holds it, if one does.
+    /// How far forward the back of each of the kind at `kind`'s falls bends, by the body that holds it.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn bends_of_kind(&self, kind: usize) -> Vec<Option<f32>> {
         use sapphire_body::{JointLimit, SegmentId};
-        let bend = |fall: &Fall| match fall.driver.ragdoll().body()?.segment(SegmentId::Abdomen).limit {
+        let bend = |fall: &Fall| match fall.driver.ragdoll().body().segment(SegmentId::Abdomen).limit {
             JointLimit::SwingTwist { swing: [_, forward, ..], .. } => Some(forward),
             _ => None,
         };

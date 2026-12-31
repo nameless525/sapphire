@@ -100,6 +100,10 @@ mod grass_ring;
 pub mod ik;
 #[cfg(feature = "samples")]
 pub mod layers;
+/// The tests' small skeletons with a body on them.
+#[cfg(test)]
+#[path = "../tests/limbed/mod.rs"]
+mod limbed;
 pub mod lookdev;
 mod material_overrides;
 pub mod orbit;
@@ -107,6 +111,7 @@ pub mod orbit;
 mod outlines;
 pub mod playable;
 pub mod pose;
+mod props;
 pub mod ragdolls;
 mod readback;
 pub mod rims;

@@ -407,7 +407,7 @@ mod tests {
     /// On a body made of capsules every anchor is on the skin, faces out of it, and mirrors its other side.
     #[test]
     fn every_anchor_lands_on_the_skin_and_mirrors_its_pair() {
-        let made = figure().make(&[], &[]);
+        let made = figure().make(&[]);
         assert_eq!(made.places.len(), ANCHORS.len());
         for (name, place) in ANCHORS.iter().zip(&made.places) {
             assert_eq!(place.found, Found::Aimed, "{name}");

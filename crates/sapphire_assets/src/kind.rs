@@ -171,7 +171,7 @@ pub enum AssetKind {
     /// stand-ins, and (W13b) its slots' textures whole, every level, so it depends only on the terrain material it
     /// names. CPU data, never uploaded by the server: the renderer copies its textures into its layer arrays.
     TerrainLayers = 39,
-    /// A skeleton's ragdoll profile (`.sragdoll`, M6 A13): [`CookedRagdoll`], its bodies, masses and joints,
+    /// A skeleton's ragdoll profile (`.sragdoll`, M6 A13): [`CookedRagdoll`], its bodies and joints,
     /// generated at cook from its source's humanoid map, a sub-asset of the skeleton the stage loads beside it.
     /// It depends on nothing. CPU data, never uploaded: `sapphire_anim`'s solver drops it.
     Ragdoll = 40,

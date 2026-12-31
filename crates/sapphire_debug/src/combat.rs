@@ -37,7 +37,20 @@ pub struct CombatSnapshot {
     /// Fixed steps the simulation has run.
     pub tick: u64,
     pub actors: Vec<ActorSnapshot>,
+    /// None in a fight without any.
+    pub props: Option<PropsSnapshot>,
     pub recorder: RecorderSnapshot,
+}
+
+/// The crates and barrels of the zone the fight is in (M7 D3b).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PropsSnapshot {
+    pub there: u32,
+    pub awake: u32,
+    /// Fallen out of the world, since the fight began.
+    pub lost: u64,
+    /// Not taken by the ground this frame, so nobody sees them and everybody walks into them. It should be 0.
+    pub refused: u32,
 }
 
 /// One actor's moves and intents.
@@ -201,6 +214,12 @@ pub(crate) fn panel(
         return;
     }
     ui.label(format!("Tick {}", snapshot.tick));
+    if let Some(PropsSnapshot { there, awake, lost, refused }) = snapshot.props {
+        ui.label(format!("Props: {there}, {awake} awake, {lost} lost"));
+        if refused > 0 {
+            ui.colored_label(crate::ui::OVER, format!("{refused} props not drawn: the ground refused them"));
+        }
+    }
     egui::ScrollArea::vertical().max_height(520.0).auto_shrink([false, true]).show(ui, |ui| {
         for actor in &snapshot.actors {
             actor_section(ui, actor);
@@ -395,6 +414,7 @@ mod tests {
         };
         CombatSnapshot {
             tick: 42,
+            props: Some(PropsSnapshot { there: 6, awake: 2, lost: 1, refused: 3 }),
             actors: vec![
                 ActorSnapshot {
                     id: 1,
@@ -476,6 +496,8 @@ mod tests {
             "#2",
             "No move.",
             "Replaying dodge-dash: tick 42 of 720",
+            "Props: 6, 2 awake, 1 lost",
+            "3 props not drawn",
         ] {
             assert!(text.contains(part), "{part:?} isn't in:\n{text}");
         }

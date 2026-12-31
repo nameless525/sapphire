@@ -51,7 +51,7 @@ use sapphire_assets::{
 use sapphire_audio::{Room, RoomShape};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
-use sapphire_math::{Mat4, Vec3};
+use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
@@ -70,9 +70,10 @@ use sapphire_world::tod::{TodError, TodGroups};
 use sapphire_world::weather::lightning::BOLT_EFFECT;
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::{
-    ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet,
-    ArchivedZonePresentation, CookedAtmosphere, CookedFlicker, CookedLightShape, CookedVolume,
-    CookedWeatherPlan, Foliage, Print, SurfaceMap, WindKind, Zone, ZoneFog, ZoneFroxels,
+    ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedCookedProp,
+    ArchivedCookedPropLook, ArchivedScatterSet, ArchivedZonePresentation, CookedAtmosphere, CookedFlicker,
+    CookedLightShape, CookedVolume, CookedWeatherPlan, Foliage, Print, PropShape, SurfaceMap, WindKind, Zone,
+    ZoneFog, ZoneFroxels,
 };
 use sapphire_zone::{CookedZoneSounds, Floats};
 
@@ -88,6 +89,7 @@ use crate::extract::{RenderBeam, RenderCell, RenderLight, RenderMesh, RenderTran
 use crate::floaters::Floater;
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
+use crate::props::PropMesh;
 use crate::terrain::{GroundBuild, ZoneGround, ZoneTerrain};
 use crate::turntable::Turntable;
 use crate::zone_field::{ask_atlases, ask_kind_meshes};
@@ -2547,7 +2549,15 @@ impl Scene {
             if let Some((entity, handle)) =
                 placed.drawn().and_then(|(entity, mesh)| Some((entity, meshes(mesh)?)))
             {
-                world.entity_mut(entity).insert(RenderMesh(handle));
+                let mut entity = world.entity_mut(entity);
+                if let Some(mut prop) = entity.get_mut::<PropMesh>() {
+                    prop.mesh = Some(handle);
+                    // One that has gone stays gone.
+                    if !entity.contains::<RenderMesh>() {
+                        continue;
+                    }
+                }
+                entity.insert(RenderMesh(handle));
             }
         }
     }
@@ -2629,6 +2639,31 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
         if let ZoneEntity(Placed::Entity { entity, mesh: Some(_) }) = placed {
             let floater = Floater::in_zone(transform, floats, self.to_world.w_axis.truncate());
             self.world.entity_mut(entity).insert(floater);
+        }
+        placed
+    }
+
+    fn place_prop(&mut self, prop: &ArchivedCookedProp, look: &ArchivedCookedPropLook) -> ZoneEntity {
+        use sapphire_ground::{GroundProp, Pose, PropNumber, Shape, Weight};
+        let (position, rotation) = (Vec3::from(prop.position()), Quat::from_array(prop.rotation()));
+        let placed = self.place_mesh(look.mesh, Mat4::from_rotation_translation(rotation, position), None);
+        if let ZoneEntity(Placed::Entity { entity, .. }) = placed {
+            let id = prop.id.to_native();
+            let lies = GroundProp {
+                number: PropNumber(id),
+                named: Some(id),
+                shape: match prop.shape() {
+                    PropShape::Box { half_extents } => Shape::Box { half_extents: Vec3::from(half_extents) },
+                    PropShape::Sphere { radius } => Shape::Sphere { radius },
+                    PropShape::Capsule { half_height, radius } => Shape::Capsule { half_height, radius },
+                },
+                pose: Pose::new(self.to_world.transform_point3(position), rotation),
+                velocity: Vec3::ZERO,
+                spin: Vec3::ZERO,
+                weight: if prop.light { Weight::Light } else { Weight::Heavy },
+            };
+            let mesh = (self.find)(look.mesh);
+            self.world.entity_mut(entity).insert(PropMesh { mesh, lies, drawn: lies.number });
         }
         placed
     }

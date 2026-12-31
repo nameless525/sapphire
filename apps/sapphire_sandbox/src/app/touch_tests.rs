@@ -627,7 +627,7 @@ fn each_hit_counts_once() {
             match cue.about {
                 About::Hit(hit) => taken += hit.damage,
                 About::Outcome(_) => followed += 1,
-                About::Nothing => {}
+                About::PropHit(_) | About::PropLanded(_) | About::Nothing => {}
             }
         }
         if rig.player().fighter.is_defeated() {

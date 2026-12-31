@@ -98,9 +98,9 @@ class ContactContracts(unittest.TestCase):
                 run(invalid, [])
 
     def test_effector_slot_survives_sort_and_release(self):
-        self.assertIn("pub effector_slot: EffectorSlot", design(1))
+        self.assertIn("pub effector: u8", design(1))
         self.assertIn("pub effector_end: Option<Endpoint>", design(1))
-        self.assertIn("(role EffectorSlot)", design(2))
+        self.assertIn("(role EffectorId)", design(2))
         slots = {"heel_l": 0, "ball_l": 0, "heel_r": 1, "palm": 2}
         heel, ball, right = ((5, 3, name) for name in ("heel_l", "ball_l", "heel_r"))
         partner = (2, 3, "palm")

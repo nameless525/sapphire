@@ -6,14 +6,17 @@
 
 #![expect(clippy::print_stderr, reason = "each case's ticks back is the figure the row owes")]
 
-use sapphire_anim::ragdoll::RagdollReactions;
-use sapphire_anim::{CharacterPose, HitTaken, Skeleton, Transform};
-use sapphire_math::det::{quat_from_axis_angle, quat_mul, sin};
+use sapphire_body_pose::{CharacterPose, HitTaken, Transform};
+use sapphire_math::det::{mat4_inverse, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Vec2, Vec3};
-use sapphire_ragdoll::{BodyGroup, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
+use sapphire_pose_formats::skeleton::Skeleton;
+use sapphire_ragdoll::{
+    BodyGroup, BodyShape, MAX_FRAME_SECONDS, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality,
+    RagdollReactions, RagdollShape,
+};
 
-#[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
-#[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
+mod held;
+#[path = "../../sapphire_pose_formats/tests/humanoid/mod.rs"]
 mod humanoid;
 
 const QUALITIES: [RagdollQuality; 4] = [
@@ -30,7 +33,7 @@ fn humanoid() -> (CharacterPose, Ragdoll) {
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+    let ragdoll = Ragdoll::new(&profile, held::person(&pose).into(), &pose).expect("a valid profile");
     (pose, ragdoll)
 }
 
@@ -49,6 +52,39 @@ fn target(rest: &[Transform], (ticks, at): (f32, Vec3), locals: &mut [Transform]
         quat_from_axis_angle(Vec3::Y, 0.4 * seconds),
         at + Vec3::new(0.0, 0.0, seconds),
     )
+}
+
+/// A drive turns a body by what it takes to turn it: a box of 16 cm and one of 80, each held by its middle, come as far
+/// round in a frame.
+#[test]
+fn a_drive_turns_a_box_of_any_size_at_the_same_rate() {
+    let reactions = RagdollReactions::shipped();
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let mut profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
+    profile.bodies.truncate(2);
+    profile.joints.truncate(1);
+    // Turning about its middle, gravity has no hold on it.
+    (profile.bodies[1].offset, profile.joints[0].anchor_in_child) = (Vec3::ZERO, Vec3::ZERO);
+    let rest = pose.rest().to_vec();
+    let mut turned = rest.clone();
+    let spine = usize::from(profile.bodies[1].joint);
+    turned[spine].rotation = quat_mul(rest[spine].rotation, quat_from_axis_angle(Vec3::X, 0.4));
+    let left = [0.08, 0.4].map(|half| {
+        profile.bodies[1].shape = BodyShape::Box { half_extents: Vec3::splat(half) };
+        let body = held::person(&pose).into();
+        let mut ragdoll = Ragdoll::new(&profile, body, &pose).expect("a valid profile");
+        let place = Mat4::IDENTITY;
+        ragdoll.start_powered((&rest, &rest, 0.0), &place, &place, reactions.drives());
+        ragdoll.drive_toward(&turned, &place);
+        ragdoll.update(1.0 / 60.0, &no_ground(), RagdollQuality::DESKTOP_HIGH);
+        ragdoll.off_target().1
+    });
+    eprintln!("left to turn after a frame: {left:?} rad of 0.4");
+    assert!(left[0] < 0.35, "it turned: {left:?}");
+    assert!((left[0] - left[1]).abs() < 1e-3, "{left:?}");
 }
 
 /// A target that isn't a place leaves the last one standing, and the next good one is followed again.
@@ -96,7 +132,7 @@ fn struck(from: Vec2, frames: f32, quality: RagdollQuality, at: Vec3) -> (Option
     ragdoll.strike(blow.velocity, blow.spin);
     let ground = no_ground();
     // Where the root body sits in the target's space: it rides the target's hips there.
-    let seat = placed.inverse().transform_point3(ragdoll.bodies().next().expect("a root").0);
+    let seat = mat4_inverse(&placed).transform_point3(ragdoll.bodies().next().expect("a root").0);
     let (near, turned) = (reactions.near, reactions.near_degrees.to_radians());
     let count = reactions.from_blow.count as f32;
     let (mut back, mut root, mut off) = (None, 0.0_f32, Vec::new());
@@ -146,7 +182,7 @@ fn a_struck_body_comes_back_to_its_moving_pose_within_the_count() {
 
 /// A heavy blow moves the body off its pose, past `near` within 8 ticks, so the reaction shows: at every
 /// tier's quality, at 30 and 60 frames a second. (That the drives' damping is the same each second however a
-/// frame is cut is the solver's own unit test's.)
+/// frame is cut is asked beside `RagdollDrive::damping_share`.)
 #[test]
 fn a_blow_moves_the_body_off_its_pose() {
     let reactions = RagdollReactions::shipped();
@@ -245,6 +281,61 @@ fn a_frozen_clock_holds_a_powered_pose_to_the_bit() {
     assert_eq!(locals.iter().map(bits).collect::<Vec<_>>(), held, "hitstop moved the powered pose");
 }
 
+/// An arm is back by how it moves against its pose, however near it is as the frame ends and however still the others are.
+/// One that crosses it fast is gone a tick later, and one whose pose runs away from it is left behind. One that crosses it
+/// slowly is back, and so is one that goes along with it, however fast.
+#[test]
+fn a_limb_is_back_if_it_stays_by_its_pose() {
+    let reactions = RagdollReactions::shipped();
+    let (pose, mut ragdoll) = humanoid();
+    let rest = pose.rest().to_vec();
+    let (place, ground) = (Mat4::IDENTITY, no_ground());
+    let lifted = |degrees: f32| {
+        let mut locals = rest.clone();
+        locals[14].rotation =
+            quat_mul(rest[14].rotation, quat_from_axis_angle(Vec3::Z, degrees.to_radians()));
+        locals
+    };
+    // Degrees a tick, over near and under it, of the arm and of its pose, over a frame so short that neither gets far and
+    // the drives do little.
+    let seconds = 1e-3;
+    for ((arm, its_pose), back) in
+        [((12.0, 0.0), false), ((0.0, 12.0), false), ((2.0, 0.0), true), ((12.0, 12.0), true)]
+    {
+        ragdoll.start_powered((&rest, &lifted(-arm), 1.0 / 60.0), &place, &place, reactions.drives());
+        ragdoll.drive_toward(&lifted(its_pose * 60.0 * seconds), &place);
+        assert!(ragdoll.update(seconds, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
+        let (off, turned) = ragdoll.off_target();
+        assert!(
+            off < 0.2 * reactions.near && turned.to_degrees() < 0.2 * reactions.near_degrees,
+            "{off}, {turned}"
+        );
+        assert_eq!(ragdoll.is_back(reactions), back, "the arm {arm} degrees a tick and its pose {its_pose}");
+    }
+}
+
+/// A body at rest on its pose is back on it, after a long frame that's cut short too. One that has just been struck isn't,
+/// and one that's loose never is.
+#[test]
+fn a_body_at_rest_on_its_pose_is_back_until_it_is_struck() {
+    let reactions = RagdollReactions::shipped();
+    let (pose, mut ragdoll) = humanoid();
+    let rest = pose.rest().to_vec();
+    let (place, ground) = (Mat4::IDENTITY, no_ground());
+    ragdoll.start_powered((&rest, &rest, 0.0), &place, &place, reactions.drives());
+    let frame = |ragdoll: &mut Ragdoll, seconds: f32| {
+        ragdoll.drive_toward(&rest, &place);
+        assert!(ragdoll.update(seconds, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
+        ragdoll.is_back(reactions)
+    };
+    assert!(frame(&mut ragdoll, 1.0 / 60.0));
+    assert!(frame(&mut ragdoll, 2.0 * MAX_FRAME_SECONDS));
+    ragdoll.strike(Vec3::Z * -reactions.strike[2], Vec3::ZERO);
+    assert!(!frame(&mut ragdoll, 1.0 / 60.0), "the blow");
+    ragdoll.let_loose();
+    assert!(!ragdoll.is_back(reactions), "loose");
+}
+
 /// A powered ragdoll never sleeps, however still it holds; let loose (a defeat's fall from a reaction), its
 /// root has its mass again, it falls onto the floor and sleeps there within 3 s.
 #[test]
@@ -275,4 +366,40 @@ fn let_loose_a_powered_ragdoll_falls_and_sleeps() {
     assert!(slept.is_some(), "it never slept");
     let low = ragdoll.bodies().map(|(middle, _)| middle.y).fold(f32::INFINITY, f32::min);
     assert!(low < 0.3, "it lies on the floor: its lowest body at {low} m");
+}
+
+/// Started again to fall, without being let loose, it falls to the bit as one that no drive ever held.
+#[test]
+fn a_fall_after_a_drive_is_the_fall_of_one_never_driven() {
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let at = Mat4::from_translation(Vec3::Y * 0.5);
+    let fall = |driven: bool| {
+        let (pose, mut ragdoll) = humanoid();
+        let rest = pose.rest().to_vec();
+        if driven {
+            let drives = RagdollReactions::shipped().drives();
+            ragdoll.start_powered((&rest, &rest, 0.0), &at, &at, drives);
+            // Toward a pose past its limits, which open for it.
+            let mut bent = rest.clone();
+            for local in &mut bent[1..] {
+                local.rotation = quat_mul(local.rotation, quat_from_axis_angle(Vec3::X, 0.3));
+            }
+            for _ in 0..5 {
+                ragdoll.drive_toward(&bent, &at);
+                ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+            }
+        }
+        ragdoll.start(&rest, &rest, 0.0, &at);
+        ragdoll.throw(Vec3::Z * 2.0, Vec3::X * 3.0);
+        let mut locals = rest.clone();
+        for _ in 0..90 {
+            ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+        }
+        ragdoll.write_pose(&mut locals);
+        locals.iter().map(|local| (local.translation, local.rotation)).collect::<Vec<_>>()
+    };
+    let (never, once) = (fall(false), fall(true));
+    let off = never.iter().zip(&once).map(|(a, b)| a.0.distance(b.0)).fold(0.0, f32::max);
+    assert!(never == once, "its root lies {off} m from where it would");
 }

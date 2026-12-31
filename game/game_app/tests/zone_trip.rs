@@ -10,6 +10,8 @@
 //! And a game sent to the background while its trip swaps the zone (M6 Z3), whose scene the pause's screen holds
 //! (M6 F7), draws the hub it comes back to as one whose renderer never holds.
 //! In the hub its porter shakes hands with whoever stops in front of them, and the run is the same without (M7 I6).
+//! And a run in a yard of crates and barrels (M7 D3b) starts over, and is left for one elsewhere and come back to, while a
+//! stack of them falls: each is drawn where the ground has it, from the first frame of whichever run it's in.
 //! Each trip brings its zone's look (M5 M6): the hub's day, rigs and probe grid in it, and the stage's day and
 //! no grid again in the proving ground, which names the look-dev day. And each brings its zone's ground, which feet,
 //! falls, the camera and sounds ask.
@@ -42,9 +44,9 @@ use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_ui::menus::{MenuDocument, PlayerSettings};
 use game_ui::wipe::SLOW_AFTER;
-use sapphire_gameplay::ActorView;
 use sapphire_gameplay::replay::RunStart;
-use sapphire_math::{Quat, Vec3};
+use sapphire_gameplay::{ActorView, Prop};
+use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_platform::{
     App, AppControl, AppInitError, AppMetadata, Event, GamepadAxis, GamepadEvent, GamepadId, GamepadType,
     Platform, Timestamp,
@@ -52,7 +54,9 @@ use sapphire_platform::{
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
 use sapphire_stage::scene::joined::{Ending, HoldNews};
-use sapphire_stage::{CaptureTextures, Content, Readback, Stage, StageDesc, headless_gpu};
+use sapphire_stage::{
+    CaptureTextures, Content, Readback, RenderMesh, RenderTransform, Stage, StageDesc, headless_gpu,
+};
 use sapphire_time::Stopwatch;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -429,6 +433,7 @@ impl App for OutsideCaller {
         restart_after_a_trip(platform)?;
         suspended_mid_trip(platform)?;
         the_hubs_porter_shakes_hands(platform)?;
+        crates_stay_in_their_zone(platform)?;
         Ok(Self)
     }
 
@@ -655,6 +660,127 @@ fn restart_after_a_trip(platform: &mut Platform) -> Result<(), AppInitError> {
         stage.renderer.first_use_report()
     );
     println!("zone_trip: a restart in the hub went home in {held} held frames");
+    Ok(())
+}
+
+/// How many props the yard's document has.
+const YARD: usize = 9;
+
+/// Where the stage has the yard's props, by name: on its ground and drawn there, each by one mesh.
+fn yard_on_stage(stage: &mut Stage<GameShow>, names: &[u64]) -> Vec<Mat4> {
+    let ground = stage.scene.ground();
+    assert_eq!(ground.props_refused(), 0);
+    let mut near = 0;
+    let places: Vec<Mat4> = (names.iter())
+        .filter_map(|&name| ground.prop_named(name, &mut near))
+        .map(|prop| Mat4::from_rotation_translation(prop.pose.rotation, prop.pose.position))
+        .collect();
+    let world = stage.scene.world_mut();
+    let mut drawn = world.query::<(&RenderMesh, &RenderTransform)>();
+    for place in &places {
+        let there =
+            drawn.iter(world).filter(|(_, transform)| transform.0.abs_diff_eq(*place, 1.0e-5)).count();
+        assert_eq!(there, 1, "a mesh where the ground has it, at {}", place.w_axis);
+    }
+    places
+}
+
+/// When each mesh at `places` was put in, as the ECS counts.
+fn came_in(stage: &Stage<GameShow>, places: &[Mat4]) -> Vec<String> {
+    let world = stage.scene.world();
+    let at = |place: &Mat4| {
+        let there = world.iter_entities().find(|entity| {
+            entity.contains::<RenderMesh>()
+                && entity.get::<RenderTransform>().is_some_and(|at| at.0.abs_diff_eq(*place, 1.0e-5))
+        });
+        let ticks = there.and_then(|entity| entity.get_change_ticks::<RenderMesh>());
+        format!("{:?}", ticks.expect("drawn there").added)
+    };
+    places.iter().map(at).collect()
+}
+
+/// `yard-trip`'s replay: out of the cooper's yard and over to the hub while the yard's stack comes down. It's started over in
+/// the hub, which takes the stage home, and again in the yard with the stack on its way down. The yard's props are drawn
+/// where the run has them while the stage shows the yard, and none in the hub.
+fn crates_stay_in_their_zone(platform: &mut Platform) -> Result<(), AppInitError> {
+    let gpu = headless_gpu()?;
+    let documents = FightDocuments::read(platform.content()).map_err(AppInitError::msg)?;
+    let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
+    let desc = fight_stage(StageDesc::new(platform.host(), &gpu, FORMAT, QualitySettings::default()));
+    let mut content = Content::new(platform.host(), desc.character, desc.sky)?;
+    let mut show = GameShow::new(documents, screens, PlayerSettings::default())?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays/yard-trip.sreplay");
+    let option = CombatOption::Replay { path, to_end: false };
+    let combat = show.shown.fight.prepare_stock_combat(&option, &mut content)?;
+    let props = combat.simulation().props();
+    let names: Vec<u64> = props.iter().map(|prop| prop.name.expect("the document's").as_u64()).collect();
+    let place = |prop: &Prop| Mat4::from_rotation_translation(prop.now.rotation, prop.now.position);
+    let laid: Vec<Mat4> = props.iter().map(place).collect();
+    assert_eq!(names.len(), YARD);
+    let mut stage = Stage::new_with_content(gpu, desc, content)?.with_show(show);
+    let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
+    show.stand(combat, scene, content, renderer, gpu, quality.active().id)?;
+    stage.show.open_fight();
+    let yard = stage.scene.zone_on_stage();
+    let near = |one: &[Mat4], other: &[Mat4]| {
+        one.len() == other.len() && one.iter().zip(other).all(|(a, b)| a.abs_diff_eq(*b, 1.0e-3))
+    };
+    let simulated = |stage: &Stage<GameShow>| -> Vec<Mat4> {
+        let combat = stage.show.shown.fight.combat.as_ref().expect("a fight stands");
+        combat.simulation().props().iter().map(place).collect()
+    };
+    // Plays until the run is at `until` and the stage is where it is. How many frames showed the yard's props where they were
+    // laid, how many on their way, each where the run has it, and how many the hub, with none.
+    let until = |stage: &mut Stage<GameShow>, until: u64| -> Result<[u32; 3], AppInitError> {
+        let (mut seen, mut frames) = ([0; 3], 0);
+        while tick(stage) < until || stage.show.shown.fight.show.trip_phase().is_some() {
+            play(stage)?;
+            frames += 1;
+            assert!(frames < MOST_FRAMES, "the trip never ended");
+            let there = yard_on_stage(stage, &names);
+            let kind = if stage.scene.zone_on_stage() != yard {
+                assert_eq!(there.len(), 0, "at tick {}, elsewhere", tick(stage));
+                2
+            } else {
+                assert!(near(&there, &simulated(stage)), "at tick {}, in the yard", tick(stage));
+                usize::from(!near(&there, &laid))
+            };
+            seen[kind] += 1;
+        }
+        Ok(seen)
+    };
+    let again = |stage: &mut Stage<GameShow>| -> Result<(), AppInitError> {
+        let Stage { show, scene, content, .. } = stage;
+        let fight = &mut show.shown.fight;
+        let combat = fight.prepare_stock_combat(&option, content)?;
+        fight.start_run(combat, scene, content).map(drop).map_err(AppInitError::msg)
+    };
+
+    // Out with the stack on its way down.
+    let out = until(&mut stage, 300)?;
+    assert!(out.iter().all(|&frames| frames > 0), "{out:?}");
+    assert_ne!(stage.scene.zone_on_stage(), yard, "the stage went after the run");
+    // Over again from there: the run is in the yard at once, and the stage once the wipe covers it.
+    again(&mut stage)?;
+    let home = until(&mut stage, 245)?;
+    assert!(home.iter().all(|&frames| frames > 0), "{home:?}");
+    assert_eq!(stage.scene.zone_on_stage(), yard);
+    // Over again right there, with no trip. Those that lay elsewhere by then go out and come in again, since another run's
+    // props didn't move there, and moving they'd be smeared over the way. Those still where they were laid aren't sent.
+    let on_its_way = yard_on_stage(&mut stage, &names);
+    let before = came_in(&stage, &on_its_way);
+    again(&mut stage)?;
+    assert!(stage.show.shown.fight.show.trip_phase().is_none());
+    frame(&mut stage)?;
+    let back = yard_on_stage(&mut stage, &names);
+    assert!(near(&back, &laid), "a run that starts over");
+    let after = came_in(&stage, &back);
+    let moved: Vec<bool> = on_its_way.iter().zip(&back).map(|(a, b)| !a.abs_diff_eq(*b, 0.1)).collect();
+    assert!(moved.contains(&true), "the stack was on its way");
+    for ((moved, before), after) in moved.into_iter().zip(before).zip(after) {
+        assert!(!moved || before != after, "one that was elsewhere came in anew: {before:?}, {after:?}");
+    }
+    println!("zone_trip: {YARD} props were drawn where they are, by frames {out:?}, {home:?}");
     Ok(())
 }
 

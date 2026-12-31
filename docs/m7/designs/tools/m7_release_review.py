@@ -30,10 +30,12 @@ TAG = "refs/tags/" + m7.M6_TAG
 WRITERS = {
     1: 20, 3: 21, 6: 2, 7: 3, 9: 3, 11: 13, 12: 9, 13: 34, 14: 3, 17: 5, 18: 5, 19: 3,
     21: 5, 22: 5, 24: 4, 25: 2, 26: 2, 32: 3, 33: 2, 34: 9, 35: 2, 36: 6, 37: 2, 38: 3,
+    40: 2,
 }
 # A format that M7 raises more than once: the versions after its first writer's. D3b's part C writes Zone 34, D3 then
-# writes 35, for props of several parts, and I9 writes 36.
-LATER_WRITERS = {13: 35}
+# writes 35, for props of several parts, and I9 writes 36. D4 writes
+# Ragdoll 2, without limits, and 3, without masses.
+LATER_WRITERS = {13: 35, 40: 3}
 THIRD_WRITERS = {13: 36}
 # A tree ID covers the entire directory. Keep the counts file explicit
 # so a change to that calibration can be distinguished at a glance.

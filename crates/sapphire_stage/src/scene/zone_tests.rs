@@ -5798,7 +5798,9 @@ fn a_walker_makes_way_for_where_the_player_was_drawn_last_frame() {
     struct Puts(Vec3);
 
     impl SceneShow for Puts {
-        fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+        fn place_props(&mut self, _: f32, _: Option<AssetId>, _: &mut sapphire_ground::Placing<'_>) -> bool {
+            false
+        }
 
         fn list(
             &mut self,

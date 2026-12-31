@@ -19,7 +19,7 @@ use sapphire_assets::mesh::Mesh;
 use sapphire_assets::physique::body_on;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_body::{
-    ANCHORS, AnchorId, FitSource, Frame, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId,
+    ANCHORS, AnchorId, BodyProxy, FitSource, Frame, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId,
 };
 use sapphire_math::Transform;
 use sapphire_pipeline::content_check;
@@ -110,23 +110,23 @@ fn field(text: &str, key: &str) -> f64 {
 #[test]
 fn the_cooked_bodies_are_the_same_bytes_everywhere() {
     let pins = [
-        ("VRM1_Constraint_Twist_Sample", "af8e025b937da56f90dc6b2b5e820a8563cd1674bdca053b449c9fed5432294e"),
+        ("VRM1_Constraint_Twist_Sample", "c6243b349c0d00c6559e32fc2e44bba7bc1a748268446a8decbe5d0c3b99ea50"),
         (
             "boss 322aa57e-957d-45f1-8d51-0c1d80f5d1d6",
-            "e0485fb4309057886f4c9438fbfefee68136f72df1b8f224cf01d3b1d613492f",
+            "14a353034e7530bdd5bb637c3b2bbefe1cb30a6d4827fcadf0a6621dc1f4a60e",
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "5c555e5ed03ef00caa5432b85725d6590c4cb5023b73fbf66f064e566b3683ea",
+            "f4c2ad6a04915e604d4106a5aae309d433470a4a1d1beff5d54b5bf09ac964fd",
         ),
-        ("character", "9115de1f7c398e58dd01d95c81854fa41bccb299cffbc65469001d50f44bf257"),
-        ("dockhand", "b5662c4069ba7661da16dfbebe8dabeb7941e3cd32b26c182beadb202872f60f"),
-        ("ember_lancer", "03fbbc3ae1af73f4fdb35cbcaa33394e62db3bebbc3d63f483df61f5371b3ee2"),
-        ("hero", "d1ec118af63078e5bdb8d04ccaaa3dadf6c75ca882358ae4a6b125ad5b77701b"),
-        ("lady", "7fe677f88720c04feb9540d71b29b7acd97ffb440259675a3fb5bccab83a603c"),
-        ("lancer", "5bfccc907a43305303d764621f29eacabba603bc498b67581335f8d44e2f8b46"),
-        ("porter", "e5873624a69241c58455156ef283d9d4fcc24e41dad09dbbc09bd8d4ceee6af1"),
-        ("wren", "afb57346fc34e7aae39009492407e5fd7308a9c6dc20fd4d31ef48f8336f0b99"),
+        ("character", "87f7d16228269b2f6094b6d5547ef705b5ab9c73b36f10b9c4b2cc2b233a0ef2"),
+        ("dockhand", "24b6c965fad3f5cd6ebaf7d6f6535df7533bbd5e74eaa55ee8394a1effbeea6c"),
+        ("ember_lancer", "af72eaee3aaee0ee150fa8465d050c91b4fa0ad3b1da54684f20d46747ce4ba3"),
+        ("hero", "f87f8bd7eccb3c3c4da0896b8974809748a2f2082df33452c4e9f7b4cc1fd7ac"),
+        ("lady", "834147acb3ad7e1a25ebf4b62aae84013b9fe2071964f4bb060d0e921ec569d6"),
+        ("lancer", "97e1884cea3a02bb5ce9707c1b24f80fafe9ade33516614d89b49764168beb3e"),
+        ("porter", "c6b8ba13a886aca99b51994868a5224707157113415d2ecb14da2c782bcc3484"),
+        ("wren", "e5d8cf4b2c05912699ebff1d70820716c9ad26faba19f7aea2613f98f2360c95"),
     ];
     let cooked: Vec<_> =
         shipped().iter().map(|body| (body.name.as_str(), blake3::hash(&body.bytes).to_hex())).collect();
@@ -209,6 +209,27 @@ fn every_body_holds_its_skin_and_stands_on_its_soles() {
             // The anchor is where a ray meets a sole that needn't be flat.
             let near = physique.measures.stature * 0.01;
             assert!(lowest > sole - near, "{name}: its foot goes {} m under its sole", sole - lowest);
+        }
+    }
+}
+
+/// Each segment's middle of mass lies in the capsules that ride it, whatever the table gives it: what it weighs hangs where
+/// it is. A neck and clavicles have none of their own.
+#[test]
+fn every_segments_middle_lies_within_it() {
+    for Body { name, physique, .. } in shipped() {
+        for segment in &physique.segments {
+            let middle = glam::Vec3::from(segment.com_offset);
+            let outside = |capsule: &BodyProxy| {
+                let (a, b) = (glam::Vec3::from(capsule.a), glam::Vec3::from(capsule.b));
+                let along = ((middle - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
+                let radius = capsule.radius_a + (capsule.radius_b - capsule.radius_a) * along;
+                middle.distance(a.lerp(b, along)) - radius
+            };
+            let own = physique.proxies.iter().filter(|capsule| capsule.segment == segment.id).map(outside);
+            if let Some(nearest) = own.reduce(f32::min) {
+                assert!(nearest < 0.0, "{name}: {:?}'s middle is {nearest} m outside it", segment.id);
+            }
         }
     }
 }
@@ -381,7 +402,7 @@ fn every_bodys_pose_goes_to_segments_and_back() {
     }
 }
 
-/// The five that wear the Lancer's skeleton weigh and bend as it does, by its ragdoll and its clips, and each is as
+/// The five that wear the Lancer's skeleton weigh and bend as it does, by one table and its clips, and each is as
 /// thick as its own mesh. The mesh names the skeleton its profile does.
 #[test]
 fn meshes_on_one_skeleton_share_its_masses_and_limits_and_not_its_shape() {
@@ -528,17 +549,18 @@ fn a_cached_cook_recooks_a_body_for_what_it_reads() {
     assert!(cooked("no report").is_empty());
     assert_eq!(ladys(), plain);
 
-    let ragdoll = sapphire_pipeline::ragdoll::document_path(&lancer);
-    let heavy =
-        "(type: \"sapphire::assets::RagdollOverride\", version: 1, data: (bodies: {Head: (mass: 6.0)}))";
-    fs::write(&ragdoll, heavy).unwrap();
-    let both = ["lady.sphysique", "lancer.sphysique", "lancer.sragdoll"];
-    assert_eq!(cooked("the skeleton's ragdoll"), both, "both weigh what the skeleton's ragdoll does");
+    // Her weight is her own, though she wears another's skeleton.
     let head =
         |bytes: &[u8]| Physique::from_cooked(&aligned(bytes)).unwrap().segments[SegmentId::Head.index()].mass;
-    assert_eq!((head(&ladys().0), head(&lancers().0)), (6.0, 6.0));
-    fs::remove_file(&ragdoll).unwrap();
-    cooked("no ragdoll document");
+    let document = fs::read_to_string(document_path(&lancer)).ok();
+    write_document(&lancer, "masses: {Head: 6.0}");
+    assert_eq!(cooked("a heavy head"), ["lancer.sphysique"], "nobody else's");
+    assert_eq!((head(&ladys().0), head(&lancers().0)), (5.0, 6.0));
+    match document {
+        Some(document) => fs::write(document_path(&lancer), document).unwrap(),
+        None => fs::remove_file(document_path(&lancer)).unwrap(),
+    }
+    cooked("its document back");
     assert_eq!((ladys(), lancers()), (plain.clone(), first.clone()), "back to what they were");
 
     // The head turned further than its limit, for a moment.
@@ -667,7 +689,11 @@ fn a_body_that_cannot_be_made_warns_on_every_cook() {
             .expect("the warrior plans a body");
         assert_eq!(body.status, status);
         let warning = body.warning.as_deref().unwrap_or_else(|| panic!("{status:?}: no warning"));
-        assert!(warning.starts_with("cooks no body profile: its skeleton makes no body"), "{warning}");
+        assert!(
+            warning.starts_with("cooks no body profile, so its kinds never fall as ragdolls"),
+            "{warning}"
+        );
+        assert!(warning.contains(": its skeleton makes no body"), "{warning}");
         let none = Physique::from_cooked(&aligned(&fs::read(&body.output).unwrap())).unwrap();
         assert!(none.is_none(), "{status:?}");
         assert!(!report_path(&body.output).exists(), "{status:?}: nothing to report on");

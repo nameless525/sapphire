@@ -222,6 +222,17 @@ pub const EFFECTS_HEAVY: Tour = Tour {
     files: &[("--replay", "tests/replays/district-ultimate.sreplay")],
     dev: true,
 };
+/// The cooper's yard as its recording plays it (M7 D3b), a step a frame: baskets kicked, a crate pushed, a stack knocked
+/// down and barrels rolled, then all of it at rest. So what drawing a zone's props counts is held while they move, while
+/// they lie still, and as each is first drawn. No other walk has any.
+pub const PROPS: Tour = Tour {
+    course: Course::Fight,
+    frames: 720,
+    prefix: "props-",
+    extra: &["--arena", "--hud", "live", "--cues", "--no-hot-reload", "--live-link", "off"],
+    files: &[("--replay", "tests/replays/coopers-yard.sreplay")],
+    dev: false,
+};
 /// The frames each moonlit walk runs (M6 V16b): `walk`'s first half, about 380 m down the river's west bank and
 /// across the meadow, heading 13° to 20° east of north, so the moon at 21:00 (17° up, 52° east of north) stands
 /// just past the frame's top right and her shafts stream into it on every frame drawn.
@@ -253,10 +264,11 @@ pub const SIZE: &str = "320x180";
 /// The lane's walks: the district at each tier at dusk and at night, then the nature zone (M6 W1) at each tier
 /// at dusk, in its rain, then its every-feature walk (M6 W1b) at each tier, as the rain starts, then exit test 15's
 /// day and the fight with effects at their caps (M6 Z3) on Desktop-High and Mobile-Low, the tiers those exit tests
-/// judge, then the nature zone's moonlit leg (M6 V16b) at each tier at 21:00. CI walks the desktop tiers' first two
+/// judge, then the nature zone's moonlit leg (M6 V16b) at each tier at 21:00, then a yard of props (M7 D3b) on
+/// Desktop-High and Mobile-Low. CI walks the desktop tiers' first two
 /// nature walks and Desktop-High's moonlit walk on every change, and Desktop-Low's every-feature walk nightly; the
 /// rest are the local gate's (`cargo xtask counts`).
-pub const WALKS: [Walk; 24] = [
+pub const WALKS: [Walk; 26] = [
     Walk { name: "desktop-high-dusk", tier: "desktop-high", time_of_day: "19.75", tour: DISTRICT },
     Walk { name: "desktop-high-night", tier: "desktop-high", time_of_day: "23", tour: DISTRICT },
     Walk { name: "desktop-low-dusk", tier: "desktop-low", time_of_day: "19.75", tour: DISTRICT },
@@ -301,6 +313,8 @@ pub const WALKS: [Walk; 24] = [
     Walk { name: "nature-moon-desktop-low-night", tier: "desktop-low", time_of_day: "21", tour: NATURE_MOON },
     Walk { name: "nature-moon-mobile-high-night", tier: "mobile-high", time_of_day: "21", tour: NATURE_MOON },
     Walk { name: "nature-moon-mobile-low-night", tier: "mobile-low", time_of_day: "21", tour: NATURE_MOON },
+    Walk { name: "props-desktop-high-noon", tier: "desktop-high", time_of_day: "13", tour: PROPS },
+    Walk { name: "props-mobile-low-noon", tier: "mobile-low", time_of_day: "13", tour: PROPS },
 ];
 
 /// The key a walk's name ends with for its hour (`--time-of-day`).
@@ -729,7 +743,7 @@ fn header(digest: Option<&str>, mobile_digest: Option<&str>) -> Vec<String> {
             "{MOBILE_SOURCES}{digest} (the phones' benchmark, which the phone tiers' walks read, the same digest)"
         ));
     }
-    for tour in [DISTRICT, NATURE, NATURE_ALL, EXIT_DAY, EFFECTS_HEAVY, NATURE_MOON] {
+    for tour in [DISTRICT, NATURE, NATURE_ALL, EXIT_DAY, EFFECTS_HEAVY, NATURE_MOON, PROPS] {
         let course = match tour.course {
             Course::Zone { zone, rail } => format!(" --zone {zone} --zone-walk {rail}"),
             Course::Fight => String::new(),
@@ -1144,7 +1158,7 @@ mod tests {
     /// the ambient characters on. The district's eight walks come first and keep their arguments, so their rows
     /// stay the ones M5 took; the nature zone's (M6 W1) follow, under its probes, then its every-feature walks (M6
     /// W1b), exit test 15's day and the fight with effects at their caps (M6 Z3), whose crowd is the hub's too, then
-    /// the nature zone's moonlit leg (M6 V16b).
+    /// the nature zone's moonlit leg (M6 V16b) and the yard of props (M7 D3b), with no one about.
     #[test]
     fn the_lanes_walks_count_the_crowd() {
         for (at, walk) in WALKS.into_iter().enumerate() {
@@ -1155,7 +1169,8 @@ mod tests {
                 12..16 => NATURE_ALL,
                 16..18 => EXIT_DAY,
                 18..20 => EFFECTS_HEAVY,
-                _ => NATURE_MOON,
+                20..24 => NATURE_MOON,
+                _ => PROPS,
             };
             assert_eq!(walk.tour, tour, "{}", walk.name);
             let crowd = args.windows(2).any(|pair| pair == ["--mount", "zone_proving_hub"])

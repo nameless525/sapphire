@@ -20,7 +20,7 @@ use crate::controller::{
     MOVING_JUMP_MIN_SPEED, MOVING_JUMP_PREPARATION, REBOUND_JUMP_PREPARATION, REBOUND_MIN_LANDING_SPEED,
     STANDING_JUMP_MAX_SPEED, STANDING_JUMP_PREPARATION,
 };
-use crate::cues::{About, CueFrom, CueQueue};
+use crate::cues::{About, CueFrom, CueQueue, PropHitCue, PropLandedCue};
 use crate::dialogue::DialogueLibrary;
 use crate::encounter::SimZone;
 use crate::faction::Faction;
@@ -459,8 +459,16 @@ fn write_cues(hasher: &mut StateHasher, cues: &CueQueue) {
     hasher.u32(cues.len() as u32);
     for event in cues.replay_events() {
         // An actor's number is never 0, which leaves 0 to say that something else follows.
-        let CueFrom::Actor(actor) = event.from;
-        hasher.u32(actor.raw());
+        match event.from {
+            CueFrom::Actor(actor) => hasher.u32(actor.raw()),
+            CueFrom::Prop(prop) => {
+                hasher.u32(0);
+                hasher.u8(1);
+                // Where it is now, and not how many were ever made before it, as for a hit on one.
+                hasher.u32(prop.zone().map_or(u32::MAX, |zone| u32::from(zone.raw())));
+                hasher.u32(prop.slot().0);
+            }
+        }
         write_name(hasher, event.cue);
         hasher.u64(event.tick);
         hasher.u64(event.local_time.as_subticks());
@@ -482,6 +490,17 @@ fn write_cues(hasher: &mut StateHasher, cues: &CueQueue) {
                 hasher.u32(hit.poise);
                 hasher.u16(hit.hitstop);
                 hasher.u8(outcome_code(hit.outcome));
+            }
+            About::PropHit(PropHitCue { by, point, impulse }) => {
+                hasher.u8(2);
+                hasher.u32(by.raw());
+                hasher.vec3(point);
+                hasher.f32(impulse);
+            }
+            About::PropLanded(PropLandedCue { point, impulse }) => {
+                hasher.u8(3);
+                hasher.vec3(point);
+                hasher.f32(impulse);
             }
         }
     }
@@ -1364,5 +1383,49 @@ mod tests {
         assert_eq!(hash_of(About::Nothing), 0x9ba0_1b86_e4c5_930e);
         assert_eq!(hash_of(About::Hit(hit)), 0xe276_1579_a85b_412c);
         assert_eq!(hash_of(About::Outcome(hit)), 0xe276_1579_a85b_412c, "the order tells it apart");
+    }
+
+    /// Everything a prop's cue says, and whose it is.
+    #[test]
+    fn a_props_cues_are_hashed_whole() {
+        use crate::cues::CueEvent;
+        use crate::props::PropId;
+        use crate::zone::ZoneId;
+        let by = ActorId::from_raw(7).unwrap();
+        let point = Vec3::new(1.0, 2.0, 3.0);
+        let blow = PropHitCue { by, point, impulse: 40.0 };
+        let landing = PropLandedCue { point, impulse: 40.0 };
+        let hash_of = |from, about| {
+            let mut queue = CueQueue::default();
+            queue.push(CueEvent {
+                from,
+                cue: Name::new("x"),
+                tick: 5,
+                local_time: sapphire_time::SimTime::from_subticks(4000),
+                move_time: sapphire_time::SimDuration::ZERO,
+                about,
+            });
+            hash(|hasher| write_cues(hasher, &queue))
+        };
+        let prop = |slot, serial| CueFrom::Prop(PropId::for_tests(slot, serial));
+        let shelved = CueFrom::Prop(PropId::for_tests(3, 9).in_zone(ZoneId::from_raw(0)));
+        let mut all = vec![
+            hash_of(CueFrom::Actor(by), About::Nothing),
+            hash_of(prop(3, 9), About::Nothing),
+            hash_of(prop(4, 9), About::Nothing),
+            hash_of(shelved, About::Nothing),
+            hash_of(prop(3, 9), About::PropHit(blow)),
+            hash_of(prop(3, 9), About::PropHit(PropHitCue { by: ActorId::from_raw(8).unwrap(), ..blow })),
+            hash_of(prop(3, 9), About::PropHit(PropHitCue { point: Vec3::ZERO, ..blow })),
+            hash_of(prop(3, 9), About::PropHit(PropHitCue { impulse: 41.0, ..blow })),
+            hash_of(prop(3, 9), About::PropLanded(landing)),
+            hash_of(prop(3, 9), About::PropLanded(PropLandedCue { point: Vec3::ZERO, ..landing })),
+            hash_of(prop(3, 9), About::PropLanded(PropLandedCue { impulse: 41.0, ..landing })),
+        ];
+        assert_eq!(hash_of(prop(3, 8), About::Nothing), all[1], "how many were ever made isn't in it");
+        let several = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), several);
     }
 }

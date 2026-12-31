@@ -32,6 +32,8 @@
 //!   comes within a perfect dodge's reach, read from the moves, and [`NAMED_PHASE`], on an enemy crossing a
 //!   named phase. Every warning a fight gives is a mark of its own shape there, so none relies on colour
 //!   alone.
+//! - **What props sound like** (M7 D3b, [`HeardProp`], [`PropRubs`]): crates and barrels knocked, landing, sliding and
+//!   rolling, and how few of a falling stack's landings are heard.
 //! - **Rumble's mixing** ([`RumbleMixer`]): SDL holds one rumble per pad, so overlapping hits meet here.
 //!   SDL's call is `sapphire_platform`'s, and the app's [`RumbleSink`] makes it.
 //!
@@ -84,6 +86,7 @@
 //!     shakes: &mut camera,
 //!     view_projection: Mat4::IDENTITY, // The view's, which puts a hit on screen.
 //!     stand_of: &stand_of,
+//!     prop_of: &|_| None,
 //! });
 //! cues.advance_effects(&sim, &mut vfx);
 //!
@@ -129,6 +132,7 @@
 mod contacts;
 mod dispatch;
 mod marks;
+mod props;
 mod rumble;
 mod table;
 
@@ -141,6 +145,7 @@ pub use marks::{
     CROWN_CLEARANCE, CueMarks, DODGE_WINDOW, NAMED_PHASE, Stand, ULTIMATE_LAND, named_phases,
     ultimate_landing,
 };
+pub use props::{HeardProp, MAX_RUBS, MOMENTUM, PROP_ROLL, PROP_SCRAPE, PropRubs, SPEED};
 pub use rumble::{MAX_RUMBLES, RumbleMixer, RumbleSink};
 pub use sapphire_assets::cue_table::{
     CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, FlashRank,

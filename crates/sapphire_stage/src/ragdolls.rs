@@ -405,9 +405,9 @@ pub fn cooked_profile(
         .map_err(|error| format!("the character's ragdoll: {error}"))
 }
 
-/// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where the limits that its ragdolls
-/// are held to come from. The stage and a game load it by this alone, so neither a fight nor its kinds
-/// of enemy know what a body is.
+/// A character's mesh's cooked body (M7 I2), loaded for as long as this is kept: where its ragdolls' limits and masses
+/// come from, and what it joins a group with. The stage and a game load it by this alone, so neither a fight nor its
+/// kinds of enemy know what a body is.
 #[derive(Clone, Default)]
 pub struct MeshBody(Option<Handle<Physique>>);
 
@@ -461,7 +461,8 @@ impl MeshBody {
     }
 }
 
-/// How far a character's joints go, by its body ([`MeshBody::limits`]): what a [`RagdollDriver`] is held to.
+/// How far a character's joints go and what its parts weigh, by its body ([`MeshBody::limits`]): what a
+/// [`RagdollDriver`] is held to.
 #[derive(Clone, Debug)]
 pub struct BodyLimits(Arc<Body>);
 

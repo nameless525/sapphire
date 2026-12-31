@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, the simulation's [props](#6-props) and the ground that presentation asks, with none of them in it yet, the contact solver, and groups with posing and no response, which a handshake in the look-dev scene uses. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits and masses from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, [props](#6-props) in the simulation, on the ground that presentation asks, drawn and heard, the contact solver, and groups with posing and no response, which a handshake in the look-dev scene uses. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -243,7 +243,7 @@ Each step is a pull request of its own. The first four move no picture and no ch
 2. **Body** (built)**:** `sapphire_body`, one set of ids, one bone map. After I2.
 3. **Frame** (built)**:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` came with I5.
 4. **Cues** (built)**:** `from`, `about`, `RunKey`, the tables and tests.
-5. **Props** (D3b's part C): `PropId`, two states, drawn and heard. The simulation has the first two, and `Ground` waits for them. Until a show places them they stop a body and nobody sees them.
+5. **Props** (built)**:** `PropId`, two states, drawn and heard (D3b's part C).
 6. **The ragdoll from the body** (D4), and the cook's checks. Its limits and its masses are, and nothing else says any (built). Its shapes aren't yet, nor where its middles of mass are. The masses have one fault to mend: as a body lands on a light foot, the foot goes past its ankle's limit, by 11° for one frame on the warrior and 19° for 14 on the lancer. At three times the mass it's 7° and 9°. At ten more passes, 10° and 2°. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). `sapphire_anim` could join `[solvers]` now that the ragdoll no longer reaches the springs, but for the simulation's `clippy.toml`: the springs call glam's own turns and square roots in dozens of places, and mending each moves the last bits of what they draw.
 7. **The group's three crates,** in the order the plan's edges give:
    1. I4 makes `sapphire_contact_solver`, on I2 and I3. It's built, and I8's repair calls the same solve.

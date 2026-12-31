@@ -167,6 +167,27 @@ struct Grasp {
     target: Option<(Owner, Option<AnchorId>)>,
 }
 
+impl Grasp {
+    /// None if it acts by an anchor that `part_of` gives no part.
+    fn of(contact: &Contact, part_of: impl Fn(MemberKey, AnchorId) -> Option<EffectorId>) -> Option<Self> {
+        let Some([acting, target]) = contact.acting_and_target() else { return Some(Self::default()) };
+        let effector = match acting {
+            ContactEnd::Anchor { member, anchor } => {
+                Some(Effector { member, part: part_of(member, anchor)? })
+            }
+            _ => None,
+        };
+        let on = match target {
+            // An anchor its body gives no part is a place of its own.
+            ContactEnd::Anchor { member, anchor } => {
+                Some(part_of(member, anchor).map_or(anchor, EffectorId::anchor))
+            }
+            _ => None,
+        };
+        Some(Self { effector, target: Some((target.owner(), on)) })
+    }
+}
+
 /// Whether both contacts can't be had: they join the same things by the same part, or one hand would grip two
 /// things.
 fn exclude((a, on): (&Contact, Grasp), (b, other): (&Contact, Grasp)) -> bool {
@@ -240,6 +261,13 @@ impl Row {
     #[must_use]
     pub const fn took_over(&self) -> Option<ContactKey> {
         self.took_over
+    }
+
+    /// Whether its weight goes on from that of `former`, a row of the tick before: the same contact, under its key or
+    /// another. Unlike [`Self::took_over`] it's also so if that was letting go.
+    #[must_use]
+    pub fn goes_on_from(&self, former: &Self) -> bool {
+        self.key == former.key || !former.is_over() && self.contact.continues(&former.contact)
     }
 
     /// How firm it is this tick. The contact's own weight ([`crate::ContactSpec::weight`]) is what was asked.
@@ -872,21 +900,17 @@ impl ContactSet {
         if row.is_some_and(|row| !contact.continues(&row.contact)) {
             return Err(LeftOut::Changed);
         }
-        let Some([acting, target]) = contact.acting_and_target() else { return Ok(()) };
-        if let ContactEnd::Anchor { member, anchor } = acting {
-            let part = self.parts(member).and_then(|parts| parts.part(anchor)).ok_or(LeftOut::NoEffector)?;
-            wanted.grasp.effector = Some(Effector { member, part });
-        }
-        let part = match target {
-            // An anchor its body gives no part is a place of its own.
-            ContactEnd::Anchor { member, anchor } => {
-                let part = self.parts(member).and_then(|parts| parts.part(anchor));
-                Some(part.map_or(anchor, EffectorId::anchor))
-            }
-            _ => None,
-        };
-        wanted.grasp.target = Some((target.owner(), part));
+        wanted.grasp = Grasp::of(contact, |member, anchor| self.parts(member)?.part(anchor))
+            .ok_or(LeftOut::NoEffector)?;
         Ok(())
+    }
+
+    /// Whether two contacts on those who are in can't both be had: the same hand would grip two things, or they'd be one
+    /// contact twice. False for one that nobody can act by, which is never had.
+    #[must_use]
+    pub fn exclude(&self, one: &Contact, other: &Contact) -> bool {
+        let grasp = |contact| Grasp::of(contact, |member, anchor| self.parts(member)?.part(anchor));
+        grasp(one).zip(grasp(other)).is_some_and(|(on, on_other)| exclude((one, on), (other, on_other)))
     }
 
     fn parts(&self, member: MemberKey) -> Option<&EffectorMap> {

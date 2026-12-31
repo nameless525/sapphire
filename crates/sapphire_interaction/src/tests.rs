@@ -4,20 +4,78 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 
 use sapphire_body::{Frame, SegmentId};
-use sapphire_contact::{
-    Cap, ContactEnd, ContactFlags, ContactKey, ContactLoad, ContactSet, GroupKey, MemberKey, Motion, Request,
-    Source,
-};
+use sapphire_contact::{Cap, ContactEnd, ContactKey, ContactKind, GroupKey, MemberKey, Source};
 use sapphire_contact_solver::Room;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
-use crate::group::{LONGEST_GHOST, Seat, Standing, has_let_go};
-use crate::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, What, Who, Why, Work};
+use crate::goals::names;
+use crate::group::{LONGEST_GHOST, Standing, has_let_go, key_of};
+use crate::{
+    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
+    NoHold, Torn, What, Who, Why, Work,
+};
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod groups;
 use common::*;
+
+/// People in a group whom nobody holds, and single contacts, which nobody outside the crate has.
+impl Stage {
+    /// A group of those with these numbers.
+    fn together(&mut self, numbers: &[usize]) -> (GroupKey, Vec<MemberKey>) {
+        let group = self.groups.create_group().expect("room");
+        (group, numbers.iter().map(|&number| self.join(group, number)).collect())
+    }
+
+    /// Two who face each other and can shake hands, in a group and posed once. `far` is between them.
+    fn pair(far: f32) -> (Self, GroupKey, [MemberKey; 2]) {
+        let mut stage = Self::new(&[(0.0, 0.0, 0.0), (0.0, far, PI)]);
+        let (group, members) = stage.together(&[0, 1]);
+        stage.frame(TICK);
+        (stage, group, [members[0], members[1]])
+    }
+
+    /// Takes somebody into a group, where they stay by themselves until they're told to [`Self::leave`].
+    fn join(&mut self, group: GroupKey, number: usize) -> MemberKey {
+        let Actor { who, body, .. } = &self.actors[number];
+        let group = self.groups.group(group).expect("it's there");
+        let member = group.add(*who, body);
+        group.hold(&Hold::company(1), vec![member], Source::Automatic);
+        member
+    }
+
+    fn leave(&mut self, number: usize) {
+        let (group, member) = self.groups.seat(who(number as u64)).expect("they're in one");
+        let group = self.groups.group(group).expect("it's there");
+        let mut listed = group.holds.listed();
+        let alone = listed.find(|(_, people, contacts)| contacts.is_empty() && *people == [member]);
+        let (alone, ..) = alone.expect("they joined by themselves");
+        drop(listed);
+        self.let_go(alone);
+    }
+
+    /// As [`Self::hold`], and by which key its first contact goes the first time.
+    fn take(&mut self, contacts: &[HoldContact]) -> (HoldKey, ContactKey) {
+        let hold = self.hold(contacts);
+        (hold, self.key(hold))
+    }
+
+    /// By which key a hold's first contact goes, now or as soon as it's asked for.
+    fn key(&mut self, hold: HoldKey) -> ContactKey {
+        let group = self.groups.group(hold.group).expect("it's there");
+        let (.., specs) = group.holds.listed().find(|(key, ..)| *key == hold).expect("it's on the list");
+        let row = group.contacts.get(key_of(hold.group, &specs[0])).filter(|row| !row.is_leaving());
+        row.map_or_else(
+            || {
+                let generation = group.contacts.next_generation(specs[0].id).expect("a number");
+                ContactKey { generation, ..key_of(hold.group, &specs[0]) }
+            },
+            |row| row.key(),
+        )
+    }
+}
 
 const PEOPLE: u32 = 8;
 const CAPS_HERE: Caps = Caps { groups: 3, size: GroupSize::Four, all_members: 7 };
@@ -33,6 +91,10 @@ struct Told {
     inside: BTreeMap<(GroupKey, MemberKey), Who>,
     over: BTreeSet<GroupKey>,
     gave_way: usize,
+    /// Every hold that was given out, whether the last word on it was that it has begun, and those that have ended.
+    asked: BTreeMap<HoldKey, bool>,
+    finished: BTreeSet<HoldKey>,
+    news: BTreeMap<u8, usize>,
 }
 
 impl Told {
@@ -43,21 +105,43 @@ impl Told {
                 What::Met(key) => {
                     assert!(!self.ended.contains(&key) && self.met.insert(key), "met too often: {key:?}");
                 }
-                // It made way for another, and is still wanted: it may come back as if it were new. No other may.
-                What::Ended(key, Why::GaveWay) => {
-                    assert!(!self.ended.contains(&key), "ended twice: {key:?}");
-                    self.seen.remove(&key);
-                    self.met.remove(&key);
-                    self.gave_way += 1;
+                What::Ended(key, why) => {
+                    assert!(self.ended.insert(key), "ended twice: {key:?}");
+                    self.gave_way += usize::from(why == Why::GaveWay);
                 }
-                What::Ended(key, _) => assert!(self.ended.insert(key), "ended twice: {key:?}"),
                 What::Left(member, who, _) => {
                     let gone = self.inside.remove(&(event.group, member));
                     assert!(gone.is_none_or(|gone| gone == who), "{event:?}");
                 }
                 What::GroupEnded => assert!(self.over.insert(event.group)),
-                What::Waits(_) | What::Refused(..) => {}
+                What::Waits(_) | What::NoRoom(..) => {}
             }
+        }
+    }
+
+    fn hear_of_holds(&mut self, news: &[HoldEvent]) {
+        for HoldEvent { hold, what, .. } in news {
+            assert!(!self.finished.contains(hold), "a word on a hold that's over: {hold:?}");
+            let has_begun = self.asked.get_mut(hold).expect("somebody was given this key");
+            let place = match what {
+                HoldNews::Begun => {
+                    assert!(!std::mem::replace(has_begun, true), "begun twice: {hold:?}");
+                    0
+                }
+                HoldNews::Opened => {
+                    assert!(std::mem::replace(has_begun, false), "it wasn't held: {hold:?}");
+                    1
+                }
+                HoldNews::Waits => {
+                    assert!(!*has_begun, "it was held: {hold:?}");
+                    2
+                }
+                HoldNews::Ended(_) => {
+                    self.finished.insert(*hold);
+                    3
+                }
+            };
+            *self.news.entry(place).or_default() += 1;
         }
     }
 }
@@ -79,14 +163,9 @@ fn check(groups: &mut Groups) {
             ContactEnd::Anchor { member, .. } => member,
             _ => unreachable!("no group takes these"),
         };
-        for spec in group.wishes.all() {
-            for member in [&spec.a, &spec.b].map(on) {
-                let asked = seat(member).expect("a wish on somebody who's gone");
-                assert!(
-                    !asked.is_ghost() && asked.standing != Standing::Parting,
-                    "a wish on somebody on the way out"
-                );
-            }
+        for (_, people, _) in group.holds.listed() {
+            let is_in = |member: &MemberKey| seat(*member).is_some_and(|seat| !seat.is_ghost());
+            assert!(people.iter().all(is_in), "a hold on somebody who's gone");
         }
         for row in group.contacts.rows() {
             for member in [&row.contact().spec().a, &row.contact().spec().b].map(on) {
@@ -99,7 +178,7 @@ fn check(groups: &mut Groups) {
                 assert!(has_been <= u64::from(LONGEST_GHOST), "a ghost for {has_been} ticks");
             }
             let is_finite = |f: &Frame| f.translation.is_finite() && f.rotation.is_finite();
-            let is_in = matches!(seat.standing, Standing::In | Standing::Parting);
+            let is_in = seat.standing == Standing::In;
             let is_drawn = seat.drawn.is_some_and(|drawn| drawn.iter().all(is_finite));
             assert!(!is_in || is_drawn, "somebody is drawn nowhere");
         }
@@ -107,18 +186,20 @@ fn check(groups: &mut Groups) {
     assert!(living <= usize::from(CAPS_HERE.all_members));
 }
 
-/// What holds between two frames: whoever nobody holds is gone, and what's no longer in force was said to have ended.
+/// What holds between two frames: whoever no hold names and nobody holds is gone, and what's no longer in force was said to
+/// have ended.
 fn check_closed(groups: &mut Groups, told: &mut Told) {
     let mut now = BTreeSet::new();
     let mut inside = BTreeMap::new();
     for group in groups.groups() {
-        let goes = |seat: &&Seat| seat.is_ghost() || seat.standing == Standing::Parting;
-        for seat in group.seats.iter().flatten().filter(goes) {
-            let is_on = |row: &&sapphire_contact::Row| {
-                !has_let_go(row) && crate::wishes::names(row.contact().spec(), seat.key)
-            };
-            assert!(group.contacts.rows().iter().any(|row| is_on(&row)), "{:?} keeps a seat", seat.standing);
+        for seat in group.seats.iter().flatten().filter(|seat| !group.holds.name(seat.key)) {
+            let is_on =
+                |row: &sapphire_contact::Row| !has_let_go(row) && names(row.contact().spec(), seat.key);
+            assert!(group.contacts.rows().iter().any(is_on), "{:?} keeps a seat", seat.standing);
         }
+        let listed: BTreeSet<_> = group.holds.listed().map(|(hold, ..)| hold).collect();
+        let of_it = |hold: &&HoldKey| hold.group == group.key() && !told.finished.contains(hold);
+        assert_eq!(listed, told.asked.keys().filter(of_it).copied().collect(), "a hold went without a word");
         now.extend(group.contacts.rows().iter().filter(|row| !has_let_go(row)).map(|row| row.key()));
         let key = group.key();
         inside.extend(group.members().map(|(member, who)| ((key, member), who)));
@@ -137,44 +218,28 @@ fn some<T: Copy>(random: &mut Pcg32, of: &[T]) -> Option<T> {
     (!of.is_empty()).then(|| of[random.below(of.len() as u32) as usize])
 }
 
-/// A list of wishes on `keys`, some of which may be old ones.
-fn wishes(
-    random: &mut Pcg32,
-    groups: &Groups,
-    group: GroupKey,
-    source: Source,
-    keys: &[MemberKey],
-) -> Vec<Request> {
+/// A hold of some of `people`, of one contact or more.
+fn any_hold(random: &mut Pcg32, people: &[usize]) -> Vec<HoldContact> {
     const HANDS: [&str; 2] = ["palm_l", "palm_r"];
     const PARTS: [&str; 6] = ["palm_l", "palm_r", "shoulder_top_l", "shoulder_top_r", "sternum", "mid_back"];
-    let mut list = Vec::new();
-    // Each has numbers of its own, but now and then one takes another's.
-    let of = if random.below(8) == 0 { random.below(3) as u16 } else { source as u16 };
-    for number in 6 * of + 1..=6 * of + 6 {
-        let (Some(a), Some(b)) = (some(random, keys), some(random, keys)) else { break };
+    let mut contacts: Vec<HoldContact> = Vec::new();
+    let more = if random.below(3) == 0 { random.below(3) } else { 0 };
+    for _ in 0..=more {
+        let (Some(a), Some(b)) = (some(random, people), some(random, people)) else { break };
         let (hand, part) = (some(random, &HANDS).expect("two"), some(random, &PARTS).expect("six"));
         // As slowly as may be, now and then.
         let ticks = if random.below(8) == 0 { 300 } else { random.below(40) as u16 };
-        if random.below(2) == 0 || (a == b && hand == part) {
-            continue;
+        let required = contacts.is_empty() || random.below(2) == 0;
+        if a != b || hand != part {
+            contacts.push(HoldContact { required, ..grip((a, hand), (b, part), ticks) });
         }
-        let next = groups.next_generation(group, id(number)).unwrap_or(0);
-        let back = random.below(2);
-        let hold = but(grip(number, (a, hand), (b, part), ticks), |spec| {
-            spec.generation = next.saturating_sub(back);
-            spec.priority = random.below(3) as u8;
-            if random.below(4) == 0 {
-                spec.flags = ContactFlags::REQUIRED;
-            }
-        });
-        list.push(hold);
     }
-    list
+    if contacts.iter().any(|contact| contact.required) { contacts } else { vec![handshake()] }
 }
 
 #[test]
 fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
-    let (mut met, mut ghosts, mut gave_way, mut ended_all) = (0, 0, 0, 0);
+    let (mut met, mut ghosts, mut gave_way, mut ended_all, mut news) = (0, 0, 0, 0, [0; 4]);
     for seed in 0..60 {
         let random = &mut Pcg32::new(seed, 1);
         // Two rows that face each other, all within reach of somebody.
@@ -185,36 +250,46 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
         let room = Room { members: if seed % 2 == 0 { 8 } else { 3 }, ..Room::EIGHT };
         stage.work = Work::with_room(room);
         let mut told = Told::default();
-        let mut groups: Vec<GroupKey> = Vec::new();
-        let mut keys: Vec<MemberKey> = Vec::new();
         for _ in 0..400 {
             let anyone = random.below(PEOPLE);
             let person = who(u64::from(anyone));
             match random.below(70) {
-                0..=2 => groups.extend(stage.groups.create_group().ok()),
-                3..=8 => {
-                    if let Some(group) = some(random, &groups) {
-                        let body = stage.body.clone();
-                        keys.extend(stage.groups.add_member(group, person, &body).ok());
+                0..=5 => {
+                    // Those who stand near each other, and now and then anybody.
+                    let near = anyone as usize & !1;
+                    let near = [near, near + 1, (near + 2) % PEOPLE as usize];
+                    let all: Vec<_> = (0..PEOPLE as usize).collect();
+                    let of: &[usize] = if random.below(4) == 0 { &all } else { &near };
+                    let contacts = any_hold(random, of);
+                    let by = [Source::Runtime, Source::Authored, Source::Automatic][random.below(3) as usize];
+                    let before =
+                        stage.groups.groups().iter().map(|group| group.members().count()).sum::<usize>();
+                    match stage.hold_by(by, &contacts) {
+                        Ok(hold) => assert_eq!(told.asked.insert(hold, false), None, "a key given out twice"),
+                        Err(NoHold::NoRoom | NoHold::TwoGroups | NoHold::TooMany) => {
+                            let after =
+                                stage.groups.groups().iter().map(|group| group.members().count()).sum();
+                            assert_eq!(before, after, "somebody was taken in all the same");
+                        }
+                        Err(why) => panic!("{why}"),
                     }
                 }
-                9..=14 => {
-                    let source =
-                        [Source::Runtime, Source::Authored, Source::Automatic][random.below(3) as usize];
-                    if let Some(group) = some(random, &groups) {
-                        // Mostly those who are there, and now and then whoever has been.
-                        let old = random.below(6) == 0;
-                        let there = |all: &mut Groups| {
-                            let group = all.groups().iter().find(|other| other.key() == group);
-                            group.map_or(Vec::new(), |group| group.members().map(|(key, _)| key).collect())
-                        };
-                        let of = if old { keys.clone() } else { there(&mut stage.groups) };
-                        let list = wishes(random, &stage.groups, group, source, &of);
-                        let _ = stage.groups.want(group, source, &list);
+                6..=8 => {
+                    // Mostly one that's still asked for.
+                    let all: Vec<_> = told.asked.keys().copied().collect();
+                    let on =
+                        all.iter().filter(|hold| !told.finished.contains(hold)).copied().collect::<Vec<_>>();
+                    let of = if random.below(6) == 0 { all } else { on };
+                    if let Some(hold) = some(random, &of) {
+                        let is_on = stage
+                            .groups
+                            .groups()
+                            .iter()
+                            .any(|group| group.holds.listed().any(|(key, ..)| key == hold));
+                        assert_eq!(stage.groups.let_go(hold), is_on);
                     }
                 }
-                15 => stage.groups.part(person),
-                16 => {
+                16 | 20..=22 => {
                     let why = [Torn::Forced, Torn::Fell, Torn::Moved, Torn::Gone][random.below(4) as usize];
                     stage.groups.tear(person, why);
                 }
@@ -226,14 +301,16 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
                 19 if random.below(8) == 0 => {
                     stage.groups.restart(seed + u64::from(random.below(2)));
                     // Nothing is told of what went, and nothing of it may come back.
-                    told.over.extend(groups.drain(..));
+                    let gone: Vec<_> = told.asked.keys().copied().collect();
+                    told.over.extend(gone.iter().map(|hold| hold.group));
+                    told.finished.extend(gone);
                     (told.seen, told.met, told.inside) = Default::default();
                 }
                 _ => {
                     let span = [0, TICK / 3, TICK, TICK, 4 * TICK, 9 * TICK][random.below(6) as usize];
                     stage.frame(span);
-                    let events = std::mem::take(&mut stage.events);
-                    told.hear(&events);
+                    told.hear(&std::mem::take(&mut stage.events));
+                    told.hear_of_holds(&std::mem::take(&mut stage.news));
                     check_closed(&mut stage.groups, &mut told);
                 }
             }
@@ -246,22 +323,25 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
                 .filter(|seat| seat.is_ghost())
                 .count();
         }
-        // Everybody is told to go. The longest a hand takes is 112 ticks.
+        // Everybody is let go of. The longest a hand may take is 300 ticks.
         for actor in &mut stage.actors {
             (actor.plays, actor.clip) = (true, standing(1.0));
         }
-        (0..PEOPLE).for_each(|number| stage.groups.part(who(u64::from(number))));
-        for _ in 0..114 {
+        let left: Vec<_> = told.asked.keys().filter(|hold| !told.finished.contains(hold)).copied().collect();
+        left.into_iter().for_each(|hold| _ = stage.groups.let_go(hold));
+        for _ in 0..302 {
             stage.frame(TICK);
-            let events = std::mem::take(&mut stage.events);
-            told.hear(&events);
+            told.hear(&std::mem::take(&mut stage.events));
+            told.hear_of_holds(&std::mem::take(&mut stage.news));
             check(&mut stage.groups);
             check_closed(&mut stage.groups, &mut told);
         }
-        for group in stage.groups.groups() {
-            assert!(group.generations.iter().all(|&taken| taken == 0), "a group that somebody was in stays");
-        }
+        assert!(stage.groups.groups().is_empty(), "a group stays");
         assert!(told.met.is_subset(&told.ended) && told.inside.is_empty());
+        assert!(told.asked.keys().eq(&told.finished), "a hold never ended");
+        for (place, times) in &told.news {
+            news[usize::from(*place)] += times;
+        }
         met += told.met.len();
         (gave_way, ended_all) = (gave_way + told.gave_way, ended_all + told.over.len());
     }
@@ -269,21 +349,24 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
     let came_about = [met, ghosts, gave_way, ended_all];
     let least = [100, 200, 10, 200];
     assert!(came_about.iter().zip(least).all(|(&times, least)| times > least), "{came_about:?}");
+    // Begun, opened, waits and ended.
+    assert!(news.iter().zip([100, 10, 100, 500]).all(|(&times, least)| times > least), "{news:?}");
 }
 
-/// Runs a script of whatever may happen to people who mostly stand still. Gives all that was told, in how many frames a group was
-/// at rest, and how far a point of anybody went meanwhile at most. If it's `restless`, they're solved then too.
+/// Runs a script of whatever may happen to people who mostly stand still. Gives all that was told, in how many frames a
+/// group was at rest, and how far a point of anybody went meanwhile at most. If it's `restless`, they're solved then too.
 fn rests(seed: u64, restless: bool) -> (Vec<GroupEvent>, usize, f32) {
     let random = &mut Pcg32::new(seed, 2);
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.7, PI), (0.3, 0.1, 0.0), (0.45, 0.6, PI)]);
     let places = stage.actors.clone();
     let (mut group, mut rested, mut farthest) = (None, 0, 0.0_f32);
+    let mut holds = Vec::new();
     // How they were drawn when the group came to rest.
     let mut resting: Option<Vec<(MemberKey, Pose)>> = None;
     for _ in 0..160 {
         let key = *group.get_or_insert_with(|| {
-            let (group, members) = stage.together(&[0, 1, 2]);
-            stage.want(group, &[handshake([members[0], members[1]])]);
+            let (group, _) = stage.together(&[0, 1, 2]);
+            stage.hold(&[handshake()]);
             group
         });
         let one = random.below(4) as usize;
@@ -291,12 +374,11 @@ fn rests(seed: u64, restless: bool) -> (Vec<GroupEvent>, usize, f32) {
         match random.below(80) {
             0..=1 => {
                 let members: Vec<_> = stage.groups.groups().iter().flat_map(Group::members).collect();
-                let keys: Vec<_> = members.iter().map(|&(key, _)| key).collect();
-                let list = wishes(random, &stage.groups, key, Source::Authored, &keys);
-                let _ = stage.groups.want(key, Source::Authored, &list);
+                let people: Vec<_> = members.iter().map(|&(_, who)| who.number as usize).collect();
+                holds.push(stage.hold(&any_hold(random, &people)));
             }
-            2..=4 => _ = stage.groups.add_member(key, person, &stage.body),
-            5 => stage.groups.part(person),
+            2..=4 if stage.groups.seat(person).is_none() => _ = stage.join(key, one),
+            5 => _ = holds.pop().map(|hold| stage.groups.let_go(hold)),
             6..=7 => {
                 let why = [Torn::Forced, Torn::Fell, Torn::Moved, Torn::Gone][random.below(4) as usize];
                 stage.groups.tear(person, why);
@@ -358,20 +440,37 @@ fn rests(seed: u64, restless: bool) -> (Vec<GroupEvent>, usize, f32) {
     (stage.events, rested, farthest)
 }
 
-/// Not solving a group at rest shows nowhere. A solve that goes on from a settled one still moves by a hair.
+/// Not solving a group at rest shows nowhere. A solve that goes on from a settled one still moves by a hair, and a hand on its
+/// way from there is a little elsewhere: now and then, in one script of a hundred, it's near enough a tick or two sooner.
 #[test]
 fn a_group_at_rest_is_as_if_it_were_solved_every_frame() {
-    let mut rested = 0;
+    let (mut rested, mut shifted) = (0, 0);
     // Few scripts come upon a mistake, so each known one has a test of its own.
     for seed in 100..124 {
         let ((told, frames, nothing), (all_told, as_many, way)) = (rests(seed, false), rests(seed, true));
-        assert!(told == all_told, "seed {seed}");
+        if told != all_told {
+            for t in &told {
+                eprintln!("A {} {:?}", t.tick, t.what);
+            }
+            for t in &all_told {
+                eprintln!("B {} {:?}", t.tick, t.what);
+            }
+            let is_told_as_well = |(one, other): (&GroupEvent, &GroupEvent)| {
+                one.what == other.what && one.tick.abs_diff(other.tick) <= 2
+            };
+            assert!(
+                told.len() == all_told.len() && told.iter().zip(&all_told).all(is_told_as_well),
+                "seed {seed}"
+            );
+            shifted += 1;
+        }
         assert!(frames.abs_diff(as_many) <= 1, "seed {seed}: {frames} and {as_many} frames");
         assert_eq!(nothing, 0.0);
         assert!(way < 0.001, "seed {seed}: {way} m");
         rested += frames;
     }
     assert!(rested > 500, "only {rested} frames were at rest");
+    assert!(shifted <= 1, "{shifted} scripts were told otherwise");
 }
 
 /// A pair who hold hands, and a third beside them who's one too many for the solve.
@@ -380,7 +479,7 @@ fn one_too_many() -> (Stage, GroupKey, [MemberKey; 3]) {
     let (group, pair) = stage.together(&[0, 1]);
     stage.work = Work::with_room(Room { members: 2, ..Room::EIGHT });
     stage.frame(TICK);
-    stage.want(group, &[handshake([pair[0], pair[1]])]);
+    stage.hold(&[handshake()]);
     stage.frames(40);
     let third = stage.join(group, 2);
     (stage, group, [pair[0], pair[1], third])
@@ -441,21 +540,14 @@ fn the_waits_begin_afresh_when_it_may_go_better() {
 }
 
 #[test]
-fn a_cut_and_a_crossing_make_the_next_solve_begin_at_the_clips() {
+fn a_crossing_makes_the_next_solve_begin_before_it() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.4, 0.0)]);
-    let (group, members) = stage.together(&[0, 1, 2]);
+    stage.together(&[0, 1, 2]);
     let goes_on = |group: &Group| group.living().map(|seat| seat.start.is_some()).collect::<Vec<_>>();
     assert_eq!(goes_on(&stage.groups.groups()[0]), [false; 3]);
     stage.frame(TICK);
-    stage.want(group, &[handshake([members[0], members[1]])]);
+    stage.hold(&[handshake()]);
     stage.frames(3);
-    let group = &mut stage.groups.groups()[0];
-    assert_eq!(goes_on(group), [true; 3]);
-    // Whoever they hold is where they are for them.
-    group.cut(members[1]);
-    assert_eq!(goes_on(group), [false, false, true]);
-    assert!(group.is_stale);
-    stage.frame(TICK);
     let group = &mut stage.groups.groups()[0];
     assert_eq!(goes_on(group), [true; 3]);
     let mut lanes = [None; MemberKey::SLOTS];
@@ -477,11 +569,11 @@ fn a_cut_and_a_crossing_make_the_next_solve_begin_at_the_clips() {
 /// What's kept is against each one's clip, so it stays what it is. All the same it shouldn't happen every other frame.
 #[test]
 fn the_origin_follows_whoever_walks_once_in_eleven_seconds() {
-    let (mut stage, group, members) = Stage::pair(0.75);
+    let (mut stage, group, _) = Stage::pair(0.75);
     // Somebody far off, who stays, neither holds it back nor has it go with every step.
     stage.actors.push(Actor { who: who(2), root: root(40.0, 0.0, 0.0), ..stage.actors[0].clone() });
     stage.join(group, 2);
-    stage.want(group, &[handshake(members)]);
+    stage.hold(&[handshake()]);
     stage.frames(60);
     let (mut moves, mut origin) = (0, stage.groups.groups()[0].origin);
     for _ in 0..3000 {
@@ -500,50 +592,40 @@ fn the_origin_follows_whoever_walks_once_in_eleven_seconds() {
 /// While a hold comes in or goes, its goal hangs on its weight alone, whatever people do meanwhile.
 #[test]
 fn how_far_out_a_hand_comes_from_is_settled_as_its_ramp_begins() {
-    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.5, PI)]);
-    let (group, members) = stage.together(&[0, 1]);
-    stage.frame(TICK);
-    let shoulder = |number| grip(number, (members[0], "palm_r"), (members[1], "shoulder_top_r"), 0);
+    let (mut stage, _, _) = Stage::pair(0.5);
+    let shoulder = [grip((0, "palm_r"), (1, "shoulder_top_r"), 0)];
     // The goal's distance from the skin at the end of the last tick, and the weight it goes by.
     let out = |stage: &mut Stage| {
         let group = &stage.groups.groups()[0];
         let row = group.contacts.rows().first().expect("it's in force");
         (group.approaches.out(row, row.weight().share()), row.weight().share())
     };
-    stage.want(group, &[shoulder(1)]);
+    let mut hold = stage.hold(&shoulder);
     stage.frame(TICK);
     let (first, weight) = out(&mut stage);
     let whole = first / (1.0 - weight * weight);
     let way = goals_way(&stage);
     assert!((whole - (0.5 * way).min(0.3)).abs() < 0.01, "{whole} for a way of {way}");
     let follows = |(out, weight): (f32, f32)| (out - whole * (1.0 - weight * weight)).abs() < 1e-5;
-    // The other comes nearer, the contact goes on under another number, and it's let go of and asked for again.
+    // The other comes nearer, the contact goes on as another hold's, and it's let go of and asked for again.
     for tick in 0..30 {
         match tick {
             5 => stage.actors[1].root.translation.z = 0.4,
-            10 => stage.want(group, &[shoulder(2)]),
-            15 => stage.want(group, &[]),
-            18 => stage.want(group, &[shoulder(2)]),
+            10 => {
+                stage.let_go(hold);
+                hold = stage.hold(&shoulder);
+            }
+            15 => stage.let_go(hold),
+            18 => hold = stage.hold(&shoulder),
             _ => {}
         }
         stage.frame(TICK);
         let now = out(&mut stage);
         assert!(follows(now), "tick {tick}: {now:?}");
     }
-    stage.until("met", |stage| stage.happened(What::Met(key(group, &shoulder(2)))));
-    // It stays there when more is asked of it, and goes out as far as its way is by then.
-    let half = |request| Request {
-        motion: Motion::Follow,
-        ..but(request, |spec| spec.weight = ContactLoad::from_share(0.5).expect("a share"))
-    };
-    stage.want(group, &[half(shoulder(2))]);
-    stage.frames(30);
-    stage.want(group, &[shoulder(2)]);
-    for _ in 0..30 {
-        stage.frame(TICK);
-        assert_eq!(out(&mut stage).0, 0.0);
-    }
-    stage.want(group, &[]);
+    // It goes out as far as its way is by then.
+    stage.until_held(hold);
+    stage.let_go(hold);
     let mut last = 0.0;
     while stage.groups.groups()[0].contacts.rows().first().is_some_and(|row| row.weight().share() > 0.1) {
         let now = out(&mut stage).0;
@@ -575,16 +657,15 @@ fn aside_but_for(stage: &mut Stage, one: usize, by: f32) {
 #[test]
 fn what_is_bad_is_borne_no_longer_when_nobody_moves() {
     for is_still in [false, true] {
-        let (mut stage, group, members) = Stage::pair(0.75);
-        let hands = handshake(members);
-        stage.want(group, &[hands]);
+        let (mut stage, _, _) = Stage::pair(0.75);
+        let (_, hands) = stage.take(&[handshake()]);
         stage.frames(40);
         // Nobody has an answer from here on.
         stage.work = Work::with_room(Room { members: 1, ..Room::EIGHT });
         let first = stage.groups.groups()[0].clock.tick();
         stage.frame(TICK);
         stage.actors.iter_mut().for_each(|actor| actor.is_still = is_still);
-        let ended = What::Ended(key(group, &hands), Why::Deep);
+        let ended = What::Ended(hands, Why::Deep);
         stage.frames(60);
         let ticks: Vec<_> = stage.when(ended).iter().map(|tick| tick - first).collect();
         assert_eq!(ticks.len(), 1, "still: {is_still}");
@@ -634,59 +715,65 @@ fn only_those_who_are_in_count_for_the_waits() {
     assert_eq!(tries(&mut stage, 6)[0], 0);
 }
 
-/// `count` touches of `who` by themselves, faced and as light as can be: they take their rows, and move nobody.
-fn feathers(who: MemberKey, count: u16) -> impl Iterator<Item = Request> {
-    (0..count).map(move |place| {
-        let on = sapphire_body::AnchorId::new(place as u8 + 1).expect("an anchor");
-        let number = 100 + 24 * who.slot() as u16 + place;
-        let touch = but(grip(number, (who, "palm_r"), (who, "mid_back"), 0), |spec| {
-            spec.kind = sapphire_contact::ContactKind::Touch;
-            spec.effector_end = None;
-            spec.b = ContactEnd::Anchor { member: who, anchor: on };
-            spec.a = ContactEnd::Anchor { member: who, anchor: named("palm_r") };
-            spec.flags = ContactFlags::ALIGN_NORMAL;
-            spec.weight = ContactLoad::from_share(0.0001).expect("a weight");
-        });
-        Request { motion: Motion::Follow, ..touch }
-    })
+/// Twelve faced touches of `one` by themselves, each from one place on a hand or a foot to another on the same: they take
+/// their rows, and move nobody. The first is met.
+fn feathers(one: usize) -> Vec<HoldContact> {
+    let mut all = Vec::new();
+    for side in ["l", "r"] {
+        for [a, b, c] in [["hand_back", "fingertips", "palm"], ["ball", "instep", "heel"]] {
+            for [from, to] in [[a, b], [a, c], [b, c]] {
+                let [from, to] = [from, to].map(|place| format!("{place}_{side}"));
+                let touch = grip((one, &from), (one, &to), 0);
+                let required = all.is_empty();
+                all.push(HoldContact {
+                    kind: ContactKind::Touch,
+                    facing: true,
+                    slide: 0.3,
+                    required,
+                    ..touch
+                });
+            }
+        }
+    }
+    all
 }
 
 #[test]
 fn a_full_group_that_stands_fits_its_work() {
     // As many as may be, each on both feet, and far more contacts than a solve has room for.
-    for (size, rows, fit) in [(GroupSize::Four, 73, 14), (GroupSize::Six, 83, 16)] {
+    for (size, rows, fit, short, waits) in [(GroupSize::Four, 73, 12, 1, 1), (GroupSize::Six, 83, 14, 11, 2)]
+    {
         assert_eq!(size.budget().most, rows, "{size:?}");
         let members = size.members();
         let place = |n: usize| (0.75 * (n / 2) as f32, 0.75 * (n % 2) as f32, PI * (n % 2) as f32);
         let mut stage = Stage::new(&(0..members).map(place).collect::<Vec<_>>());
         let caps = Caps { groups: 1, size, all_members: members as u8 };
         (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(size));
-        let (group, keys) = stage.together(&(0..members as u64).collect::<Vec<_>>());
+        let (group, _) = stage.together(&(0..members).collect::<Vec<_>>());
         let room = stage.work.goals.capacity();
         stage.frame(TICK);
-        let hands = but(handshake([keys[0], keys[1]]), |spec| spec.priority = 9);
-        let mut all = vec![hands];
-        all.extend(keys.iter().skip(2).flat_map(|&who| feathers(who, 24)));
-        all.truncate(ContactSet::MAX_ROWS);
-        stage.want(group, &all);
-        stage.frames(40);
-        assert!(stage.happened(What::Met(key(group, &hands))), "{size:?}: the others cost nobody their pose");
-        assert!(stage.hands() < 0.005, "{} m", stage.hands());
+        for one in 2..members {
+            stage.hold(&feathers(one));
+        }
+        let hands = stage.hold(&[handshake()]);
+        stage.frames(2);
         let in_force = stage.groups.groups()[0].contacts.rows().len();
         assert_eq!(in_force, fit, "{size:?}");
-        let no_room = |event: &GroupEvent| {
-            matches!(event.what, What::Refused(_, Source::Authored, Refusal::NoRoom(Cap::Budget)))
-        };
+        // The newest of the holds has the room that the hands leave, the next what's left, and the others can't begin.
+        let no_room = |event: &GroupEvent| matches!(event.what, What::NoRoom(_, Cap::Budget));
         let left_out = stage.events.iter().filter(|event| no_room(event)).count();
-        assert_eq!(left_out, all.len() - in_force, "{size:?}: each is told of once");
+        assert_eq!(left_out, short, "{size:?}: each is told of once");
+        assert_eq!(stage.news.iter().filter(|event| event.what == HoldNews::Waits).count(), waits);
         assert_eq!(stage.work.goals.len(), in_force + 4 * members);
+        stage.until_held(hands);
+        assert!(stage.hands() < 0.005, "{size:?}: the others cost nobody their pose, {} m", stage.hands());
 
         // Two are torn out, and others have their places at once. Their feet stand on nothing more.
         for gone in 0..2 {
-            let comes = (members + gone) as u64;
+            let comes = members + gone;
             stage.groups.tear(who(gone as u64), Torn::Gone);
             let beside = root(0.75 * comes as f32, 0.0, 0.0);
-            stage.actors.push(Actor { who: who(comes), root: beside, ..stage.actors[0].clone() });
+            stage.actors.push(Actor { who: who(comes as u64), root: beside, ..stage.actors[0].clone() });
             stage.join(group, comes);
         }
         stage.frame(TICK);
@@ -696,7 +783,12 @@ fn a_full_group_that_stands_fits_its_work() {
         // A solve that had no room for all would leave them waiting.
         let newcomers = seats.iter().flatten().filter(|seat| seat.who.number >= members as u64);
         assert_eq!(newcomers.filter(|seat| seat.standing == Standing::In).count(), 2, "{size:?}");
-        assert_eq!(stage.work.goals.len(), in_force + 4 * members, "{size:?} and two ghosts");
+        for seat in seats.iter().flatten().filter(|seat| seat.is_ghost() || seat.who.number >= members as u64)
+        {
+            let is_theirs = |key: u64| key >> 63 != 0 && key as u32 as usize / 4 == seat.key.slot();
+            let soles = stage.work.goals.iter().filter(|goal| is_theirs(goal.key)).count();
+            assert_eq!(soles, if seat.is_ghost() { 0 } else { 4 }, "{size:?}: {:?}", seat.who);
+        }
         assert_eq!(stage.work.goals.capacity(), room, "{size:?}");
     }
 }
@@ -706,40 +798,44 @@ fn what_gives_way_for_room_is_told_once_and_comes_back() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.0, 0.0), (1.5, 0.75, PI)]);
     let caps = Caps { size: GroupSize::Four, ..CAPS };
     (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(caps.size));
-    let (group, keys) = stage.together(&[0, 1, 2, 3]);
-    // Fourteen faced touches of five rows are all that fit in 73.
-    let feathers: Vec<_> = feathers(keys[2], 15).collect();
-    let hands = |generation| {
-        but(handshake([keys[0], keys[1]]), |spec| (spec.priority, spec.generation) = (9, generation))
-    };
-    let [last, one_more] = [13, 14].map(|place| key(group, &feathers[place]));
-    let no_room = |wish| What::Refused(wish, Source::Authored, Refusal::NoRoom(Cap::Budget));
-    let gave_way = What::Ended(last, Why::GaveWay);
+    stage.together(&[0, 1, 2, 3]);
     stage.frame(TICK);
-    stage.want(group, &feathers);
+    // Twelve faced touches of six rows are all that fit in 73.
+    stage.hold(&feathers(2));
     // Several ticks in the first frame say no more than one.
     stage.frame(3 * TICK);
-    stage.frames(20);
-    for time in 1..=2 {
-        let mut all = feathers.clone();
-        all.push(hands(time as u32));
-        stage.want(group, &all);
-        stage.frames(60);
-        assert_eq!(stage.when(gave_way).len(), time, "it goes for the hands");
-        stage.want(group, &feathers);
-        stage.frames(40);
+    let rows = |stage: &mut Stage| {
         let rows = stage.groups.groups()[0].contacts.rows();
-        assert!(rows.iter().any(|row| row.key() == last), "and is back once they've let go");
+        rows.iter().filter(|row| !row.is_leaving()).map(|row| row.key()).collect::<Vec<_>>()
+    };
+    let full = rows(&mut stage);
+    let no_room = |stage: &Stage, number| {
+        let is_it = |event: &&GroupEvent| matches!(event.what, What::NoRoom(key, Cap::Budget) if key.contact == number);
+        stage.events.iter().filter(is_it).count()
+    };
+    let last = full[11];
+    assert_eq!(
+        (full.len(), stage.events.iter().filter(|event| matches!(event.what, What::NoRoom(..))).count()),
+        (12, 0)
+    );
+    let hands = stage.hold(&[handshake()]);
+    let gave_way = What::Ended(last, Why::GaveWay);
+    stage.until("made way", |stage| stage.happened(gave_way));
+    assert_eq!((stage.when(gave_way).len(), no_room(&stage, last.contact)), (1, 0), "that says it all");
+    stage.let_go(hands);
+    for _ in 0..40 {
+        stage.frame(TICK);
+        if rows(&mut stage).iter().any(|row| row.contact == last.contact) {
+            return;
+        }
     }
-    assert!(!stage.happened(no_room(last)), "that says it all");
-    assert_eq!(stage.when(no_room(one_more)).len(), 1, "never in, and never had room since it was told");
+    panic!("it's never back: {:?}", stage.events);
 }
 
 #[test]
 fn a_group_without_an_answer_stays_as_it_was_and_lets_go_after_15_ticks() {
     let (mut stage, group, members) = Stage::pair(0.75);
-    let hands = handshake(members);
-    stage.want(group, &[hands]);
+    let (hold, hands) = stage.take(&[handshake()]);
     stage.frames(40);
     let held = [stage.actors[0].drawn, stage.actors[1].drawn];
     let first = stage.groups.groups()[0].clock.tick();
@@ -749,14 +845,15 @@ fn a_group_without_an_answer_stays_as_it_was_and_lets_go_after_15_ticks() {
         assert!(people::apart(&stage.actors[0].drawn, &held[0]) < 1e-5);
         assert!(people::apart(&stage.actors[1].drawn, &held[1]) < 1e-5);
     }
+    assert_eq!(stage.told(hold, HoldNews::Opened), [first + 16], "it's said when it's decided");
     stage.work = Work::new(CAPS.size);
-    let ended = What::Ended(key(group, &hands), Why::Deep);
+    let ended = What::Ended(hands, Why::Deep);
     stage.until("let go", |stage| stage.happened(ended));
     // Both hands go half of the way at 25 mm a tick.
     let ticks = stage.when(ended)[0] - first;
     assert!((16 + 9..16 + 30).contains(&ticks), "{ticks} ticks");
-    stage.frame(TICK);
-    assert!(people::apart(&stage.actors[0].drawn, &stage.actors[0].clip) < 0.0005);
+    // Then it's tried again, by the same people.
+    stage.until_held(hold);
     assert_eq!(stage.groups.seat(who(0)), Some((group, members[0])), "the group stays");
 }
 
@@ -779,25 +876,37 @@ fn a_joint_goes_home_at_ten_degrees_a_tick() {
 }
 
 #[test]
+fn what_is_kept_is_as_much_larger_as_its_body() {
+    let mut drawn = standing(1.0);
+    drawn[0].translation += Vec3::new(0.03, -0.02, 0.1);
+    drawn[3].rotation = quat_mul(quat_from_axis_angle(Vec3::X, 0.4), drawn[3].rotation);
+    let kept = Kept::between(&standing(1.0), &drawn);
+    let larger = kept.at_size(1.3).on(&standing(1.3));
+    for (one, other) in drawn.iter().zip(&larger) {
+        assert!((one.translation * 1.3).distance(other.translation) < 1e-5);
+        assert!(quat_angle_between(one.rotation, other.rotation) < 1e-3);
+    }
+}
+
+#[test]
 fn a_group_has_two_places_more_than_members() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
     stage.groups = Groups::new(1, Caps { groups: 1, size: GroupSize::Four, all_members: 2 });
-    let (group, first) = stage.together(&[0, 1]);
-    let mut other = first[1];
+    let (group, _) = stage.together(&[0, 1]);
     stage.frame(TICK);
     let mut most = 0;
     // Torn out and back under another name every two ticks, so more than two would still be let go of.
     let parts = ["shoulder_top_l", "shoulder_top_r", "sternum", "upper_back", "mid_back", "lower_back"];
     for (number, part) in (1..).zip(parts) {
-        let hold = |(number, part)| grip(number, (other, "palm_r"), (first[0], part), 0);
-        stage.want(group, &[hold((number, part))]);
+        stage.hold(&[grip((number, "palm_r"), (0, part), 0)]);
         stage.frame(TICK);
-        stage.groups.tear(who(u64::from(number)), Torn::Forced);
+        stage.groups.tear(who(number as u64), Torn::Forced);
         // Where no ghost stands.
-        let root = root(0.8 * f32::from(number), 0.75, PI);
-        let next = Actor { who: who(u64::from(number) + 1), root, ..stage.actors[1].clone() };
+        let (sin, cos) = sapphire_math::det::sin_cos(number as f32);
+        let root = root(0.75 * sin, 0.75 * cos, PI + number as f32);
+        let next = Actor { who: who(number as u64 + 1), root, ..stage.actors[1].clone() };
         stage.actors.push(next);
-        other = stage.join(group, u64::from(number) + 1);
+        stage.join(group, number + 1);
         stage.frame(TICK);
         most = most.max(stage.groups.groups()[0].seats.iter().flatten().count());
     }

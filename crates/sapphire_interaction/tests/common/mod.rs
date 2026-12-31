@@ -6,17 +6,17 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use sapphire_body::{AnchorId, Body, Frame, ProxyId, SegmentId};
-use sapphire_contact::{
-    Contact, ContactEnd, ContactFlags, ContactId, ContactKind, ContactLoad, ContactSpec, Endpoint,
-    GroupClock, GroupKey, MemberKey, Motion, Request, SupportMode,
-};
+use sapphire_contact::{ContactKind, GroupClock, Source};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate, sin_cos};
 
-use super::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Work};
+use super::{
+    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
+    NoHold, What, Who, Work,
+};
 
 #[path = "../../../sapphire_contact_solver/tests/common/mod.rs"]
 pub mod people;
@@ -46,8 +46,9 @@ pub struct Stage {
     pub work: Work,
     pub body: Arc<Body>,
     pub actors: Vec<Actor>,
-    /// Every event so far.
+    /// Every event so far, and all that was said of holds.
     pub events: Vec<GroupEvent>,
+    pub news: Vec<HoldEvent>,
     pub kept: Vec<(Who, Kept)>,
     /// How many ticks have gone by, of frames that everybody was posed in.
     ticks: u64,
@@ -82,6 +83,7 @@ impl Stage {
             actors: (0..).zip(places).map(actor).collect(),
             body,
             events: Vec::new(),
+            news: Vec::new(),
             kept: Vec::new(),
             ticks: 0,
         }
@@ -94,35 +96,47 @@ impl Stage {
         actor.drawn = actor.clip;
     }
 
-    /// Two who face each other and can shake hands, in a group and posed once. `far` is between them.
-    pub fn pair(far: f32) -> (Self, GroupKey, [MemberKey; 2]) {
-        let mut stage = Self::new(&[(0.0, 0.0, 0.0), (0.0, far, PI)]);
-        let (group, members) = stage.together(&[0, 1]);
-        stage.frame(TICK);
-        (stage, group, [members[0], members[1]])
+    /// Has people take hold of each other for a scene, as `contacts` say. They're named there by their numbers.
+    pub fn hold(&mut self, contacts: &[HoldContact]) -> HoldKey {
+        self.hold_by(Source::Authored, contacts).expect("a hold that can be had")
     }
 
-    /// A new group of those with these numbers.
-    pub fn together(&mut self, numbers: &[u64]) -> (GroupKey, Vec<MemberKey>) {
-        let group = self.groups.create_group().expect("room");
-        (group, numbers.iter().map(|&number| self.join(group, number)).collect())
+    pub fn hold_by(&mut self, by: Source, contacts: &[HoldContact]) -> Result<HoldKey, NoHold> {
+        let mut people: Vec<_> = contacts.iter().flat_map(|contact| [contact.from.0, contact.to.0]).collect();
+        people.sort_unstable();
+        people.dedup();
+        let place = |number: usize| people.iter().position(|&one| one == number).expect("they're in it");
+        let contacts = contacts.iter().map(|contact| HoldContact {
+            from: (place(contact.from.0), contact.from.1),
+            to: (place(contact.to.0), contact.to.1),
+            ..*contact
+        });
+        let hold = Hold::new(people.len(), contacts.collect()).expect("a hold");
+        let who: Vec<_> = people.iter().map(|&n| (self.actors[n].who, &self.actors[n].body)).collect();
+        self.groups.hold(&hold, &who, by)
     }
 
-    pub fn join(&mut self, group: GroupKey, number: u64) -> MemberKey {
-        let body = self.actors.get(number as usize).map_or(&self.body, |actor| &actor.body);
-        self.groups.add_member(group, who(number), body).expect("a place")
+    /// Has everybody stand in one group, like those do who hold each other now and then: by a hold of all of them that asks
+    /// for a hand's touch on itself, which moves nobody, and which whatever else needs that hand takes.
+    pub fn gather(&mut self) -> HoldKey {
+        let touch = HoldContact {
+            kind: ContactKind::Touch,
+            slide: 0.3,
+            ..grip((0, "hand_back_l"), (0, "fingertips_l"), 0)
+        };
+        let hold = Hold::new(self.actors.len(), vec![touch]).expect("a hold");
+        let everybody: Vec<_> = self.actors.iter().map(|actor| (actor.who, &actor.body)).collect();
+        self.groups.hold(&hold, &everybody, Source::Automatic).expect("room for all")
     }
 
-    pub fn want(&mut self, group: GroupKey, contacts: &[Request]) {
-        self.groups
-            .want(group, sapphire_contact::Source::Authored, contacts)
-            .expect("a list that can be had");
+    pub fn let_go(&mut self, hold: HoldKey) {
+        assert!(self.groups.let_go(hold), "it's over already");
     }
 
     /// One frame of `span` subticks.
     pub fn frame(&mut self, span: u64) {
         self.ticks += span / TICK;
-        let Self { groups, work, actors, events, kept, .. } = self;
+        let Self { groups, work, actors, events, news, kept, .. } = self;
         groups.settle(|who, left| kept.push((who, left)));
         for group in groups.groups() {
             pose(group, actors, span);
@@ -131,6 +145,11 @@ impl Stage {
         }
         groups.close();
         events.extend(groups.events());
+        news.extend(groups.hold_events());
+        // Whoever is in no group is drawn as their clip has them.
+        for actor in actors.iter_mut().filter(|actor| groups.seat(actor.who).is_none()) {
+            actor.drawn = actor.clip;
+        }
     }
 
     pub fn frames(&mut self, count: usize) {
@@ -146,7 +165,28 @@ impl Stage {
             }
             is_done
         });
-        ran.unwrap_or_else(|| panic!("never {what}: {:?}", self.events))
+        ran.unwrap_or_else(|| panic!("never {what}: {:?}, {:?}", self.news, self.events))
+    }
+
+    /// The ticks at which `what` was said of a hold.
+    pub fn told(&self, hold: HoldKey, what: HoldNews) -> Vec<u64> {
+        let is_it = |event: &&HoldEvent| (event.hold, event.what) == (hold, what);
+        self.news.iter().filter(is_it).map(|event| event.tick).collect()
+    }
+
+    /// All that was said of a hold, in order.
+    pub fn said(&self, hold: HoldKey) -> Vec<HoldNews> {
+        self.news.iter().filter(|event| event.hold == hold).map(|event| event.what).collect()
+    }
+
+    /// Whether the last that was said of a hold is that it has begun.
+    pub fn is_held(&self, hold: HoldKey) -> bool {
+        let last = self.news.iter().rfind(|event| event.hold == hold);
+        last.is_some_and(|event| event.what == HoldNews::Begun)
+    }
+
+    pub fn until_held(&mut self, hold: HoldKey) -> usize {
+        self.until("held", |stage| stage.is_held(hold))
     }
 
     /// How many ticks a group has run that has been there from the first frame on.
@@ -288,49 +328,23 @@ pub fn named(anchor: &str) -> AnchorId {
     AnchorId::named(anchor).expect("a standard anchor")
 }
 
-pub fn id(number: u16) -> ContactId {
-    ContactId::new(number).expect("a number")
-}
-
-/// The first holds the second, over `ticks` in and out.
-pub fn grip(number: u16, a: (MemberKey, &str), b: (MemberKey, &str), ticks: u16) -> Request {
-    let end = |(member, anchor)| ContactEnd::Anchor { member, anchor: named(anchor) };
-    let spec = ContactSpec {
-        id: id(number),
-        generation: 0,
-        a: end(a),
-        b: end(b),
+/// The first has the second, each by their number on the stage, over `ticks` in and out.
+pub fn grip(a: (usize, &str), b: (usize, &str), ticks: u16) -> HoldContact {
+    HoldContact {
+        from: (a.0, named(a.1)),
+        to: (b.0, named(b.1)),
         kind: ContactKind::Grip,
-        effector_end: Some(Endpoint::A),
-        support_modes: [SupportMode::Free; 2],
-        gap: 0.0,
-        tolerance: 0.0,
+        facing: false,
         slide: 0.0,
-        weight: ContactLoad::FULL,
-        priority: 0,
-        flags: ContactFlags::NONE,
-        breaks: None,
-    };
-    let contact = Contact::new(spec).expect("a contact");
-    Request { contact, motion: Motion::Ramp { ticks }, let_go_ticks: ticks, make_way_ticks: 0 }
+        comes: ticks,
+        goes: ticks,
+        required: true,
+    }
 }
 
-/// `request`, changed.
-pub fn but(request: Request, change: impl FnOnce(&mut ContactSpec)) -> Request {
-    let mut spec = *request.contact.spec();
-    change(&mut spec);
-    Request { contact: Contact::new(spec).expect("a contact"), ..request }
-}
-
-/// Right palm to right palm, facing each other: contact 1.
-pub fn handshake(members: [MemberKey; 2]) -> Request {
-    let hands = grip(1, (members[0], "palm_r"), (members[1], "palm_r"), 0);
-    but(hands, |spec| spec.flags = ContactFlags::ALIGN_NORMAL)
-}
-
-pub fn key(group: GroupKey, request: &Request) -> sapphire_contact::ContactKey {
-    let spec = request.contact.spec();
-    sapphire_contact::ContactKey { group, contact: spec.id, generation: spec.generation }
+/// The first two, right palm to right palm, facing each other.
+pub fn handshake() -> HoldContact {
+    HoldContact { facing: true, ..grip((0, "palm_r"), (1, "palm_r"), 0) }
 }
 
 /// A pose that nobody can read.

@@ -13,30 +13,30 @@ use sapphire_assets::mesh::SkinBind;
 use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint, RagdollProfile};
 use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_body::{AnchorId, Body, Joints, Physique, ProxyId, SegmentId};
-use sapphire_contact::{GroupKey, Source};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_ground::{Ground, GroundProp};
-use sapphire_interaction::{Torn, What};
+use sapphire_interaction::{Groups, Torn, What, Who};
 use sapphire_math::{Affine3A, Mat4, Quat, Transform, Vec3};
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_render::MeshHandle;
 use sapphire_render::quality::TierId;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 
-use super::JoinError;
+use super::{HoldError, Never, NotNow};
 use crate::Scene;
 use crate::anim_graph::{ClipTable, GraphScript, GraphShow};
 use crate::anim_levels::AnimPace;
 use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, Listed, RenderPose, SpringTurn};
-use crate::extract::RenderTransform;
+use crate::extract::{RenderMesh, RenderTransform};
 use crate::ik::{IkControls, IkDriver};
 use crate::lookdev::FigureJoints;
 use crate::ragdolls::{Blow, RagdollBed, RagdollDriver, RagdollSlots};
-use crate::scene::{Figure, handshake};
+use crate::scene::Figure;
+use crate::scene::joined::{Ending, HANDSHAKE, HoldEvent, HoldKey, HoldNews, Source};
 
 mod met;
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
@@ -50,6 +50,8 @@ const TURNS: AssetId = AssetId::from_bytes([8; 16]);
 const JOINTS: usize = SegmentId::COUNT + 3;
 const HAIR_END: usize = JOINTS - 1;
 const APART: f32 = 0.75;
+/// The stage's own character's.
+const BOUNDS: [[f32; 3]; 2] = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
 
 /// What a clip turns, by how much about which axis, to the one side at a quarter of its second and to the other at
 /// three.
@@ -185,7 +187,9 @@ fn driver(table: &ClipTable<'_>) -> GraphDriver {
     let springs = SpringBones::new(CharacterRig::read(&rig).expect("a valid rig"), &pose);
     let feet = [SegmentId::LeftFoot.index(), SegmentId::RightFoot.index()];
     let joints = FigureJoints::of_joints(&pose, SegmentId::Head.index(), 0.0, feet);
-    GraphDriver::new(GraphPlayer::new(Arc::new(binding), pose, 1), joints).with_springs(springs)
+    GraphDriver::new(GraphPlayer::new(Arc::new(binding), pose, 1), joints)
+        .with_springs(springs)
+        .with_mesh_body(Some(body()))
 }
 
 type Everyone = QueryState<(
@@ -229,8 +233,11 @@ struct Stage {
 impl Stage {
     /// Pairs who face each other, far from the other pairs. Nobody is in a group.
     fn pairs(turns: Turns<'_>, pairs: usize) -> Self {
+        Self::pairs_in(Scene::new(BOUNDS, false), turns, pairs)
+    }
+
+    fn pairs_in(mut scene: Scene, turns: Turns<'_>, pairs: usize) -> Self {
         let clip = clip(turns);
-        let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
         let query = scene.world_mut().query();
         let mut stage = Self {
             scene,
@@ -265,22 +272,39 @@ impl Stage {
 
     /// Two who shake hands, and have for a second.
     fn shaking(turns: Turns<'_>) -> Self {
-        let mut stage = Self::pairs(turns, 1);
-        stage.frames(3, 1.0);
-        stage.shake(0, 1);
-        stage.frames(60, 1.0);
-        assert!(stage.hands(0, 1) < 0.005, "{} m apart", stage.hands(0, 1));
-        stage
+        Self::shaking_by(turns).0
     }
 
-    /// Joins two and has them shake hands.
-    fn shake(&mut self, a: usize, b: usize) -> GroupKey {
-        let group = self.scene.groups_mut().expect("no frame has them").create_group().expect("room");
-        let members = [a, b]
-            .map(|who| self.scene.join(group, self.people[who].entity, &self.body).expect("they may join"));
-        let groups = self.scene.groups_mut().expect("no frame has them");
-        groups.want(group, Source::Authored, &[handshake(members)]).expect("a list that can be had");
-        group
+    fn shaking_by(turns: Turns<'_>) -> (Self, HoldKey) {
+        let mut stage = Self::pairs(turns, 1);
+        stage.frames(3, 1.0);
+        let hold = stage.shake(0, 1);
+        stage.frames(60, 1.0);
+        assert!(stage.hands(0, 1) < 0.005, "{} m apart", stage.hands(0, 1));
+        (stage, hold)
+    }
+
+    /// Has two shake hands.
+    fn shake(&mut self, a: usize, b: usize) -> HoldKey {
+        self.try_to_shake(a, b).expect("they may")
+    }
+
+    fn try_to_shake(&mut self, a: usize, b: usize) -> Result<HoldKey, HoldError> {
+        let who = [a, b].map(|who| self.people[who].entity);
+        self.scene.hold(HANDSHAKE, &who, Source::Authored)
+    }
+
+    fn groups(&mut self) -> &mut Groups {
+        self.scene.joins().expect("somebody has held somebody").groups_mut()
+    }
+
+    fn who(&self, who: usize) -> Option<Who> {
+        self.scene.world().get::<GraphDriver>(self.people[who].entity)?.who()
+    }
+
+    fn tear(&mut self, who: usize, why: Torn) {
+        let who = self.who(who).expect("in a group");
+        self.groups().tear(who, why);
     }
 
     /// One frame, `span` ticks after the last.
@@ -376,13 +400,12 @@ impl Stage {
     }
 
     fn is_in(&mut self, who: usize) -> bool {
-        let Some(who) = self.scene.who(self.people[who].entity) else { return false };
-        self.scene.groups_mut().is_some_and(|groups| groups.seat(who).is_some())
+        self.who(who).is_some_and(|who| self.groups().seat(who).is_some())
     }
 
     /// How somebody left in the last frame, if anybody did.
-    fn left(&self) -> Option<Option<Torn>> {
-        self.scene.group_events().iter().find_map(|event| match event.what {
+    fn left(&mut self) -> Option<Option<Torn>> {
+        self.groups().events().iter().find_map(|event| match event.what {
             What::Left(.., torn) => Some(torn),
             _ => None,
         })
@@ -403,11 +426,22 @@ impl Stage {
     }
 }
 
+/// Stands two people in `scene` and has them take hands.
+#[cfg(feature = "dev")]
+pub(crate) fn two_hold_hands(scene: &mut Scene) -> HoldKey {
+    let theirs = std::mem::replace(scene, Scene::new(BOUNDS, false));
+    let mut stage = Stage::pairs_in(theirs, SWAYS, 1);
+    stage.frame(1.0);
+    let hold = stage.shake(0, 1);
+    *scene = stage.scene;
+    hold
+}
+
 /// A point that moves farther in a tick, beyond the clip's own motion, is seen to jump.
-const JUMP: f32 = 0.075;
+const JUMP: f32 = 0.055;
 
 /// Whoever is in no group is drawn to the bit as if there were none, and a frame of theirs takes nothing from the heap.
-/// Nothing is made for groups until somebody asks.
+/// Nothing is made for groups until somebody holds somebody.
 #[test]
 fn without_a_group_jobs_allocations_and_bytes_are_the_same() {
     let [mut without, mut beside] = [(); 2].map(|()| Stage::pairs(SWAYS, 2));
@@ -424,13 +458,13 @@ fn without_a_group_jobs_allocations_and_bytes_are_the_same() {
         for who in [0, 1] {
             assert_eq!(without.drawn(who), beside.drawn(who), "frame {frame}");
         }
-        assert_eq!(without.scene.who(without.people[0].entity), None);
+        assert_eq!(without.who(0), None);
     }
     assert!(beside.hands(2, 3) < 0.005 && without.hands(2, 3) > 0.1);
     if sapphire_core::alloc::PER_THREAD_COUNTS {
         assert_eq!(allocations, [0; 2]);
     }
-    assert!(without.scene.group_events().is_empty());
+    assert!(without.scene.joins().is_none());
 }
 
 /// The hands are taken and stay within 5 mm at any frame rate, while both sway and while they walk side on.
@@ -459,24 +493,47 @@ fn a_handshake_holds_at_30_60_and_144() {
     }
 }
 
-/// Groups share nothing, so what's drawn is the same to the bit whether they're solved in jobs or one after another.
+/// Groups share nothing but the memory that they're solved in, one after the other. So what's drawn is the same to the bit
+/// whichever order that is, with whom, in how many jobs, and also alone.
 #[test]
-fn groups_in_jobs_draw_the_same() {
-    let [mut one, mut many] = [false, true].map(|jobs| {
+fn groups_that_take_turns_draw_the_same() {
+    let play = |works: usize, jobs: bool, pairs: &[usize]| {
         let mut stage = Stage::pairs(SWAYS, 4);
         stage.scene.set_anim_jobs(jobs);
         stage.frame(1.0);
-        (0..4).for_each(|pair| _ = stage.shake(2 * pair, 2 * pair + 1));
-        stage
-    });
-    for _ in 0..60 {
-        one.frame(1.0);
-        many.frame(1.0);
-        for who in 0..8 {
-            assert_eq!(one.drawn(who), many.drawn(who));
+        pairs.iter().for_each(|pair| _ = stage.shake(2 * pair, 2 * pair + 1));
+        stage.scene.joins().expect("somebody has held somebody").caps.works = works;
+        let drawn: Vec<_> = (0..60)
+            .map(|_| {
+                stage.frame(1.0);
+                (0..8).map(|who| stage.drawn(who)).collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(pairs.iter().all(|pair| stage.hands(2 * pair, 2 * pair + 1) < 0.005));
+        let made = stage.scene.joins().expect("still there").works.len();
+        assert_eq!(made, works.min(pairs.len()), "{pairs:?}");
+        drawn
+    };
+    let all = play(1, false, &[0, 1, 2, 3]);
+    for (works, pairs) in [(1, [3, 1, 0, 2]), (2, [0, 1, 2, 3]), (2, [3, 1, 0, 2]), (4, [0, 1, 2, 3])] {
+        for jobs in [false, true] {
+            assert!(play(works, jobs, &pairs) == all, "{works} at once, {pairs:?}, jobs {jobs}");
         }
     }
-    assert!((0..4).all(|pair| many.hands(2 * pair, 2 * pair + 1) < 0.005));
+    let alone = |drawn: &[Vec<Vec<[u32; 12]>>], pair: usize| {
+        drawn.iter().map(|all| all[2 * pair..2 * pair + 2].to_vec()).collect::<Vec<_>>()
+    };
+    for works in [1, 2] {
+        let three = play(works, true, &[0, 2, 3]);
+        assert!([0, 2, 3].iter().all(|&pair| alone(&three, pair) == alone(&all, pair)), "{works} at once");
+        assert!(alone(&play(works, true, &[2]), 2) == alone(&all, 2), "{works} at once, one alone");
+    }
+}
+
+/// As the plan's memory has it: every group of a tier takes its turn in the same.
+#[test]
+fn a_tier_has_memory_for_one_solve() {
+    assert!(TierId::ALL.iter().all(|&tier| super::caps(tier).works == 1));
 }
 
 fn fall() -> RagdollDriver {
@@ -591,7 +648,7 @@ fn whoever_is_drawn_smaller_holds_and_is_held_as_well() {
         };
         let stood = foot(&stage);
         assert!(stage.hands(0, 1) > 0.1, "they never had to reach");
-        let group = stage.shake(0, 1);
+        stage.shake(0, 1);
         stage.frames(40, 1.0);
         for _ in 0..60 {
             stage.frame(1.0);
@@ -600,15 +657,13 @@ fn whoever_is_drawn_smaller_holds_and_is_held_as_well() {
             let slid = foot(&stage).distance(stood);
             assert!(slid < 0.005, "slid by {slid} m, person {small} the smaller");
         }
-        // Out and in again, they have the same body, and what's left of the last hold, so they don't jump. The other one
-        // does, at any size: a group drops somebody's ghost as they come back, and with it the hand that still lets go.
-        let entity = stage.people[small].entity;
-        let who = stage.scene.who(entity).expect("in a group");
-        stage.scene.groups_mut().expect("there").tear(who, Torn::Forced);
+        // Out and in again, they have the same body, and what's left of the last hold, so nobody jumps: not them, and not
+        // whoever still lets go of them. The group drops their ghost as they come back.
+        stage.tear(small, Torn::Forced);
         let jump = stage.farthest(&[0, 1], 3);
         assert!(!stage.is_in(small));
-        stage.scene.join(group, entity, &stage.body).expect("room for one");
-        let jump = jump.max(stage.farthest(&[small], 20));
+        stage.shake(0, 1);
+        let jump = jump.max(stage.farthest(&[0, 1], 20));
         assert!(jump < JUMP, "{jump} m in a tick");
     }
 }
@@ -624,13 +679,31 @@ fn whoever_grows_is_out() {
         assert_eq!(stage.left(), Some(Some(Torn::Forced)));
         assert!(!stage.is_in(0) && stage.is_in(1));
         stage.frames(40, 1.0);
-        let group = stage.scene.groups_mut().expect("there").create_group().expect("room");
-        let came = stage.scene.join(group, stage.people[0].entity, &stage.body);
+        let came = stage.try_to_shake(0, 1);
         if root.x_axis.x == root.y_axis.y {
             assert!(came.is_ok(), "{came:?}");
         } else {
-            assert_eq!(came, Err(JoinError::NoSize));
+            assert_eq!(came, Err(NotNow::NoSize.into()));
         }
+    }
+}
+
+/// Whoever is another size at once comes back so while the hand on them still lets go, alone or with the other, and
+/// nobody jumps by it.
+#[test]
+fn whoever_comes_back_at_another_size_makes_nobody_jump() {
+    for both_leave in [false, true] {
+        let mut stage = Stage::shaking(SWAYS);
+        stage.people[0].root *= Mat4::from_scale(Vec3::splat(1.1));
+        let mut most = stage.farthest(&[1], 1);
+        assert_eq!(stage.left(), Some(Some(Torn::Forced)));
+        most = most.max(stage.farthest(&[0, 1], 2));
+        if both_leave {
+            stage.tear(1, Torn::Forced);
+        }
+        stage.shake(0, 1);
+        most = most.max(stage.farthest(&[0, 1], 30));
+        assert!(most < JUMP, "{most} m in a tick, and both had left: {both_leave}");
     }
 }
 
@@ -659,8 +732,8 @@ fn a_pulled_members_feet_stay() {
 /// How somebody leaves in the middle of a hold.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Leaves {
-    /// Told to, by the game.
-    Parts,
+    /// The game ends their hold.
+    LetsGo,
     /// Something else moves them now.
     Forced,
     /// They stand somewhere else at once.
@@ -679,23 +752,23 @@ enum Leaves {
 #[test]
 fn each_way_out_of_a_hold() {
     use Leaves::*;
-    for way in [Parts, Forced, Jumps, Rewinds, Dies, SwapsBody, StartsOver] {
-        let mut stage = Stage::shaking(SWAYS);
+    for way in [LetsGo, Forced, Jumps, Rewinds, Dies, SwapsBody, StartsOver] {
+        let (mut stage, hold) = Stage::shaking_by(SWAYS);
         let entity = stage.people[0].entity;
-        let who = stage.scene.who(entity).expect("in a group");
         // Who is still drawn from where they were.
         let mut watched = vec![0, 1];
         let torn = match way {
-            Parts => {
-                stage.scene.groups_mut().expect("there").part(who);
+            LetsGo => {
+                assert!(stage.scene.let_go(hold));
                 None
             }
             Forced => {
-                stage.scene.groups_mut().expect("there").tear(who, Torn::Forced);
+                stage.tear(0, Torn::Forced);
                 Some(Torn::Forced)
             }
             Jumps => {
                 stage.people[0].cut = true;
+                stage.people[0].root.w_axis += Vec3::new(6.0, 0.0, 3.0).extend(0.0);
                 watched = vec![1];
                 Some(Torn::Moved)
             }
@@ -719,17 +792,24 @@ fn each_way_out_of_a_hold() {
             }
             StartsOver => {
                 stage.scene.start_run_over();
-                assert!(stage.scene.groups_mut().is_some_and(|groups| groups.groups().is_empty()));
+                assert!(stage.groups().groups().is_empty());
                 watched = Vec::new();
                 None
             }
         };
         let mut left = None;
+        let mut said = Vec::new();
         let mut most = 0.0_f32;
         for _ in 0..60 {
             most = most.max(stage.farthest(&watched, 1));
             left = left.or(stage.left());
+            said.extend_from_slice(stage.scene.hold_events());
         }
+        let said: Vec<_> = said.into_iter().map(|HoldEvent { hold, what, .. }| (hold, what)).collect();
+        let ending = if way == LetsGo { Ending::LetGo } else { Ending::Left };
+        let ended = (way != StartsOver).then_some((hold, HoldNews::Ended(ending)));
+        assert_eq!(said, Vec::from_iter(ended), "{way:?}");
+        assert!(!stage.scene.let_go(hold), "{way:?}: it's over already");
         assert!(most < JUMP, "{way:?}: {most} m in a tick");
         assert_eq!(left, (way != StartsOver).then_some(torn), "{way:?}");
         // The one who is left may be in the group by themselves. Whoever went is in none, and drawn by their clip
@@ -761,11 +841,17 @@ fn nobody_reaches_after_whoever_is_stood_elsewhere() {
     assert!(last > 0.1, "it never had to reach");
     stage.people.iter_mut().for_each(|person| person.pace = AnimPace::Hold { off_screen: false });
     stage.frame(1.0);
+    alone.frame(1.0);
     stage.people[0].root.w_axis += Vec3::new(6.0, 0.0, 3.0).extend(0.0);
     stage.people[0].cut = true;
-    for frame in 0..20 {
+    for frame in 0..24 {
+        // Posed every fourth, as those far off are.
+        let is_posed = frame % 4 == 3;
+        let pace = if is_posed { AnimPace::FULL } else { AnimPace::Hold { off_screen: false } };
+        (stage.people[1].pace, alone.people[1].pace) = (pace, pace);
+        alone.frame(1.0);
         let most = stage.farthest(&[1], 1);
-        assert!(most < JUMP, "{most} m in frame {frame}");
+        assert!(most < if is_posed { 4.0 * JUMP } else { JUMP }, "{most} m in frame {frame}");
         assert_eq!(stage.left(), (frame == 0).then_some(Some(Torn::Moved)));
         let now = off(&stage, &alone);
         assert!(now < last + 0.005, "{now} m from its clip in frame {frame}, and {last} before");
@@ -828,12 +914,11 @@ fn whoever_lies_still_leads_nobody() {
     }
 }
 
-/// A group's time goes on while nobody looks, so whoever is told to part has left by the time somebody does.
+/// A group's time goes on while nobody looks, so whoever lets go has left by the time somebody does.
 #[test]
-fn whoever_is_out_of_sight_still_parts() {
-    let mut stage = Stage::shaking(SWAYS);
-    let who = stage.scene.who(stage.people[0].entity).expect("in a group");
-    stage.scene.groups_mut().expect("there").part(who);
+fn whoever_is_out_of_sight_still_leaves() {
+    let (mut stage, hold) = Stage::shaking_by(SWAYS);
+    stage.scene.let_go(hold);
     stage.people.iter_mut().for_each(|person| person.pace = AnimPace::Hold { off_screen: true });
     let gone = (0..40).find(|_| {
         stage.frame(1.0);
@@ -842,12 +927,35 @@ fn whoever_is_out_of_sight_still_parts() {
     assert!(gone.is_some(), "still there after 40 ticks");
 }
 
+/// Somebody far off leaves between two poses. What they keep of the hold begins to fade when they left, not when they
+/// were last posed.
+#[test]
+fn whoever_leaves_unposed_still_has_a_whole_way_home() {
+    let mut stage = Stage::shaking(SWAYS);
+    let mut alone = Stage::pairs(SWAYS, 1);
+    alone.frames(63, 1.0);
+    let off = |stage: &Stage, alone: &Stage| stage.palm(0).distance(alone.palm(0));
+    let held = off(&stage, &alone);
+    for pace in [AnimPace::Hold { off_screen: false }, AnimPace::FULL] {
+        let frames = if pace.updates() { 1 } else { 12 };
+        for stage in [&mut stage, &mut alone] {
+            stage.people.iter_mut().for_each(|person| person.pace = pace);
+        }
+        if pace.updates() {
+            stage.tear(0, Torn::Forced);
+        }
+        stage.frames(frames, 1.0);
+        alone.frames(frames, 1.0);
+    }
+    let now = off(&stage, &alone);
+    assert!(held > 0.1 && now > held - JUMP, "{held} m from their clip, and {now} a tick later");
+}
+
 /// Somebody who has left and is stood elsewhere before what they kept has faded is drawn by their clip there at once.
 #[test]
 fn nothing_is_kept_of_a_hold_elsewhere() {
     let mut stage = Stage::shaking(SWAYS);
-    let who = stage.scene.who(stage.people[0].entity).expect("in a group");
-    stage.scene.groups_mut().expect("there").tear(who, Torn::Forced);
+    stage.tear(0, Torn::Forced);
     let mut alone = Stage::pairs(SWAYS, 1);
     alone.frames(63, 1.0);
     let off = [&mut stage, &mut alone].map(|stage| {
@@ -939,23 +1047,25 @@ fn soles_stand_where_ik_has_them() {
 fn the_look_dev_character_leaves_as_it_falls() {
     let clip = clip(SWAYS);
     let table = ClipTable::new(0, [(TURNS, Clip::read(&clip).ok())].into_iter());
-    let bounds = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
-    let mut scene = Scene::with_character(MeshHandle::from_raw(0), bounds, false);
+    let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
     scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
     scene.stand_on(&RagdollBed::Floor.world());
     scene.fall_on_defeat(fall());
-    scene.add_partner(driver(&table), &body()).expect("they're alike");
-    let who = scene.who(scene.character()).expect("in a group");
-    let left = (0..40).find_map(|_| {
+    scene.add_partner(driver(&table)).expect("they're alike");
+    scene.animate_graph(&table, 1.0);
+    let both = {
+        let mut everybody = scene.world_mut().query_filtered::<Entity, With<GraphDriver>>();
+        everybody.iter(scene.world()).collect::<Vec<_>>()
+    };
+    let hold = scene.hold(HANDSHAKE, &both, Source::Authored).expect("they may");
+    let over = (0..40).find_map(|_| {
         scene.step();
         scene.animate_graph(&table, 1.0);
-        let left = scene.group_events().iter().find_map(|event| match event.what {
-            What::Left(_, who, why) => Some((who, why)),
-            _ => None,
-        });
-        left.map(|left| (left, scene.anim_stats().ragdolls))
+        let is_over = |event: &&HoldEvent| event.what == HoldNews::Ended(Ending::Left);
+        let over = scene.hold_events().iter().find(is_over)?.hold;
+        Some((over, scene.anim_stats().ragdolls))
     });
-    assert_eq!(left, Some(((who, Some(Torn::Fell)), 1)), "with the frame it falls in");
+    assert_eq!(over, Some((hold, 1)), "with the frame it falls in");
 }
 
 /// Somebody new whose clock isn't known yet owes nothing for the time before it is.
@@ -963,8 +1073,7 @@ fn the_look_dev_character_leaves_as_it_falls() {
 fn a_clock_begins_when_it_is_first_told() {
     let mut stage = Stage::shaking(SWAYS);
     stage.scene.start_run_over();
-    let group = stage.scene.groups_mut().expect("there").create_group().expect("room");
-    stage.scene.join(group, stage.people[0].entity, &stage.body).expect("they may join");
+    stage.shake(0, 1);
     let entity = stage.people[0].entity;
     let mut driver = stage.scene.world_mut().get_mut::<GraphDriver>(entity).expect("spawned");
     let spans = [None, Some(5000.0), None, Some(5001.0), Some(5001.5)];
@@ -973,76 +1082,198 @@ fn a_clock_begins_when_it_is_first_told() {
     assert_eq!(spans, [0, 0, 0, tick, tick / 2]);
 }
 
-/// A copy of somebody isn't in their group, and nobody can bring a body that isn't theirs.
+/// Who can take hold of others, and who can't yet or ever. With an error nothing has changed.
 #[test]
-fn who_may_join() {
+fn who_may_hold() {
     let mut stage = Stage::shaking(SWAYS);
-    let copy = stage.scene.world().get::<GraphDriver>(stage.people[0].entity).expect("spawned").clone();
-    assert_eq!(copy.who(), None);
-    stage.spawn(Mat4::from_translation(Vec3::X * 5.0), 0.0);
-    let (new, nobody) = (stage.people[2].entity, stage.scene.world_mut().spawn_empty().id());
-    let body = Arc::clone(&stage.body);
-    let group = stage.scene.groups_mut().expect("there").create_group().expect("room");
-    assert_eq!(stage.scene.join(group, nobody, &body), Err(JoinError::NoGraph));
-    assert_eq!(stage.scene.join(group, new, &Arc::new(people::person(1.0))), Err(JoinError::OtherBody));
-    let taken = stage.scene.join(group, stage.people[0].entity, &body);
-    assert!(matches!(taken, Err(JoinError::Group(sapphire_interaction::GroupError::AlreadyInGroup(_)))));
-    assert!(stage.scene.join(group, new, &body).is_ok());
+    let world = stage.scene.world();
+    let copy = world.get::<GraphDriver>(stage.people[0].entity).expect("spawned").clone();
+    assert_eq!(copy.who(), None, "a copy is in no group");
+    stage.spawn(Mat4::from_translation(Vec3::X * 0.8), 0.0);
+    let nobody = stage.scene.world_mut().spawn_empty().id();
+    let [one, two, new] = [0, 1, 2].map(|who| stage.people[who].entity);
+    let hold = |stage: &mut Stage, how, who: &[Entity]| stage.scene.hold(how, who, Source::Runtime);
+    let is_not_drawn = Err(NotNow::NotDrawn.into());
+    assert_eq!(hold(&mut stage, HANDSHAKE, &[one, nobody]), is_not_drawn);
+    assert_eq!(hold(&mut stage, HANDSHAKE, &[one, new]), is_not_drawn, "before they are");
+    stage.scene.world_mut().despawn(nobody);
+    assert_eq!(hold(&mut stage, HANDSHAKE, &[one, nobody]), Err(Never::Gone.into()));
+    assert_eq!(hold(&mut stage, Name::new("a dance"), &[one, two]), Err(Never::NoSuchHold.into()));
+    for who in [&[one][..], &[one, one], &[one, two, one]] {
+        assert_eq!(hold(&mut stage, HANDSHAKE, who), Err(Never::WrongPeople.into()));
+    }
+    stage.frame(1.0);
+    let mut without = stage.scene.world_mut().get_mut::<GraphDriver>(new).expect("spawned");
+    let body = without.mesh_body.take();
+    assert_eq!(hold(&mut stage, HANDSHAKE, &[one, new]), Err(Never::NoBody.into()));
+    assert!(!stage.is_in(2) && stage.groups().groups().len() == 1);
+    stage.scene.world_mut().get_mut::<GraphDriver>(new).expect("spawned").mesh_body = body;
+    // The third comes to the two, and what's asked for last has the hand.
+    hold(&mut stage, HANDSHAKE, &[one, new]).expect("they may");
+    assert!(stage.is_in(2) && stage.groups().groups().len() == 1);
+    stage.frames(60, 1.0);
+    assert!(stage.hands(0, 2) < 0.005 && stage.hands(0, 1) > 0.05);
+}
+
+/// Whoever was stood elsewhere out of sight, or falls, can't be held yet: they'd be torn out of it with every frame. A wish
+/// that's made again and again has them as soon as they're drawn there.
+#[test]
+fn whoever_isnt_drawn_where_they_are_waits() {
+    let mut stage = Stage::pairs(SWAYS, 1);
+    let away = AnimPace::Hold { off_screen: true };
+    stage.people[1].pace = away;
+    stage.frames(3, 1.0);
+    assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()), "they were never posed");
+    stage.people[1].pace = AnimPace::FULL;
+    stage.frames(3, 1.0);
+    (stage.people[1].cut, stage.people[1].pace) = (true, away);
+    for _ in 0..5 {
+        stage.frame(1.0);
+        assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));
+    }
+    stage.people[1].pace = AnimPace::FULL;
+    stage.frame(1.0);
+    assert!(!stage.people[1].cut);
+    stage.shake(0, 1);
+    stage.frames(3, 1.0);
+    assert!(stage.is_in(1));
+
+    let mut ragdoll = fall();
+    ragdoll.ask(Blow::default());
+    assert!(ragdoll.take_slot(&mut stage.slots));
+    stage.people[1].fall = Some(ragdoll);
+    stage.frame(1.0);
+    assert_eq!(stage.left(), Some(Some(Torn::Fell)));
+    assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));
+}
+
+/// An entity that's put away and stood up as somebody else, all between two frames, is no longer who was in the hold.
+#[test]
+fn whoever_comes_back_from_the_spares_is_in_no_group() {
+    let mesh = RenderMesh(MeshHandle::from_raw(0));
+    let mut stage = Stage::pairs(SWAYS, 1);
+    for person in &stage.people {
+        stage.scene.world_mut().entity_mut(person.entity).insert(mesh);
+    }
+    stage.frames(3, 1.0);
+    let hold = stage.shake(0, 1);
+    stage.frames(40, 1.0);
+    stage.scene.world_mut().clear_trackers();
+    // A new renderer has the same mesh under another handle, and that's nobody else.
+    let mut entity = stage.scene.world_mut().entity_mut(stage.people[0].entity);
+    entity.insert(RenderMesh(MeshHandle::from_raw(1)));
+    stage.frame(1.0);
+    assert!(stage.is_in(0) && stage.scene.hold_events().is_empty());
+    let mut entity = stage.scene.world_mut().entity_mut(stage.people[0].entity);
+    entity.remove::<RenderMesh>();
+    entity.insert(mesh);
+    // Before anybody has looked they aren't taken for the old one either.
+    assert_eq!(stage.try_to_shake(1, 0), Err(NotNow::NotDrawn.into()));
+    stage.frame(1.0);
+    assert!(!stage.is_in(0));
+    let said: Vec<_> = stage.scene.hold_events().iter().map(|event| (event.hold, event.what)).collect();
+    assert_eq!(said, [(hold, HoldNews::Ended(Ending::Left))]);
+}
+
+/// A hold that's asked for anew in every frame, by whoever knows no better, brings the hands together all the same: the
+/// clocks of those who are in go on.
+#[test]
+fn a_hold_renewed_in_every_frame_stops_no_clock() {
+    let mut stage = Stage::pairs(SWAYS, 1);
+    stage.frames(3, 1.0);
+    let mut hold = stage.shake(0, 1);
+    for _ in 0..60 {
+        stage.frame(1.0);
+        let next = stage.shake(0, 1);
+        assert!(stage.scene.let_go(hold));
+        hold = next;
+    }
+    assert!(stage.hands(0, 1) < 0.1, "{} m", stage.hands(0, 1));
 }
 
 /// The groups are the frame's from its list to its finish: nobody comes or goes then, and none are made in their place.
 #[test]
-fn nobody_joins_midway() {
+fn nobody_takes_hold_midway() {
     let mut stage = Stage::shaking(SWAYS);
-    let (body, entity) = (Arc::clone(&stage.body), stage.people[0].entity);
-    let who = stage.scene.who(entity).expect("in a group");
-    let (group, _) = stage.scene.groups_mut().and_then(|groups| groups.seat(who)).expect("in a group");
+    let who = [0, 1].map(|who| stage.people[who].entity);
+    let is_midway = |scene: &mut Scene| {
+        assert_eq!(scene.hold(HANDSHAKE, &who, Source::Authored), Err(NotNow::Midway.into()));
+    };
     stage.scene.pose_frame(
         &mut (),
         |(), _, _| false,
+        |scene, (), _| is_midway(scene),
         |scene, (), _| {
-            assert!(scene.groups_mut().is_some(), "a pass that lists may still say who holds whom")
+            is_midway(scene);
+            assert!(scene.joins().is_none(), "none in their place");
         },
-        |scene, (), _| {
-            assert!(scene.groups_mut().is_none());
-            assert_eq!(scene.join(group, entity, &body), Err(JoinError::Midway));
-        },
-        |scene, (), _| assert!(scene.groups_mut().is_some()),
+        |scene, (), _| is_midway(scene),
     );
+    assert!(stage.scene.joins().is_some());
 }
 
-/// Another tier's caps come once nobody is in a group, and no key of a group from before then fits one after it.
+/// Ended there, a hold would go on, and whoever has forgotten its key by then can't end it any more.
+#[cfg(debug_assertions)]
+#[test]
+fn nobody_lets_go_midway() {
+    for ends in
+        [|scene: &mut Scene, hold| _ = scene.let_go(hold), |scene: &mut Scene, _| scene.start_run_over()]
+    {
+        let mut stage = Stage::pairs(SWAYS, 1);
+        stage.frames(3, 1.0);
+        let hold = stage.shake(0, 1);
+        let mut frame = || {
+            stage.scene.pose_frame(
+                &mut (),
+                |(), _, _| false,
+                |_, (), _| {},
+                |scene, (), _| ends(scene, hold),
+                |_, (), _| {},
+            );
+        };
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame)).expect_err("it's caught");
+        let what = caught.downcast_ref::<String>().expect("words");
+        assert!(what.contains("end it between frames"), "{what}");
+    }
+}
+
+/// Another tier's caps come once nobody is in a group, and no key of a hold from before then fits one after it.
 #[test]
 fn a_tiers_caps_wait_for_the_last_group() {
-    let mut stage = Stage::shaking(SWAYS);
-    let old = stage.scene.groups_mut().expect("there").groups()[0].key();
+    let mut stage = Stage::pairs(SWAYS, 3);
+    stage.frames(3, 1.0);
+    let old = stage.shake(0, 1);
     stage.scene.set_motion_tier(TierId::MobileLow);
-    assert!(stage.scene.groups_mut().expect("there").create_group().is_ok(), "still the old tier's");
+    stage.shake(2, 3);
+    stage.frame(1.0);
     stage.scene.start_run_over();
-    let groups = stage.scene.groups_mut().expect("there");
-    let new = groups.create_group().expect("one");
-    assert!(new != old && groups.create_group().is_err(), "one at a time on that tier");
+    let new = stage.shake(0, 1);
+    assert_ne!(new, old);
+    assert!(!stage.scene.let_go(old));
+    assert_eq!(stage.try_to_shake(2, 3), Err(NotNow::NoRoom.into()), "one group on that tier");
     assert!(stage.moves(5), "somebody is held for a group that isn't there any more");
 }
 
-/// The last one leaves on another tier, and the game asks for the groups with every step, before the next frame has told
+/// The last ones leave on another tier, and the game asks for a hold with every step, before the next frame has told
 /// anybody. Everyone goes on moving, and what happened last is still there to read.
 #[test]
 fn whoever_leaves_as_the_tier_changes_goes_on() {
-    let mut stage = Stage::shaking(SWAYS);
+    let mut stage = Stage::pairs(SWAYS, 2);
+    stage.frames(3, 1.0);
+    let hold = stage.shake(0, 1);
+    stage.frames(60, 1.0);
     stage.scene.set_motion_tier(TierId::MobileLow);
-    let whos = [0, 1].map(|who| stage.scene.who(stage.people[who].entity).expect("in a group"));
-    whos.into_iter().for_each(|who| stage.scene.groups_mut().expect("there").part(who));
+    assert!(stage.scene.let_go(hold));
     let mut ended = 0;
     for _ in 0..60 {
         assert!(stage.moves(1), "somebody stands still");
-        assert!(stage.scene.groups_mut().is_some());
-        let events = stage.scene.group_events();
-        ended += events.iter().filter(|event| event.what == What::GroupEnded).count();
+        assert_eq!(stage.try_to_shake(0, 0), Err(Never::WrongPeople.into()));
+        ended += stage.groups().events().iter().filter(|event| event.what == What::GroupEnded).count();
     }
     assert_eq!(ended, 1);
-    let groups = stage.scene.groups_mut().expect("there");
-    assert!(groups.create_group().is_ok() && groups.create_group().is_err(), "the new tier's one");
+    stage.shake(0, 1);
+    assert_eq!(stage.try_to_shake(2, 3), Err(NotNow::NoRoom.into()), "the new tier's one");
 }
 
 /// The look-dev scene: the script has the two take hands and let go, and whatever else the character plays, the
@@ -1052,10 +1283,6 @@ fn the_look_dev_pair_shakes_hands_and_lets_go() {
     let clip = clip(SWAYS);
     let table = ClipTable::new(0, [(TURNS, Clip::read(&clip).ok())].into_iter());
     let body = body();
-    let bounds = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
-    let mut scene = Scene::with_character(MeshHandle::from_raw(0), bounds, false);
-    scene.play_graph(driver(&table), GraphShow::new(GraphScript::Handshake));
-    scene.add_partner(driver(&table), &body).expect("they're alike");
     let palm = body.anchor(AnchorId::named("palm_r").expect("its name")).expect("everybody's");
     let palms = |scene: &mut Scene| {
         let mut drawn = scene.world_mut().query::<(&GraphDriver, &RenderTransform)>();
@@ -1068,16 +1295,30 @@ fn the_look_dev_pair_shakes_hands_and_lets_go() {
             .collect();
         palms
     };
-    let mut apart = Vec::new();
-    for _ in 0..200 {
-        scene.step();
-        scene.animate_graph(&table, 1.0);
-        let &[a, b] = &palms(&mut scene)[..] else { panic!("there are two") };
-        apart.push(a.distance(b));
+    // A new run has no holds. Nor has somebody new, who isn't drawn yet as they're asked for theirs.
+    let start_over: &dyn Fn(&mut Scene) = &Scene::start_run_over;
+    let another = |scene: &mut Scene| scene.add_partner(driver(&table)).expect("they're alike");
+    for start_anew in [start_over, &another] {
+        let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+        scene.play_graph(driver(&table), GraphShow::new(GraphScript::Handshake));
+        scene.add_partner(driver(&table)).expect("they're alike");
+        let mut apart = Vec::new();
+        for frame in 0..200 {
+            if frame == 80 {
+                // They take hands again.
+                start_anew(&mut scene);
+            }
+            scene.step();
+            scene.animate_graph(&table, 1.0);
+            let &[a, b] = &palms(&mut scene)[..] else { panic!("there are two") };
+            apart.push(a.distance(b));
+        }
+        assert!(apart[..18].iter().all(|&apart| apart > 0.2), "not yet");
+        assert!(apart[60..80].iter().all(|&apart| apart < 0.005), "{:?}", &apart[60..80]);
+        assert!(apart[80..90].iter().any(|&apart| apart > 0.1), "{:?}", &apart[80..90]);
+        assert!(apart[120..138].iter().all(|&apart| apart < 0.005), "{:?}", &apart[120..138]);
+        assert!(apart[199] > 0.2, "{}", apart[199]);
+        scene.pose_character_by_graph(driver(&table));
+        assert_eq!(palms(&mut scene).len(), 1);
     }
-    assert!(apart[..18].iter().all(|&apart| apart > 0.2), "not yet");
-    assert!(apart[60..138].iter().all(|&apart| apart < 0.005), "{:?}", &apart[60..138]);
-    assert!(apart[199] > 0.2, "{}", apart[199]);
-    scene.pose_character_by_graph(driver(&table));
-    assert_eq!(palms(&mut scene).len(), 1);
 }

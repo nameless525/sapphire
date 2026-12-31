@@ -77,6 +77,9 @@ impl Scene {
         graphs: Option<&ClipTable<'_>>,
         alpha: f32,
     ) {
+        if graphs.is_some() {
+            self.tell_partner();
+        }
         self.pose_frame(
             &mut (),
             |(), _, _| false,
@@ -175,8 +178,6 @@ impl Scene {
         let input = show.frame(alpha);
         let (hits, powered) = (show.hits(), show.powered());
         let (place, travel) = (show.transform(alpha), show.travel(alpha));
-        let shakes_hands = show.shakes_hands();
-        self.tell_partner(shakes_hands);
         let world = self.ecs.world_mut();
         let Ok((mut driver, render, _, _, mut transform)) = self.graph_players.get_mut(world, self.character)
         else {

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bevy_ecs::change_detection::Tick;
 use sapphire_anim::sole_stands;
 use sapphire_body::{AnchorId, Body, Frame, SegmentId};
 use sapphire_interaction::{Kept, Torn, Who};
@@ -34,8 +35,9 @@ impl Clone for Membership {
 #[derive(Debug)]
 struct Member {
     who: Who,
-    /// Their mesh's body as it was made, and the same at the size they're drawn. All that's below is at that size.
-    made: Arc<Body>,
+    /// Since when they've had their mesh.
+    mesh_since: Option<Tick>,
+    /// Their mesh's body at the size they're drawn. All that's below is at that size.
     body: Arc<Body>,
     /// Whether a group has them this frame. So [`Joins`](super::Joins) says as a frame settles, and nobody else.
     is_in: bool,
@@ -71,6 +73,11 @@ impl Membership {
 
     pub(in crate::bodies) fn who(&self) -> Option<Who> {
         Some(self.0.as_ref()?.who)
+    }
+
+    /// Since when they had had their mesh as they came.
+    pub(super) fn mesh_since(&self) -> Option<Tick> {
+        self.0.as_ref()?.mesh_since
     }
 
     /// Where a member stands by their `root`: None if that draws them at another size than their body's.
@@ -110,26 +117,38 @@ impl Membership {
 }
 
 impl GraphDriver {
-    /// The body `made` for this character's mesh at the size they're drawn: by the last frame that posed them, or by
-    /// `placed` before there was one. None if that's no one size. Allocates for whoever isn't drawn as they were made,
-    /// the first time.
-    pub(super) fn body_as_drawn(&self, made: &Arc<Body>, placed: &Mat4) -> Option<Arc<Body>> {
-        let (_, size) = Frame::and_size(self.posed.as_ref().map_or(placed, |posed| &posed.root))?;
+    /// The body `made` for this character's mesh at the size that `root` draws them. None if that's no one size.
+    /// Allocates for whoever isn't drawn as they were made, the first time.
+    pub(super) fn body_as_drawn(&self, made: &Arc<Body>, root: &Mat4) -> Option<Arc<Body>> {
+        let (_, size) = Frame::and_size(root)?;
         let fits = |body: &&Arc<Body>| body.placed(&Mat4::from_scale(Vec3::splat(size))).is_some();
-        let had = self.membership.0.as_ref().filter(|member| Arc::ptr_eq(&member.made, made));
-        let there = had.map(|member| &member.body).into_iter().chain([made]).find(fits);
+        let had = self.membership.0.as_ref().map(|member| &member.body);
+        let there = had.into_iter().chain([made]).find(fits);
         there.cloned().or_else(|| made.at_size(size).map(Arc::new))
     }
 
-    /// Makes this character ready to be in a group with `body`, which is the one `made` for their mesh at their size.
-    /// The group's first frame has the pose drawn last, if the graph has nothing newer by then.
-    pub(super) fn make_member(&mut self, who: Who, made: &Arc<Body>, body: &Arc<Body>) {
+    /// Makes this character ready to be in a group with `body`, their mesh's at their size. The group's first frame has
+    /// the pose drawn last, if the graph has nothing newer by then.
+    pub(super) fn make_member(&mut self, who: Who, body: &Arc<Body>, mesh_since: Option<Tick>) {
         if let Some(member) = self.membership.member().filter(|member| Arc::ptr_eq(&member.body, body)) {
             // It may still have something of an earlier group. Its clock begins anew.
-            (member.who, member.posed_at, member.is_new, member.has_jumped) = (who, None, true, false);
+            (member.who, member.mesh_since) = (who, mesh_since);
+            (member.posed_at, member.is_new, member.has_jumped) = (None, true, false);
             return;
         }
-        let own = body.segments_from_joints(self.player.pose().locals());
+        let place = self.posed.map_or(Mat4::IDENTITY, |posed| posed.root);
+        // One of another size is still drawn away from its clip. What's in the joints has that in it, and what
+        // the graph gave hasn't.
+        let grown = self.membership.member().and_then(|member| {
+            let by = body.size() / member.body.size();
+            let own = member.own.map(|frame| Frame { translation: frame.translation * by, ..frame });
+            Some((member.kept.take()?.at_size(by), own, member.laid_at))
+        });
+        let (kept, own, laid_at) = match grown {
+            Some((kept, own, laid_at)) => (Some(kept), own, laid_at),
+            None => (None, body.segments_from_joints(self.player.pose().locals()), 0),
+        };
+        let clip = body.segments_from_joints(self.player.pose().locals());
         let ticks = self.posed.map_or(0.0, |posed| posed.ticks);
         let still = FinishInput {
             pose: PoseChange::None,
@@ -140,20 +159,19 @@ impl GraphDriver {
             on_ground: false,
             torso_contact: false,
         };
-        let place = self.posed.map_or(Mat4::IDENTITY, |posed| posed.root);
-        let stands = self.stands(body, &own, &place);
+        let stands = self.stands(body, &clip, &place);
         self.membership.0 = Some(Box::new(Member {
             who,
-            made: Arc::clone(made),
+            mesh_since,
             body: Arc::clone(body),
             is_in: false,
-            kept: None,
+            kept,
             own,
-            clip: own,
+            clip,
             stands,
             is_new: true,
             has_jumped: false,
-            laid_at: 0,
+            laid_at,
             posed_at: None,
             owed: None,
             last: still,

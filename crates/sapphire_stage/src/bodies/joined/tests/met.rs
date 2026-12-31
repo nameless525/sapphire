@@ -1,6 +1,5 @@
 //! Groups beside what was made without knowing of them: reactions that a ragdoll holds, and props to stand on.
 
-use sapphire_contact::Contact;
 use sapphire_ground::{PropNumber, Weight};
 use sapphire_physics::{Pose, Shape};
 use sapphire_ragdoll::RagdollReactions;
@@ -33,7 +32,7 @@ fn reels() -> RagdollDriver {
 fn whoever_was_struck_takes_the_hand_again() {
     let mut stage = Stage::pairs(SWAYS, 1);
     stage.frames(3, 1.0);
-    let group = stage.shake(0, 1);
+    stage.shake(0, 1);
     stage.frames(60, 1.0);
     assert!(stage.hands(0, 1) < 0.005, "{} m apart", stage.hands(0, 1));
 
@@ -66,17 +65,10 @@ fn whoever_was_struck_takes_the_hand_again() {
     let least = reactions.timing(false).least;
     assert!(held > least && reeled > 0.05, "for {held} ticks, by {reeled}");
 
-    let entity = stage.people[0].entity;
-    let came = stage.scene.join(group, entity, &stage.body).expect("room for one");
-    let other = stage.scene.who(stage.people[1].entity).expect("in the group");
-    let groups = stage.scene.groups_mut().expect("no frame has them");
-    let (_, other) = groups.seat(other).expect("in the group");
-    // The blow ended the last use of the contact's number.
-    let mut again = handshake([came, other]);
-    let mut spec = *again.contact.spec();
-    spec.generation = groups.next_generation(group, spec.id).expect("a number");
-    again.contact = Contact::new(spec).expect("the same two hands");
-    groups.want(group, Source::Authored, &[again]).expect("a list that can be had");
+    // As long as the last frame drew them reeling, nobody can take their hand.
+    assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));
+    most = most.max(stage.farthest(&[0, 1], 1));
+    stage.shake(0, 1);
     most = most.max(stage.farthest(&[0, 1], 60));
     assert!(most < JUMP, "{most} m in a tick");
     assert!(stage.is_in(0) && stage.hands(0, 1) < 0.005, "{} m apart", stage.hands(0, 1));

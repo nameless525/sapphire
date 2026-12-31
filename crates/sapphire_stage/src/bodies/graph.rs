@@ -74,6 +74,8 @@ pub struct GraphDriver {
     pub(super) posed: Option<PosedAt>,
     /// The pose before that one: what a drop takes the character's motion from.
     pub(super) before: PoseBefore,
+    /// Its mesh's body, as it was made ([`Self::with_mesh_body`]).
+    pub(super) mesh_body: Option<Arc<Body>>,
     /// The playable kind it poses, when it was made for one ([`Self::for_kind`]).
     kind: Option<AssetId>,
     /// Its animation level and what it remembers of it (M5 C1): full unless a crowd's frame thins it.
@@ -116,6 +118,7 @@ impl GraphDriver {
             face: None,
             posed: None,
             before: PoseBefore { locals, at: None },
+            mesh_body: None,
             kind: None,
             level: LevelState::default(),
             grounded: true,
@@ -153,6 +156,18 @@ impl GraphDriver {
         if let Some(springs) = &mut self.springs {
             springs.sleep();
         }
+    }
+
+    /// This driver, with its mesh's body, by which it can take hold of others ([`Scene::hold`](crate::Scene::hold)). None
+    /// for a mesh that has none, as one that isn't a humanoid's.
+    #[must_use]
+    pub fn with_mesh_body(self, mesh_body: Option<Arc<Body>>) -> Self {
+        Self { mesh_body, ..self }
+    }
+
+    /// Whether it has its mesh's body.
+    pub(crate) fn has_mesh_body(&self) -> bool {
+        self.mesh_body.is_some()
     }
 
     /// This driver, posing the playable kind `kind` (M5 C8).
@@ -344,6 +359,7 @@ impl GraphDriver {
     }
 
     /// What the groups call it: `None` if it's in none, and was in none lately.
+    #[cfg(test)]
     pub(crate) fn who(&self) -> Option<sapphire_interaction::Who> {
         self.membership.who()
     }
@@ -378,14 +394,6 @@ impl GraphDriver {
     pub fn fits(&self, render: &RenderPose) -> bool {
         render.palette().len() == self.player.pose().palette_len()
             && render.morph_weights().len() == self.player.pose().weights().len()
-    }
-
-    /// Whether `body` can be this character's: it's for as many joints.
-    pub(super) fn fits_body(&self, body: &Body) -> bool {
-        let last = self.player.pose().joint_count().checked_sub(1).and_then(|last| u16::try_from(last).ok());
-        last.is_some_and(|last| {
-            body.segment_of_joint(last).is_some() && body.segment_of_joint(last.saturating_add(1)).is_none()
-        })
     }
 
     /// The lighting/capsule shape of the same pose published with `render_pose`.

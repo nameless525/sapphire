@@ -5065,11 +5065,9 @@ pub use footprints::{Footfall, FootprintStats};
 mod layout;
 // Everyone's poses, in order, and the stage's own characters' part of it.
 mod animate;
-mod joined;
+pub mod joined;
 mod own;
 mod partner;
-#[cfg(test)]
-pub(crate) use partner::handshake;
 // The characters' breath in the cold (M6 Y7).
 mod breath;
 mod under_water;

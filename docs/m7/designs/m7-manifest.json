@@ -23229,8 +23229,8 @@
         "I5"
       ],
       "record": "m7-plan.md#pkg-i6",
-      "specification": "**Stage API, grips & pose passes.** Open `I5`'s `create_group`, the only way to make a group, to the game and to scenes (`Q4`), with membership, single contacts, unified `ContactKey` (`ContactKind::Grip`, `u16` tick ramps across `D1`–`D3`) `set_grip`, `BeforeSolve`, `AfterSolve`. Bind the acting endpoint to its cooked effector slot. Refuse in `add_contact` a mandatory contact that `ContactSet` would refuse the whole batch for, so one bad call cannot hold up its group. Compare it with every mandatory contact asked for, not only those in force. Refuse in `update_contact` a change the set would leave out as `Changed` (its ends, kind, acting end or break settings): that takes a new generation. Never reuse a number that is still in force. Give a newer request by the same hand the higher priority, or the lower number decides. When a grip breaks, withdraw every request for it, or the scene’s identical one takes hold. Freeze one break owner per tick (K at Off/Springs, D6 at Bodies). Carry one consecutive overload count per `ContactKey` across switches and emit one `ContactEvent::Broken` at commit, in the one list of events that cues, the report (`I7`) and the game all read. [Active 3.0 owner-days](m7-delivery.md#job-i6). **Integration** Compare both final socket and local-offset compositions against one world trajectory at the handoff and each neighboring sample. Check one-sided linear and angular rates over actual elapsed time with separate discontinuity witnesses.",
-      "done_when": "game crate creates a group and breaks a grip across a level swap in `break_ticks` (one or two consecutive overloads) without solver code. **Regression** Inject equal switch poses with a wrong tangent and require rejection. Exercise live playback without a certified continuation and verify no unreleased choice is read.",
+      "specification": "**Holds & grips.** `Scene::hold` begins a hold and `Scene::let_go` ends it: the only way in, for the game and for scenes (`Q4`). Nobody outside the stage sees a group, a member, a contact's number or a generation. The hold's name stands for a description of who takes whom by which anchors, with `u16` tick ramps across `D1`–`D3` and each acting endpoint bound to its cooked effector slot. It lasts until somebody ends it, one of its people is torn out, or it breaks. If a hand can't reach, the hold opens, waits and is tried again by itself. The newest has a hand that two of them want, the game's before a scene's. No hold asks for a mandatory contact, so nothing that's asked for can hold up its group. A grip that breaks ends its hold, and nobody asks for that one again. Freeze one break owner per tick (K at Off/Springs, D6 at Bodies). Carry one consecutive overload count per `ContactKey` across switches and emit one `ContactEvent::Broken` at commit, in the one list of events that cues, the report (`I7`) and the game all read. [Active 3.0 owner-days](m7-delivery.md#job-i6). **Integration** Compare both final socket and local-offset compositions against one world trajectory at the handoff and each neighboring sample. Check one-sided linear and angular rates over actual elapsed time with separate discontinuity witnesses.",
+      "done_when": "game crate has two characters take hold of each other and breaks a grip across a level swap in `break_ticks` (one or two consecutive overloads) without solver code. **Regression** Inject equal switch poses with a wrong tangent and require rejection. Exercise live playback without a certified continuation and verify no unreleased choice is read.",
       "verification_and_fallback": "Break grip during level swap (incl. catch-up) checking single emission in ≤2 ticks. Use sourced fixtures until D6 joins at I11. Missing Bodies loads fail the candidate, never changing break owner mid-tick. **Recovery** Keep a revalidated outgoing attachment or refuse the switch. [S11](m7-integration.md#work-i6)",
       "original_days": 0.5,
       "build_days": 1.5,
@@ -23872,7 +23872,7 @@
         "I5"
       ],
       "record": "m7-plan.md#pkg-q4",
-      "specification": "**Stage instances.** Pool generational scene handles; `check_scene` rejects tick-posed members, unaffordable clips, and bad props; `start_scene` atomically reserves cast, working set, group, events, and exit. It makes the group through `I6`'s `create_group`, on a fixture until that lands and live at `I11`. Provide `stop_scene`, per-tick effects, `SceneStats`, and opt-in `ClipOnly` within slot and solved-member caps. Join Q3 and I4 here: a role's joints become segments (`Body::segments_from_joints`), which the solver takes. [Active 9.0 owner-days](m7-delivery.md#job-q4). **Integration** Run every owed step through the single writer with 16 retained ground-first contacts per lease and one non-growing 40 KiB update span per lane. Drain deferred events and audio retirements before empty-span acknowledgment. Conclude scenes and gather cameras once per display. Keep Stage attachment changes separate from confirmed inventory transfers.",
+      "specification": "**Stage instances.** Pool generational scene handles; `check_scene` rejects tick-posed members, unaffordable clips, and bad props; `start_scene` atomically reserves cast, working set, group, events, and exit. Its people hold each other through `I6`'s `Scene::hold`, on a fixture until that lands and live at `I11`. Provide `stop_scene`, per-tick effects, `SceneStats`, and opt-in `ClipOnly` within slot and solved-member caps. Join Q3 and I4 here: a role's joints become segments (`Body::segments_from_joints`), which the solver takes. [Active 9.0 owner-days](m7-delivery.md#job-q4). **Integration** Run every owed step through the single writer with 16 retained ground-first contacts per lease and one non-growing 40 KiB update span per lane. Drain deferred events and audio retirements before empty-span acknowledgment. Conclude scenes and gather cameras once per display. Keep Stage attachment changes separate from confirmed inventory transfers.",
       "done_when": "sample starts/stops a pair, handles overflow, and leaks zero reservations. **Regression** Replay every restore cut with one to four owed ticks. Use Q4's own fixtures. The inn cup's custody and socket are `AK6`'s. Require zero Stage inventory writes, no duplication, paused voices and zero-time cuts on lost grants.",
       "verification_and_fallback": "Fail final reservation, reuse slot, and verify stale commands/tick-posed bodies fail cleanly. Fallback: atomic rollback of partial reservations. **Recovery** Suppress stale display and resume from a verified checkpoint under fresh authority. [S10](m7-integration.md#work-q4)",
       "original_days": 3.0,
@@ -38957,8 +38957,8 @@
       "groups": [],
       "passages": [
         "L159",
-        "L308",
-        "L363"
+        "L293",
+        "L348"
       ],
       "scenarios": {
         "S9": [
@@ -38990,7 +38990,7 @@
         "L152",
         "L159",
         "L161",
-        "L363"
+        "L348"
       ],
       "scenarios": {
         "S1": [
@@ -39018,7 +39018,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L308"
+        "L293"
       ],
       "scenarios": {
         "S10": [
@@ -39139,8 +39139,8 @@
         "L152",
         "L159",
         "L161",
-        "L308",
-        "L351"
+        "L293",
+        "L336"
       ],
       "scenarios": {
         "S1": [
@@ -39169,7 +39169,7 @@
         "L152",
         "L187",
         "L189-L191",
-        "L308"
+        "L293"
       ],
       "scenarios": {
         "S4": [

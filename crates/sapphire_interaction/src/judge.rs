@@ -7,8 +7,10 @@
 //! | Bad for somebody who's in | 15 | Every hold on them is let go. If it's bad still once the last has ended, they're new again |
 //! | A member's pose can't be read | 15 for which it was new | The last that could be stands, then they're torn out |
 //! | A member is over 256 m from most others | 15 | As above |
-//! | A contact at full weight, over 20 mm open | 15, and up to 40 more while its answer is on the way | It's let go ([`Holds`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
+//! | A contact at full weight, over 20 mm open | 15, and up to 40 more while its answer is on the way | It's let go ([`Notes`]). Of those that one member has it's the least important, then the widest, and the others are counted anew |
+//! | One that was met, and is over 10 cm open | | It's let go at once, as above |
 //! | A contact at full weight, within 5 mm | | It's met |
+//! | A contact at full weight, neither that near nor open | 15 | It's met too: it looks held, and gets no nearer |
 //!
 //! Everything is counted from the group's tick at which it was first seen. A frame is judged as a whole, so at 15 frames a
 //! second, or four ticks each, a count can begin three ticks later than at 60 and end three later again.
@@ -18,9 +20,9 @@ use std::f32::consts::PI;
 use sapphire_contact::{ContactKey, MemberKey};
 use sapphire_contact_solver::{Report, Unsolved};
 
+use crate::approach::REACH;
 use crate::event::Why;
 use crate::leave::Kept;
-use crate::wishes::REACH;
 
 /// How long something may be bad before it's let go. A quarter of a second: long enough for a clip's stride or a
 /// solver's odd frame, too short for a hand that hangs in the air to be looked at.
@@ -34,6 +36,9 @@ const DEEP: f32 = 0.010;
 /// A contact this far open looks like none, and one this near like one, in metres.
 const OPEN: f32 = 0.020;
 const MET: f32 = 0.005;
+/// What was held and is this far open isn't any more. A hand would reach after somebody who runs off, for as long as
+/// [`PATIENCE`] has it.
+const GONE: f32 = 0.10;
 /// How long a hold that's open may be on its way before that counts. An answer goes no farther a tick than
 /// [`Kept::MOST_WAY`], and the longest way takes this long. It's on its way only while it comes nearer than it ever was: a
 /// hand on somebody who runs off isn't.
@@ -42,8 +47,8 @@ const ON_ITS_WAY: u64 = (REACH / Kept::MOST_WAY) as u64;
 /// stopped, and that parts most who stand in each other: with trunks up to 15 cm in each other, 9 in 10 of those whom the
 /// first try didn't.
 const IN_A_ROW: usize = 5;
-/// How long they wait after each try from the last of those on.
-const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
+/// How long they wait after each try from the last of those on, and a hold after each of its tries.
+pub(crate) const WAITS: [u64; 5] = [6, 6, 12, 24, 48];
 
 /// What a solve came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +185,11 @@ pub(crate) enum Finding {
 struct Note {
     key: ContactKey,
     met: bool,
+    /// Whether it was met, and has been held since: until it's counted anew.
+    is_held: bool,
     open: Patience,
+    /// Since when it has been neither met nor open.
+    near: Patience,
     /// The tick it was read at last, and for how many it was open and still on its way.
     read: u64,
     on_its_way: u64,
@@ -192,20 +201,22 @@ struct Note {
 
 /// The notes on a group's contacts. What's in force, and how firm, the `ContactSet` alone says.
 #[derive(Debug)]
-pub(crate) struct Holds(Vec<Note>);
+pub(crate) struct Notes(Vec<Note>);
 
-impl Holds {
+impl Notes {
     pub(crate) fn with_room(contacts: usize) -> Self {
         Self(Vec::with_capacity(contacts))
     }
 
     fn note(&mut self, key: ContactKey) -> &mut Note {
         let place = self.0.iter().position(|note| note.key == key).unwrap_or_else(|| {
-            let open = Patience::default();
+            let (open, near) = (Patience::default(), Patience::default());
             self.0.push(Note {
                 key,
                 met: false,
+                is_held: false,
                 open,
+                near,
                 read: 0,
                 on_its_way: 0,
                 nearest: f32::MAX,
@@ -229,7 +240,7 @@ impl Holds {
         let Some(gap) = gap else {
             // One that has just ended is still drawn for a moment, and isn't noted anew for it.
             if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
-                note.open = Patience::default();
+                (note.open, note.near) = (Patience::default(), Patience::default());
             }
             return Finding::Nothing;
         };
@@ -247,25 +258,32 @@ impl Holds {
             note.on_its_way += ticks;
             note.open.pause(ticks);
         }
-        if note.open.is_over(tick, is_open) {
+        if (note.is_held && gap > GONE.max(tolerance)) || note.open.is_over(tick, is_open) {
             return Finding::Open;
         }
-        if gap <= MET.max(tolerance) && !std::mem::replace(&mut note.met, true) {
-            return Finding::Met;
-        }
-        Finding::Nothing
+        let stays_near = note.near.is_over(tick, !note.met && !is_open);
+        let is_met = note.met || gap <= MET.max(tolerance) || stays_near;
+        note.is_held |= is_met && !is_open;
+        if is_met && !std::mem::replace(&mut note.met, true) { Finding::Met } else { Finding::Nothing }
     }
 
-    /// Another that it hangs together with was let go, so what it was open for is over: it's counted anew.
+    /// What it was open for is over: another that it hangs together with was let go. It's counted anew, and has all its
+    /// ticks to come back.
     pub(crate) fn begin_afresh(&mut self, key: ContactKey) {
         if let Some(note) = self.0.iter_mut().find(|note| note.key == key) {
             (note.open, note.on_its_way, note.nearest) = (Patience::default(), 0, f32::MAX);
+            note.is_held = false;
         }
     }
 
-    /// Whether any is open and may have to be let go.
+    /// Whether time alone will say something of any: that it's open for too long, or near for long enough.
     pub(crate) fn are_counting(&self) -> bool {
-        self.0.iter().any(|note| note.open.is_counting())
+        self.0.iter().any(|note| note.open.is_counting() || note.near.is_counting())
+    }
+
+    /// Whether a contact has been met since it began.
+    pub(crate) fn is_met(&self, key: ContactKey) -> bool {
+        self.0.iter().any(|note| note.key == key && note.met)
     }
 
     /// Notes why the group lets a contact go. The first reason stands.
@@ -274,7 +292,7 @@ impl Holds {
     }
 
     /// Whether the group itself has let a contact go.
-    pub(crate) fn are_let_go(&self, key: ContactKey) -> bool {
+    pub(crate) fn was_let_go(&self, key: ContactKey) -> bool {
         self.0.iter().any(|note| note.key == key && note.because.is_some())
     }
 
@@ -385,17 +403,17 @@ mod tests {
     #[test]
     fn a_hold_that_stays_open_is_found_after_fifteen_ticks() {
         for per in [1, 2, 4] {
-            let mut holds = Holds::with_room(4);
+            let mut notes = Notes::with_room(4);
             let found =
-                frames(3, per).find(|&t| holds.judge(key(1), t, Some(0.021), 0.0, false) == Finding::Open);
+                frames(3, per).find(|&t| notes.judge(key(1), t, Some(0.021), 0.0, false) == Finding::Open);
             assert_eq!(found, Some(3 + 15_u64.next_multiple_of(per)));
         }
         // Closed once, or under its full weight once, and it's counted anew.
         for between in [Some(0.019), None] {
-            let mut holds = Holds::with_room(4);
+            let mut notes = Notes::with_room(4);
             for tick in 0..100 {
                 let gap = if tick % 15 == 14 { between } else { Some(0.5) };
-                assert_eq!(holds.judge(key(1), tick, gap, 0.0, false), Finding::Nothing);
+                assert_eq!(notes.judge(key(1), tick, gap, 0.0, false), Finding::Nothing);
             }
         }
     }
@@ -406,35 +424,35 @@ mod tests {
         for per in [1, 2, 4] {
             // It goes on for 20 ticks and stops short, or never gets anywhere.
             for (goes_on, ticks) in [(0, 15), (20, 35), (10_000, 55)] {
-                let mut holds = Holds::with_room(4);
+                let mut notes = Notes::with_room(4);
                 let gap = |t: u64| 2.0 - 0.03 * t.min(50) as f32;
-                let mut judge = |t| holds.judge(key(1), 3 + t, Some(gap(t)), 0.0, t <= goes_on);
+                let mut judge = |t| notes.judge(key(1), 3 + t, Some(gap(t)), 0.0, t <= goes_on);
                 let found = frames(0, per).find(|&t| judge(t) == Finding::Open).expect("in the end");
                 assert!((ticks..ticks + per).contains(&found), "{found} for {ticks}, {per} at once");
             }
         }
         // Closed once, and it has all of that again.
-        let mut holds = Holds::with_room(4);
-        let mut judge = |tick, gap| holds.judge(key(1), tick, Some(gap), 0.0, true);
+        let mut notes = Notes::with_room(4);
+        let mut judge = |tick, gap| notes.judge(key(1), tick, Some(gap), 0.0, true);
         let nearer = |tick: u64| 2.0 - 0.01 * tick as f32;
         assert!((0..50).all(|tick| judge(tick, nearer(tick)) == Finding::Nothing));
         judge(50, 0.01);
         assert_eq!((51..).find(|&tick| judge(tick, nearer(tick)) == Finding::Open), Some(51 + 55));
         // What's held back and comes no nearer isn't on its way.
-        let mut holds = Holds::with_room(4);
-        let mut judge = |tick: u64| holds.judge(key(1), tick, Some(0.1 + 0.1 * tick as f32), 0.0, true);
+        let mut notes = Notes::with_room(4);
+        let mut judge = |tick: u64| notes.judge(key(1), tick, Some(0.1 + 0.1 * tick as f32), 0.0, true);
         assert_eq!((0..).find(|&tick| judge(tick) == Finding::Open), Some(15));
     }
 
     #[test]
     fn what_begins_afresh_has_all_its_ticks_again() {
-        let mut holds = Holds::with_room(4);
+        let mut notes = Notes::with_room(4);
         let mut found = None;
         for tick in 0..100 {
             if tick == 14 {
-                holds.begin_afresh(key(1));
+                notes.begin_afresh(key(1));
             }
-            if holds.judge(key(1), tick, Some(0.2), 0.0, false) == Finding::Open {
+            if notes.judge(key(1), tick, Some(0.2), 0.0, false) == Finding::Open {
                 found = found.or(Some(tick));
             }
         }
@@ -443,29 +461,71 @@ mod tests {
 
     #[test]
     fn a_hold_is_met_once_and_by_its_own_tolerance_if_that_is_wider() {
-        let mut holds = Holds::with_room(4);
-        let mut judge = |number, gap, tolerance| holds.judge(key(number), 0, Some(gap), tolerance, false);
+        let mut notes = Notes::with_room(4);
+        let mut judge = |number, gap, tolerance| notes.judge(key(number), 0, Some(gap), tolerance, false);
         assert_eq!(judge(1, 0.0051, 0.0), Finding::Nothing);
         assert_eq!(judge(1, 0.0049, 0.0), Finding::Met);
         assert_eq!(judge(1, 0.0049, 0.0), Finding::Nothing);
         assert_eq!(judge(2, 0.0049, 0.001), Finding::Met);
         assert_eq!(judge(3, 0.029, 0.03), Finding::Met);
         for tick in 0..100 {
-            assert_eq!(holds.judge(key(4), tick, Some(0.029), 0.03, false) == Finding::Met, tick == 0);
+            assert_eq!(notes.judge(key(4), tick, Some(0.029), 0.03, false) == Finding::Met, tick == 0);
+        }
+    }
+
+    #[test]
+    fn what_was_held_and_is_ten_centimetres_open_goes_at_once() {
+        let mut notes = Notes::with_room(4);
+        let mut judge = |tick, gap| notes.judge(key(1), tick, Some(gap), 0.0, true);
+        assert_eq!(judge(0, 0.3), Finding::Nothing, "it has never been held");
+        assert_eq!(
+            (judge(1, 0.004), judge(2, 0.099), judge(3, 0.101)),
+            (Finding::Met, Finding::Nothing, Finding::Open)
+        );
+        // Unless what kept it open is gone. Once it's near again it's as before.
+        notes.begin_afresh(key(1));
+        let mut judge = |tick, gap| notes.judge(key(1), tick, Some(gap), 0.0, true);
+        assert_eq!(
+            (judge(4, 0.101), judge(5, 0.015), judge(6, 0.101)),
+            (Finding::Nothing, Finding::Nothing, Finding::Open)
+        );
+        // By its own tolerance if that's wider.
+        assert_eq!(notes.judge(key(2), 0, Some(0.1), 0.2, true), Finding::Met);
+        assert_eq!(notes.judge(key(2), 1, Some(0.19), 0.2, true), Finding::Nothing);
+    }
+
+    #[test]
+    fn what_stays_near_is_met_after_fifteen_ticks() {
+        for per in [1, 2, 4] {
+            let mut notes = Notes::with_room(4);
+            let mut judge = |tick| notes.judge(key(1), tick, Some(0.008), 0.0, false);
+            let found = frames(3, per).find(|&tick| judge(tick) != Finding::Nothing);
+            assert_eq!(found, Some(3 + 15_u64.next_multiple_of(per)));
+            assert!((100..200).all(|tick| judge(tick) == Finding::Nothing), "once");
+            assert!(notes.is_met(key(1)) && !notes.are_counting());
+        }
+        // Open once, or under its full weight once, and it's counted anew.
+        for between in [Some(0.021), None] {
+            let mut notes = Notes::with_room(4);
+            for tick in 0..100 {
+                let gap = if tick % 15 == 14 { between } else { Some(0.019) };
+                assert_eq!(notes.judge(key(1), tick, gap, 0.0, false), Finding::Nothing);
+                assert_eq!(notes.are_counting(), gap.is_some(), "a group at rest would miss it");
+            }
         }
     }
 
     #[test]
     fn what_is_let_go_is_judged_no_more_and_the_first_reason_stands() {
-        let mut holds = Holds::with_room(4);
-        holds.let_go(key(1), Why::Open);
-        holds.let_go(key(1), Why::Torn);
+        let mut notes = Notes::with_room(4);
+        notes.let_go(key(1), Why::Open);
+        notes.let_go(key(1), Why::Torn);
         for tick in 0..100 {
-            assert_eq!(holds.judge(key(1), tick, Some(0.5), 0.0, false), Finding::Nothing);
+            assert_eq!(notes.judge(key(1), tick, Some(0.5), 0.0, false), Finding::Nothing);
         }
-        assert_eq!((holds.ended(key(1)), holds.ended(key(1))), (Some(Why::Open), None));
-        holds.judge(key(2), 0, Some(0.0), 0.0, false);
-        assert_eq!(holds.ended(key(2)), None);
+        assert_eq!((notes.ended(key(1)), notes.ended(key(1))), (Some(Why::Open), None));
+        notes.judge(key(2), 0, Some(0.0), 0.0, false);
+        assert_eq!(notes.ended(key(2)), None);
     }
 
     const REPORT: Report = Report {

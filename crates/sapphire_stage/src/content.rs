@@ -5974,9 +5974,10 @@ impl Content {
         RagdollDriver::cooked(cooked, held.body.limits(skeleton, self)?, pose)
     }
 
-    /// The body of the playable kind `kind`'s mesh, which [`Self::load_playable`] loaded, for a group that a
-    /// character of it joins ([`Scene::join`](crate::Scene::join)). `None` if the cook made none. Allocates.
-    pub fn body_of(&self, kind: AssetId) -> Result<Option<Arc<sapphire_body::Body>>, String> {
+    /// The body of the playable kind `kind`'s mesh, which [`Self::load_playable`] loaded, for a driver of it
+    /// ([`GraphDriver::with_mesh_body`](crate::bodies::GraphDriver::with_mesh_body)). `None` if the cook made none.
+    /// Allocates.
+    pub(crate) fn body_of(&self, kind: AssetId) -> Result<Option<Arc<sapphire_body::Body>>, String> {
         let Some(held) = self.held_playable(kind) else { return Ok(None) };
         held.skeleton.as_ref().map_or(Ok(None), |skeleton| held.body.body(skeleton, self))
     }
@@ -7695,9 +7696,12 @@ pub(crate) mod tests {
         }
         assert_eq!(stage.content.character_kind(), Some(KIND), "holding another doesn't draw as it");
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
+        let partner = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Stand));
+        stage.scene.add_partner(partner).expect("in front of the character");
         stage.frame_on_character();
         stage.frame();
+        assert_eq!(stage.scene.anim_stats().characters, 2);
         assert!(!stage.content.take_character_changed(), "settled");
 
         assert!(stage.content.draw_character_as(AssetId::from_bytes([0x59; 16])).is_err(), "never held");
@@ -7711,6 +7715,7 @@ pub(crate) mod tests {
         // The scene takes the change on its next frame, and poses the character anew by the other's graph.
         let frame = stage.frame();
         assert!(!stage.content.take_character_changed(), "taken once");
+        assert_eq!(stage.scene.anim_stats().characters, 1, "the partner was of the first kind");
         assert!(stage.scene.anim_stats().evaluated > 0 && frame.palette_bytes > 0, "it plays: {frame:?}");
         assert_eq!(stage.joints(), HumanBone::REQUIRED.len());
     }

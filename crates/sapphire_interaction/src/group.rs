@@ -25,9 +25,11 @@ use crate::judge::{Answer, Finding, Holds, Patience, Tries};
 use crate::leave::{Kept, Pose, Torn};
 use crate::wishes::{Wishes, names, ramp_ticks};
 
-/// How far a member may be from the group's origin, in metres, before that moves. The solver refuses 256 m, and near the
-/// origin `f32` has the most digits.
-const FAR: f32 = 64.0;
+/// How far most members may be from the group's origin, in metres, before that moves. Up to here `f32` counts in a thousandth
+/// of a millimetre, a quarter of what a pose may still move by and be settled. Whoever walks gets this far in eleven seconds,
+/// and whoever runs in three. What's kept from one solve to the next is against each one's clip, so a move changes nothing in
+/// it.
+const FAR: f32 = 16.0;
 /// How far somebody new has to move against the others for their waits to begin afresh, in metres.
 const ELSEWHERE: f32 = 0.10;
 /// The most iterations a solve has, for any number of members. Whoever has just come in begins at their clip. With four, a
@@ -359,8 +361,8 @@ impl Group {
         lost
     }
 
-    /// The origin, if all who are in are near it. If not, the one of them whom most others are near: somebody who is suddenly
-    /// far away mustn't take it along. Whoever is new has a say only while nobody is in.
+    /// The one of those who are in whom most others are near, and where the origin was if that's near them and has as many near
+    /// it: somebody who is suddenly far away mustn't take it along. Whoever is new has a say only while nobody is in.
     fn near_origin(&self) -> Option<Vec3> {
         let roots = |of_new: bool| {
             let has_place = move |seat: &&Seat| seat.given != Given::Never && seat.is_new() == of_new;
@@ -369,11 +371,12 @@ impl Group {
         };
         let of_new = roots(false).next().is_none();
         let is_near = |one: Vec3, other: Vec3| one.distance(other) <= FAR;
-        let stays = |origin: &Vec3| roots(of_new).all(|root| is_near(root, *origin));
         let near = |root: Vec3| roots(of_new).filter(|&other| is_near(root, other)).count();
         // Of equals the first, where `max_by_key` has the last.
-        let best = || roots(of_new).reduce(|best, root| if near(root) > near(best) { root } else { best });
-        self.origin.filter(stays).or_else(best)
+        let best = roots(of_new).reduce(|best, root| if near(root) > near(best) { root } else { best });
+        let stays =
+            |origin: &Vec3| best.is_none_or(|best| is_near(best, *origin) && near(*origin) >= near(best));
+        self.origin.filter(stays).or(best)
     }
 
     /// Where the others are against somebody.

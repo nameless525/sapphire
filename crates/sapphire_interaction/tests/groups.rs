@@ -1236,23 +1236,22 @@ fn whoever_walks_off_is_told_to_be_too_far() {
     assert_eq!(stage.when(What::Left(members[2], who(2), Some(Torn::TooFar))).len(), 1);
 }
 
-/// Two have walked away from where their group began, and a third joins on the other side of that. Letting them in moves the
-/// group's origin to the two, whom most others are near, and then the third is too far off. Nobody moves meanwhile.
+/// One has walked away from where their group began, and two join on the other side of that. Letting them in moves the group's
+/// origin to the two, whom most others are near, and then the first is too far off. Nobody moves meanwhile.
 #[test]
 fn whoever_is_too_far_once_let_in_leaves_at_rest_too() {
-    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (-200.0, 0.0, 0.0)]);
-    let (group, _) = stage.together(&[0, 1]);
-    for step in 0..=60 {
-        for actor in &mut stage.actors[..2] {
-            actor.root.translation.x = step as f32;
-        }
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (-245.0, 0.0, 0.0), (-245.0, 0.75, PI)]);
+    let (group, first) = stage.together(&[0]);
+    for step in 0..=15 {
+        stage.actors[0].root.translation.x = step as f32;
         stage.frame(TICK);
     }
-    let third = stage.join(group, 2);
+    (1..3).for_each(|number| _ = stage.join(group, number));
     stage.frame(TICK);
     stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
     stage.frames(40);
-    assert_eq!(stage.when(What::Left(third, who(2), Some(Torn::TooFar))).len(), 1, "{:?}", stage.events);
+    let left = What::Left(first[0], who(0), Some(Torn::TooFar));
+    assert_eq!(stage.when(left).len(), 1, "{:?}", stage.events);
 }
 
 #[test]

@@ -474,6 +474,29 @@ fn a_cut_and_a_crossing_make_the_next_solve_begin_at_the_clips() {
     assert_eq!(goes_on(group), [false, true, true]);
 }
 
+/// What's kept is against each one's clip, so it stays what it is. All the same it shouldn't happen every other frame.
+#[test]
+fn the_origin_follows_whoever_walks_once_in_eleven_seconds() {
+    let (mut stage, group, members) = Stage::pair(0.75);
+    // Somebody far off, who stays, neither holds it back nor has it go with every step.
+    stage.actors.push(Actor { who: who(2), root: root(40.0, 0.0, 0.0), ..stage.actors[0].clone() });
+    stage.join(group, 2);
+    stage.want(group, &[handshake(members)]);
+    stage.frames(60);
+    let (mut moves, mut origin) = (0, stage.groups.groups()[0].origin);
+    for _ in 0..3000 {
+        for actor in &mut stage.actors[..2] {
+            actor.root.translation.z += 1.4 / 60.0;
+        }
+        stage.frame(TICK);
+        let now = stage.groups.groups()[0].origin;
+        moves += usize::from(std::mem::replace(&mut origin, now) != now);
+        assert!(stage.hands() < 0.005, "{} m", stage.hands());
+    }
+    // 70 m.
+    assert_eq!(moves, 4);
+}
+
 /// While a hold comes in or goes, its goal hangs on its weight alone, whatever people do meanwhile.
 #[test]
 fn how_far_out_a_hand_comes_from_is_settled_as_its_ramp_begins() {

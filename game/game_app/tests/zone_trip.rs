@@ -48,8 +48,8 @@ use sapphire_gameplay::replay::RunStart;
 use sapphire_gameplay::{ActorView, Prop};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, GamepadAxis, GamepadEvent, GamepadId, GamepadType,
-    Platform, Timestamp,
+    App, AppControl, AppInitError, AppMetadata, Event, GamepadAxis, GamepadButton, GamepadEvent, GamepadId,
+    GamepadType, Platform, Timestamp,
 };
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
@@ -1034,8 +1034,8 @@ impl Visit {
         Ok(())
     }
 
-    /// Goes to the hub, walks up to its porter, stands there for five seconds and walks off, with the hub's `people` or
-    /// without them.
+    /// Goes to the hub, walks up to its porter, stands there for five seconds, walks off and strikes, with the hub's
+    /// `people` or without them.
     fn pay(platform: &mut Platform, people: bool) -> Result<Self, AppInitError> {
         let (mut stage, _) = stand_a_run(platform)?;
         stage.scene.set_ambient_on(people);
@@ -1078,12 +1078,21 @@ impl Visit {
         for _ in 0..120 {
             visit.step(&mut stage)?;
         }
+        push_stick(&mut stage, Vec3::ZERO);
+        pad(&mut stage, GamepadEvent::Button { button: GamepadButton::West, down: true });
+        stage.show.controls.update(now(&stage));
+        let mut strikes = false;
+        for _ in 0..60 {
+            visit.step(&mut stage)?;
+            strikes |= player(&stage).moves.current.is_some();
+        }
+        assert!(strikes, "the blade's in hand again");
         Ok(visit)
     }
 }
 
-/// The hub's porter shakes the hand of whoever stops in front of them, once, until they walk off (M7 I6). The run knows
-/// nothing of it: to the tick it's the one of a hub without people.
+/// The hub's porter shakes the hand of whoever stops in front of them, once, and lets go though they still stand there
+/// (M7 I6). The run knows nothing of it: to the tick it's the one of a hub without people.
 fn the_hubs_porter_shakes_hands(platform: &mut Platform) -> Result<(), AppInitError> {
     let (with, without) = (Visit::pay(platform, true)?, Visit::pay(platform, false)?);
     println!("zone_trip: the porter's hand: {:?}, the player there in {:?}", with.news, with.stood);
@@ -1092,7 +1101,9 @@ fn the_hubs_porter_shakes_hands(platform: &mut Platform) -> Result<(), AppInitEr
     };
     let took = begun - with.stood.start;
     assert!((30..=90).contains(&took), "half a second, and as long as a hand takes: {took} ticks");
-    assert!((1..=10).contains(&(ended - with.stood.end)), "it's let go of as they set off");
+    let held = ended - begun;
+    assert!((110..=130).contains(&held), "two seconds: {held} ticks");
+    assert!(ended + 100 < with.stood.end, "and they stood there long enough to be offered another");
     assert!(without.news.is_empty(), "{:?}", without.news);
     assert!(with.run == without.run, "the hub's checksums are the same with and without the handshake");
     Ok(())

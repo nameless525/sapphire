@@ -21,7 +21,7 @@ use crate::arena::{ArenaGround, ArenaShot};
 use crate::timeline;
 use sapphire_stage::bodies::ClipPlayer;
 use sapphire_stage::lookdev::{self, FigureJoints, Shot, TownMeshes};
-use sapphire_stage::scene::{Figure, LookDev};
+use sapphire_stage::scene::{Figure, Greeter, LookDev};
 use sapphire_stage::turntable::Turntable;
 
 #[path = "../../../../crates/sapphire_stage/tests/limbed/mod.rs"]
@@ -1206,7 +1206,7 @@ fn a_blade_put_away_comes_back() {
     assert_eq!(drawn(scene), None, "a kind without one has none to take in hand again");
 }
 
-/// The player's hand is empty while they're offered one to shake, and has the blade again after.
+/// The player's hand is empty for a greeting, and has the blade again after, or if they can't be greeted.
 #[test]
 fn the_hand_for_a_greeting_holds_no_blade() {
     let bytes = clip().to_cooked().expect("cooked");
@@ -1215,16 +1215,25 @@ fn the_hand_for_a_greeting_holds_no_blade() {
     let (mut stage, mut sim, cast) = fighting(&table);
     stage.spawn_blade(MeshHandle::from_raw(9), Mat4::IDENTITY);
     let entity = stage.show.blade.expect("held").entity;
+    let in_a_frame = |stage: &mut Staged| {
+        stage.show.shake_hands(&mut stage.scene);
+        stage.scene.world().get::<RenderMesh>(entity).is_some()
+    };
     let mut is_drawn = |stage: &mut Staged| {
         sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
         stage.follow_simulation(&sim, &cast);
-        stage.scene.world().get::<RenderMesh>(entity).is_some()
+        in_a_frame(stage)
     };
     assert!(is_drawn(&mut stage));
-    stage.show.greeting = greeting::Greeting::offered();
+    stage.show.greeting = greeting::Greeting::over();
     assert!(!is_drawn(&mut stage));
     stage.show.greeting = greeting::Greeting::default();
     assert!(is_drawn(&mut stage));
+    let who = stage.scene.character();
+    let greeter =
+        Greeter { who, hold: sapphire_core::Name::new("no_such_hold"), at: Vec3::ZERO, faces: Vec3::Z };
+    stage.show.greeting = greeting::Greeting::offered(greeter);
+    assert!(in_a_frame(&mut stage), "there's no hand to take");
 }
 
 /// The blade is where the hand is, held or playing, and goes with the character when root

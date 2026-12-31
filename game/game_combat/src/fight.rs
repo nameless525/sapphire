@@ -1205,12 +1205,17 @@ impl FightShow {
     }
 
     /// Has whoever of the zone's people greets offer the player a hand ([`greeting`]), if the player plays a graph.
-    fn greet(&mut self, scene: &mut Scene, simulation: &Simulation, cast: &[sapphire_gameplay::ActorId]) {
+    fn greet(&mut self, scene: &Scene, simulation: &Simulation, cast: &[sapphire_gameplay::ActorId]) {
         let player = cast.first().filter(|_| self.fighters_posed && self.arena.is_some());
         let player = player.and_then(|&player| simulation.actor(simulation.party().on_field(player)));
         let Some(player) = player else { return };
         let guest = greeting::Guest::of(&player, self.timeline.is_some());
-        self.greeting.follow(scene.character(), &guest, scene);
+        self.greeting.follow(&guest, scene);
+    }
+
+    /// Has the hands and the blade follow the greeting, once a frame.
+    fn shake_hands(&mut self, scene: &mut Scene) {
+        self.greeting.carry_out(scene.character(), scene);
         self.put_blade_away(scene, self.greeting.is_unarmed());
     }
 
@@ -2812,6 +2817,7 @@ impl SceneShow for FightShow {
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
+        self.shake_hands(scene);
         // A recooked terrain's layers, for the arena's footsteps.
         #[cfg(feature = "dev")]
         if let Some(arena) = self.arena.as_mut().filter(|_| changes.ground) {

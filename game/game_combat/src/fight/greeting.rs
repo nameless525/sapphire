@@ -1,10 +1,12 @@
 //! A hand for whoever comes up to one of a zone's people who greets ([`Scene::greeter_near`]).
 //!
 //! If the player stands still in front of them for half a second, they're offered it: once, until they've gone away
-//! again. As soon as they do anything else it's let go of. The game has no action to ask with, so standing there is
-//! asking. The right hand is the blade's, too, so that's put away until they've gone or fight.
+//! again. Both let go after two seconds, or as soon as the player does anything else. The game has no action to ask with,
+//! so standing there is asking. The right hand is the blade's, too, so that's put away until they've gone or fight.
 //!
-//! It reads the simulation and tells it nothing: a run is the same with it or without.
+//! It reads the simulation and tells it nothing: a run is the same with it or without. **Each step decides**
+//! ([`Greeting::follow`]), and the next frame does it ([`Greeting::carry_out`]): a hold is begun and ended between frames,
+//! and beginning one allocates, which no step may.
 
 use std::ops::RangeInclusive;
 
@@ -28,6 +30,10 @@ const FACING: f32 = 0.866;
 
 /// For how many ticks the player stands there first.
 const STANDS: u32 = 30;
+
+/// For how many ticks the hand is offered: a third of a second until the two meet, then two seconds. Counted from the
+/// offer, so that it also ends if they never meet, or are torn apart.
+const LASTS: u32 = 140;
 
 /// Slower than this, in m/s, is standing.
 const STILL: f32 = 0.05;
@@ -66,19 +72,10 @@ impl Guest {
 enum Hand {
     /// It's not offered yet: for how many ticks they've stood there.
     Waits(u32),
-    Offered,
-    /// They've had it, or can't. The blade stays away if it was, as long as they don't act.
-    Over {
-        unarmed: bool,
-    },
-}
-
-/// What a step has the scene do.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Asks {
-    Nothing,
-    Offer(Greeter),
-    LetGo,
+    /// By whom, and for how many ticks.
+    Offered(Greeter, u32),
+    /// They've had it, or can't. The blade stays away if it was, as long as they stay and don't act.
+    Over { unarmed: bool },
 }
 
 /// The player's greeting by whoever is near, from step to step.
@@ -86,6 +83,7 @@ enum Asks {
 pub(super) struct Greeting {
     by: Option<Entity>,
     hand: Hand,
+    /// What the last frame made of the offer.
     hold: Option<HoldKey>,
 }
 
@@ -96,67 +94,67 @@ impl Default for Greeting {
 }
 
 impl Greeting {
-    /// One whose hand is offered.
+    /// One that `greeter` has just offered.
     #[cfg(test)]
-    pub(super) fn offered() -> Self {
-        Self { hand: Hand::Offered, ..Self::default() }
+    pub(super) fn offered(greeter: Greeter) -> Self {
+        Self { by: Some(greeter.who), hand: Hand::Offered(greeter, 0), hold: None }
+    }
+
+    /// One that's over, with the player still there.
+    #[cfg(test)]
+    pub(super) fn over() -> Self {
+        Self { hand: Hand::Over { unarmed: true }, ..Self::default() }
     }
 
     /// Whether the player's right hand is empty for it.
     pub(super) fn is_unarmed(&self) -> bool {
-        matches!(self.hand, Hand::Offered | Hand::Over { unarmed: true })
+        matches!(self.hand, Hand::Offered(..) | Hand::Over { unarmed: true })
     }
 
-    /// Follows a step of the simulation, in which `player` was as `guest` says.
-    pub(super) fn follow(&mut self, player: Entity, guest: &Guest, scene: &mut Scene) {
-        match self.step(guest, scene.greeter_near(guest.at, GONE)) {
-            Asks::Nothing => {}
-            Asks::LetGo => {
-                // One that's over already, as after a trip, isn't there to let go of.
-                self.hold.take().map(|hold| scene.let_go(hold));
+    /// Follows a step of the simulation, in which the player was as `guest` says.
+    pub(super) fn follow(&mut self, guest: &Guest, scene: &Scene) {
+        self.step(guest, scene.greeter_near(guest.at, GONE));
+    }
+
+    /// Has the scene's `player` in a hold while a hand is offered, and in none otherwise. Between frames.
+    pub(super) fn carry_out(&mut self, player: Entity, scene: &mut Scene) {
+        let Hand::Offered(greeter, _) = self.hand else {
+            // One that's over already, as after a trip, isn't there to let go of.
+            self.hold.take().map(|hold| scene.let_go(hold));
+            return;
+        };
+        if self.hold.is_some() {
+            return;
+        }
+        match scene.hold(greeter.hold, &[greeter.who, player], Source::Runtime) {
+            Ok(hold) => self.hold = Some(hold),
+            // The next step offers it again, if they still stand there.
+            Err(HoldError::NotNow(_)) => self.hand = Hand::Waits(STANDS),
+            Err(HoldError::Never(error)) => {
+                tracing::warn!(target: LOG_TARGET, hold = %greeter.hold, %error, "nobody's greeted");
+                self.hand = Hand::Over { unarmed: false };
             }
-            Asks::Offer(greeter) => match scene.hold(greeter.hold, &[greeter.who, player], Source::Runtime) {
-                Ok(hold) => self.hold = Some(hold),
-                // The next step asks again.
-                Err(HoldError::NotNow(_)) => self.hand = Hand::Waits(STANDS),
-                Err(HoldError::Never(error)) => {
-                    tracing::warn!(target: LOG_TARGET, hold = %greeter.hold, %error, "nobody's greeted");
-                    self.hand = Hand::Over { unarmed: false };
-                }
-            },
         }
     }
 
-    fn step(&mut self, guest: &Guest, near: Option<Greeter>) -> Asks {
+    fn step(&mut self, guest: &Guest, near: Option<Greeter>) {
         let by = near.map(|greeter| greeter.who);
         if by != self.by {
-            let had = std::mem::replace(&mut self.hand, Hand::Waits(0));
-            self.by = by;
-            return if had == Hand::Offered { Asks::LetGo } else { Asks::Nothing };
+            (self.by, self.hand) = (by, Hand::Waits(0));
+            return;
         }
-        match self.hand {
-            Hand::Waits(stood) => {
-                let before = near.filter(|greeter| guest.stands && guest.is_before(greeter));
-                self.hand = match before {
-                    Some(greeter) if stood + 1 >= STANDS => {
-                        self.hand = Hand::Offered;
-                        return Asks::Offer(greeter);
-                    }
-                    Some(_) => Hand::Waits(stood + 1),
-                    None => Hand::Waits(0),
-                };
-                Asks::Nothing
+        self.hand = match self.hand {
+            Hand::Waits(stood) => match near.filter(|greeter| guest.stands && guest.is_before(greeter)) {
+                Some(greeter) if stood + 1 >= STANDS => Hand::Offered(greeter, 0),
+                Some(_) => Hand::Waits(stood + 1),
+                None => Hand::Waits(0),
+            },
+            Hand::Offered(greeter, ticks) if guest.stands && ticks + 1 < LASTS => {
+                Hand::Offered(greeter, ticks + 1)
             }
-            Hand::Offered if !guest.stands => {
-                self.hand = Hand::Over { unarmed: !guest.acts };
-                Asks::LetGo
-            }
-            Hand::Over { unarmed: true } if guest.acts => {
-                self.hand = Hand::Over { unarmed: false };
-                Asks::Nothing
-            }
-            Hand::Offered | Hand::Over { .. } => Asks::Nothing,
-        }
+            Hand::Offered(..) => Hand::Over { unarmed: !guest.acts },
+            Hand::Over { unarmed } => Hand::Over { unarmed: unarmed && !guest.acts },
+        };
     }
 }
 
@@ -181,29 +179,29 @@ mod tests {
         Some(porter()).filter(|porter| porter.at.distance(guest.at) <= GONE)
     }
 
-    /// How many steps of `guest` it takes until something's asked, and what, in five seconds at most.
-    fn until(greeting: &mut Greeting, guest: Guest) -> Option<(u32, Asks)> {
-        (1..=300).find_map(|tick| match greeting.step(&guest, near(&guest)) {
-            Asks::Nothing => None,
-            asks => Some((tick, asks)),
+    /// How many steps of `guest` it takes until a hand is offered, or no longer is, in five seconds at most.
+    fn until(greeting: &mut Greeting, guest: Guest, is_offered: bool) -> Option<u32> {
+        (1..=300).find(|_| {
+            greeting.step(&guest, near(&guest));
+            matches!(greeting.hand, Hand::Offered(..)) == is_offered
         })
     }
 
-    /// Half a second after the player has come up to them, and not again until they've been away.
+    /// Half a second after the player has come up to them, for as long as it lasts, and not again until they've been away.
     #[test]
     fn the_porter_offers_a_hand_once_an_approach() {
         let mut greeting = Greeting::default();
         let (here, walks) = (guest(0.7, 0.0), Guest { stands: false, ..guest(0.7, 0.0) });
         for _ in 0..2 {
-            assert_eq!(until(&mut greeting, walks), None, "nobody who walks by");
-            assert_eq!(until(&mut greeting, here), Some((STANDS, Asks::Offer(porter()))));
-            assert_eq!(until(&mut greeting, here), None, "it's held");
-            assert_eq!(greeting.step(&walks, near(&walks)), Asks::LetGo);
-            assert_eq!(until(&mut greeting, here), None, "they've had it");
-            assert_eq!(until(&mut greeting, guest(GONE - 0.1, 0.0)), None);
-            assert_eq!(until(&mut greeting, here), None, "that wasn't away");
-            let away = guest(GONE + 0.1, 0.0);
-            assert_eq!(until(&mut greeting, away), None);
+            assert_eq!(until(&mut greeting, walks, true), None, "nobody who walks by");
+            assert_eq!(until(&mut greeting, here, true), Some(STANDS));
+            assert_eq!(until(&mut greeting, here, false), Some(LASTS), "it ends though they stand there");
+            assert_eq!(until(&mut greeting, here, true), None, "they've had it");
+            assert!(greeting.is_unarmed(), "no blade lies across the hands as they part");
+            assert_eq!(until(&mut greeting, guest(GONE - 0.1, 0.0), true), None);
+            assert_eq!(until(&mut greeting, here, true), None, "that wasn't away");
+            assert_eq!(until(&mut greeting, guest(GONE + 0.1, 0.0), true), None);
+            assert!(!greeting.is_unarmed(), "whoever has gone has their blade");
         }
     }
 
@@ -221,7 +219,7 @@ mod tests {
             (guest(0.7, 180.0), false),
             (beside, false),
         ] {
-            assert_eq!(until(&mut Greeting::default(), guest).is_some(), is_offered, "{guest:?}");
+            assert_eq!(until(&mut Greeting::default(), guest, true).is_some(), is_offered, "{guest:?}");
         }
     }
 
@@ -233,9 +231,9 @@ mod tests {
         let gone = guest(9.0, 0.0);
         for (leaves, is_unarmed) in [(Guest { stands: false, ..here }, true), (acts, false), (gone, false)] {
             let mut greeting = Greeting::default();
-            until(&mut greeting, here).expect("offered");
+            until(&mut greeting, here, true).expect("offered");
             assert!(greeting.is_unarmed());
-            assert_eq!(greeting.step(&leaves, near(&leaves)), Asks::LetGo);
+            assert_eq!(until(&mut greeting, leaves, false), Some(1));
             assert_eq!(greeting.is_unarmed(), is_unarmed, "{leaves:?}");
             greeting.step(&acts, near(&acts));
             assert!(!greeting.is_unarmed(), "whoever fights has their blade");

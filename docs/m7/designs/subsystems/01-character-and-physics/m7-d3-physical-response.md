@@ -279,7 +279,7 @@ Four-tier caps and wall allowances per nominal displayed frame (aligned with [m7
 
 | Quantity | DH | DL | MH | ML |
 |---|---:|---:|---:|---:|
-| `Bodies` member slots shared across groups | 6 | 4 | 2 (phone-gated) | 0 |
+| Members with bodies at once, all of one group (`Caps::responses`) | 6 | 6 | 0 | 0 |
 | Response wall allowance (ms) | 0.18 | 0.13 | 0.09 gated / 0.02 springs | 0.02 |
 | Secondary motion incl. fluids (ms) | 0.30 | 0.24 | 0.10 | 0.08 |
 | Aggregate `R13` inside secondary (ms) | 0.24 | 0.12 | off (`0 B`) | off (`0 B`) |

@@ -296,7 +296,7 @@ Runtime costs and parity figures below are qualification targets or projections 
 |---|---:|---:|---:|---:|
 | Max (warm-started converged) `K` sweeps / tick | 12 (2–3) | 8 (2) | 6 | 6 |
 | Live members / group (fully posed across groups) | 6 (12) | 6 (6) | 4 (4) | 4 (4) |
-| `Bodies` member slots shared across groups | 6 | 4 | 2 (phone-gated) | 0 (`Springs`) |
+| Members with bodies at once, all of one group (`Caps::responses`) | 6 | 6 | 0 | 0 |
 | Shared Animation + IK / Uniform contact CPU (ms) | 0.34 / 0.90 | 0.32 / 0.74 | 0.45 / 0.68 | 0.58 / 0.68 |
 | Focal (`I20`) CPU ceiling (ms) | 0.60 | 0.44 | 0.55 | 0.68 |
 

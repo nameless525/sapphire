@@ -107,6 +107,7 @@ fn key(spec: ContactSpec) -> ContactKey {
 /// A set with three members and two props, and the clock that owes it ticks.
 struct Group {
     set: ContactSet,
+    draft: Draft,
     clock: GroupClock,
 }
 
@@ -124,7 +125,7 @@ impl Group {
         for slot in 0..2 {
             set.bind_prop(prop(slot)).expect("a free place");
         }
-        Self { set, clock }
+        Self { set, draft: Draft::new(), clock }
     }
 
     fn next_tick(&self) -> GroupTick {
@@ -139,7 +140,7 @@ impl Group {
 
     fn try_tick(&mut self, batch: &Batch<'_>) -> Result<Vec<(u16, LeftOut)>, BatchError> {
         let tick = self.next_tick();
-        let proposal = self.set.propose(tick, batch)?;
+        let proposal = self.set.propose(tick, batch, &mut self.draft)?;
         let left_out = proposal.left_out().iter().map(|(key, why)| (key.contact.number(), *why)).collect();
         proposal.commit();
         self.clock = self.clock.advance(&[u64::from(GroupClock::SUBTICKS)]).expect("one tick").end();
@@ -251,7 +252,7 @@ fn a_hand_is_kept_until_it_has_let_go_and_retries_change_nothing() {
         let before = group.set.rows().to_vec();
         let owed = group.next_tick();
         let asked = Batch { authored: &batch, ..Batch::default() };
-        let once = group.set.propose(owed, &asked).expect("taken").rows().to_vec();
+        let once = group.set.propose(owed, &asked, &mut group.draft).expect("taken").rows().to_vec();
         assert_eq!(group.set.rows(), before);
         assert_eq!(group.tick(&batch), [(42, LeftOut::Waiting)]);
         assert_eq!(group.set.rows(), once);
@@ -285,7 +286,7 @@ fn a_smooth_release_over_six_ticks_spills_into_a_seventh_however_the_ticks_are_c
                 let weight = ContactLoad::from_share(share).expect("a share");
                 let batch = [ask(ContactSpec { weight, ..old }, Motion::Release), follow(new)];
                 let batch = Batch { authored: &batch, ..Batch::default() };
-                group.set.propose(tick, &batch).expect("taken").commit();
+                group.set.propose(tick, &batch, &mut group.draft).expect("taken").commit();
                 path.push((group.weight(old), group.weight(new)));
             }
             group.clock = interval.end();
@@ -632,15 +633,18 @@ fn ticks_run_in_order_and_once() {
     let first = group.next_tick();
     group.tick(&[]);
     let batch = Batch::default();
-    let refused = group.set.propose(first, &batch).map(|_| ()).expect_err("already run");
+    let refused = group.set.propose(first, &batch, &mut group.draft).map(|_| ()).expect_err("already run");
     assert_eq!(refused, BatchError::WrongTick { expected: 1, got: 0 });
     let ahead = group.clock.advance(&[2 * u64::from(GroupClock::SUBTICKS)]).expect("two ticks");
     let ahead = ahead.ticks().nth(1).expect("two ticks");
-    assert!(group.set.propose(ahead, &batch).is_err());
+    assert!(group.set.propose(ahead, &batch, &mut group.draft).is_err());
     let elsewhere = GroupClock::start(GroupKey { generation: 6, ..GROUP });
     let other = elsewhere.advance(&[u64::from(GroupClock::SUBTICKS)]).expect("one tick").ticks().next();
-    let refused =
-        group.set.propose(other.expect("one tick"), &batch).map(|_| ()).expect_err("another group's");
+    let refused = group
+        .set
+        .propose(other.expect("one tick"), &batch, &mut group.draft)
+        .map(|_| ())
+        .expect_err("another group's");
     assert_eq!(refused, BatchError::OtherGroup);
 }
 
@@ -655,17 +659,20 @@ fn a_failure_at_any_of_four_ticks_is_picked_up_where_it_was() {
         let mut group = Group::new();
         let interval = group.clock.advance(&spans).expect("four ticks");
         for tick in interval.ticks().take(fails_at) {
-            group.set.propose(tick, &good).expect("taken").commit();
+            group.set.propose(tick, &good, &mut group.draft).expect("taken").commit();
         }
         let failed = interval.ticks().nth(fails_at).expect("four ticks");
-        assert_eq!(group.set.propose(failed, &bad).err(), Some(BatchError::TooMany(Source::Authored)));
+        assert_eq!(
+            group.set.propose(failed, &bad, &mut group.draft).err(),
+            Some(BatchError::TooMany(Source::Authored))
+        );
 
         // The next frame has more to give, and starts from the old clock.
         let again = group.clock.advance(&[spans[0], spans[1], 7]).expect("four ticks");
         let from = group.set.next_tick();
         let mut run = 0;
         for tick in again.ticks().filter(|tick| tick.number() >= from) {
-            group.set.propose(tick, &good).expect("taken").commit();
+            group.set.propose(tick, &good, &mut group.draft).expect("taken").commit();
             run += 1;
         }
         assert_eq!((run, group.weights()), (4 - fails_at, vec![(1, 4 * STEP)]));
@@ -1468,7 +1475,8 @@ fn both(
 ) -> Reasons {
     let interval = clock.advance(&[u64::from(GroupClock::SUBTICKS)]).expect("one tick");
     let owed = interval.ticks().next().expect("one tick");
-    let proposal = set.propose(owed, &batch(lists)).expect("what was taken once is taken again");
+    let mut draft = Draft::new();
+    let proposal = set.propose(owed, &batch(lists), &mut draft).expect("what was taken once is taken again");
     let (rows, left_out) = answer(&proposal);
     proposal.commit();
     let (next, expected) = model.tick(&batch(lists)).expect("taken");
@@ -1619,6 +1627,7 @@ fn compare(
     let body = EffectorMap::new(&[]).expect("a body");
     let mut clock = GroupClock::start(GROUP);
     let mut set = ContactSet::within(clock, Budget { most: budget, cost });
+    let mut draft = Draft::new();
     let mut model = Model::default();
     model.budget = budget;
     let mut director = Director {
@@ -1647,12 +1656,12 @@ fn compare(
         let tick = interval.ticks().next().expect("one tick");
         let before = set.rows().to_vec();
         let expected = model.tick(&batch(&lists));
-        let got = set.propose(tick, &batch(&lists)).map(|proposal| answer(&proposal));
+        let got = set.propose(tick, &batch(&lists), &mut draft).map(|proposal| answer(&proposal));
         assert_eq!(set.rows(), before, "only a commit changes the group");
         for list in &mut lists {
             director.shuffle(list);
         }
-        let shuffled = set.propose(tick, &batch(&lists)).map(|proposal| {
+        let shuffled = set.propose(tick, &batch(&lists), &mut draft).map(|proposal| {
             let answer = answer(&proposal);
             proposal.commit();
             answer

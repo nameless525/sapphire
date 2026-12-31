@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sapphire_body::{Body, Frame, SegmentId};
 use sapphire_contact::{
     BatchError, ContactEnd, ContactId, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS,
-    GroupClock, GroupKey, GroupTick, LeftOut, MemberKey, Request, Row, Source,
+    Draft, GroupClock, GroupKey, GroupTick, LeftOut, MemberKey, Request, Row, Source,
 };
 use sapphire_contact_solver::{
     Free, Goal, Member, Problem, Report, Room, Scratch, Solution, Start, check_target, solve,
@@ -23,7 +23,7 @@ use crate::goals::{self, Asked, Figure, Figures};
 use crate::groups::GroupSize;
 use crate::judge::{Answer, Finding, Holds, Patience, Tries};
 use crate::leave::{Kept, Pose, Torn};
-use crate::wishes::{Wishes, names, ramp_ticks};
+use crate::wishes::{Asks, Wishes, names, ramp_ticks};
 
 /// How far most members may be from the group's origin, in metres, before that moves. Up to here `f32` counts in a thousandth
 /// of a millimetre, a quarter of what a pose may still move by and be settled. Whoever walks gets this far in eleven seconds,
@@ -60,6 +60,9 @@ pub struct Work {
     pub(crate) goals: Vec<Goal>,
     /// The contacts of the first goals.
     asked: Vec<Asked>,
+    /// What a frame's ticks ask for, and what one of them makes of it.
+    asks: Asks,
+    draft: Draft,
 }
 
 impl Work {
@@ -78,6 +81,8 @@ impl Work {
             segments: vec![[Frame::IDENTITY; SegmentId::COUNT]; MemberKey::SLOTS],
             goals: Vec::with_capacity(room.goals),
             asked: Vec::with_capacity(ContactSet::MAX_ROWS * 2),
+            asks: Asks::new(),
+            draft: Draft::new(),
         }
     }
 }
@@ -405,7 +410,7 @@ impl Group {
 
     /// Step 2: the ticks owed, and each one's contacts. They follow from time and from what's wanted, whatever becomes of
     /// the pose.
-    fn run(&mut self, work: &Work) {
+    fn run(&mut self, work: &mut Work) {
         let span = std::mem::take(&mut self.span);
         if span > MOST_SPAN {
             // What's past four ticks is dropped. The clock's own numbers run out long after its cuts do.
@@ -425,11 +430,11 @@ impl Group {
                 let holds_nobody = |seat: &&Seat| seat.is_new() || seat.is_let_go;
                 seats.iter().flatten().filter(holds_nobody).all(|seat| !names(spec, seat.key))
             };
-            wishes.gather(is_in, |spec| goals::way(spec, &figures));
+            wishes.gather(&mut work.asks, is_in, |spec| goals::way(spec, &figures));
             self.let_go_of_who_leaves(work);
         }
         for tick in interval.ticks() {
-            self.tick(tick);
+            self.tick(tick, &mut work.asks, &mut work.draft);
             let Self { seats, contacts, before, approaches, .. } = &mut *self;
             let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
             approaches.step([before, contacts.rows()], |spec| goals::out(spec, &figures));
@@ -438,17 +443,17 @@ impl Group {
     }
 
     /// One tick's contacts. A mandatory wish that can't be had is asked for as an optional one, and holds up nobody else's.
-    fn tick(&mut self, tick: GroupTick) {
+    fn tick(&mut self, tick: GroupTick, asks: &mut Asks, draft: &mut Draft) {
         let Self { key, contacts, before, wishes, holds, events, is_stale, .. } = self;
         let mut say = |what| events.push(GroupEvent { group: *key, tick: tick.number(), what });
         before.clear();
         before.extend_from_slice(contacts.rows());
         loop {
-            let proposal = match contacts.propose(tick, &wishes.batch()) {
+            let proposal = match contacts.propose(tick, &asks.batch(), draft) {
                 Ok(proposal) => proposal,
                 Err(BatchError::Mandatory { contact, why }) => {
                     let (source, is_news) =
-                        wishes.make_optional(contact).expect("only what's mandatory refuses a batch");
+                        wishes.make_optional(asks, contact).expect("only what's mandatory refuses a batch");
                     if is_news {
                         say(What::Refused(contact, source, Refusal::Mandatory(why)));
                     }
@@ -474,7 +479,7 @@ impl Group {
                 // Of one that was in force it's said that it gave way.
                 let was_held = before.iter().any(|row| row.key() == wish);
                 if wishes.note_refused(wish) && !was_held {
-                    let source = wishes.source_of(wish).expect("only what's asked for is left out");
+                    let source = asks.source_of(wish).expect("only what's asked for is left out");
                     say(What::Refused(wish, source, Refusal::NoRoom(cap)));
                 }
             }
@@ -489,7 +494,7 @@ impl Group {
     fn pose_all(&mut self, work: &mut Work, tried: u8, ticks: f32) -> Solved {
         let goes_in = |seat: &Seat| !seat.is_new() || tried >> seat.key.slot() & 1 != 0;
 
-        let Work { scratch, solution, poses, segments, goals, asked } = work;
+        let Work { scratch, solution, poses, segments, goals, asked, .. } = work;
         let figures = in_solve(&self.seats, segments, goes_in);
         let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
         goals::list([&self.before, self.contacts.rows()], share, &self.approaches, &figures, goals, asked);

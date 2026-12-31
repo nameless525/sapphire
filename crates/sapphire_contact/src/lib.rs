@@ -47,6 +47,6 @@ pub use keys::{
 };
 pub use load::{ContactLoad, LoadError};
 pub use set::{
-    Batch, BatchError, BindError, Budget, Cap, ContactSet, DEFAULT_RAMP_TICKS, KeyError, LeftOut, Motion,
-    Proposal, Request, Row, Source, loaded_supports,
+    Batch, BatchError, BindError, Budget, Cap, ContactSet, DEFAULT_RAMP_TICKS, Draft, KeyError, LeftOut,
+    Motion, Proposal, Request, Row, Source, loaded_supports,
 };

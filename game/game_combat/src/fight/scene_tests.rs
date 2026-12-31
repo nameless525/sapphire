@@ -1230,8 +1230,8 @@ fn the_hand_for_a_greeting_holds_no_blade() {
     stage.show.greeting = greeting::Greeting::default();
     assert!(is_drawn(&mut stage));
     let who = stage.scene.character();
-    let greeter =
-        Greeter { who, hold: sapphire_core::Name::new("no_such_hold"), at: Vec3::ZERO, faces: Vec3::Z };
+    let hold = sapphire_core::Name::new("no_such_hold");
+    let greeter = Greeter { who, hold, apart: (0.5, 0.85), at: Vec3::ZERO, faces: Vec3::Z };
     stage.show.greeting = greeting::Greeting::offered(greeter);
     assert!(in_a_frame(&mut stage), "there's no hand to take");
 }

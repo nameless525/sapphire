@@ -2,13 +2,15 @@
 //!
 //! If the player stands still in front of them for half a second, they're offered it: once, until they've gone away
 //! again. Both let go after two seconds, or as soon as the player does anything else. The game has no action to ask with,
-//! so standing there is asking. The right hand is the blade's, too, so that's put away until they've gone or fight.
+//! so standing there is asking. The blade is put away until they've gone or fight: it's in the hand that's shaken, and at
+//! arm's length it would lie through whoever greets.
+//!
+//! How near they stand for it is the hold's own ([`Greeter::apart`]). How long it lasts and how soon it's offered again is
+//! for here to say, as only a greeting has either.
 //!
 //! It reads the simulation and tells it nothing: a run is the same with it or without. **Each step decides**
 //! ([`Greeting::follow`]), and the next frame does it ([`Greeting::carry_out`]): a hold is begun and ended between frames,
 //! and beginning one allocates, which no step may.
-
-use std::ops::RangeInclusive;
 
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::{ActorView, GroundMode};
@@ -18,11 +20,8 @@ use sapphire_stage::scene::{Greeter, Scene};
 
 use crate::LOG_TARGET;
 
-/// How far apart the two stand, in metres between their feet: nearer, they'd have no room for their arms. From farther
-/// off the heroine's hand has more than 1.2 arm's lengths to go, and they'd bend to reach.
-const APART: RangeInclusive<f32> = 0.5..=0.85;
-
-/// From how far off the player has gone away: past [`APART`], so that whoever sways on its edge isn't greeted twice.
+/// From how far off the player has gone away: past where anybody is greeted from, so that whoever sways on that edge isn't
+/// greeted twice.
 const GONE: f32 = 2.0;
 
 /// The cosine of how far either may face past the other: 30°.
@@ -63,7 +62,8 @@ impl Guest {
         let to = (greeter.at - self.at).with_y(0.0);
         let apart = to.length();
         let facing = FACING * apart;
-        APART.contains(&apart) && to.dot(self.faces) >= facing && -to.dot(greeter.faces) >= facing
+        let (least, most) = greeter.apart;
+        (least..=most).contains(&apart) && to.dot(self.faces) >= facing && -to.dot(greeter.faces) >= facing
     }
 }
 
@@ -166,7 +166,13 @@ mod tests {
 
     /// A porter who faces +Z.
     fn porter() -> Greeter {
-        Greeter { who: Entity::PLACEHOLDER, hold: Name::new("handshake"), at: Vec3::X, faces: Vec3::Z }
+        Greeter {
+            who: Entity::PLACEHOLDER,
+            hold: Name::new("handshake"),
+            apart: (0.5, 0.85),
+            at: Vec3::X,
+            faces: Vec3::Z,
+        }
     }
 
     /// The player `apart` in front of them and `turned` past facing them, in degrees.
@@ -238,5 +244,17 @@ mod tests {
             greeting.step(&acts, near(&acts));
             assert!(!greeting.is_unarmed(), "whoever fights has their blade");
         }
+    }
+
+    /// From how near is the hold's to say.
+    #[test]
+    fn a_greeting_goes_by_its_hold() {
+        let greeter = Greeter { apart: (0.3, 0.45), ..porter() };
+        let is_offered = |apart| {
+            let mut greeting = Greeting::default();
+            (0..STANDS + 1).for_each(|_| greeting.step(&guest(apart, 0.0), Some(greeter)));
+            matches!(greeting.hand, Hand::Offered(..))
+        };
+        assert_eq!([0.25, 0.4, 0.7].map(is_offered), [false, true, false]);
     }
 }

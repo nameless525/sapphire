@@ -855,7 +855,7 @@ impl RoomLook {
                 cast: ANYONE,
                 gestures: Vec::new(),
                 every: [5.0, 6.0],
-                greets: None,
+                greets: (index == 0).then(|| "handshake".to_owned()),
             };
             let walk = CookedWalk {
                 name: "past the posts".to_owned(),
@@ -5786,6 +5786,36 @@ fn a_zones_people_are_listed_with_their_clock_and_cut_until_theyre_posed() {
         assert_eq!((first.1, next.1), (true, false), "cut, and then not");
         assert_eq!(next.0.expect("a clock") - first.0.expect("a clock"), 1.0, "a tick a step");
     }
+}
+
+/// Whoever's post greets does so while the book has their greeting, as it's saved while they stand there.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn the_book_says_who_greets() {
+    use super::joined::{HANDSHAKE, HoldBook};
+
+    let look = RoomLook { crowd: Some(Some(2)), ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    walk.trip(0, small_settings());
+    let there = Vec3::new(8.0, 0.0, 8.0);
+    walk.look_from(there);
+    let mut frames = 0;
+    while walk.scene.ambient_stats().spawned != 2 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "{:?}", walk.scene.ambient_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let greets = |scene: &Scene| scene.greeter_near(there, 5.0).map(|greeter| (greeter.hold, greeter.apart));
+    let shipped = include_str!("../../default_holds.ron");
+    assert_eq!(greets(&walk.scene), Some((HANDSHAKE, (0.5, 0.85))));
+    let saved =
+        |from: &str, to: &str| HoldBook::from_ron(&shipped.replacen(from, to, 1)).expect("a good book");
+    walk.scene.set_holds(saved("handshake", "wave"));
+    assert_eq!(greets(&walk.scene), None);
+    walk.scene.set_holds(saved("(0.5, 0.85)", "(0.4, 0.7)"));
+    assert_eq!(greets(&walk.scene), Some((HANDSHAKE, (0.4, 0.7))));
 }
 
 /// A walker makes way for the player from where the player was drawn last frame, though whoever plays the player has

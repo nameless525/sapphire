@@ -738,6 +738,8 @@ pub struct Scene {
     finished: Option<Finished>,
     /// The characters who are joined together, and with whom.
     joined: joined::Joined,
+    /// The holds there are.
+    book: joined::HoldBook,
     /// The stage's own characters' share of a frame.
     own: own::OwnPass,
     /// The zone's ambient characters (M5 C10), boxed: a scene moves on the main thread.
@@ -1117,6 +1119,7 @@ impl Scene {
             lines: Vec::new(),
             finished: None,
             joined: joined::Joined::default(),
+            book: joined::HoldBook::shipped(),
             own: own::OwnPass::default(),
             ambient: Box::default(),
             spring_quality: SpringQuality::DESKTOP_HIGH,
@@ -5065,6 +5068,7 @@ pub use footprints::{Footfall, FootprintStats};
 mod layout;
 // Everyone's poses, in order, and the stage's own characters' part of it.
 mod animate;
+mod book;
 pub mod joined;
 mod own;
 mod partner;

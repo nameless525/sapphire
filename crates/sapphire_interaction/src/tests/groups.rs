@@ -7,15 +7,14 @@ use sapphire_contact::{
     ContactEnd, ContactFlags, ContactKind, ContactLoad, GroupKey, LeftOut, MemberKey, Motion, ProbeDir,
     Request, Source,
 };
-use sapphire_interaction::{
-    Caps, Group, GroupError, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, Unfit, What, Who, Why, Work,
-};
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_angle_between, sin_cos};
 
-mod common;
-use common::people::apart;
-use common::*;
+use super::common::people::apart;
+use super::common::*;
+use crate::{
+    Caps, Group, GroupError, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, Unfit, What, Who, Why, Work,
+};
 
 /// How close a hold is, in metres, and how near a pose is to a clip that nothing pulls from.
 const HELD: f32 = 0.005;

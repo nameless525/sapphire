@@ -17,6 +17,7 @@ use crate::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, Wha
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod groups;
 use common::*;
 
 const PEOPLE: u32 = 8;

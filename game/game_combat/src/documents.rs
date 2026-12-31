@@ -14,6 +14,7 @@ use sapphire_gameplay::replay::LiveMoves;
 use sapphire_gameplay::targeting::TargetingTuning;
 use sapphire_input::InputBindings;
 use sapphire_platform::ContentFs;
+use sapphire_stage::scene::joined::HoldBook;
 use sapphire_ui::HudDesign;
 
 /// UTF-8 inputs shared by combat, menus and flow during one startup. Standalone readers
@@ -66,6 +67,8 @@ pub struct FightDocuments {
     pub hud: HudDesign,
     /// Combat's bindings: `None` is `sapphire_controls`' own.
     pub bindings: Option<InputBindings>,
+    /// How people hold each other.
+    pub holds: HoldBook,
 }
 
 impl Default for FightDocuments {
@@ -84,6 +87,7 @@ impl FightDocuments {
             motion: CharacterMotion::shipped().clone(),
             hud: *HudDesign::shipped(),
             bindings: None,
+            holds: HoldBook::shipped(),
         }
     }
 
@@ -117,6 +121,7 @@ impl FightDocuments {
                     let bindings = sapphire_serialize::from_ron(text).map_err(|error| bad(&error))?;
                     documents.bindings = Some(bindings);
                 }
+                "holds" => documents.holds = HoldBook::from_ron(text).map_err(|error| bad(&error))?,
                 // The flow and the screens parse the same text in their own crates.
                 "flow" | "flags" | "menus" => {}
                 field => return Err(format!("{SHIPPED_DIR}/{MANIFEST_FILE}: nothing here reads `{field}`")),
@@ -169,6 +174,7 @@ mod tests {
     const MOTION: &str = include_str!("../../../crates/sapphire_anim/default_character_motion.ron");
     const HUD: &str = include_str!("../../../crates/sapphire_ui/default_hud.ron");
     const BINDINGS: &str = include_str!("../../../crates/sapphire_controls/combat_bindings.ron");
+    const HOLDS: &str = include_str!("../../../crates/sapphire_stage/default_holds.ron");
 
     /// Content with `manifest`'s fields, and `files` under the documents' directory.
     fn content(manifest: &str, files: &[(&str, String)]) -> HashMap<String, Vec<u8>> {
@@ -215,6 +221,7 @@ mod tests {
             flags: None,
             // The screens' own: `game_ui` holds their name.
             menus: None,
+            holds: Some(String::new()),
         };
         let names: Vec<&str> = every.named().map(|named| named.type_name).collect();
         assert_eq!(
@@ -225,6 +232,7 @@ mod tests {
                 stable_name::<CharacterMotion>(),
                 stable_name::<HudDesign>(),
                 stable_name::<InputBindings>(),
+                stable_name::<HoldBook>(),
             ]
         );
     }
@@ -239,6 +247,7 @@ mod tests {
         assert_eq!(&documents.motion, CharacterMotion::shipped());
         assert_eq!(documents.hud, *HudDesign::shipped());
         assert!(documents.bindings.is_none());
+        assert_eq!(documents.holds, HoldBook::shipped());
         let mut invalid = content("", &[]);
         invalid.values_mut().next().unwrap().extend_from_slice(b" // \xff");
         assert!(read(&invalid).unwrap_err().contains("utf-8"));
@@ -253,13 +262,14 @@ mod tests {
         let own = content(
             "targeting: Some(\"my_targeting.ron\"), body: Some(\"look/my_body.ron\"), \
              motion: Some(\"look/my_motion.ron\"), hud: Some(\"my_hud.ron\"), \
-             bindings: Some(\"my_bindings.ron\")",
+             bindings: Some(\"my_bindings.ron\"), holds: Some(\"my_holds.ron\")",
             &[
                 ("my_targeting.ron", TARGETING.replacen("range: 12.0", "range: 15.0", 1)),
                 ("look/my_body.ron", BODY.replacen("rate: 4.5", "rate: 5.0", 1)),
                 ("look/my_motion.ron", MOTION.replacen("root_inertia: 0.25", "root_inertia: 0.5", 1)),
                 ("my_hud.ron", HUD.replacen("margin: 16.0", "margin: 30.0", 1)),
                 ("my_bindings.ron", BINDINGS.to_owned()),
+                ("my_holds.ron", HOLDS.replacen("comes: 18", "comes: 24", 1)),
             ],
         );
         let documents = read(&own).expect("reads");
@@ -267,6 +277,7 @@ mod tests {
         assert_eq!(documents.body.look.rate, 5.0);
         assert_eq!(documents.motion.springs.root_inertia, 0.5);
         assert!(documents.bindings.is_some());
+        assert_ne!(documents.holds, HoldBook::shipped());
 
         let metrics = UiMetrics::new(Vec2::new(874.0, 402.0), Insets::default());
         let moved = HudLayout::designed(metrics, &documents.hud);
@@ -305,6 +316,11 @@ mod tests {
                 "look_weight",
             ),
             ("bindings: Some(\"my.ron\")", vec![("my.ron", "not bindings".to_owned())], "my.ron"),
+            (
+                "holds: Some(\"my.ron\")",
+                vec![("my.ron", HOLDS.replacen("\"palm_r\"", "\"paw_r\"", 1))],
+                "hold \"handshake\": no body has a place called \"paw_r\"",
+            ),
             // An effects library is a cooked asset since M6 N1, which the cue table names.
             ("effects: Some(\"my.ron\")", vec![], "`effects`"),
             ("hud_two: Some(\"my.ron\")", vec![], "hud_two"),

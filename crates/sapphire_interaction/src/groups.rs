@@ -113,7 +113,7 @@ impl Groups {
         }
         let Caps { size, all_members, .. } = self.caps;
         let (all_members, contacts) = (usize::from(all_members), hold.contacts().len());
-        if who.len() > size.members().min(all_members) || contacts > ContactSet::MAX_ROWS {
+        if who.len() > size.members().min(all_members) {
             return Err(NoHold::TooMany);
         }
         let can_hold = |contact: &crate::HoldContact| {

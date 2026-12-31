@@ -613,17 +613,23 @@ fn more_goals_than_the_matrix_holds_are_refused() {
                 Ok(report) => {
                     assert_eq!(refused, None, "{count} fit, and fewer didn't");
                     left_out = left_out.or((report.left_out > 0).then_some(count));
-                    let mut past = 0.0f32;
+                    let mut each = [0.0f32; 8];
                     for (member, target) in scene.targets.iter().enumerate() {
                         let widened = scene.body.limits_widened_to(target);
                         let read = scene.body.read_limits(&bench.pose(member));
                         for (s, read) in read.iter().enumerate() {
                             if widened[s] == scene.body.segment(SegmentId::ALL[s]).limit {
-                                past = past.max(read.map_or(0.0, |read| read.past()));
+                                each[member] = each[member].max(read.map_or(0.0, |read| read.past()));
                             }
                         }
                     }
+                    let past = each.into_iter().fold(0.0, f32::max);
                     assert!((report.past_limit - past).abs() < 1e-3, "{count}: {past} past, {report:?}");
+                    let is_theirs = |(told, past): (&f32, f32)| (told - past).abs() < 1e-3;
+                    assert!(
+                        report.past_limits.iter().zip(each).all(is_theirs),
+                        "{count}: {each:?}, {report:?}"
+                    );
                     assert!(report.left_out > 0 || past < 1e-3, "{count}: {past} past, {report:?}");
                 }
                 Err(Unsolved::NoRoom) => refused = refused.or(Some(count)),

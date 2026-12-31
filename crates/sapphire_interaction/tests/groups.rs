@@ -2077,3 +2077,24 @@ fn of_open_holds_the_least_important_goes_and_the_others_are_counted_anew() {
         );
     }
 }
+
+/// Two holds of one member are open and matter as much: the one that's farther from its place goes first, whichever number
+/// it has.
+#[test]
+fn of_open_holds_that_matter_as_much_the_widest_goes_first() {
+    for widest in [0, 1] {
+        let far = |number: usize| if number == widest { 3.0 } else { 2.0 };
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, far(0), PI), (0.0, -far(1), 0.0)]);
+        let (group, members) = stage.together(&[0, 1, 2]);
+        stage.frame(TICK);
+        let holds = [
+            grip(1, (members[0], "palm_r"), (members[1], "sternum"), 112),
+            grip(2, (members[0], "palm_l"), (members[2], "mid_back"), 112),
+        ];
+        stage.want(group, &holds);
+        stage.frames(300);
+        let ended = holds.map(|hold| stage.when(What::Ended(key(group, &hold), Why::Open)));
+        assert_eq!(ended[widest].len(), 1, "{ended:?}");
+        assert!(ended[1 - widest].iter().all(|&tick| tick >= ended[widest][0] + 15), "{widest}: {ended:?}");
+    }
+}

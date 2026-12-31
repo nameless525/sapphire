@@ -68,6 +68,7 @@ typedef struct SjFigure
     float friction;       // at least 0
     float restitution;    // 0 to 1
     float overlap;        // metres two shapes may stay inside each other, at least 0
+    float parting;        // m/s two that are apart until they're clear are moved so, 0 to 10. Above 0, a start is that for all
     float max_speed;      // m/s, above 0 and at most 500
     float max_spin;       // rad/s, above 0 and at most 15π
 } SjFigure;
@@ -136,6 +137,7 @@ typedef struct SjFigureReport
     uint32_t contacts;      // pairs of surfaces the solver took, the figure's own among them
     uint32_t overflow;      // as SjStepReport::overflow
     uint32_t joint_passes;  // the joints, once for each position pass that one took
+    uint32_t waiting;       // pairs that will meet once they're clear of each other, and weren't
     uint64_t temp_peak;     // as SjStepReport's
     uint64_t temp_capacity;
 } SjFigureReport;
@@ -146,7 +148,8 @@ typedef struct SjFigureReport
 // overlap as they stand in `rest`.
 SjStatus sj_figure_create(uint64_t world, const SjFigureRoom *room, const SjFigure *figure, const SjPartState *rest) noexcept;
 // Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and joints
-// it has now, in the same places, though perhaps of other sizes.
+// it has now, in the same places, though perhaps of other sizes. With a `parting` above 0, two that are deeper in each other
+// than `overlap` don't meet until they're not, and are moved apart meanwhile.
 SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartState *states) noexcept;
 // Changes who is in it while the rest goes on. `figure` has as many places as its room has at most. A part with its bit in
 // `is_new` is put there as in `states`, as if it had just come. Any other must be the same as before, to the bit, and keeps
@@ -157,7 +160,8 @@ SjStatus sj_figure_change(uint64_t world, const SjFigure *figure, const SjPartSt
 SjStatus sj_figure_shift(uint64_t world, const float by[3]) noexcept;
 // All the pairs that don't meet from the next step on, besides those that never do: SJ_PART_WORDS words for each of the
 // figure's places, with a bit for each part it doesn't meet. A pair counts if either says so. One that may meet again, here
-// or because its joint went, does so once it's no deeper in each other than the figure's `overlap`. A start empties it, and
+// or because its joint went, does so once it's no deeper in each other than the figure's `overlap`, and until then is moved
+// apart at its `parting`. A start empties it, and
 // a change takes out every pair with a part that came or went.
 SjStatus sj_figure_apart(uint64_t world, const uint32_t *apart) noexcept;
 // Holds one of its joints to `joint`, the same two parts by the same kind of limit, from the next step on. The parts stay

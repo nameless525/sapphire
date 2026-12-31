@@ -461,6 +461,61 @@ fn a_pair_that_may_meet_again_waits_until_its_clear() {
     assert!(pushed(&mut figure, &mut states), "4 mm deep, which the solver leaves be, isn't clear");
 }
 
+/// With a speed to part at, two that begin in each other come out at it, neither faster, slower nor thrown, and then meet as
+/// anybody does. What they do together stays, and one that's led gives way to nobody.
+#[test]
+fn two_that_begin_in_each_other_are_let_apart() {
+    const PARTING: f32 = 0.5;
+    let crowd = boxes(0.15, 0.0);
+    let desc = FigureDesc { parting: PARTING, ..crowd.desc() };
+    for is_led in [false, true] {
+        let mut figure = Figure::with_room(WIDE, &desc, &crowd.rest).unwrap();
+        figure.start(&desc, &crowd.states).unwrap();
+        let mut states = crowd.states.clone();
+        let led = [Led { part: 0, position: Vec3::ZERO, rotation: Quat::IDENTITY }];
+        let mut step = || {
+            let step = FigureStep { gravity: Vec3::ZERO, ..step(if is_led { &led } else { &[] }) };
+            figure.step(&step, &mut states, None).unwrap();
+            let [a, b] = [states[0], states[1]];
+            assert!(is_led || (a.velocity + b.velocity).length() < 1e-5, "{a:?} and {b:?}");
+            assert!(!is_led || a.position.length() < 1e-5, "{a:?}");
+            (b.position.x - a.position.x, (b.velocity - a.velocity).length())
+        };
+        // 4.5 cm to go, at 0.5 m/s and 120 steps a second.
+        for number in 1..=10 {
+            let (apart, speed) = step();
+            let expected = 0.15 + PARTING * number as f32 / 120.0;
+            assert!((apart - expected).abs() < 1e-3 && (speed - PARTING).abs() < 1e-3, "{apart} m, {speed}");
+        }
+        for _ in 0..10 {
+            step();
+        }
+        states[1].velocity = Vec3::NEG_X;
+        let least = (0..24)
+            .map(|_| {
+                let step = FigureStep { gravity: Vec3::ZERO, ..self::step(if is_led { &led } else { &[] }) };
+                figure.step(&step, &mut states, None).unwrap();
+                states[1].position.x - states[0].position.x
+            })
+            .fold(f32::INFINITY, f32::min);
+        assert!(least > 0.19, "they no longer meet: {least} m apart");
+    }
+}
+
+/// Who begins clear of everybody does the same to the bit, at whatever speed others would be let apart.
+#[test]
+fn a_speed_to_part_at_is_nothing_to_whoever_begins_clear() {
+    let crowd = heap(3, &[0, 1, 2]);
+    let play = |parting: f32| {
+        let desc = FigureDesc { parting, ..crowd.desc() };
+        let mut figure = Figure::with_room(WIDE, &desc, &crowd.rest).unwrap();
+        figure.set_ground([FLOOR].into_iter()).unwrap();
+        figure.start(&desc, &crowd.states).unwrap();
+        played(&mut figure, &crowd, 240)
+    };
+    assert!(play(0.0) == play(0.5));
+}
+
 /// A group whose ground is handed over anew each tick, though it's the same, forgets nothing.
 #[test]
 fn the_same_ground_again_is_no_new_ground() {

@@ -54,8 +54,9 @@
 //!
 //! **What's drawn is the answer, and nobody jumps,** since a solve takes nobody farther than [`Kept::MOST_WAY`] a tick
 //! beyond what their clip does. That's a way that a body can go, past whoever is in between, and it's by time: a hold closes
-//! in as many ticks at 30 frames a second as at 144. Only what no solve did fades like a [`Kept`]: what tries have moved
-//! somebody new by, and what's left after a cut for those whom the one with the cut clip holds.
+//! in as many ticks at 30 frames a second as at 144. Only what no solve did fades like a [`Kept`]: a try moves somebody
+//! new as far as it takes, and those within a metre of them, who make room; and something is left after a cut for those
+//! whom the one with the cut clip holds.
 //!
 //! **A hand comes to its place from in front of the skin** and leaves it that way, so it gets round somebody
 //! (`approach`). Bodies keep out of each other all the while, but for a ghost, of whom nobody does.

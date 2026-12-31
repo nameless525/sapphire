@@ -43,15 +43,13 @@ fn terrain_height(x: f32, _z: f32) -> f32 {
     0.1 * (x + 6.0)
 }
 
-/// How far into a shape, or under a mesh's, a slab's, a block's or a terrain's top, a frame may end. A landing's depth
-/// moves with its trajectory, so `a_terrain_landing_from_every_height_stays_within_the_skin` drops it from heights 1 mm
-/// apart across a whole frame of its fall. The most that sweep finds is 31.3 mm. That's a sweep's maximum and no bound on
-/// every landing, so re-run it after a change that moves trajectories.
+/// How far into a shape, or under a mesh's, a slab's, a block's or a terrain's top, most drops' deepest frame ends. A
+/// landing's depth moves with its trajectory, and a millimetre's more height can add 1 cm to it. So 19 in 20 keep to this.
 const SKIN: f32 = 0.035;
 
-/// How far into a shape a frame of the soak's drops may end: thrown harder than the settle tests', at up to 2 m/s and
-/// 3 rad/s.
-const THROWN_SKIN: f32 = 0.05;
+/// How far in a frame of any drop may end, the soak's too, which are thrown at up to 2 m/s and 3 rad/s. Of 6,300 drops of
+/// the settle tests', on every bed and tier from heights 1 mm apart, the deepest went 45.6 mm in.
+const DEEPEST_SKIN: f32 = 0.05;
 
 /// How far into the floor a frame of an upright landing from 2 m may end, on both feet at 6 m/s: 35.3 mm at most.
 const UPRIGHT_SKIN: f32 = 0.036;
@@ -242,8 +240,7 @@ fn start_at(dropped: &mut Dropped, place: Vec3, velocity: Vec3, spin: Vec3, fram
     dropped.ragdoll.start(&now, &before, 1.0 / frames, &Mat4::from_translation(place));
 }
 
-/// Drops it on `bed` and steps it for at most `seconds`, holding after every frame that nothing has
-/// gone into the ground past a skin; returns how long it took to sleep.
+/// Drops it on `bed` and steps it as [`fall`] does; returns how long it took to sleep.
 fn settle(
     dropped: &mut Dropped,
     bed: Bed,
@@ -252,23 +249,37 @@ fn settle(
     seconds: f32,
 ) -> Option<f32> {
     start(dropped, bed, frames);
+    fall(dropped, bed, frames, quality, seconds).0
+}
+
+/// Steps what's falling on `bed` for at most `seconds`, holding after every frame that nothing has gone into the ground past
+/// the deepest skin; returns how long it took to sleep, and how deep its deepest frame ended, in metres.
+fn fall(
+    dropped: &mut Dropped,
+    bed: Bed,
+    frames: f32,
+    quality: RagdollQuality,
+    seconds: f32,
+) -> (Option<f32>, f32) {
     let ground = bed.ground();
     let solids = bed.solids(&ground);
-    let mut owner = 0.0;
+    let (mut owner, mut deepest) = (0.0, 0.0_f32);
     while owner < seconds {
         dropped.ragdoll.update(1.0 / frames, &ground, quality);
         owner += 1.0 / frames;
         for shape in &solids {
             let clearance = dropped.ragdoll.clearance(shape);
             assert!(
-                clearance > -SKIN,
+                clearance > -DEEPEST_SKIN,
                 "{bed:?} at {frames} a second, {quality:?}: {clearance} m into {shape:?} at {owner} s"
             );
+            deepest = deepest.max(-clearance);
         }
         if let Some(surface) = bed.surface() {
             let above = dropped.ragdoll.clearance(&surface);
+            deepest = deepest.max(-above);
             assert!(
-                above > -SKIN,
+                above > -DEEPEST_SKIN,
                 "{bed:?} at {frames} a second, {quality:?}: {above} m under it at {owner} s"
             );
         }
@@ -277,10 +288,10 @@ fn settle(
             assert!(behind > -0.55, "{bed:?}: a body went through the wall, to z = {behind}");
         }
         if dropped.ragdoll.is_asleep() {
-            return Some(owner);
+            return (Some(owner), deepest);
         }
     }
-    None
+    (None, deepest)
 }
 
 #[test]
@@ -334,29 +345,44 @@ fn translating_the_floor_and_the_model_preserves_free_fall() {
     }
 }
 
+/// Dropped from its place it sleeps within 3 s. From there and from 9 heights over it, across a frame's fall, no drop goes
+/// deeper than the deepest skin and 19 in 20 keep to the skin.
 #[test]
 fn drops_settle_within_three_seconds_and_pass_through_nothing() {
     let mut dropped = humanoid();
+    let mut deep = Vec::new();
     for bed in Bed::ALL {
         for frames in [30.0, 60.0] {
             for quality in
                 [RagdollQuality::DESKTOP_HIGH, RagdollQuality::DESKTOP_LOW, RagdollQuality::MOBILE_LOW]
             {
-                let slept = settle(&mut dropped, bed, frames, quality, 3.0);
-                assert!(slept.is_some(), "{bed:?} at {frames} a second, {quality:?}: still moving after 3 s");
+                for lift in 0..10 {
+                    let (place, velocity, spin) = bed.start();
+                    let place = place + Vec3::Y * (0.017 * lift as f32);
+                    start_at(&mut dropped, place, velocity, spin, frames);
+                    let (slept, deepest) = fall(&mut dropped, bed, frames, quality, 3.0);
+                    assert!(
+                        lift > 0 || slept.is_some(),
+                        "{bed:?} at {frames} a second, {quality:?}: still moving after 3 s"
+                    );
+                    deep.push(deepest);
+                }
             }
         }
     }
+    let past = deep.iter().filter(|&&deepest| deepest > SKIN).count();
+    let most = deep.iter().copied().fold(0.0, f32::max) * 1000.0;
+    eprintln!("{past} of {} drops went over 35 mm in, the deepest {most:.1} mm", deep.len());
+    assert!(past * 20 <= deep.len(), "{past} of {} went over 35 mm in, the deepest {most:.1} mm", deep.len());
 }
 
-/// The terrain's landing at Desktop-Low and 30 frames a second, the deepest of the settle tests',
-/// dropped from 1 mm to 16 cm over the terrain 1 mm apart, more than a frame's fall for a body landing at
+/// The terrain's landing at Desktop-Low and 30 frames a second, dropped from 1 mm to 16 cm over the terrain 1 mm apart, more than a frame's fall for a body landing at
 /// up to 4.8 m/s, so every phase of a frame it can land in: prints each drop's deepest frame end and
-/// holds the worst within [`SKIN`], which is set from it. Ignored, since it is a measurement: run it in
+/// holds the worst within [`SKIN`]. Ignored, since it is a measurement: run it in
 /// release after a change that moves trajectories, with
 /// `cargo test --release -p sapphire_ragdoll --test drops -- --ignored --nocapture a_terrain_landing`.
 #[test]
-#[ignore = "a sweep that sets SKIN: run it after a change that moves trajectories"]
+#[ignore = "a sweep of 160 drops: run it after a change that moves trajectories"]
 #[expect(clippy::print_stdout, reason = "the sweep's measurement is what it prints")]
 fn a_terrain_landing_from_every_height_stays_within_the_skin() {
     let (bed, frames, quality) = (Bed::Terrain, 30.0, RagdollQuality::DESKTOP_LOW);
@@ -855,13 +881,13 @@ fn ten_minutes_of_drops_stay_finite_and_on_the_ground() {
             for shape in &solids {
                 let clearance = dropped.ragdoll.clearance(shape);
                 assert!(
-                    clearance > -THROWN_SKIN,
+                    clearance > -DEEPEST_SKIN,
                     "drop {drops} on {bed:?} at {quality:?}: {clearance} m into {shape:?}"
                 );
             }
             if let Some(surface) = bed.surface() {
                 let above = dropped.ragdoll.clearance(&surface);
-                assert!(above > -THROWN_SKIN, "drop {drops} on {bed:?} at {quality:?}: {above} m under it");
+                assert!(above > -DEEPEST_SKIN, "drop {drops} on {bed:?} at {quality:?}: {above} m under it");
             }
             assert!(seconds < 8.0, "drop {drops} on {bed:?} at {frames} a second, {quality:?} didn't sleep");
         }

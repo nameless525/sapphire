@@ -243,7 +243,9 @@ impl RagdollOverride {
                 ),
                 Some(field @ "mass") => invalid(
                     field,
-                    "what a body weighs is its mesh's body's to say: set `masses` in `<name>.body.ron`",
+                    "what a body weighs is its mesh's body's to say: set `masses` in `<name>.body.ron`. The number \
+                     isn't the same one, since there each segment has its own: split a lower arm's between the forearm \
+                     and the hand, 4 to 1, and take the neck's and the clavicles' off a chest's",
                 ),
                 _ => RagdollAssetError::Document(Box::new(error)),
             })?;
@@ -384,6 +386,10 @@ mod tests {
         let text = DOCUMENT.replacen("(radius: 0.05)", "(radius: 0.05, mass: 2.5)", 1);
         let error = RagdollOverride::parse(&text).expect_err("a mass is its body's").to_string();
         assert!(error.contains("`mass`") && error.contains("`masses` in `<name>.body.ron`"), "{error}");
+        assert!(
+            error.contains("4 to 1") && error.contains("clavicles"),
+            "the number isn't the same one: {error}"
+        );
         let text =
             DOCUMENT.replacen("bodies:", "joints: {Head: ConeTwist(swing: 30.0, twist: 40.0)}, bodies:", 1);
         let error = RagdollOverride::parse(&text).expect_err("a joint's limits are its body's").to_string();

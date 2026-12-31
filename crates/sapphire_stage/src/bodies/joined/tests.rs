@@ -10,7 +10,7 @@ use sapphire_anim::{
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::DEFAULT_RATE;
 use sapphire_assets::mesh::SkinBind;
-use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollProfile};
+use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint, RagdollProfile};
 use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_body::{AnchorId, Body, Joints, Physique, ProxyId, SegmentId};
 use sapphire_contact::{GroupKey, Source};
@@ -19,6 +19,7 @@ use sapphire_contact_solver::{
 };
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
+use sapphire_ground::GroundProp;
 use sapphire_interaction::{Torn, What};
 use sapphire_math::{Affine3A, Mat4, Quat, Transform, Vec3};
 use sapphire_ragdoll::RagdollQuality;
@@ -37,10 +38,13 @@ use crate::lookdev::FigureJoints;
 use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, RagdollThrow};
 use crate::scene::{Figure, handshake};
 
+mod met;
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
 mod people;
 
 const DOWN: Name = Name::new("down");
+/// The playing of that move by whoever is struck.
+const STRUCK: u32 = 2;
 const TURNS: AssetId = AssetId::from_bytes([8; 16]);
 /// A joint a segment, by its number, and three of hair from the head.
 const JOINTS: usize = SegmentId::COUNT + 3;
@@ -204,6 +208,8 @@ struct Person {
     cut: bool,
     /// Since which tick they're beaten: a move plays its clip once, and then they lie still while their clock goes on.
     down: Option<f64>,
+    /// Since which tick they reel from a blow, for as long as a reaction can take.
+    struck: Option<f64>,
     /// Whether they lie as their fall left them, and nothing poses them.
     lies: bool,
     fall: Option<RagdollDriver>,
@@ -216,6 +222,8 @@ struct Stage {
     people: Vec<Person>,
     query: Everyone,
     slots: RagdollSlots,
+    /// What a frame places before it lists anybody.
+    props: Vec<GroundProp>,
 }
 
 impl Stage {
@@ -224,8 +232,15 @@ impl Stage {
         let clip = clip(turns);
         let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
         let query = scene.world_mut().query();
-        let mut stage =
-            Self { scene, body: body(), clip, people: Vec::new(), query, slots: RagdollSlots::new(2) };
+        let mut stage = Self {
+            scene,
+            body: body(),
+            clip,
+            people: Vec::new(),
+            query,
+            slots: RagdollSlots::new(2),
+            props: Vec::new(),
+        };
         for pair in 0..pairs {
             for (z, yaw, ahead) in [(0.0, 0.0, 0.0), (APART, PI, 23.0)] {
                 let root = Mat4::from_rotation_translation(
@@ -244,8 +259,8 @@ impl Stage {
         let rig = CharacterLightRig { rig: LightRigId(0), head: figure.head };
         let entity = self.scene.world_mut().spawn((driver, pose, figure, rig)).id();
         let (walks, runs, pace, cut) = (Vec3::ZERO, true, AnimPace::FULL, false);
-        let (down, lies, fall) = (None, false, None);
-        self.people.push(Person { entity, root, walks, ticks, runs, pace, cut, down, lies, fall });
+        let (down, struck, lies, fall) = (None, None, false, None);
+        self.people.push(Person { entity, root, walks, ticks, runs, pace, cut, down, struck, lies, fall });
     }
 
     /// Two who shake hands, and have for a second.
@@ -270,7 +285,7 @@ impl Stage {
 
     /// One frame, `span` ticks after the last.
     fn frame(&mut self, span: f64) {
-        let Self { scene, clip, people, query, .. } = self;
+        let Self { scene, clip, people, query, props, .. } = self;
         let table = ClipTable::new(0, [(TURNS, Clip::read(clip).ok())].into_iter());
         for person in &mut *people {
             if person.runs {
@@ -280,7 +295,10 @@ impl Stage {
         }
         scene.pose_frame(
             people,
-            |_, _, _| false,
+            |_, _, placing| {
+                props.iter().for_each(|prop| placing.put(prop).expect("there's room"));
+                true
+            },
             |_, people, list| {
                 for person in people {
                     let mut listed = Listed::standing(person.entity, person.root);
@@ -294,13 +312,15 @@ impl Stage {
                 for person in people {
                     let listed = *everyone.of(person.entity).expect("listed");
                     let since = person.down.map(|began| person.ticks - began);
-                    let blow = |position| CombatInput { name: DOWN, serial: 1, position };
+                    let beaten = since.filter(|&since| since < 20.0).map(|position| (1, position));
+                    let reels = person.struck.map(|began| (STRUCK, person.ticks - began));
+                    let blow = beaten.or(reels.filter(|&(_, since)| (0.0..40.0).contains(&since)));
                     if !listed.pace.updates() || person.lies {
                         continue;
                     }
                     let input = GraphInput {
                         ticks: person.ticks,
-                        combat: since.filter(|&since| since < 20.0).map(blow),
+                        combat: blow.map(|(serial, position)| CombatInput { name: DOWN, serial, position }),
                         defeated: since.is_some(),
                         cut: std::mem::take(&mut person.cut),
                         ..GraphInput::default()
@@ -854,12 +874,31 @@ fn whoever_no_longer_fits_their_mesh_is_out() {
     assert_eq!(stage.left(), Some(Some(Torn::Gone)));
 }
 
+/// `driver` with IK for its feet.
+fn with_legs(driver: GraphDriver) -> GraphDriver {
+    use sapphire_anim::{BodyTuning, CharacterMotion, IkRig};
+    use sapphire_assets::rig::HumanBone;
+
+    let bones = [
+        (HumanBone::Hips, SegmentId::Pelvis),
+        (HumanBone::Head, SegmentId::Head),
+        (HumanBone::LeftUpperLeg, SegmentId::LeftThigh),
+        (HumanBone::LeftLowerLeg, SegmentId::LeftShin),
+        (HumanBone::LeftFoot, SegmentId::LeftFoot),
+        (HumanBone::RightUpperLeg, SegmentId::RightThigh),
+        (HumanBone::RightLowerLeg, SegmentId::RightShin),
+        (HumanBone::RightFoot, SegmentId::RightFoot),
+    ]
+    .map(|(bone, id)| (bone, id.index()));
+    let rig = IkRig::new(driver.pose_to_fit(), &bones, Vec3::ZERO, None, 0.0);
+    let (motion, tuning) = (CharacterMotion::shipped(), BodyTuning::shipped());
+    driver.with_ik(IkDriver::new(rig, IkControls::default(), motion, tuning))
+}
+
 /// With IK a sole stands by the ground that its foot was put on, wherever that is, and by how far it has risen since
 /// rest. In the air none does, whether there's IK or not.
 #[test]
 fn soles_stand_where_ik_has_them() {
-    use sapphire_anim::{BodyTuning, CharacterMotion, IkRig};
-    use sapphire_assets::rig::HumanBone;
     use sapphire_ground::Ground;
 
     // Their soles are farther from the floor at rest than a sole that stands ever is.
@@ -873,20 +912,7 @@ fn soles_stand_where_ik_has_them() {
     let clip = clip(SWAYS);
     let table = ClipTable::new(0, [(TURNS, Clip::read(&clip).ok())].into_iter());
     let plain = driver(&table);
-    let bones = [
-        (HumanBone::Hips, SegmentId::Pelvis),
-        (HumanBone::Head, SegmentId::Head),
-        (HumanBone::LeftUpperLeg, SegmentId::LeftThigh),
-        (HumanBone::LeftLowerLeg, SegmentId::LeftShin),
-        (HumanBone::LeftFoot, SegmentId::LeftFoot),
-        (HumanBone::RightUpperLeg, SegmentId::RightThigh),
-        (HumanBone::RightLowerLeg, SegmentId::RightShin),
-        (HumanBone::RightFoot, SegmentId::RightFoot),
-    ]
-    .map(|(bone, id)| (bone, id.index()));
-    let rig = IkRig::new(plain.pose_to_fit(), &bones, Vec3::ZERO, None, 0.0);
-    let (motion, tuning) = (CharacterMotion::shipped(), BodyTuning::shipped());
-    let with_ik = plain.clone().with_ik(IkDriver::new(rig, IkControls::default(), motion, tuning));
+    let with_ik = with_legs(plain.clone());
 
     let floor = RagdollBed::Floor.world();
     let ground = Ground::on(&floor);

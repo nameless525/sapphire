@@ -970,7 +970,8 @@ private:
     }
 
     // Has two move apart at mParting or faster, by their middles: `b` goes `way`, a unit vector. Where they're deepest is any
-    // of a face's corners, and a push there would turn them.
+    // of a face's corners, and a push there would turn them. So neither gets a spin of its own, though the two together may turn:
+    // `way` needn't be along the line between their middles.
     void MoveApart(Body &a, Body &b, Vec3Arg way) const
     {
         auto give = [](const Body &body) { return body.IsDynamic() ? body.GetMotionProperties()->GetInverseMass() : 0.0f; };

@@ -1573,7 +1573,7 @@ fn timeline_playback_pauses_when_the_current_document_changes() {
 }
 
 /// The square's look in the sequencer, and where on its tracks a time of a lane is: the lanes are the camera's,
-/// its focus, exposure's and the vignette's, then the cues' and the subtitles'.
+/// its focus, exposure's and the vignette's, then the holds', the cues' and the subtitles'.
 fn on_the_square_look(dir: &TestDir) -> (Harness<'static, Editor>, impl Fn(usize, f32) -> egui::Pos2) {
     let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
     let mut harness = harness(&path);
@@ -1640,7 +1640,7 @@ fn a_key_is_added_at_the_playhead_and_removed() {
 const FACE_LANE: &str = include_str!("../../../crates/sapphire_timeline/test_content/face_lane.timeline.ron");
 
 /// The face lane's test timeline in the sequencer, and where on its tracks a time of a lane is: the hero's places,
-/// plays, faces, face curves, `happy`, `blinkLeft`, face clips and looks, then the cues' and the subtitles'.
+/// plays, faces, face curves, `happy`, `blinkLeft`, face clips and looks, then the holds', the cues' and the subtitles'.
 fn on_the_face_lane(dir: &TestDir) -> (Harness<'static, Editor>, impl Fn(usize, f32) -> egui::Pos2) {
     let path = dir.write("s/face_lane.timeline.ron", FACE_LANE);
     let mut harness = harness(&path);

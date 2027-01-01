@@ -587,19 +587,21 @@ mod tests {
 
     #[test]
     fn hostile_bytes_are_refused_never_panicking() {
-        let bytes = cook(CINEMATIC).to_cooked().unwrap();
-        for length in 0..bytes.len() {
-            let mut truncated = AlignedVec::<16>::new();
-            truncated.extend_from_slice(&bytes[..length]);
-            assert!(Timeline::read(&truncated).is_err(), "cut to {length} bytes");
-        }
-        // Every byte, turned over: either it's refused, or what it says passed the checks.
-        for at in 0..bytes.len() {
-            let mut flipped = AlignedVec::<16>::new();
-            flipped.extend_from_slice(&bytes);
-            flipped[at] ^= 0xff;
-            if let Ok(timeline) = Timeline::read(&flipped) {
-                timeline.validate().expect("read holds it to the rules");
+        for text in [CINEMATIC, HOLDS] {
+            let bytes = cook(text).to_cooked().unwrap();
+            for length in 0..bytes.len() {
+                let mut truncated = AlignedVec::<16>::new();
+                truncated.extend_from_slice(&bytes[..length]);
+                assert!(Timeline::read(&truncated).is_err(), "cut to {length} bytes");
+            }
+            // Every byte, turned over: either it's refused, or what it says passed the checks.
+            for at in 0..bytes.len() {
+                let mut flipped = AlignedVec::<16>::new();
+                flipped.extend_from_slice(&bytes);
+                flipped[at] ^= 0xff;
+                if let Ok(timeline) = Timeline::read(&flipped) {
+                    timeline.validate().expect("read holds it to the rules");
+                }
             }
         }
     }
@@ -878,7 +880,7 @@ mod tests {
         refuses(
             &["shake: a b, 0 to 5", "shake: c d, 1 to 5", "shake: b c, 2 to 3"],
             "holds[2].who",
-            &["holds[0]", "holds[1]", "one hold of them all", "begin this one before holds[1]"],
+            &["holds[0]", "holds[1]", "one hold of them all", "each has somebody of those before it"],
         );
         refuses(&["shake: a b, 1 to 5", "shake: c d, 1 to 5", "ring: a b c d, 1 to 3"], "holds[2].who", &[]);
         let instead: [&[&str]; 4] = [
@@ -889,6 +891,14 @@ mod tests {
             // The middle hold has ended, and the four are still one group.
             &["shake: a b, 0 to 5", "shake: b c, 1 to 2", "shake: c d, 1 to 5", "shake: b c, 3 to 4"],
         ];
+        // With more than two pairs, moving one hold isn't enough: they go one after the other.
+        refuses(
+            &["shake: a b, 0 to 5", "shake: d e, 0 to 5", "shake: b c, 1 to 5", "shake: c d, 1 to 5"],
+            "holds[3].who",
+            &["holds[1]", "holds[2]"],
+        );
+        let chain = ["shake: a b, 0 to 5", "shake: b c, 0 to 5", "shake: c d, 0 to 5", "shake: d e, 0 to 5"];
+        holding(&chain).cook().expect("each has somebody of those before it");
         for holds in instead {
             holding(holds).cook().unwrap_or_else(|error| panic!("{holds:?}: {error}"));
         }

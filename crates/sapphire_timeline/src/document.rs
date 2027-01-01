@@ -132,7 +132,9 @@
 //!   before the second pair's. A group has [`MAX_HOLD_PEOPLE`] people at most, however many holds link them.
 //!
 //! A hold is on from `from` until just before `to`, so one may begin as another ends. Hands take their time to
-//! let go, and until then their owners are still in their group.
+//! let go, and until then their owners are still in their group. A hold that needs them out of it waits, and if they
+//! are in another hold by then, it may wait for as long as that one lasts: leave a moment between the two. The times
+//! of hands are the book's, so that isn't checked.
 //!
 //! The lane is presentation alone, so no digest moves, and a document before version 5 reads with none.
 //!
@@ -1080,8 +1082,8 @@ pub(crate) fn check_holds<'a, N: Ord + Debug + 'a>(
         if let (Some((first, _)), Some((other, _))) = (first, theirs.find(|(_, other)| *other != group)) {
             let problem = format!(
                 "it would join the people of holds[{first}] and of holds[{other}], who hold each other apart, and two \
-                 groups can't become one: write one hold of them all, or begin this one before holds[{other}], and \
-                 list it there"
+                 groups can't become one: write one hold of them all, or list and begin their holds so that each has \
+                 somebody of those before it, as a b, then b c, then c d"
             );
             return refuse("who", problem);
         }

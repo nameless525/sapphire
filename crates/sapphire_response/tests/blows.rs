@@ -63,6 +63,33 @@ fn it_begins_and_ends_without_a_jump() {
     }
 }
 
+/// And that fade neither begins nor ends with a jolt: it takes over at the speed at which they were coming home, and slows down.
+#[test]
+fn what_is_left_fades_without_a_jolt() {
+    const FADES: usize = 12;
+    for (weight, way) in (0..3).flat_map(|weight| (0..WAYS.len()).map(move |way| (weight, way))) {
+        let mut stage = Stage::alone(1.0);
+        stage.frames(30);
+        stage.actors[0].blow = Some(blow(weight, way));
+        let mut offs = Vec::new();
+        while offs.is_empty() || stage.response.is_awake() {
+            stage.frame(TICK);
+            let [drawn, is] = [&stage.actors[0].drawn, &stage.actors[0].is].map(Body::in_model);
+            offs.push(drawn.iter().zip(&is).map(|(a, b)| a.translation - b.translation).collect::<Vec<_>>());
+        }
+        offs.push(vec![Vec3::ZERO; offs[0].len()]);
+        // By how much any joint's speed changes from a tick to the next, in millimetres a tick.
+        let jolt = |three: &[Vec<Vec3>]| {
+            let two = three[0].iter().zip(&three[2]);
+            two.zip(&three[1]).map(|((&a, &c), &b)| (a - b * 2.0 + c).length() * 1e3).fold(0.0, f32::max)
+        };
+        let jolts: Vec<f32> = offs[offs.len() - FADES - 4..].windows(3).map(jolt).collect();
+        let (begins, ends) = jolts.split_at(jolts.len() - 3);
+        assert!(begins.iter().all(|&jolt| jolt < 0.33), "weight {weight} way {way}: {jolts:?}");
+        assert!(ends.iter().all(|&jolt| jolt < 0.06), "weight {weight} way {way}: {jolts:?}");
+    }
+}
+
 /// With a pose that stands still a blow is the same to the bit at any frame rate. With one that swings, the clip is sampled
 /// more or less finely.
 #[test]
@@ -612,15 +639,16 @@ fn an_origin_that_moves_is_not_seen() {
     }
 }
 
-/// Everybody may be struck at once. Nobody meets anybody, so each goes as they would alone, wherever they stand.
+/// Everybody may be struck at once, and whoever meets nobody goes as they would alone. All bodies go together, so beside each is
+/// whoever is home last.
 #[test]
 fn six_at_once_go_as_each_alone() {
     let clip = |slot: u8| {
         move |seconds: f32| {
             let mut pose = swinging(1.0, 1.0, seconds + f32::from(slot) * 0.13);
-            // All but on one spot, and turned.
+            // Out of each other's reach, and turned.
             let turn = quat_from_axis_angle(Vec3::Y, f32::from(slot));
-            let at = Frame { translation: Vec3::X * 0.1 * f32::from(slot), rotation: turn };
+            let at = Frame { translation: Vec3::X * 2.0 * f32::from(slot), rotation: turn };
             pose[0] = at.then(pose[0]);
             pose
         }
@@ -631,18 +659,20 @@ fn six_at_once_go_as_each_alone() {
         for actor in &mut stage.actors {
             actor.blow = Some(blow(usize::from(actor.key.slot() as u8 % 3), 0));
         }
-        let mut drawn = Vec::new();
+        let (mut drawn, mut awake) = (Vec::new(), 0);
         for _ in 0..70 {
             stage.frame(TICK);
+            awake += usize::from(stage.response.is_awake());
             drawn.push(stage.actors.iter().map(|actor| actor.drawn).collect::<Vec<_>>());
         }
         assert!(!stage.response.is_awake());
-        drawn
+        (drawn, awake)
     };
-    let all = run(&[0, 1, 2, 3, 4, 5]);
+    let (all, _) = run(&[0, 1, 2, 3, 4, 5]);
+    let last = (0..6).max_by_key(|&slot| run(&[slot]).1).expect("six");
     let body = people::person(1.0);
     for slot in 0..6 {
-        let alone = run(&[slot]);
+        let (alone, _) = if slot == last { run(&[slot]) } else { run(&[slot, last]) };
         for (tick, (all, alone)) in all.iter().zip(&alone).enumerate() {
             let (way, turn) = apart(&body, &all[usize::from(slot)], &alone[0]);
             assert!(way < 2e-4 && turn < 0.05, "{slot} in tick {tick}: {way} m, {turn}°");
@@ -650,12 +680,19 @@ fn six_at_once_go_as_each_alone() {
     }
 }
 
-/// Whoever comes into a recoil jolts nobody, and whoever goes takes nothing of the others' along.
+/// Whoever is struck while others recoil jolts nobody who doesn't hold them, and whoever goes takes nothing of the others' along.
+/// Somebody else is struck last in either run, so that all bodies go at the same time.
 #[test]
 fn others_come_and_go_unseen() {
     let run = |with_others: bool| {
-        let clip = |seconds| swinging(1.0, 1.0, seconds);
-        let actors = (0..3).map(|slot| Actor::new(slot, 1.0, clip)).collect();
+        let clip = |slot: u8| {
+            move |seconds| {
+                let mut pose = swinging(1.0, 1.0, seconds);
+                pose[0].translation.x += 2.0 * f32::from(slot);
+                pose
+            }
+        };
+        let actors = (0..4).map(|slot| Actor::new(slot, 1.0, clip(slot))).collect();
         let mut stage = Stage::new(actors);
         stage.frames(10);
         stage.actors[0].blow = Some(blow(1, 0));
@@ -664,7 +701,8 @@ fn others_come_and_go_unseen() {
         stage.frames(3);
         stage.actors[2].blow = with_others.then(|| blow(2, 2));
         stage.frames(2);
-        stage.actors.truncate(2);
+        stage.actors.remove(2);
+        stage.actors[2].blow = Some(blow(2, 0));
         stage.frames(60);
         stage
     };

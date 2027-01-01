@@ -7,6 +7,7 @@ from heapq import heapify, heappop, heappush
 from itertools import combinations
 import json
 from pathlib import Path
+import random
 import sys
 
 if __package__:
@@ -27,7 +28,7 @@ HEADER = "id head main side extra tail lead_work side_work extra_work merge_chec
 
 # The accepted decision is explicit. Sensitivity runs must not silently
 # select a different set of packages as estimates or production lags change.
-ACTIVE_SPLITS = """D1 D3 D5 D6 I1 I4 I5 I11 I18 Q5 Q7
+ACTIVE_SPLITS = """D1 D3 D5 D6 I1 I4 I5 I11 I18
 AK1 BI8 ED2 ED7 FM6 GK0 LC8 LC9 M9 O5 SO1 SO2 VX4 WK0 WL2 WL4 WS3
 L32 L34 L35 L36""".split()
 ACTIVE_PAIRS = (7, 9, 8, 2, 4)
@@ -39,7 +40,7 @@ FALLBACK_PAIRS = {40: (6, 9, 8, 2, 4), LEGACY_CONTENT_DAYS: LEGACY_PAIRS}
 
 def approved(study):
     absent = set(ACTIVE_SPLITS) - study.candidates.keys()
-    if absent or len(set(ACTIVE_SPLITS)) != 32:
+    if absent or len(set(ACTIVE_SPLITS)) != 30:
         raise ValueError(f"Review active M7 work splits: {sorted(absent)}")
     return {key: study.candidates[key] for key in ACTIVE_SPLITS}
 
@@ -287,11 +288,21 @@ def optimize(net, work, team, finish, tail, floor, slack):
         if quality_now[0] == floor and len(net.keys) < 100:
             break
     if len(net.keys) < 100:
+        # In a small stage every one of these orders can miss by half a day what a slightly different one fits.
+        # The draws are the same each time.
+        draw = random.Random(0).random
+        for _ in range(500):
+            if min(score for score, _ in candidates)[0] == floor:
+                break
+            jobs = dispatch(net, work, team, net.priority_order(
+                {k: (-work[k][0] - tail[k] - 8 * draw(),) for k in net.keys}))
+            candidates.append((quality(jobs), jobs))
         return min(candidates, key=lambda pair: pair[0])[1]
     # Virtual due dates change dispatch priority only. Keep the predecessors
     # of early rehearsal builds visible even if far from the longest chain.
     targets = [(0, 0, 0, 0, 0), (47, 36, 26, 14, 5), (60, 48, 34, 17, 7),
-               (38, 25, 20, 10, 5), (70, 58, 45, 25, 10), (53, 43, 32, 22, 10)]
+               (38, 25, 20, 10, 5), (70, 58, 45, 25, 10), (53, 43, 32, 22, 10),
+               (35, 35, 35, 19, 3), (50, 49, 47, 25, 11)]
     for weights in targets:
         downstream = {}
         for k in net.keys:
@@ -487,7 +498,7 @@ def search(study, slots, mode="focus", charge=1, slack=0):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=("parent", "priced", "ends", "focus", "all", "pilot"),
-                        default="pilot", help="pilot keeps the active plan's 32 splits even during stress tests")
+                        default="pilot", help="pilot keeps the active plan's 30 splits even during stress tests")
     parser.add_argument("--team", choices=("pool", "dedicated", "paired", "pilot", "search"), default="pilot",
                         help="pilot selects 8/30/4. Other teams use --staff or --counts")
     parser.add_argument("--counts", type=int, nargs=5, metavar=("12", "23", "34", "45", "51"),

@@ -23,10 +23,13 @@ DEVELOPMENT = {"Zone": 33, "Enemy": 2, "Foliage": 8, "Material": 20, "Mesh": 19,
 NEW_NAMES = (
     "AmbientField ObjectArchetype AuthoredDocument BiomeSpec MacroStamp ProgressionSpec DiscourseRules "
     "StoryletDeck MorphologySpec ModManifest UiTheme CartographyTile SecondLifeCatalog CultureSpec "
-    "ClinicalSpec QuestDef LootTable ContraptionBp SignedUgc Physique InteractProfile ActorScene "
+    "ClinicalSpec QuestDef LootTable ContraptionBp SignedUgc Physique InteractProfile "
     "SoftProp PropColliders Destructible SoftTissueTet InteriorCell HeightPatch TacticalPolicy "
     "CharacterDna WorldTopology EpisodicRag RetargetMap BoneSdfAtlas PrefabCompiled"
 ).split()
+# A number that was given out and isn't used any more. It stays free, so that the kinds after it keep theirs.
+# 85 was for a scene of several people, which is a timeline now.
+FREE = {85}
 NEW_VERSIONS = {73: "2", 82: "2", 88: "2", 92: "3.1", 95: "2"}
 
 # Architecture and D25 list named descriptors. Physique has a separate
@@ -110,14 +113,16 @@ class RegistryTests(unittest.TestCase):
 
     def test_new_tags_names_extensions_and_versions(self):
         suffixes = check_links.M7_EXP_EXTS + check_links.M7_CORE_EXTS
-        self.assertEqual(len(NEW_NAMES), 35)
-        self.assertEqual(len(suffixes), 35)
+        used = [tag for tag in range(64, 99) if tag not in FREE]
+        self.assertEqual(len(NEW_NAMES), len(used))
+        self.assertEqual(len(suffixes), len(used))
+        place = {tag: i for i, tag in enumerate(used)}
         for partition, ids in (("C", range(64, 83)), ("D", range(83, 99))):
             named, compact = [], []
-            for tag in ids:
-                ext = suffixes[tag - 64]
+            for tag in (t for t in ids if t in place):
+                ext = suffixes[place[tag]]
                 version = NEW_VERSIONS.get(tag, "1")
-                named.append((str(tag), NEW_NAMES[tag - 64], ext, version, ""))
+                named.append((str(tag), NEW_NAMES[place[tag]], ext, version, ""))
                 compact.append((str(tag), ext, version))
             self.assertEqual(DESCRIPTOR.findall(self.arch[partition]), named)
             for doc in (self.d20, self.d25):
@@ -125,6 +130,8 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual([(tag, ext, v.strip("()").removeprefix("v") or "1")
                                   for tag, ext, v in assignments], compact)
         for doc in (self.arch, self.d20, self.d25):
+            for tag in FREE:
+                self.assertIn(f"`{tag}` free", doc["D"])
             self.assertIn("43..=63", doc["B"])
             self.assertFalse(DESCRIPTOR.search(doc["B"]) or ASSIGNMENT.search(doc["B"]))
 

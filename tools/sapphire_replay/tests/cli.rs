@@ -234,25 +234,34 @@ fn a_changed_move_hash_refuses_until_update_stamps_it() {
     assert_passes(&suite.check(&[]));
 }
 
+/// One from before setup markers can't say that an app set it up further. Its checksums do: while it reaches them,
+/// the runner's setup is the one it had.
 #[test]
 fn an_unknown_legacy_setup_cannot_be_converted_into_a_plain_fight() {
     let suite = Suite::new("legacy");
-    // This recording predates setup markers. Its pinned trail uses the same historical rules.
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays");
     let path = suite.file("melee-sweep.sreplay");
     let original = fs::read(committed.join("melee-sweep.sreplay")).unwrap();
-    fs::write(&path, &original).unwrap();
     let mut replay = Replay::decode(&original).unwrap();
     assert!(!replay.recorded_plain() && !replay.exact_timing());
     let checksums = fs::read(committed.join(checksums_file_name(ARCHITECTURE))).unwrap();
     fs::write(suite.this_architecture(), &checksums).unwrap();
-    assert_passes(&suite.check(&["--replay", "melee-sweep"]));
     replay.set_tables_hash(replay.tables_hash() ^ 1);
     let bytes = replay.encode();
     fs::write(&path, &bytes).unwrap();
-    assert_fails_saying(&suite.check(&["--replay", "melee-sweep", "--update"]), &["original runtime setup"]);
-    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let update = || suite.check(&["--replay", "melee-sweep", "--update"]);
+
+    assert_passes(&update());
+    assert_eq!(fs::read(&path).unwrap(), original, "only the hash moved, back");
     assert_eq!(fs::read(suite.this_architecture()).unwrap(), checksums);
+
+    // The same file, recorded as something else played it.
+    fs::write(&path, &bytes).unwrap();
+    edit_line(&suite.this_architecture(), 1200, |line| flip_hex(line, 5));
+    let spoiled = fs::read(suite.this_architecture()).unwrap();
+    assert_fails_saying(&update(), &["LEFT melee-sweep: ", "no fight of it", "1 replays left"]);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(suite.this_architecture()).unwrap(), spoiled);
 }
 
 #[test]

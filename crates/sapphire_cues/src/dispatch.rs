@@ -925,7 +925,7 @@ impl CueDispatcher {
         self.stats
     }
 
-    /// Notes a cut-in's panel, sweeping across the frame for `length` seconds from now, as a full-screen flash
+    /// Notes a cut-in's panel, over the frame for `length` seconds from now, as a full-screen flash
     /// it let through (M6 N15). Never held. A flash of its own near it is held as near any, and the ultimate's
     /// own (`FlashRank::Ultimate`) within its second, so the chop doesn't count again in the second its
     /// cut-in already counted in.
@@ -2348,6 +2348,96 @@ mod tests {
         }
         // At N15's lengths the skill's flash and the lines aren't flashes; W27's longer ones may make them so.
         assert!(shipped.iter().flatten().count() >= 2, "the shipped ladder has flashes: {shipped:?}");
+    }
+
+    /// Fights made up at random of the shipped table's cues whose screen shows, cut-ins and lightning among them: by the
+    /// limiter's own books no second of any holds more than WCAG 2.3.1's three flashes, six transitions, on any path a
+    /// player takes. A flash is two, up as it starts and down as it ends, and what isn't in the books is none
+    /// (`ScreenEffect::flashes`). A cut-in's panel is one, though it shows whatever came before it: it opens and
+    /// closes where it stands (`sapphire_world::cutin`'s tests hold the shipped ones to that).
+    #[test]
+    fn no_made_up_fight_flashes_more_than_three_times_a_second() {
+        const PANEL: f32 = 0.84;
+        // The ultimate it opens, whose own steps can't be left (`ultimate.timeline.ron`): the soonest the next can come.
+        const ULTIMATE: f64 = 2.4;
+        let table = crate::default_table();
+        let mut cues: Vec<(&str, Option<Weight>)> = Vec::new();
+        for row in table.rows().iter().filter(|row| row.screen.is_some()) {
+            if !cues.contains(&(&row.cue, row.weight)) {
+                cues.push((&row.cue, row.weight));
+            }
+        }
+        assert!(cues.len() > 8, "{cues:?}");
+        let (mut worst, mut shown) = (0, 0);
+        for seed in 1..=200_u32 {
+            let mut random = seed.wrapping_mul(0x9e37_79b9);
+            let mut below = |most: u32| {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                random % most
+            };
+            let mut dispatcher = dispatcher(table.rows().to_vec());
+            let mut sinks = Sinks::new();
+            // When each transition fell, in real seconds.
+            let mut transitions: Vec<f64> = Vec::new();
+            let mut next_panel = 0.0;
+            // A calm fight, or one with something in every few frames.
+            let gap = 4 + below(40);
+            for tick in 1..=120 {
+                let before = dispatcher.flashes.last[1].map(|flash| flash.start);
+                match below(20) {
+                    0 if dispatcher.seconds >= next_panel => {
+                        dispatcher.note_cutin(PANEL);
+                        next_panel = dispatcher.seconds + ULTIMATE;
+                    }
+                    1 => _ = dispatcher.admit_flash(0.55),
+                    _ => {
+                        let (cue, weight) = cues[below(cues.len() as u32) as usize];
+                        sinks.read(&mut dispatcher, tick, &[event(cue, weight.map(hit))]);
+                    }
+                }
+                if let Some(flash) = dispatcher.flashes.last[1].filter(|flash| Some(flash.start) != before) {
+                    shown += 1;
+                    transitions.push(flash.start);
+                    transitions.push(flash.end);
+                }
+                for _ in 0..=below(gap) {
+                    dispatcher.end_frame(TICK, &mut ());
+                }
+            }
+            transitions.sort_by(f64::total_cmp);
+            for (place, start) in transitions.iter().enumerate() {
+                let within = transitions[place..].iter().take_while(|&&later| later - start < 1.0).count();
+                worst = worst.max(within);
+                assert!(within <= 6, "fight {seed}: {within} in the second from {start}: {transitions:?}");
+            }
+        }
+        assert!(shown > 2000 && worst >= 4, "they do flash: {shown} shown, {worst} at the worst");
+    }
+
+    /// An ultimate's second has room for two flashes, its cut-in's panel and its finish (`ultimate.timeline.ron`'s
+    /// beats): its dots show and are none, and its chop is held.
+    #[test]
+    fn an_ultimates_dots_leave_room_for_its_finish() {
+        let mut dispatcher = dispatcher(crate::default_table().rows().to_vec());
+        let mut sinks = Sinks::new();
+        let run = |dispatcher: &mut CueDispatcher, frames: u32| {
+            for _ in 0..frames {
+                dispatcher.end_frame(TICK, &mut ());
+            }
+        };
+        dispatcher.note_cutin(0.84);
+        run(&mut dispatcher, 18);
+        sinks.read(&mut dispatcher, 1, &[event("ultimate_raise", None)]);
+        let stats = dispatcher.stats();
+        assert_eq!((stats.screens, stats.flashes_held), (1, 0), "its dots show");
+        assert!(dispatcher.flashes.last[0].is_none(), "and spend none of its flashes");
+        run(&mut dispatcher, 39);
+        sinks.read(&mut dispatcher, 2, &[event("ultimate_chop", None)]);
+        assert_eq!(dispatcher.stats().flashes_held, 1, "the chop is held by its cut-in");
+        sinks.read(&mut dispatcher, 3, &[event("defeated", Some(hit(Weight::Heavy)))]);
+        assert_eq!(dispatcher.stats().screens, 2, "the finish shows");
     }
 
     /// A lightning strike asked of the limiter as an ordinary flash (M6 Z3, as the strike's flash had bypassed it): a

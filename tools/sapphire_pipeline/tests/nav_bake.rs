@@ -29,7 +29,7 @@ const ARENA: TileBounds = ([-4, -4], [3, 3]);
 const TOWN: TileBounds = ([-6, -6], [5, 5]);
 
 /// `NAV-DIGEST`'s pins: what's read and what's written, the same on every platform.
-const ARENA_INPUT: &str = "9fc719ca74cedde58fcd99e2177c8c8661ab60306f898775e395706b503f432f";
+const ARENA_INPUT: &str = "95f04a492baebbcd595d8140473c557368252ce5f277df07372a541d498906ab";
 const ARENA_BAKED: &str = "11ccd6e5795648bb5c0250e8277cebb7750133be07268a99f983b9af33ca53bd";
 const PROVING_GROUND_INPUT: &str = "6417309d8f900bb7d64ccc88a10343434c546fd71f67018df5c9bbc0f3c5159f";
 const PROVING_GROUND_BAKED: &str = "68a4bfb23db51a8685296beb304dafabf2d5da584c4ddfe9a328f9381fa37792";

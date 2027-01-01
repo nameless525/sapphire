@@ -5,13 +5,13 @@ use std::sync::Arc;
 use sapphire_body::{Blow, Body};
 use sapphire_contact::{Budget, ContactSet, GroupKey, MemberKey, Source};
 use sapphire_contact_solver::Room;
-use sapphire_response::Response;
 
 use crate::event::{Ending, GroupEvent, HoldEvent, NoHold, Who};
 use crate::goals;
 use crate::group::Group;
 use crate::hold::{Hold, HoldKey};
 use crate::leave::{Kept, Torn};
+use crate::push::Pushes;
 
 /// How large a group may get. All its memory goes by this, and how many contacts it can have.
 ///
@@ -78,7 +78,7 @@ pub struct Groups {
     /// How often each slot has been taken, in every run.
     generations: Vec<u32>,
     /// Those that no group has.
-    pub(crate) responses: Vec<Response>,
+    pub(crate) responses: Vec<Pushes>,
     /// What those who have left since the last [`Self::settle`] are drawn on with.
     kept: Vec<(Who, Kept)>,
     events: Vec<GroupEvent>,
@@ -91,7 +91,7 @@ impl Groups {
     pub fn new(run: u64, caps: Caps) -> Self {
         let most = usize::from(caps.groups);
         // Where this machine has no solver there are none, and nobody gives way.
-        let response = |_| Response::new(caps.size.members()).ok();
+        let response = |_| Pushes::new(caps.size.members());
         Self {
             run,
             caps,
@@ -184,9 +184,9 @@ impl Groups {
     }
 
     /// Somebody was hit, and stands through it: with their group's next tick `blow`, along the world's axes, goes into their
-    /// bodies. They give way, what they hold stays held, and they come back. Several before that tick add up. False if they're
-    /// drawn as if nothing had hit them: they're in no group, they still wait to come in, or as many groups as may be are at
-    /// it ([`Caps::responses`]).
+    /// bodies. They give way, whoever they hold or are held by gives way with them, and they come back. Several before that
+    /// tick add up. False if they're drawn as if nothing had hit them: they're in no group, they still wait to come in, or as
+    /// many groups as may be are at it ([`Caps::responses`]).
     ///
     /// **True is said of that tick, and only whoever is still there takes the blow.** If they're out before it, by
     /// [`Self::tear`] or with their last hold, it's gone, and what they keep has nothing of it.

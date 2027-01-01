@@ -3,7 +3,7 @@
 use glam::Vec3;
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    FigureDesc, FigureStep, GroundPiece, Joint, JointLimit, Led, Part, PartState, REACH,
+    FigureDesc, FigureStep, GroundPiece, Joint, JointLimit, Led, Part, PartShape, PartState, REACH,
 };
 
 pub const FLOOR: GroundPiece = GroundPiece::Plane { normal: Vec3::Y, offset: 0.0 };
@@ -19,11 +19,11 @@ impl Chain {
     pub fn new(size: f32) -> Self {
         let half = 0.15 * size;
         let part = |link: usize| Part {
-            shape: if link.is_multiple_of(2) {
+            shape: PartShape::Middle(if link.is_multiple_of(2) {
                 Shape::Capsule { half_height: 0.1 * size, radius: 0.05 * size }
             } else {
                 Shape::Box { half_extents: Vec3::new(0.05, 0.15, 0.05) * size }
-            },
+            }),
             mass: 2.0,
             inertia: Vec3::new(0.02, 0.008, 0.02) * size * size,
         };

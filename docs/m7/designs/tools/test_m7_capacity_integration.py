@@ -76,32 +76,29 @@ class CapacityIntegrationTests(unittest.TestCase):
     def test_presentation_sharing(self):
         # The contact solver's room for one group and two ghosts and its caller's lists, as measured, and of the persistent
         # prefix what it keeps.
-        four, six = 167_660 + 27_720, 210_148 + 28_552
+        four, six = 167_660 + 27_520, 210_148 + 28_352
         regions = ((304, 34_560, six), (288, 25_216, six), (240, 20_224, four), (232, 16_128, four))
         left = [region * KIB - (prefix - 9_728) - room for region, prefix, room in regions]
-        self.assertEqual(left, [47_764, 40_724, 39_884, 35_788])
-        self.assertIn("`47,764 / 40,724 / 39,884 / 35,788 B`", CAPACITY)
+        self.assertEqual(left, [47_964, 40_924, 40_084, 35_988])
+        self.assertIn("`47,964 / 40,924 / 40,084 / 35,988 B`", CAPACITY)
         for size in (167_660, 210_148):
             self.check_bytes(size)
         tail = left[-1]
         one_batch = 512 * 32
-        host = 2 * 2048
-        controls = [instances * (128 + 64 * 8) for instances in (10, 5, 4, 2)]
-        leases = [one_batch + host + control for control in controls]
-        rest = [free - lease for free, lease in zip(left, leases)]
-        # Rings, creature IK and the like have no sizes yet.
+        # Scenes keep nothing here: a timeline is the stage's.
+        lease = one_batch + 2 * 2048
+        rest = [free - lease for free in left]
+        # Creature IK and the like have no sizes yet.
         self.assertGreater(min(rest), 10_000)
-        for sizes in (controls, leases, rest):
-            self.assertIn("`" + " / ".join(f"{size:,}" for size in sizes) + " B`", CAPACITY)
-        hot = controls[-1]
-        for size in (tail, tail - one_batch - host, tail - one_batch - host - hot):
-            self.assertGreater(size, 0)
+        self.check_bytes(lease)
+        self.assertIn("`" + " / ".join(f"{size:,}" for size in rest) + " B`", CAPACITY)
+        for size in (tail, tail - lease):
             self.check_bytes(size)
         self.assertGreater(4 * one_batch, tail)
         self.check_bytes(4 * one_batch - tail)
         # What deciding the ticks takes doesn't fit beside those, so the persistent region has it, with what the groups keep.
         solve_of_six = six
-        deciding, six, four = 87_552, 157_552, 156_016
+        deciding, six, four = 87_552, 157_696, 156_160
         self.assertGreater(deciding, rest[-1])
         paid = [deciding + scenes * keeps for scenes, keeps in ((4, six), (2, six), (2, four), (1, four))]
         self.assertIn("`" + " / ".join(f"{size:,}" for size in paid) + " B`", CAPACITY)
@@ -194,9 +191,12 @@ class CapacityIntegrationTests(unittest.TestCase):
         ceilings = sum(sum(numbers(row[1])) for row in tail)
         self.assertEqual(ceilings, 92)
         cold = numbers(solve[2].split("cold", 1)[1].split("µs", 1)[0])
+        # A scene's own work isn't measured. The walls still hold what a separate scene document would have cost.
+        self.assertIn("not measured yet", pose[1])
+        document = numbers(re.search(r"(\S+ µs) inside the walls above", pose[2]).group(1))
         for solver in (numbers(solve[1]), cold):
             self.assertEqual(len(solver), 2)
-            serial = [ceilings + a + b for a, b in zip(numbers(pose[1]), solver)]
+            serial = [ceilings + a + b for a, b in zip(document, solver)]
             self.assertIn("–".join(f"{v:.2f}" for v in serial), CAPACITY)
             self.assertLess(max(serial), 320)
 

@@ -88,7 +88,7 @@ class WorkLookupTests(unittest.TestCase):
 
     def test_all_ids_keep_exact_sources_edges_and_charged_effort(self):
         ids = [*self.index.phase, *m7.SLICES]
-        self.assertEqual(len(set(ids)), 424 + 74 + 34)  # packages, interfaces and slices
+        self.assertEqual(len(set(ids)), 411 + 75 + 34)  # packages, interfaces and slices
         files = {}
 
         def line(path, n):
@@ -168,8 +168,10 @@ class WorkLookupTests(unittest.TestCase):
             self.assertIn("#first-shipping-build", info["guidance"][-1])
             self.assertIn("ED12, ED13 and ED14", info["guidance"][-1])
         for key in ("D4", "D5"):
-            self.assertLessEqual({"D3", "ED12", "ED13", "ED14"},
-                                 set(self.index.lookup(key)["requires"]["packages"]))
+            self.assertLessEqual({"ED12", "ED13", "ED14"}, set(self.index.lookup(key)["requires"]["packages"]))
+        # A ragdoll falls on D3's props. A response of the body to a touch steps D2's group.
+        self.assertIn("D3", self.index.lookup("D4")["requires"]["packages"])
+        self.assertIn("D2", self.index.lookup("D5")["requires"]["packages"])
         for key in ("ED12", "ED13", "ED14", "D3", "D1"):
             info = self.index.lookup(key)
             join = info["finish_joins"]["D3"]
@@ -191,7 +193,7 @@ class WorkLookupTests(unittest.TestCase):
                 self.assertEqual((row["phase"], row["parent"]), (phase, parent))
                 start, ready = jobs[key]["start"], jobs[key]["end"]
                 self.assertEqual((row["start_day"], row["lead"]), (start, jobs[key]["lead"]))
-                self.assertEqual(ready - start, {"R3.mobile": 1.5, "I20.capture": 2}.get(key, 0.5))
+                self.assertEqual(ready - start, {"R3.mobile": 1.5, "I20.capture": 2, "Q7.first_pair": 1.5}.get(key, 0.5))
                 self.assertEqual(row["planned_days"], ready - start)
                 for dep in index._edges[key]:
                     self.assertLessEqual(jobs[dep]["end"], start)
@@ -229,11 +231,11 @@ class WorkLookupTests(unittest.TestCase):
         catalog = {r["id"]: r for r in m7_fieldbook.work_catalog()}
         jobs = self.index.delivery["jobs"]
         self.assertEqual(catalog.keys(), jobs.keys())
-        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3359.5)
-        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3381)
-        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3381)
-        self.assertEqual(sum(j["coordination_days"] for j in jobs.values()), 21.5)
-        self.assertEqual(sum(bool(j["split"]) for j in jobs.values()), 32)
+        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3314)
+        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3334.5)
+        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3334.5)
+        self.assertEqual(sum(j["coordination_days"] for j in jobs.values()), 20.5)
+        self.assertEqual(sum(bool(j["split"]) for j in jobs.values()), 30)
         for key, job in jobs.items():
             with self.subTest(key=key):
                 brief = self.index.lookup(key)
@@ -390,7 +392,7 @@ class WorkLookupTests(unittest.TestCase):
     def test_phase_specific_live_inputs_are_visible_in_their_register(self):
         lookup = self.index.lookup
         for sid, key, begins in (
-            ("S9", "Q3", "A"), ("S12", "I5", "A"), ("S17", "I2", "A"),
+            ("S9", "I8", "A"), ("S12", "I5", "A"), ("S17", "I2", "A"),
             ("S17", "D5", "A"), ("S17", "I5", "A"), ("S17", "D2", "A"), ("S18", "WL4", "E"),
             ("S22", "O4", "B1"), ("S29", "FM9", "F"), ("S31", "O12", "G"),
             ("S28", "R13", "F"), ("S38", "L3", "L"), ("S70", "CR2", "S"), ("S78", "SC5", "S"),

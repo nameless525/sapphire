@@ -265,7 +265,7 @@ impl Renderer {
                 debug_draw, shelter, water_heights, no_screen_reflections, labels, layouts, frame_bind_groups,
                 characters, character_prepass, character_scratch, wind, field, field_preview, field_preview_cut, ground_turn,
                 meshes, materials, fence, mip_streaming, warned_stale_mesh, scene, outlines, view_cull,
-                scene_bind_groups, skinning, ui, uploads, prepared, previous_clip_from_world, pending_cut,
+                scene_bind_groups, skinning, ui, uploads, prepared, previous_clip_from_world, pending_cut, foliage_fade,
                 settle_asked, pending_settle, frame_ran, trail_wanted, press_wanted, press_declared, scene_trail,
                 counts, view_lists, run_records, first_instance, texture_coverage, coverage_views, recorded, pipeline_builds,
                 prewarmed_keys, shaders, edited_shaders, device_lost, stats,

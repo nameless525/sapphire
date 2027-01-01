@@ -1,4 +1,4 @@
-"""I10/Q5 support preflight on fixed-cast strips of up to 64 owed ticks.
+"""I10 support preflight on fixed-cast strips of up to 64 owed ticks.
 
 Inputs follow arbitration, discrete load replay, witness qualification and
 prop-parent resolution. This tests a graph predicate, not the geometry.

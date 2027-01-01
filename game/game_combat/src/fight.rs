@@ -43,8 +43,8 @@ use sapphire_moves::Enemy;
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterDetail, EffectScale, Focus, MeshHandle, PipelineInventory, PostParams, Renderer, UiDrawList,
-    VfxFrame,
+    CharacterDetail, EffectScale, Focus, FoliageFade, MeshHandle, PipelineInventory, PostParams, Renderer,
+    UiDrawList, VfxFrame,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
@@ -116,6 +116,12 @@ pub const MAX_KINDS: usize = 8;
 /// player fades by the scene's own range from its body, only as the camera clips into it; what anyone holds
 /// fades with them.
 pub const FIGHTER_FADE: ProximityFade = ProximityFade { start: 2.0, end: 0.5 };
+
+/// How a fight's view fades the leaves the camera backs into, a tree's crown having nothing to stop it: whole four metres
+/// before the eye, gone a metre and a half before it. One of the ward's leaf cards is up to 0.75 m across and covers a
+/// quarter of a 10° field from about four metres in, so a crown the eye passes through flashes with every leaf (WCAG
+/// 2.3.1) and hides the fight. From 2 m to 0.5 m stopped the flashes but left the fight behind the leaves.
+pub const FOLIAGE_FADE: FoliageFade = FoliageFade { whole: 4.0, gone: 1.5 };
 
 /// What the arena (`--arena`) stands on and how it's framed, around what the look-dev stage draws,
 /// and the enemy who fights there.
@@ -1110,6 +1116,8 @@ impl FightShow {
         // Fighters near the eye fade (M4 C7): the player as the camera clips into it, the others by
         // `FIGHTER_FADE`, which `spawn_warrior` gives them.
         scene.set_fade(Fade::Proximity(ProximityFade::default()));
+        // And so do the leaves it backs into.
+        scene.set_foliage_fade(FOLIAGE_FADE);
         let character = scene.character();
         scene.world_mut().entity_mut(character).remove::<Turntable>();
         let stock = WarriorStock { meshes: enemy, held: held.clone(), driver: None };

@@ -344,6 +344,7 @@
                 armour: [(from: 0, to: 46, threshold: 1000)],
                 motion: (
                     root: [
+                        (at: 30, offset: (0.0, 0.0, 0.0)),
                         (at: 34, offset: (0.0, 0.0, 0.4)),
                         (at: 38, offset: (0.0, 0.0, 1.9)),
                         (at: 40, offset: (0.0, 0.0, 3.0)),

@@ -10,6 +10,9 @@
 #   docs/m7/designs/tools/m7_release_review.py and what test_m7_registry.py holds to it (the architecture, D20 and
 #   D25), and run that test, since CI doesn't. A kind's second reservation goes in LATER_WRITERS beside them,
 #   and its third in THIRD_WRITERS.
+# - A kind of M7's that nobody needs any more leaves `Free` and its number in its place, so that the kinds after it
+#   keep theirs. In test_m7_registry.py its number goes in FREE and its name leaves NEW_NAMES. Its extension leaves
+#   check_links.py, and the architecture, D20 and D25 say that the number is free. Run that test here too.
 # - A format or the kinds' enum that moves to another file gets its new path in `now_file`, and a constant that is
 #   renamed its new name in `now_constant`. `file` and `constant` stay what the tag says.
 # - A format without a `kind` that M7 retires loses its row in the change that deletes its constant, and its name in
@@ -35,7 +38,8 @@ commit = "d9cc22781655dfe904a2d585c67b2d18e9d0a630"
 "tests/saves" = "a42bbbe06b274760615aad15f4677a367038e990"
 
 # M7's own asset kinds, from `first_new` up in this order (docs/m7/designs/m7-architecture.md). M6's 1 to 42
-# are the formats below with a `kind`, and 43 to 63 stay free.
+# are the formats below with a `kind`, and 43 to 63 stay free. So does 85: it was for a scene of several people,
+# which is a timeline, and those after it keep their numbers.
 [kinds]
 file = "crates/sapphire_assets/src/kind.rs"
 first_new = 64
@@ -44,7 +48,7 @@ new = [
     "ProgressionSpec", "DiscourseRules", "StoryletDeck", "MorphologySpec", "ModManifest",
     "UiTheme", "CartographyTile", "SecondLifeCatalog", "CultureSpec", "ClinicalSpec",
     "QuestDef", "LootTable", "ContraptionBp", "SignedUgc", "Physique",
-    "InteractProfile", "ActorScene", "SoftProp", "PropColliders", "Destructible",
+    "InteractProfile", "Free85", "SoftProp", "PropColliders", "Destructible",
     "SoftTissueTet", "InteriorCell", "HeightPatch", "TacticalPolicy", "CharacterDna",
     "WorldTopology", "EpisodicRag", "RetargetMap", "BoneSdfAtlas", "PrefabCompiled",
 ]
@@ -71,7 +75,7 @@ Strings = { kind = 14, file = "crates/sapphire_strings/src/table.rs", constant =
 Font = { kind = 15, file = "crates/sapphire_assets/src/font.rs", constant = "Font::VERSION", pin = 2, tag = 2 }
 FontChains = { kind = 16, file = "crates/sapphire_assets/src/font.rs", constant = "FontChains::VERSION", pin = 2, tag = 2 }
 NavMesh = { kind = 17, file = "crates/sapphire_navmesh/src/lib.rs", constant = "NavMesh::VERSION", pin = 2, tag = 2, next = [{ version = 5, package = "AI1" }] }
-Timeline = { kind = 18, file = "crates/sapphire_timeline/src/cooked.rs", constant = "Timeline::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "O10" }] }
+Timeline = { kind = 18, file = "crates/sapphire_timeline/src/cooked.rs", constant = "Timeline::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "Q1" }, { version = 6, package = "O10" }, { version = 7, package = "Q8" }] }
 Ui = { kind = 19, file = "crates/sapphire_assets/src/ui.rs", constant = "UiDocument::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "UX1" }] }
 Encounter = { kind = 20, file = "crates/sapphire_zone/src/encounter.rs", constant = "Encounter::VERSION", pin = 1, tag = 1 }
 Script = { kind = 21, file = "crates/sapphire_bytecode/src/lib.rs", constant = "ScriptChunk::VERSION", pin = 1, tag = 1, next = [{ version = 5, package = "SC1" }] }
@@ -83,7 +87,7 @@ TextureLevel = { kind = 26, file = "crates/sapphire_assets/src/texture_level.rs"
 ReflectionProbes = { kind = 27, file = "crates/sapphire_assets/src/reflections.rs", constant = "ReflectionProbes::VERSION", pin = 1, tag = 1 }
 Playable = { kind = 28, file = "crates/sapphire_moves/src/playable.rs", constant = "Playable::VERSION", pin = 4, tag = 4 }
 Motion = { kind = 29, file = "crates/sapphire_assets/src/motion.rs", constant = "Motion::VERSION", pin = 2, tag = 2 }
-Ambient = { kind = 30, file = "crates/sapphire_zone/src/ambient.rs", constant = "Ambient::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "I6", written = true }] }
+Ambient = { kind = 30, file = "crates/sapphire_zone/src/ambient.rs", constant = "Ambient::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "I6", written = true }, { version = 3, package = "Q4" }] }
 Mix = { kind = 31, file = "crates/sapphire_assets/src/mix.rs", constant = "Mix::VERSION", pin = 4, tag = 4 }
 Effects = { kind = 32, file = "crates/sapphire_assets/src/effects.rs", constant = "Effects::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "VX3" }] }
 EffectSheet = { kind = 33, file = "crates/sapphire_assets/src/effect_sheet.rs", constant = "EffectSheet::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "VX1" }] }
@@ -102,15 +106,15 @@ Ambience = { kind = 42, file = "crates/sapphire_zone/src/ambience.rs", constant 
 "Foliage document" = { file = "crates/sapphire_zone/src/foliage.rs", constant = "FoliageDocument::VERSION", pin = 2, tag = 5 }
 "Terrain tile file" = { file = "crates/sapphire_zone/src/terrain/tile.rs", constant = "FILE_VERSION", pin = 1, tag = 1 }
 "Animation graph document" = { file = "crates/sapphire_pose_formats/src/graph/v2.rs", constant = "AnimGraph::VERSION", pin = 2, pin_file = "crates/sapphire_assets/src/graph/v2.rs", tag = 2 }
-"Timeline document" = { file = "crates/sapphire_timeline/src/document.rs", constant = "TimelineDocument::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "O10" }] }
+"Timeline document" = { file = "crates/sapphire_timeline/src/document.rs", constant = "TimelineDocument::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "Q1" }, { version = 6, package = "O10" }, { version = 7, package = "Q8" }] }
 "Dialogue document" = { file = "crates/sapphire_dialogue/src/document.rs", constant = "DialogueDocument::VERSION", pin = 2, tag = 2 }
 "Effect library" = { file = "crates/sapphire_vfx/src/document.rs", constant = "EffectLibrary::VERSION", pin = 5, tag = 5 }
 Pack = { file = "crates/sapphire_assets/src/pack/mod.rs", constant = "PACK_VERSION", pin = 6, tag = 6, next = [{ version = 7, package = "ED3" }] }
 "Release manifest" = { file = "crates/sapphire_assets/src/manifest/mod.rs", constant = "FORMAT_VERSION", pin = 2, tag = 2 }
 "Live link" = { file = "crates/sapphire_livelink/src/protocol.rs", constant = "PROTOCOL_VERSION", pin = 9, tag = 10, next = [{ version = 11, package = "ED3" }] }
-"Replay file" = { file = "crates/sapphire_gameplay/src/replay/file.rs", constant = "FORMAT_VERSION", pin = 4, tag = 5, next = [{ version = 6, package = "D3" }] }
-"Input layout" = { file = "crates/sapphire_simulation/src/actions.rs", constant = "TickActions::LAYOUT_VERSION", pin = 1, pin_file = "crates/sapphire_gameplay/src/actions.rs", tag = 1, next = [{ version = 2, package = "D3" }] }
-"Checksum layout" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "CHECKSUM_LAYOUT", pin = 10, pin_file = "crates/sapphire_gameplay/src/checksum.rs", tag = 10, next = [{ version = 12, package = "D3" }] }
+"Replay file" = { file = "crates/sapphire_gameplay/src/replay/file.rs", constant = "FORMAT_VERSION", pin = 4, tag = 5, next = [{ version = 6, package = "NW2" }] }
+"Input layout" = { file = "crates/sapphire_simulation/src/actions.rs", constant = "TickActions::LAYOUT_VERSION", pin = 1, pin_file = "crates/sapphire_gameplay/src/actions.rs", tag = 1, next = [{ version = 2, package = "NW2" }] }
+"Checksum layout" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "CHECKSUM_LAYOUT", pin = 10, pin_file = "crates/sapphire_gameplay/src/checksum.rs", tag = 10, next = [{ version = 12, package = "NW2" }] }
 "Checksum layout with an assist" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "ASSISTED_CHECKSUM_LAYOUT", tag = 11 }
 "Save slot" = { file = "crates/sapphire_save/src/slot.rs", constant = "FORMAT", pin = 1, tag = 1, next = [{ version = 2, package = "CC1" }] }
 "Game's progress" = { file = "game/game_flow/src/progress.rs", constant = "Progress::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "CC1" }] }
@@ -202,7 +206,7 @@ unsure = "Nobody has watched them in motion."
 [inputs.A23]
 state = "built"
 row = "6619ae6ab7a3da480aa9b3f93afa1bcd81676f26"
-decision = "Taken as built: O10 adds to Timeline 4 and writes 5 once, and O2 and Q17 read the face tracks."
+decision = "Taken as built: O10 adds its face lanes in Timeline 6, and O2 reads the face tracks."
 unsure = "No golden draws a face clip."
 
 [inputs.A24]

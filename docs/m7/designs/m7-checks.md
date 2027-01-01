@@ -199,9 +199,9 @@ python3 -ISB designs/tools/m7_focus.py --suite needs --suite test_m7_impact_bulk
 <details>
 <summary>Plan, staffing and tests</summary>
 
-Verify the [8/30/4 assignments](m7-delivery.md) against the [split contracts](tools/integration/parallel.tsv). The 32 selected splits use 43 helper assignments. Charge half a lead day per helper in addition to the direct package budget. Keep the 74 interface prices inside those budgets. Check the middle team’s [adjacent skills](m7-acceleration.md#staffing-for-the-active-plan) in order (7 / 9 / 8 / 2 / 4). Verify 3,381 owner-days of work against 4,689 person-days of full-stage capacity.
+Verify the [8/30/4 assignments](m7-delivery.md) against the [split contracts](tools/integration/parallel.tsv). The 30 selected splits use 41 helper assignments. Charge half a lead day per helper in addition to the direct package budget. Keep the 75 interface prices inside those budgets. Check the middle team’s [adjacent skills](m7-acceleration.md#staffing-for-the-active-plan) in order (7 / 9 / 8 / 2 / 4). Verify 3,334.5 owner-days of work against 4,681 person-days of full-stage capacity.
 
-Check the joint LC0, ED7 and GK0 signature at S107.Q before starting [34 working days of production](m7-acceleration.md#deliver-content-in-parallel). Confirm all four deliveries (+6, +10, +15, +19), downstream completion (+23) and eleven full days of locale review. With immediate approvals, LC8 can start on day 144.5 and LC9 and AK20 both finish on day 181.5. Shift L32 and all 25.5 days of H work to actual signed S. Check the full engineering total of 207 working days separately from elapsed qualification.
+Check the joint LC0, ED7 and GK0 signature at S107.Q before starting [34 working days of production](m7-acceleration.md#deliver-content-in-parallel). Confirm all four deliveries (+6, +10, +15, +19), downstream completion (+23) and eleven full days of locale review. With immediate approvals, LC8 can start on day 143.5 and LC9 and AK20 both finish on day 180.5. Shift L32 and all 25.5 days of H work to actual signed S. Check the full engineering total of 206 working days separately from elapsed qualification.
 
 ```sh
 python3 -ISB designs/tools/m7_acceleration.py --json
@@ -228,6 +228,15 @@ For a design change, use [passages.tsv](tools/integration/passages.tsv) to name 
 For each package in [estimates.tsv](tools/integration/estimates.tsv), keep the original effort separate from additional build and verification time. Enter nonnegative half-day increments. The sum must match the Days column in the plan. For each package with an **Integration** clause, include verification time and a reason for the estimate. For unchanged packages, set both increments to zero and use `-` for the reason. The Days column covers direct work. Keep the package’s Active link in sync with direct work plus coordination.
 
 For a split package, compare the [assignment](m7-delivery.md#parallel-packages) with the [parallel work register](tools/integration/parallel.tsv). Check each helper’s scope and the lead’s merge and verification windows. The register includes 56 candidate rows. Only the 32 selected by [the solver](tools/m7_acceleration.py) enter the active schedule. Check any change against the lead’s actual availability and rerun the affected evidence on the merged build.
+
+Give whatever has begun a row in [progress.tsv](tools/integration/progress.tsv), in the change that builds it: the days it has left at most (0 once it's built), and why. The schedule works out [what comes next](m7-schedule.md#what-comes-next) from it, and [`m7_progress.py`](tools/m7_progress.py) holds the graph to it:
+
+- Whatever has begun names what it takes from each prerequisite that isn't built, a spike's among them. If there's nothing to name, the edge is false, so take it out of the plan. Nothing can be taken from what hasn't begun. A name can be made up, and only a reader notices that.
+- Nobody has more days left than the package's price.
+- What only the rest of a package needs goes under `after`, since an edge of the graph holds up its start. It can't be built yet, and what's left can't wait for itself.
+- The [handoff contract](m7-plan.md#m6-handoff) says which package writes which version of a format. Each writer needs the one before it, and has a row once it has written. It isn't built before it has written all of its own. The kit skips this if the engine isn't around it.
+
+An edge that's missing for any other reason, or a name in the contract that's wrong, isn't found.
 
 **Regeneration only.** Review the [delivery schedule](m7-delivery.md), [qualification plan](m7-qualification.md), [estimate report](m7-estimates.md), integration order, implementation register and manifest together. `--write` stages all changed files before replacing each separately. Identical files stay untouched. After an interruption, rerun `m7.py` without options and resolve any mismatch before using the outputs.
 

@@ -172,6 +172,32 @@ fn every_face_of_every_collider_has_something_drawn_at_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The cloth stall is whole for who walks and in parts for what falls. Each part lies in the whole, so
+/// nothing stands out of what a walker goes round, and over the counter there's room for a body.
+#[test]
+fn a_body_can_lean_over_the_cloth_stalls_counter() {
+    let set = colliders();
+    let volumes = volumes(&set);
+    let named = |name: &str| volumes.iter().find(|volume| volume.name == name).expect("a collider");
+    let [whole, camera] = [named("block_stall_cloth"), named("camera_stall_cloth")];
+    assert_eq!((whole.center, whole.rotation, whole.half), (camera.center, camera.rotation, camera.half));
+    let parts: Vec<_> = volumes.iter().filter(|volume| volume.name.starts_with("stall_cloth_")).collect();
+    assert_eq!(parts.len(), 5);
+    for part in &parts {
+        assert!(part.world, "{}", part.name);
+        for corner in 0..8 {
+            let side = |bit: u32| if corner >> bit & 1 == 0 { -1.0 } else { 1.0 };
+            let corner = part.center + part.rotation * (Vec3::new(side(0), side(1), side(2)) * part.half);
+            let outside = whole.outside(corner);
+            assert!(outside < 0.001, "{}: {corner} is {outside} m out of the stall", part.name);
+        }
+    }
+    let counter = named("stall_cloth_counter");
+    let over = counter.center + Vec3::Y * (counter.half.y + 0.5);
+    let room = parts.iter().map(|part| part.outside(over)).fold(f32::INFINITY, f32::min);
+    assert!(room > 0.4, "{room} m round {over}");
+}
+
 /// The ground collider's top is the paving's level, and it reaches past the paving.
 #[test]
 fn the_ground_is_the_pavings_level() {

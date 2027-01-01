@@ -82,8 +82,8 @@ use sapphire_physics::Shape;
 pub use sapphire_physics::dynamics::FigureError;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, Led, MAX_GROUND_PIECES,
-    MAX_PARTS, MOST_SLACK, Near, Part, PartSet, PartState, Pull, REACH, damp_joints, ease, is_back,
-    off_target, pull,
+    MAX_PARTS, MOST_SLACK, Near, Part, PartSet, PartShape, PartState, Pull, REACH, damp_joints, ease,
+    is_back, off_target, pull,
 };
 pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
 use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint, is_unit};
@@ -726,7 +726,7 @@ impl Limbs {
     fn new(rig: &mut RagdollRig, body: Arc<Body>, rest: &[Transform]) -> Result<Self, RagdollMakeError> {
         let held = Held::new(rig, body)?;
         // The start below says how all of it stands, and how far each joint goes.
-        let still = Part { shape: Shape::Sphere { radius: 1.0 }, mass: 1.0, inertia: Vec3::ONE };
+        let still = Part { shape: Shape::Sphere { radius: 1.0 }.into(), mass: 1.0, inertia: Vec3::ONE };
         let joint = |joint: &RagdollJoint| Joint {
             parent: usize::from(joint.parent),
             child: usize::from(joint.child),
@@ -817,10 +817,10 @@ impl Limbs {
             let inertia = 1.0 / start.inverse_inertia;
             let inertia = inertia.max(Vec3::splat(LEAST_INERTIA * inertia.max_element()));
             self.parts[index] = Part {
-                shape: match start.shape {
+                shape: PartShape::Middle(match start.shape {
                     BodyShape::Capsule { half_height, radius } => Shape::Capsule { half_height, radius },
                     BodyShape::Box { half_extents } => Shape::Box { half_extents },
-                },
+                }),
                 mass: 1.0 / start.inverse_mass,
                 inertia,
             };
@@ -940,7 +940,8 @@ mod tests {
     /// A figure whose new ground is refused falls: it doesn't stand on the ground it had.
     #[test]
     fn refused_ground_leaves_nothing_to_stand_on() {
-        let ball = Part { shape: Shape::Sphere { radius: 0.1 }, mass: 1.0, inertia: Vec3::splat(0.01) };
+        let ball =
+            Part { shape: Shape::Sphere { radius: 0.1 }.into(), mass: 1.0, inertia: Vec3::splat(0.01) };
         let mut states = [PartState { position: Vec3::Y * 0.1, ..PartState::default() }];
         let desc = FigureDesc {
             parts: &[Some(ball)],
@@ -978,7 +979,8 @@ mod tests {
     #[test]
     fn a_ragdolls_room_is_what_it_was() {
         const BODIES: usize = 18;
-        let ball = Part { shape: Shape::Sphere { radius: 0.1 }, mass: 1.0, inertia: Vec3::splat(0.01) };
+        let ball =
+            Part { shape: Shape::Sphere { radius: 0.1 }.into(), mass: 1.0, inertia: Vec3::splat(0.01) };
         let hinge = |child: usize| Joint {
             parent: child - 1,
             child,
@@ -1000,7 +1002,7 @@ mod tests {
             max_speed: MAX_SPEED,
             max_spin: MAX_SPIN,
         };
-        let room = FigureRoom { parts: BODIES, joints: BODIES - 1, pairs: 171, contacts: 144 };
+        let room = FigureRoom { parts: BODIES, joints: BODIES - 1, limbs: 0, pairs: 171, contacts: 144 };
         assert_eq!(FigureRoom::of(&desc), room);
         let step = FigureStep {
             seconds: 1.0 / 120.0,

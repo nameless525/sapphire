@@ -24,7 +24,7 @@ def _budgets(index, priced):
         ticks[key] = int(budget)
     for key in m7.PARTS:
         parent = key.partition(".")[0]
-        ticks[key] = {"R3.mobile": 3, "I20.capture": 4}.get(key, 1) if priced else 0
+        ticks[key] = m7.PART_TICKS.get(key, 1) if priced else 0
         ticks[parent] -= ticks[key]
         if ticks[parent] < 1:
             raise ValueError(f"No residual for {parent}")

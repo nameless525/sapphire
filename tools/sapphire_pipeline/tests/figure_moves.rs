@@ -1,6 +1,7 @@
 //! The generated figures' clips (M3 C2) against the moves drawn under them. A move's frame data is tuned in its
 //! document and its clip is posed in `tools/motion/`, so these hold the two together where it shows: feet land
-//! when a move's hits and cues say they do, and a weapon is drawn where it hits.
+//! when a move's hits and cues say they do, a weapon is drawn where it hits, and nobody slides while their clip
+//! stands.
 
 #![allow(
     clippy::disallowed_methods,
@@ -22,7 +23,7 @@ use sapphire_pipeline::clip::retarget::HumanMap;
 use sapphire_pipeline::import::{gltf, vrm};
 use sapphire_pipeline::keypose;
 use sapphire_pipeline::meta::{self, sidecar_path};
-use sapphire_time::TICK_HZ;
+use sapphire_time::{SimDuration, TICK_HZ};
 use sapphire_timeline::TimelineDocument;
 
 fn content() -> PathBuf {
@@ -100,6 +101,39 @@ impl Figure {
         }
         at
     }
+}
+
+/// A root goes from zero to its first key in a straight line, so a move whose clip stands before it travels needs a
+/// key where it leaves: without one the fighter slides over the ground all through its wind-up.
+///
+/// It sees a clip's first stand, and only where a move has a clip of its own name with a root in it. The warrior's
+/// have none.
+#[test]
+fn a_fighter_stands_while_its_clip_stands() {
+    let (mut slides, mut stood) = (Vec::new(), 0);
+    for path in fighters_files(".moves.ron") {
+        let (folder, name) = (path.parent().expect("a folder"), text_of(&path));
+        let of = |mv: &str| folder.join(format!("{mv}.keypose.ron"));
+        // The heroine's moves are cooked from her clips, roots and all.
+        if ["glb", "vrm"].iter().all(|model| !folder.join(format!("{name}.{model}")).is_file()) {
+            continue;
+        }
+        let figure = Figure::load((folder.file_name().and_then(|name| name.to_str()).expect("a name"), name));
+        for mv in figure.set.moves().iter().filter(|mv| mv.tables.ticks() > 0 && of(mv.label()).is_file()) {
+            let clip = figure.clip(mv.label());
+            let Some(root) = &clip.root else { continue };
+            let stands = root.translation.iter().take_while(|at| at.length() < 0.001).count();
+            stood += usize::from(stands > 1);
+            let furthest = (0..stands as u64)
+                .map(|tick| mv.tables.root_at(SimDuration::from_ticks(tick)).offset().length())
+                .fold(0.0, f32::max);
+            if furthest > 0.01 {
+                slides.push(format!("{name}'s {}: {furthest:.3} m in {stands} ticks", mv.label()));
+            }
+        }
+    }
+    assert!(stood > 3, "some clips stand before they travel, of these: {stood}");
+    assert!(slides.is_empty(), "it slides under a clip that stands: {slides:#?}");
 }
 
 /// The boss's stomp shakes the ground round its foot, so its hit starts, and its dust and thud come, as the

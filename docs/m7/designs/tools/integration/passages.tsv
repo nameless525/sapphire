@@ -10,20 +10,16 @@ D1	I18	- <a id="finger-prefix"></a>**Clearance	- Debit the eight splits across t
 D1	I1 I5 I11 I18	Six members, 1 solved group, `2`	-
 D1	I11	- Qualification matrix: 3 builds	-
 D1	I1 I4	| **[I4](../../m7-plan.md#pkg-i4)**	-
-D2	Q8	For cook and replay with a fixed	-
-D2	Q5 Q8	**Two carriers.** A test that reaches	-
-D2	Q8	For 32 rows, six words and 32 in-place	-
-D2	Q2 Q4	- **Coordinator cadence:** `Q4` uses	-
-D2	Q5 Q7	<a id="inn-transfer"></a>	**The interrupted handoff (AK6, AK15,
-D2	Q5 Q7 Q12	**During the pause.** [Compare a	-
-D2	Q4 Q5 Q7	| Owed tick in the synthetic take	| 97 | Both grips reach 65,532 under
-D2	Q5 Q7	| 97 | Both grips reach 65,532 under	-
-D2	Q5 Q7 Q12	| 102–125 | Hold the handoff during	-
-D2	Q7 Q12	| 126 | Branch only on the released	-
-D2	Q4 Q7	| 131, 132 | On dry acceptance the	| 209, 210 | Dry and wet service
-D2	Q4 Q5 Q7	The [one-item ledger](../../tools/load_transfer/episode.rs)	-
-D2	Q4 Q5 Q9	**Capacity and replay.** Four feet,	-
-D2	Q5 Q9	The two-sample history cuts sample	-
+D16	AK6 AK15 AK20	<a id="inn-transfer"></a>	**The interrupted handoff (AK6, AK15,
+D16	AK6 AK15	**During the pause.** [Compare a	-
+D16	AK6 AK15 AK20	| Owed tick in the synthetic take	| 97 | Both grips reach 65,532 under
+D16	AK6	| 97 | Both grips reach 65,532 under	-
+D16	AK6 AK15	| 102–125 | Hold the handoff during	-
+D16	AK6	| 126 | Branch only on the released	-
+D16	AK6	| 131, 132 | On dry acceptance the	| 209, 210 | Dry and wet service
+D16	AK6	The [one-item ledger](../../tools/load_transfer/episode.rs)	-
+D16	AK6 AK20	**Capacity and replay.** Four feet,	-
+D16	AK6	The two-sample history cuts sample	-
 D3	R0 R3 R11 R13	- **L3 (`sapphire_anim`)** executes	-
 D3	R3	3. Advance the 12 R3 spring bones	-
 D3	R0	- `sapphire_interaction` submits	-

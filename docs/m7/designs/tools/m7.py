@@ -6,6 +6,7 @@ baseline effort and direct prerequisites.
 designs/m7-acceptance.md owns spikes, scenarios (including owners and delayed
 starts), global invariants and milestone exits. This module owns early-interface
 part edges, shared-file landing sequences and rerun and review links.
+tools/integration/progress.tsv owns what has begun and how much of it is left.
 It publishes the M7 schedule, implementation register and manifest.
 """
 import argparse
@@ -20,17 +21,22 @@ import subprocess
 import sys
 
 if __package__:
-    from . import m7_integration, m7_qualification
+    from . import m7_integration, m7_progress, m7_qualification
     from .check_links import prose_lines, split_table_cells, table_errors, without_code
 else:
     if __name__ == "__main__" and sys.flags.isolated:
         sys.path.append(str(Path(__file__).resolve().parent))
     import m7_integration
+    import m7_progress
     import m7_qualification
     from check_links import prose_lines, split_table_cells, table_errors, without_code
 
 D = Path(__file__).resolve().parents[1]
 SUBSYSTEMS = D / "subsystems"
+# What has begun, and which package writes which version of M6's formats. The second is the engine's: a kit without
+# the engine around it can't compare the two.
+PROGRESS = D / "tools/integration/progress.tsv"
+CONTRACT = D.parents[2] / "xtask/m6_0_3_0_contract.lock"
 M6 = "bed1a153d8de9b81fabaffc868fb7fb60684687b"
 
 
@@ -70,8 +76,9 @@ TRACKS = "D I Q R L O M AN FM WL BI AK VX AI UX ED CG CC SO WS WK FD OB BS PL PR
 
 # Early interface parts remain included in their parent package's baseline days.
 PARTS = {
-    "R3.mobile": ("A", "R0 R2 D5 I5 I7 Q4 A8", "Mobile-Low and Mobile-High impact, recoil and recovery on Springs before MH Bodies qualification"),
-    "I20.capture": ("A", "D0 I0 Q0 I5 D6 R3.mobile", "Profile schema, focal intent interface, timer scopes, raw capture and tools-only sapphire_bench importer. Replay early D0 probes before I11"),
+    "R3.mobile": ("A", "R0 R2 D5 I5 I7 A8", "Mobile-Low and Mobile-High impact, recoil and recovery on Springs before MH Bodies qualification"),
+    "I20.capture": ("A", "D0 I0 I5 D6 R3.mobile", "Profile schema, focal intent interface, timer scopes, raw capture and tools-only sapphire_bench importer. Replay early D0 probes before I11"),
+    "Q7.first_pair": ("A", "Q5", "Two who dance: the first clips made for two, their hold and timeline, and the test that every shipped scene closes its holds"),
     "L22.base": ("B1", "L4", "Prefix allocation, pinned output spans and motion history"),
     "L22.bands": ("B1", "L22.base L16", "Band-aware order and final-view placement"),
     "L37.packet": ("B1", "I2 L8", "Neutral typed contact packet in scene.rs and FramePacket before O17"),
@@ -79,9 +86,9 @@ PARTS = {
     "ED3.schema": ("B1", "D0", "SapphireBlob v1 version, bounds, compatibility, alignment, validation and cache keys. Adopt D0 Kind and SRDL reservations, declare the SPBP v2.1 layout and LiveLink v11 debug framing, then recook the loose A fixtures."),
     "L11.skeleton_v2": ("B1", "L0", "L2 Skeleton::VERSION +1 header and Stretch slot reservation decoupling I19 from L11/L13"),
     "L17.axis_schema": ("B1", "L15 L3", "L2 GarmentState axis and band-offset descriptor schema decoupling L21 from L17"),
-    "L38.reaction_schema": ("B1", "I2 O3", "L2 ReactionProfile micro-acting presets (O4/Q12) in sapphire_assets decoupling AK3 from L38"),
+    "L38.reaction_schema": ("B1", "I2 O3", "L2 ReactionProfile micro-acting presets (O4) in sapphire_assets decoupling AK3 from L38"),
     "O2.face_vocab": ("B1", "O0", "L2 64-target / 8-class / 7-region facial key-name table in sapphire_look decoupling O10 Timeline from O2 blendshapes"),
-    "Q21.audio_profile": ("B1", "Q14 I20.capture", "L2 PhysicsAudioProfile and impact-surface tag schema decoupling UX5 and WL9 from Q21"),
+    "Q21.audio_profile": ("B1", "I20.capture", "L2 PhysicsAudioProfile and impact-surface tag schema decoupling UX5 and WL9 from Q21"),
     "R12.cloth_schema": ("B2", "R11 L3", "L2 ClothProxy constraint and seam-binding schema decoupling R13 and R14 from R12"),
     "M3.vehicle": ("C", "D7.interface D3", "Vehicle bridge declaration in the shared native target"),
     "M2.colliders": ("C", "M3.vehicle M1", "Collider bridge declaration for streamed shapes"),
@@ -230,20 +237,24 @@ LANDINGS = {
     "scene.rs": ["L37.packet", "O17"],
     "FramePacket": ["L37.packet", "O17"],
     "native bridge": ["D7.interface", "M3.vehicle", "M2.colliders"],
-    "Timeline": ["O10", "Q17", "FM1"],
+    "Timeline": ["Q1", "O10", "Q8", "FM1"],
     "Mesh": ["L1", "L7"],
     "Skeleton": ["L11.skeleton_v2", "L11", "L13"],
     "tagged Save": ["CC1.save_tlv", "WS1", "WK0", "NW4"],
     "wardrobe order": ["L22.base", "L22.bands", "L22"],
 }
 
+# Half-days that an early interface takes from its parent's price. Every other one takes one.
+PART_TICKS = {"R3.mobile": 3, "I20.capture": 4, "Q7.first_pair": 3}
+
 # Validate required handoffs without injecting hidden scheduling edges.
 # Parent integration and shared-file sequences are checked separately.
 HANDOFF_CONSUMERS = {
     "R3.mobile": "I20.capture",
+    "Q7.first_pair": "I11",
     "I20.capture": "ED0",
     "D3": "WK0.contracts",
-    "ED3.schema": "AI1 UX6 WK0.contracts Q18",
+    "ED3.schema": "AI1 UX6 WK0.contracts",
     "L11.skeleton_v2": "I19",
     "L17.axis_schema": "L21",
     "L37.packet": "O12",
@@ -360,7 +371,7 @@ INTEGRATION_INPUTS = {
     "AK16": "AK12 AK13 CB3 PX1 R3 D4",
     "AK17": "AK12 CR1 PX2 BS4 BS5",
     "AK18": "AK10 LC17 SO7 WL2",
-    "AK19": "AK10 I20 Q17 L6 ED7 NW2",
+    "AK19": "AK10 I20 Q4 L6 ED7 NW2",
     "AK20": "AK12 AK13 AK14 AK15 AK16 AK17 AK18 AK19 CR2 NV5 CB6 NW1 HI6",
     "I18": "R1",
     "L22": "L6",
@@ -373,7 +384,7 @@ INTEGRATION_INPUTS = {
     "ST7": "ST1",
     "CC2": "L17 L19 L22",
     "D4": "D3 ED12 ED13 ED14",
-    "D5": "D3 ED12 ED13 ED14",
+    "D5": "ED12 ED13 ED14",
     "UX8": "CG4 BI3",
     "BI9": "ED3.schema",
     "BS4": "CR0 M5",
@@ -827,6 +838,10 @@ def load_estimates(packages, path=None):
     require(seen == packages.keys(), "Missing M7 estimates for " + ", ".join(sorted(packages.keys() - seen)))
 
 
+def load_progress(phase):
+    return m7_progress.load(PROGRESS, m7_integration._table, phase)
+
+
 def parse(*, sources=None, _defer_design_check=None):
     """Optionally collect this audit's active rows as Path -> [(line, cells), ...]."""
     if sources is not None:
@@ -920,14 +935,14 @@ def parse(*, sources=None, _defer_design_check=None):
         else:
             raise SystemExit(f"Unexpected acceptance row under {register}: {key}")
 
-    require(len(packages) == 424, f"Expected 424 packages, found {len(packages)}")
+    require(len(packages) == 411, f"Expected 411 packages, found {len(packages)}")
     try:
         load_estimates(packages)
     except (ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
     core_pkgs = {k: v for k, v in packages.items() if v["phase"] in CORE_PHASES}
     exp_pkgs = {k: v for k, v in packages.items() if v["phase"] in EXPANSION_PHASES}
-    require(len(core_pkgs) == 253, f"Expected 253 M7-Core packages, found {len(core_pkgs)}")
+    require(len(core_pkgs) == 240, f"Expected 240 M7-Core packages, found {len(core_pkgs)}")
     require(len(exp_pkgs) == 171, f"Expected 171 M7-Q/R/S expansion packages, found {len(exp_pkgs)}")
     require(len({x["track"] for x in packages.values()}) == 42, "Expected 42 tracks")
     require(set(PREFIX.match(k)[1] for k in packages) == set(TRACKS), "Track set drift")
@@ -938,9 +953,9 @@ def parse(*, sources=None, _defer_design_check=None):
     core_days = round(sum(x["baseline_days"] for x in core_pkgs.values()), 2)
     exp_days = round(sum(x["baseline_days"] for x in exp_pkgs.values()), 2)
     total_days = round(sum(x["baseline_days"] for x in packages.values()), 2)
-    require(sum(x["original_days"] for x in core_pkgs.values()) == 807.5 and
-            sum(x["original_days"] for x in exp_pkgs.values()) == 1225.0, "Pre-integration budget changed")
-    require((core_days, exp_days, total_days) == (1505.0, 1854.5, 3359.5),
+    require(sum(x["original_days"] for x in core_pkgs.values()) == 782.5 and
+            sum(x["original_days"] for x in exp_pkgs.values()) == 1225.5, "Pre-integration budget changed")
+    require((core_days, exp_days, total_days) == (1455.0, 1859.0, 3314.0),
             f"M7 effort drifted to {core_days} Core + {exp_days} Q/R/S = {total_days}")
 
     require(len(gates) == 38, f"Expected 38 spikes, found {len(gates)}")
@@ -1405,10 +1420,13 @@ def graph(packages, gates, scenarios):
     except CycleError as exc:
         raise SystemExit("Dependency cycle: " + " -> ".join(exc.args[1])) from None
 
+    m7_progress.check(load_progress(phase), m7_progress.writers(CONTRACT) if CONTRACT.is_file() else {}, deps,
+                      {k: p["baseline_days"] for k, p in packages.items()})
+
     a = {k for k in phase if phase[k] == "A"}
-    require(len(a & packages.keys()) == 40 and a & PARTS.keys() == {"R3.mobile", "I20.capture"}
-            and not any(deps[k] - a for k in a), "M7-A must be self-contained (40 pkgs + 2 early parts)")
-    require({"R3.mobile", "I20.capture", "Q8", "R2", "L3", "L4", "D4", "ED12", "ED13", "ED14"} <= deps["I11"], "I11 missing Core inputs")
+    require(len(a & packages.keys()) == 33 and a & PARTS.keys() == PART_TICKS.keys()
+            and not any(deps[k] - a for k in a), "M7-A must be self-contained (33 pkgs + 3 early parts)")
+    require({"R3.mobile", "I20.capture", "Q7.first_pair", "R2", "L3", "L4", "D4", "ED12", "ED13", "ED14"} <= deps["I11"], "I11 missing Core inputs")
     require({"FM6", "AN2", "AN3"} <= deps["FM8"] and "M10" in deps["M11"], "Acceptance producer missing")
     require("K3" not in M6_IDS and M6_PENDING_GATES <= M6_IDS, "M6 gate policy drift")
     require(M6_DEVELOPMENT_HOLDS.keys() <= M6_IDS - M6_PENDING_GATES, "M6 development hold drift")
@@ -1572,9 +1590,9 @@ def five_owner_bounds(edges, phase, packages):
     h = {k for k, p in phase.items() if p == "H"}
     middle = set(phase) - a - h
     costs = {k: packages[k]["baseline_days"] if k in packages else 0.0 for k in phase}
-    # Only these two B1 packages can transfer work across a barrier.
-    require(a - packages.keys() == {"R3.mobile", "I20.capture"}
-            and {"R3", "I20"} <= middle and h - packages.keys() == {"L33.stet_schema"}
+    # Only these three B1 packages can transfer work across a barrier.
+    require(a - packages.keys() == PART_TICKS.keys()
+            and {"R3", "I20", "Q7"} <= middle and h - packages.keys() == {"L33.stet_schema"}
             and "L33" in h and all(k.split(".")[0] in middle for k in middle & PARTS.keys()),
             "Revisit early-interface effort across A/H barriers")
     require("R3.mobile" in edges["I20.capture"] and "I20.capture" in edges["I11"],
@@ -1586,7 +1604,10 @@ def five_owner_bounds(edges, phase, packages):
     # The H bound must survive any transfer from L33 to L33.stet_schema.
     h_path = max(depths(edges, h, dict(costs, L33=0.0)).values())[0]
     limit = costs["R3"] + costs["I20"]
-    # max(a_path, serial + x) + (middle_days - x)/5 decreases up to
+    # The first pair of clips waits for neither of them. Let all of Q7 move with it
+    # and ignore what that adds to its own path in A. The bound only gets lower.
+    beside = costs["Q7"]
+    # max(a_path, serial + x) + (middle_days - beside - x)/5 decreases up to
     # the kink, then increases. Ignore any further constraints on the split.
     split = min(limit, max(0.0, a_path - serial))
     # Before I11 every A task is bounded by D0 and I11. The only jobs
@@ -1601,9 +1622,9 @@ def five_owner_bounds(edges, phase, packages):
     prefix = (a_work + idle + middle_days) / 5
     # Moving x to A lowers middle work by x and leaves the prefix unchanged.
     return dict(a_path=a_path, serial=serial, middle_days=middle_days, h_path=h_path,
-                limit=limit, split=split, a_work=a_work, idle=idle, prefix=prefix,
+                limit=limit, beside=beside, split=split, a_work=a_work, idle=idle, prefix=prefix,
                 zero_days=max(a_path + middle_days / 5, prefix) + h_path,
-                bound_days=max(max(a_path, serial + split) + (middle_days - split) / 5,
+                bound_days=max(max(a_path, serial + split) + (middle_days - beside - split) / 5,
                                prefix) + h_path)
 
 
@@ -1774,7 +1795,8 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
     split_idle = 5 * split_mid - sum(ticks[k] for k in phase if phase[k] not in ("A", "H")) / 2
     split_prices = ", ".join(f"`{k}` {ticks[k] / 2:g}" for k in PARTS if ticks[k] != 1)
     split_deduct = sum(ticks[k] for k in PARTS) / 2
-    proof = ("matches" if finish == priced["positive_split_lower_bound_days"] else "finishes above")
+    above = finish - priced["positive_split_lower_bound_days"]
+    proof = f"finishes {above:g} days above" if above else "matches"
     priced_ticks = m7_staffing.price_interfaces(packages, joined)
     priced_a_extra_half = sum(priced_ticks[k] for k in PARTS if phase[k] == "A")
     zero = timing["zero_days"]
@@ -1792,6 +1814,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "",
         "Generated from the plan, acceptance register and [package estimates](m7-estimates.md) with the [graph](tools/m7.py) and [delivery solver](tools/m7_delivery.py). Regenerate with `python3 -ISB designs/tools/m7.py --write`.",
         "",
+        *m7_progress.render(load_progress(phase), joined, {k: n / 2 for k, n in priced_ticks.items()}, phase),
         "<a id=\"release-sequence\"></a>",
         "## 1. Release sequence",
         "",
@@ -1803,12 +1826,12 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "The [A5c release failure](tools/graph_v2/README.md#at-the-tag) is resolved: all seven frozen graphs pass on the tag in dev and release. "
         "The historical checks alone cannot clear this gate. Charge `D0` once within A.",
         "",
-        f"1. **M7-A · Playable slice.** The {a_pkg_count} packages include [the inherited build checks](m7-plan.md#first-shipping-build) and `D1`/`D2` qualification and the `I11` acceptance binary. Land `R3.mobile` and `I20.capture` before `I11`. "
+        f"1. **M7-A · Playable slice.** The {a_pkg_count} packages include [the inherited build checks](m7-plan.md#first-shipping-build) and `D1`/`D2` qualification and the `I11` acceptance binary. Land `R3.mobile`, `I20.capture` and `Q7.first_pair` before `I11`. "
         "Collect the A evidence for Exits 1–7 and 28 on desktop and physical iOS and Android devices. Off-branch L2 and spike prototypes may overlap A. Every later merge requires `A.receipt`.",
         "2. **M7-B1 through M7-D · Character, cloth, world physics and film.** Overlap as dependencies clear. "
         "B1 freezes `ED3.schema` (`SapphireBlob v1`), finishes `R3` and `I20` and records the first seven spike dispositions for Exit 11. "
         "B2 qualifies layered garments and `R12`–`R15`. C lands streamed physics, water and destruction (Exit 14a). "
-        "D integrates anime and film output via the `O10 → Q17 → FM1` timeline sequence. `FM5` lands the shared DSP kernel after `FM4.delivery_manifest` for `UX5` parity at K.",
+        "D integrates anime and film output via the `O10 → Q8 → FM1` timeline sequence. `FM5` lands the shared DSP kernel after `FM4.delivery_manifest` for `UX5` parity at K.",
         "3. **M7-E through M7-G and M7-I through M7-P · Core integration.** Combine crowds, biomes and `AK8` animation with `VX1` Uber-PSOs (`45 (51 ext) / 41 / 35 / 30`; reconciled pre-consolidation `89 (92 ext) / 82 / 65 / 49`; ML `4×∪1×` union `36 ≤ 45`), "
         "`.snav v5`, kinetic UI, `768.0 KiB` HIIR audio, `.sloc v3.1`, editor and `8.000 MiB SPBP v2.1` boot. Integrate cognition, character creation, social simulation and the 1M+ world. "
         "Freeze the ten-section save envelope in `CC1.save_tlv` and the borrowed age view in `SO6.legality_schema` before `WS1`.",
@@ -1874,7 +1897,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         f"The increase covers {revision['build_days']:,.1f} days of implementation and {revision['verification_days']:,.1f} of verification. "
         f"Across [all {len(TRACKS)} tracks](#package-summary) and 44 designs, Core takes {core_days:,.1f} days and Expansion takes {exp_days:,.1f}.",
         "",
-        f"**Active budget.** Fund all {len(PARTS)} interfaces from their parents, including {priced_ticks['R3.mobile'] / 2:g} days for `R3.mobile`, {priced_ticks['I20.capture'] / 2:g} for `I20.capture` and half a day for each other interface. "
+        f"**Active budget.** Fund all {len(PARTS)} interfaces from their parents, including {priced_ticks['R3.mobile'] / 2:g} days for `R3.mobile`, {priced_ticks['I20.capture'] / 2:g} for `I20.capture`, {priced_ticks['Q7.first_pair'] / 2:g} for `Q7.first_pair` and half a day for each other interface. "
         f"Keep a lead through verification on each of the {n_splits} [split packages](m7-delivery.md). The {n_helpers} helper assignments add {coordination:,.1f} owner-days of coordination at {delivery['helper_charge_days']:g} day each. "
         f"Engineering therefore needs **{active_effort:,.1f} owner-days** plus a 20% reserve of {delivery['reserve_days']:,.1f}, or **{delivery['envelope_days']:,.1f} owner-days** in total. "
         "Budget production and independent review staff separately. Verify every merge on the same revision before accepting the parent.",
@@ -1960,16 +1983,17 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
           for label, row in (("Parents", staffed), ("Priced interfaces", priced))),
         "",
         "**Five-owner lower bound.** Assume each package has one owner at a time, all scheduled work respects the two hard barriers and off-branch prototypes earn no early credit. "
-        "The three serial intervals are A, the overlapping phases B1 through S, and H. Only two early interfaces move effort across those barriers. `ED3.schema` moves work from L to B1 within the middle interval.",
+        "The three serial intervals are A, the overlapping phases B1 through S, and H. Only three early interfaces move effort across those barriers. `ED3.schema` moves work from L to B1 within the middle interval.",
         "",
         f"- A has {timing['a_work']:g} owner-days on its register, including D0 and I11. Only D0 is ready at entry and every A route ends at I11. "
         f"Those endpoints tie up one owner for {d0_i11_days:g} working days with the other four idle. Immediately after D0, only I0, ED12, ED13 and ED14 can start. "
         f"Even with fractional starts one owner must wait at least {wait:g} working days. This forces at least **{timing['idle']:g} idle owner-days** before the A receipt.",
-        f"- Only `R3.mobile` and `I20.capture` can transfer a total of `x` days into A (`0 ≤ x ≤ {timing['limit']:g}`). "
-        f"The two work intervals require at least `({timing['a_work']:g} + x + {timing['idle']:g}) / 5` and `({timing['middle_days']:g} − x) / 5` days. "
+        f"- `R3.mobile` and `I20.capture` follow each other and can transfer a total of `x` days into A (`0 ≤ x ≤ {timing['limit']:g}`). "
+        f"`Q7.first_pair` lies beside them and can transfer `y` (`0 ≤ y ≤ {timing['beside']:g}`). "
+        f"The two work intervals require at least `({timing['a_work']:g} + x + y + {timing['idle']:g}) / 5` and `({timing['middle_days']:g} − x − y) / 5` days. "
         f"Work and forced idle time require **{timing['prefix']:.1f} days** through S regardless of the transfer. "
         f"The A paths also require at least `max({timing['a_path']:g}, {timing['serial']:g} + x)` days before B1. "
-        f"The sum of that path bound and the middle work bound is lowest at `x = {timing['split']:g}`. H needs at least {timing['h_path']:.1f} days on its own path.",
+        f"The sum of that path bound and the middle work bound is lowest at `x = {timing['split']:g}` and `y = {timing['beside']:g}`. H needs at least {timing['h_path']:.1f} days on its own path.",
         f"- With no transfer the continuous lower bound is **{zero:.1f} days ({zero / 5:.2f} weeks)**. Across all splits the bound is **{bound:.1f} days ({bound / 5:.2f} weeks)**, "
         f"or **{bound * 1.2:.2f} days ({bound * 1.2 / 5:.3f} weeks)** with uniform 20% growth.",
         "",
@@ -1999,7 +2023,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "",
         "<a id=\"priced-interfaces\"></a>",
         f"**Sensitivity to early work.** Run `python3 -ISB designs/tools/m7_staffing.py --price-interfaces --json` to give all {len(PARTS)} interfaces owners. "
-        f"Deduct {priced_ticks['R3.mobile'] / 2:g} days for `R3.mobile`, {priced_ticks['I20.capture'] / 2:g} for `I20.capture` and half a day for every other interface from their respective parents. "
+        f"Deduct {priced_ticks['R3.mobile'] / 2:g} days for `R3.mobile`, {priced_ticks['I20.capture'] / 2:g} for `I20.capture`, {priced_ticks['Q7.first_pair'] / 2:g} for `Q7.first_pair` and half a day for every other interface from their respective parents. "
         f"The interfaces take {priced['interface_owner_days']:.1f} of the same {total_days:,.1f} owner-days. "
         "Each interface and residual package needs at least one uninterrupted half-day. Owners can differ and switching costs zero. "
         f"The solver takes **{priced['optimized_days']:.1f} days ({priced['optimized_weeks']:.1f} weeks)** versus {priced['fifo_days']:.1f} FIFO. "
@@ -2011,8 +2035,9 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         ".",
         "",
         f"**Lower bound across positive splits.** Work and forced idle time through S require at least `ceil(({a_work_half} + {mid_half} + {idle_half}) / 5) = {work_slots}` half-days. "
-        f"If `t` owner half-days move into A, its paths require at least `max({timing['a_path'] * 2:g}, {timing['serial'] * 2:g} + t)` half-days. "
-        f"The middle then needs at least `ceil(({mid_half} − t) / 5)` half-days. Combining the bounds requires at least {prefix_slots} half-days through S. "
+        f"If `R3.mobile` and `I20.capture` move `t` owner half-days into A, its paths require at least `max({timing['a_path'] * 2:g}, {timing['serial'] * 2:g} + t)` half-days. "
+        f"`Q7.first_pair` moves `u` more beside them, at most {2 * timing['beside'] - 1:g}, because the rest of `Q7` keeps one. "
+        f"The middle then needs at least `ceil(({mid_half} − t − u) / 5)` half-days. Combining the bounds requires at least {prefix_slots} half-days through S. "
         f"H requires at least {h_slots} half-days including the `L32 → L33.stet_schema → L34 → L35 → L36` chain. "
         f"The resulting floor is {priced['positive_split_lower_bound_days']:.1f} days.",
         "",
@@ -2106,7 +2131,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
     out.extend([
         "",
         "- In `M7-A`, `L1` alone bumps `Mesh::VERSION` from 19 to 20 and reserves optional streams. In `M7-B1`, `L7` populates those streams under the same v20 envelope.",
-        "- `L11.skeleton_v2` reserves skeleton additions, `L11` implements the v2 skeleton and `L13` populates `Stretch`. `D3` writes `Zone` 34 and 35 and `I9` writes 36, in that order, `L3` owns `.svariant` v2 and `AK8` owns `Clip` v3. `O10 → Q17 → FM1` serialize `Timeline`.",
+        "- `L11.skeleton_v2` reserves skeleton additions, `L11` implements the v2 skeleton and `L13` populates `Stretch`. `D3` writes `Zone` 34 and 35 and `I9` writes 36, in that order, `L3` owns `.svariant` v2 and `AK8` owns `Clip` v3. `Q1 → O10 → Q8 → FM1` serialize `Timeline`.",
         "- Freeze `Save::VERSION 3+` (`SPSL v2`) ten-section TLV framing at `CC1.save_tlv`. At P, `WS1` binds the Core save to `world_base.swb` and the journal root. At Q, `WK0` integrates Expansion sections, Pool 5 and `SRDL v1` `.srdelta` with the same envelope. At R, `NW4` completes `SymbolRemapTable` and declarative per-section upcasters. Layer 6 coordinates publication at explicit save boundaries.",
         "- Keep Core-M7 Kinds `83..=98` (`.sphysique`–`.sprefab`) and Expansion Kinds `64..=82` (`.seff`–`.sapphireugc v2`) + `SRDL` `.srdelta` sidecar producers isolated (open M6 gap `43..=63` unassigned); recook `.snav` v2 as v5 (and extend live M6 in-place kinds `.smoves v13`, `.sloc v3.1`, `.sscript v5`, `.sdialogue v5`) under `ED3.schema`.",
         "- Four high-contention non-serialized areas use upfront fixed slot/TLV reservation tables frozen in `D0`/`I0`/`L0` (`scene/pbr`/Group 0 `b25–32` [`AN1=@25, CC=@26, O5=@28, GI1=@29, O8+O17=@30, O6=@31, WL8=@32`, live M6 `@23/@24` untouched, M6 `@25` `screen_reflections` and `@26` `snow_trench` with its snow press and MH cover lattice isolated in the `G1` compat layout and retired before `AN1` and `CC` bind], `simulation.rs`/`TickReceipt`, `xtask/layers.toml`/`deny.toml`, and `sapphire_bench` modular suite registry), keeping `LANDINGS` at its 8 linear schema areas with zero extra DAG cycles or serialization edges.",
@@ -2816,7 +2841,7 @@ def main(argv=None):
     cp = global_critical_path(edges, phase, packages)
     cp_days = cp[0]
     print(
-        f"424 packages (253 Core + 171 Expansion), 42 tracks, 44 designs (D1–D44), "
+        f"411 packages (240 Core + 171 Expansion), 42 tracks, 44 designs (D1–D44), "
         f"{sum(r['baseline_days'] for r in packages.values()):,.1f} baseline days "
         f"({sum(r['baseline_days'] for r in packages.values() if r['phase'] in CORE_PHASES):.1f} Core + "
         f"{sum(r['baseline_days'] for r in packages.values() if r['phase'] in EXPANSION_PHASES):.1f} M7-Q/R/S), {len(PARTS)} early interfaces, "

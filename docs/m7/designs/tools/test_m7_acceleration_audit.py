@@ -74,7 +74,7 @@ class AccelerationAuditTests(unittest.TestCase):
                 m7_delivery.validate(self.index.packages, dict(live, production=incomplete))
 
     def test_five_owner_models_and_interface_accounting(self):
-        self.assertEqual((len(self.jobs), len(self.jobs.keys() - self.index.packages.keys())), (498, 74))
+        self.assertEqual((len(self.jobs), len(self.jobs.keys() - self.index.packages.keys())), (486, 75))
         audit(self.index, self.jobs, {}, self.five, 1)
         audit(self.index, self.free, {}, self.five, 1, priced=False)
         for key in ("I20", "I20.capture", "R3.mobile", "D7.interface"):
@@ -92,33 +92,39 @@ class AccelerationAuditTests(unittest.TestCase):
                 audit(self.index, self.jobs, {key: (1, 14, 7, 5, 8)}, self.five, 1, priced=priced)
 
     def test_dependencies_releases_and_merge(self):
+        # D5 needs ED12 and not D3. Move it and whatever comes after it behind D3's end.
+        later = {k: (slot, *((a + 13, b + 13) if a >= 50 else (a, b)), *helpers)
+                 for k, (slot, a, b, *helpers) in self.jobs.items()}
         # ED12 may finish during D3, but its final half-day must remain clear.
-        audit(self.index, dict(self.jobs, ED12=(6, 49, 66, 0, 0)), {}, self.helpers, 1)
-        for key, start, message in (("ED12", 50, "finish join"), ("D2", 27, "ready"),
-                                    ("O0", 106, "ready"), ("L32", 1353, "ready"),
-                                    ("LC2", self.jobs["GK0"][2] - 1, "S107.Q")):
-            slot, old, end, *_ = self.jobs[key]
+        audit(self.index, dict(later, ED12=(6, 45, 62, 0, 0)), {}, self.helpers, 1)
+        for key, start, message in (("ED12", 46, "finish join"), ("D2", 27, "ready"),
+                                    ("O0", later["O0"][1] - 1, "ready"), ("L32", later["L32"][1] - 1, "ready"),
+                                    ("LC2", later["GK0"][2] - 1, "S107.Q")):
+            slot, old, end, *_ = later[key]
             row = (6 if key == "ED12" else slot, start, start + end - old, 0, 0)
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
-                audit(self.index, {**self.jobs, key: row}, {}, self.helpers, 1)
+                audit(self.index, {**later, key: row}, {}, self.helpers, 1)
 
     def test_split_work_and_worker_intervals(self):
         split = {"D3": (1, 14, 7, 5, 8)}
-        jobs = dict(self.jobs, D3=(1, 32, 57, 6, 7))
+        # Any of the five can do any job, so the one who has D3 becomes slot 1, which every row below names.
+        swap = {1: self.jobs["D3"][0], self.jobs["D3"][0]: 1}
+        jobs = {k: (swap.get(slot, slot), *row) for k, (slot, *row) in self.jobs.items()}
+        jobs = dict(jobs, D3=(1, 28, 53, 6, 7))
         audit(self.index, jobs, split, self.helpers, 1)
         # Slot 6 is free at the end of the side work, before D3 finishes.
-        audit(self.index, dict(jobs, ED14=(6, 40, 56, 0, 0)), split, self.helpers, 1)
+        audit(self.index, dict(jobs, ED13=(6, 36, 47, 0, 0)), split, self.helpers, 1)
         with self.assertRaisesRegex(ValueError, "overlaps"):
-            audit(self.index, dict(jobs, ED14=(6, 39, 55, 0, 0)), split, self.helpers, 1)
-        audit(self.index, dict(jobs, D3=(1, 32, 55, 6, 7)), split, self.helpers, 0)
-        audit(self.index, dict(jobs, D3=(1, 32, 61, 6, 0)), {"D3": (1, 19, 7, 0, 8)}, self.helpers, 1)
+            audit(self.index, dict(jobs, ED13=(6, 35, 46, 0, 0)), split, self.helpers, 1)
+        audit(self.index, dict(jobs, D3=(1, 28, 51, 6, 7)), split, self.helpers, 0)
+        audit(self.index, dict(jobs, D3=(1, 28, 57, 6, 0)), {"D3": (1, 19, 7, 0, 8)}, self.helpers, 1)
         for pieces in ((1, 15, 7, 5, 7), (1, 14, 6, 5, 8), (0, 15, 7, 5, 8),
                        (1, 14, 5, 7, 8), (1, 10, 12, 4, 8), (True, 14, 7, 5, 8)):
             with self.subTest(pieces=pieces), self.assertRaises(ValueError):
                 audit(self.index, jobs, {"D3": pieces}, self.helpers, 1)
-        for row in ((1, 32, 56, 6, 7), (1, 32, 57, 6, 0), (1, 32, 57, 6, 6),
-                    (1, 32, 57, 1, 7), (1, 32, 57, 2, 7), (1, 32, 57, 6, 8),
-                    (True, 32, 57, 6, 7), (1, 32.0, 57, 6, 7)):
+        for row in ((1, 28, 52, 6, 7), (1, 28, 53, 6, 0), (1, 28, 53, 6, 6),
+                    (1, 28, 53, 1, 7), (1, 28, 53, 2, 7), (1, 28, 53, 6, 8),
+                    (True, 28, 53, 6, 7), (1, 28.0, 53, 6, 7)):
             with self.subTest(row=row), self.assertRaises(ValueError):
                 audit(self.index, dict(jobs, D3=row), split, self.helpers, 1)
         with self.assertRaisesRegex(ValueError, "Unqualified"):

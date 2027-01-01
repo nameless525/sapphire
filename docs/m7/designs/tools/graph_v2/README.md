@@ -74,4 +74,4 @@ cargo +1.99.0 test --frozen -j 3 --release "$@" --tests --no-fail-fast -- --test
 
 ## M7 follow-through
 
-The tag has the fix. Repeat A5c at Q3 and AK0. At S30 and S88, replay the old programs after migration and compare them to fresh v9 exports with new operations off. Compare behavior across versions, then measure the enabled features separately. A profile difference must never authorize a new baseline. Preserve old fixture hashes, test outputs, the first divergence and the build identities with the receipt.
+The tag has the fix. Repeat A5c at AK0. At S30 and S88, replay the old programs after migration and compare them to fresh v9 exports with new operations off. Compare behavior across versions, then measure the enabled features separately. A profile difference must never authorize a new baseline. Preserve old fixture hashes, test outputs, the first divergence and the build identities with the receipt.

@@ -21,6 +21,8 @@
 //!   does: to look at a second.
 //! - `SAPPHIRE_FLASH_WEATHER=<state>`: holds the stage's weather in that state of its document (`storm`, `rain`)
 //!   from the title on, as `--weather-state` does a capture's: the walk judged in rain (M6 N16).
+//! - `SAPPHIRE_FLASH_REPLAY=<file>`: judges another walk of the ward's whole run, such as one `game_flow`'s
+//!   `ward_walk` recorded with `SAPPHIRE_WALK_REACHED`, whatever its length, whole or by `<from>..<to>`.
 //! - `SAPPHIRE_FLASH_WRITE=<dir>`: writes each frame read to `<dir>/<setting>/frame-NNNNN.png`, numbered as the
 //!   walk's frames, for `sapphire_testkit flashes <dir> --trace` and a look at what made a second's transitions.
 //!
@@ -57,7 +59,7 @@ const WALK: &str = "tests/replays/ward-whole-walk.sreplay";
 const MOST_STEPS: u32 = 15 * 60 * 60;
 /// The walk's frames, from the first after the title's new game to the victory's: what the parts split. The
 /// whole walk, or its last part, fails naming the new count when the replay changes it.
-const WALK_FRAMES: u32 = 14_917;
+const WALK_FRAMES: u32 = 15_464;
 /// The ward's encounters.
 const ENCOUNTERS: usize = 4;
 
@@ -478,7 +480,9 @@ impl App for OutsideCaller {
     };
 
     fn init(platform: &mut Platform) -> Result<Self, AppInitError> {
-        let replay = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(WALK);
+        let other = std::env::var_os("SAPPHIRE_FLASH_REPLAY").map(PathBuf::from);
+        let replay =
+            other.clone().unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(WALK));
         let part = part().map_err(AppInitError::msg)?;
         let mut failed = Vec::new();
         for flashes in settings().map_err(AppInitError::msg)? {
@@ -486,7 +490,7 @@ impl App for OutsideCaller {
             if !judge(flashes, &walked) {
                 failed.push(flashes.name());
             }
-            if let Some(frames) = walked.walk {
+            if let Some(frames) = walked.walk.filter(|_| other.is_none()) {
                 assert_eq!(
                     frames, WALK_FRAMES,
                     "the walk's frames: set WALK_FRAMES to it, which the parts split"

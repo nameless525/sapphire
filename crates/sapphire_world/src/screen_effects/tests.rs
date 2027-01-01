@@ -824,22 +824,15 @@ fn sustained_layers_wait_for_their_release_and_handles_stop_and_hold() {
 }
 
 /// What the cue dispatcher counts as a full-screen flash (M4 A3): a preset with an inversion, a duotone, or
-/// (M5 L9) a flash, a glitch or a desaturation, for as long as its last one lasts after its delay. Blurs,
-/// splits and lines aren't, nor are the halftone and the CRT, looks that fade in.
+/// (M5 L9) a flash, a glitch, a desaturation, a CRT or a strong halftone, for as long as its last one lasts after its
+/// delay. Blurs, splits and tints aren't, nor is a halftone as thin as an ultimate's.
 #[test]
 fn a_flash_is_what_changes_the_whole_frame_for_as_long_as_its_last() {
     let library = EffectLibrary::default_effects();
     let seconds = |name: &str| library.preset(library.find(name).expect(name)).expect(name).flash_seconds();
-    for quiet in [
-        "radial_blur",
-        "chromatic_aberration",
-        "light_hit",
-        "medium_hit",
-        "hurt_heavy",
-        "halftone",
-        "crt",
-        "ultimate_raise",
-    ] {
+    for quiet in
+        ["radial_blur", "chromatic_aberration", "light_hit", "medium_hit", "hurt_heavy", "ultimate_raise"]
+    {
         assert_eq!(seconds(quiet), None, "{quiet}");
     }
     assert!(close(seconds("inversion").expect("a flash"), 0.05));
@@ -847,7 +840,12 @@ fn a_flash_is_what_changes_the_whole_frame_for_as_long_as_its_last() {
     assert!(close(seconds("flash").expect("a flash"), 0.25));
     assert!(close(seconds("ultimate_chop").expect("a flash"), 0.2));
     assert!(close(seconds("glitch").expect("a flash"), 0.2));
-    assert!(close(seconds("phase_shift").expect("a flash"), 0.2), "its glitch, not its CRT's fade");
+    assert!(close(seconds("phase_shift").expect("a flash"), 0.3), "its CRT, which outlasts its glitch");
+    assert!(
+        close(seconds("halftone").expect("a flash"), 0.8),
+        "strong dots come and go over the whole frame"
+    );
+    assert!(seconds("crt").is_some());
     assert!(close(seconds("perfect_dodge").expect("a flash"), 0.75), "its reds turn grey: a red flash");
     assert!(close(seconds("desaturation").expect("a flash"), 0.85));
     assert!(close(seconds("speed_lines").expect("a flash"), 0.9), "lines count since M6 W27");
@@ -869,6 +867,28 @@ fn a_flash_is_what_changes_the_whole_frame_for_as_long_as_its_last() {
     assert!(close(held.flash_seconds().expect("a flash"), 0.6), "a sustained one, what's known of it");
     let both = preset(&[invert(0.0, pulse(0.0, 0.1, 0.0)), blur(0.2, [0.5, 0.5], pulse(0.0, 2.0, 0.0))]);
     assert!(close(both.flash_seconds().expect("a flash"), 0.1), "the blur's length isn't the flash's");
+}
+
+/// A halftone at [`UNDER_FLASH_HALFTONE`] is no flash over any grey: where its dots cover a quarter of a field, as
+/// `post.wgsl`'s `halftone_ink` draws them, an inked pixel moves by under a tenth of the light. A light ink's would.
+#[test]
+fn a_thin_halftone_is_no_flash_over_any_grey() {
+    let linear = |display: f32| {
+        if display <= 0.040_45 { display / 12.92 } else { ((display + 0.055) / 1.055).powf(2.4) }
+    };
+    let most_moved = |amount: f32, ink: f32| {
+        let greys = (0..=1000).map(|grey| grey as f32 / 1000.0);
+        let covered = greys.filter(|grey| (1.0 - grey) * (1.0 - grey) >= 0.25);
+        covered.map(|grey| (linear(grey + (ink - grey) * amount) - linear(grey)).abs()).fold(0.0, f32::max)
+    };
+    let of = |amount, ink| {
+        ScreenEffect::Halftone(HalftoneEffect { amount, ink: [ink; 3], ..HalftoneEffect::default() })
+    };
+    assert!(most_moved(UNDER_FLASH_HALFTONE, 0.0) < 0.1, "{}", most_moved(UNDER_FLASH_HALFTONE, 0.0));
+    assert!(!of(UNDER_FLASH_HALFTONE, 0.0).flashes() && !of(UNDER_FLASH_HALFTONE, 0.05).flashes());
+    // What an ultimate's was, and a light ink as thin: both would be flashes, and count as ones.
+    assert!(most_moved(0.75, 0.0) > 0.1 && of(0.75, 0.0).flashes());
+    assert!(most_moved(UNDER_FLASH_HALFTONE, 1.0) > 0.1 && of(UNDER_FLASH_HALFTONE, 1.0).flashes());
 }
 
 /// Combat's grammar (M6 N15): of the presets a blow pushes, only the finish takes the world to ink and only it splits

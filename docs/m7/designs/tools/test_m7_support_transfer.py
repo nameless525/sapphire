@@ -20,7 +20,7 @@ def split(phase):
 
 
 def release(j):
-    # Legacy 6-tick smoothstep. The Q5 default is N = 9 (D2).
+    # Legacy 6-tick smoothstep. I3's default is N = 9 (D1).
     x = min(1, j / 6)
     return quantize(f32(1 - x * x * (3 - 2 * x)))
 
@@ -109,7 +109,7 @@ def initial(inputs=Inputs()):
 
 
 def round_trip(state):
-    # First unload, then perform Q5 release. Reacquire only with a new binding.
+    # First unload, then release. Reacquire only with a new binding.
     if state.tick < 6:
         return state.commit(state.phase + 1)
     if state.tick < 13:

@@ -94,7 +94,7 @@ fn the_work_for_a_group_is_as_large_as_planned() {
     // The next rows, what's asked for of each source and kept for others, and what's left out.
     let deciding = 87_552;
     for (size, solver, lists, region) in
-        [(GroupSize::Four, 167_660, 27_720, 232 * 1024), (GroupSize::Six, 210_148, 28_552, 288 * 1024)]
+        [(GroupSize::Four, 167_660, 27_520, 232 * 1024), (GroupSize::Six, 210_148, 28_352, 288 * 1024)]
     {
         let (work, used) = alloc::count_in_scope(|| Work::new(size));
         let made = used.bytes as usize;
@@ -116,7 +116,7 @@ fn a_group_keeps_as_much_as_planned() {
     }
     assert_eq!(size_of::<Start>(), 1008);
     let body = Arc::new(people::person(1.0));
-    for (size, keeps) in [(GroupSize::Four, 156_016), (GroupSize::Six, 157_552)] {
+    for (size, keeps) in [(GroupSize::Four, 156_160), (GroupSize::Six, 157_696)] {
         let everybody: Vec<_> = (0..size.members() as u64).map(|number| (who(number), &body)).collect();
         let hold = Hold::new(everybody.len(), vec![handshake()]).expect("a hold");
         let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size, responses: 0 });

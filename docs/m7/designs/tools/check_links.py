@@ -170,8 +170,8 @@ FORBIDDEN_PATTERNS = [
     # H25: Superseded dependency forecasts or early-interface totals.
     (
         re.compile(
-            r"\b(?:80\.[05]|100\.5|113\.5|114\.0|121\.0|135\.5|145\.5|147\.5)`?\s*d(?:ays?)?\b|"
-            r"\b(?:16\.(?:00|10)|20\.10|22\.70|22\.80|24\.20|27\.10|29\.10|29\.50)`?\s*(?:(?-i:w)|weeks?)\b|"
+            r"\b(?:80\.[05]|100\.5|113\.5|114\.0|121\.0|135\.5|145\.5|147\.5|246\.0)`?\s*d(?:ays?)?\b|"
+            r"\b(?:16\.(?:00|10)|20\.10|22\.70|22\.80|24\.20|27\.10|29\.10|29\.50|49\.20)`?\s*(?:(?-i:w)|weeks?)\b|"
             r"\b(?:(?:80(?:\.0)?|100\.5|113\.5|114(?:\.0)?|121(?:\.0)?|135\.5|145\.5|147\.5)[-‐‑–]day|"
             r"(?:16(?:\.00)?|20\.10|22\.70|22\.80|24\.20|27\.10|29\.10|29\.50)[-‐‑–]week)`?\s+(?:dependency|critical)\b|"
             r"\b`?55`?\s+early\s+interfaces\b", re.I,
@@ -272,7 +272,7 @@ _REQUIRED_LITERALS = {
     "H22": "d266540",
     "H23": "scan.rs .sscript .sloc",
     "H24": "93 63 53",
-    "H25": "80 100.5 113.5 114 121 135.5 145.5 147.5 16 20.10 22.70 22.80 24.20 27.10 29.10 29.50 interfaces",
+    "H25": "80 100.5 113.5 114 121 135.5 145.5 147.5 16 20.10 22.70 22.80 24.20 27.10 29.10 29.50 246.0 49.20 interfaces",
     "H26": "976.0 244 8,336.0 521",
     "H27": "1,056.0 2.49 48-62 48–62 144.0 netrollbackringv2",
     "H28": "0.75",
@@ -305,7 +305,7 @@ M7_EXP_EXTS = (
     ".squest", ".sloot", ".scontraption", ".sapphireugc",
 )
 M7_CORE_EXTS = (
-    ".sphysique", ".sinteract", ".sactorscene", ".ssoft", ".spcol", ".sdestruct", ".stet", ".icell",
+    ".sphysique", ".sinteract", ".ssoft", ".spcol", ".sdestruct", ".stet", ".icell",
     ".sheight", ".spolicy", ".schar", ".wtopo", ".srag", ".sretarget", ".sbonesdf", ".sprefab",
 )
 NON_PACK_EXTS = (
@@ -314,10 +314,10 @@ NON_PACK_EXTS = (
 )
 H1_EXTS = M6_PACKED_EXTS + M7_EXP_EXTS + M7_CORE_EXTS + NON_PACK_EXTS
 H1_EXP_REQUIRED_EXTS = M7_EXP_EXTS + (".srdelta",)
-if not (len(M6_PACKED_EXTS) == 42 and len(M7_EXP_EXTS) == 19 and len(M7_CORE_EXTS) == 16 and len(NON_PACK_EXTS) == 13):
+if not (len(M6_PACKED_EXTS) == 42 and len(M7_EXP_EXTS) == 19 and len(M7_CORE_EXTS) == 15 and len(NON_PACK_EXTS) == 13):
     raise RuntimeError("Extension registry tier counts violated")
-if not (len(H1_EXTS) == len(set(H1_EXTS)) == 90):
-    raise RuntimeError("Extension registry collision or count mismatch (expected 90 unique extensions)")
+if not (len(H1_EXTS) == len(set(H1_EXTS)) == 89):
+    raise RuntimeError("Extension registry collision or count mismatch (expected 89 unique extensions)")
 
 
 def source_files(root):

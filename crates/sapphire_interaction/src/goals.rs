@@ -45,7 +45,7 @@ fn figure<'a, 'b>(figures: &'b Figures<'a>, member: MemberKey) -> Option<&'b Fig
 }
 
 /// An anchor on its segment.
-fn anchored(body: &Body, anchor: AnchorId) -> Option<(SegmentId, Place)> {
+pub(crate) fn anchored(body: &Body, anchor: AnchorId) -> Option<(SegmentId, Place)> {
     let anchor = body.anchor(anchor)?;
     let [point, normal, tangent] = [anchor.point, anchor.normal, anchor.tangent].map(Vec3::from_array);
     Some((anchor.segment, Place { point, normal, tangent }))
@@ -153,7 +153,7 @@ fn ends(spec: &ContactSpec, figures: &Figures<'_>) -> Option<[(Vec3, bool); 2]> 
 }
 
 /// A contact's ends, the acting one first.
-fn in_order(spec: &ContactSpec) -> [ContactEnd; 2] {
+pub(crate) fn in_order(spec: &ContactSpec) -> [ContactEnd; 2] {
     if spec.effector_end == Some(Endpoint::B) { [spec.b, spec.a] } else { [spec.a, spec.b] }
 }
 

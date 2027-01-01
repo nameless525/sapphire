@@ -10,8 +10,7 @@ use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
 use crate::goals::names;
-use crate::group::{LONGEST_GHOST, Lead, Standing, has_let_go, key_of};
-use crate::push::led_at;
+use crate::group::{LONGEST_GHOST, Standing, has_let_go, key_of};
 use crate::{
     Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
     NoHold, Torn, What, Who, Why, Work,
@@ -934,9 +933,14 @@ fn whoever_waits_is_struck_by_nobody() {
 #[test]
 fn a_hand_holds_from_the_tick_on_that_has_it() {
     let (mut stage, _, members) = Stage::pair(0.75);
-    let hand = |stage: &Stage| {
-        let of = |leads: &[Lead], at| led_at(leads, at)[members[0].slot()].has(SegmentId::RightHand);
-        (0..=4).map(|tick| of(&stage.work.leads, tick * TICK)).collect::<Vec<_>>()
+    let hand = |stage: &mut Stage| {
+        let pushes = stage.groups.groups()[0].pushes.as_ref().expect("somebody was struck");
+        let holds = |tick| {
+            let (led, ties) = pushes.leads.at(tick * TICK);
+            assert!(members.iter().all(|key| !led[key.slot()].has(SegmentId::RightHand)), "a joint has it");
+            ties.len() == 1
+        };
+        (0..=4).map(holds).collect::<Vec<_>>()
     };
     // Kept awake by a blow a frame.
     let frame = |stage: &mut Stage| {

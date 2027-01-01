@@ -328,11 +328,12 @@ fn a_figure_allocates_nothing_once_it_is_made() {
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ over 30 starts and 90 new grounds");
 }
 
-/// People who come and go, are led, let through each other and moved with their origin, on ground that changes.
+/// People who come and go, are led, get thinner, are let through each other and moved with their origin, on ground that
+/// changes.
 #[test]
 fn nothing_is_allocated_after_with_room() {
     use people::{Crowd, FLOOR, PERSON, step};
-    use sapphire_physics::dynamics::{Figure, FigureRoom, Led, MAX_JOINTS, MAX_PARTS};
+    use sapphire_physics::dynamics::{Ball, Figure, FigureRoom, Led, Limb, MAX_JOINTS, MAX_PARTS, PartShape};
     let _alone = alone();
     let mut two = Crowd::new(3, 0);
     for seat in 0..2 {
@@ -340,6 +341,15 @@ fn nothing_is_allocated_after_with_room() {
     }
     let mut three = two.clone();
     three.sit(2, Vec3::new(0.1, 0.4, 0.15), glam::Quat::IDENTITY, Vec3::ZERO);
+    // One capsule or two, thicker at one end, or a ball.
+    let limb = |way: Vec3, radius| -> Limb {
+        [Ball { center: way, radius }, Ball { center: -way, radius: 0.8 * radius }]
+    };
+    for (place, part) in three.parts.iter_mut().skip(2 * PERSON).flatten().enumerate() {
+        let way = if place % 5 == 0 { Vec3::ZERO } else { Vec3::Y * 0.1 };
+        let second = place.is_multiple_of(3).then(|| limb(Vec3::X * 0.12, 0.04));
+        part.shape = PartShape::Limbs(limb(way, 0.06), second);
+    }
     let third = |part: usize| (part >= 2 * PERSON).then(|| three.states[part]);
     let comes: Vec<_> = (0..3 * PERSON).map(third).collect();
     let goes = vec![None; 3 * PERSON];
@@ -348,7 +358,7 @@ fn nothing_is_allocated_after_with_room() {
     let led = [place(0), place(PERSON + 3)];
     let apart = [[3, PERSON + 3], [4, PERSON + 4]];
     let grounds = [vec![FLOOR], chain::sheet(8)];
-    let room = FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, pairs: 1024, contacts: 1024 };
+    let room = FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, limbs: 60, pairs: 1024, contacts: 1024 };
     let mut states = two.states.clone();
     let mut pushes = Vec::with_capacity(room.pairs);
     let mut figure = Figure::with_room(room, &two.desc(), &two.rest).unwrap();
@@ -357,9 +367,13 @@ fn nothing_is_allocated_after_with_room() {
             figure.start(&two.desc(), &two.states).unwrap();
             for number in 0..120 {
                 match number {
-                    10 => figure.set_apart(&apart).unwrap(),
+                    10 => figure.set_apart(apart.into_iter()).unwrap(),
                     20 => figure.change(&three.desc(), &three.rest, &comes).unwrap(),
-                    50 => figure.set_apart(&[]).unwrap(),
+                    21..50 => {
+                        let limb = limb(Vec3::Y * 0.1, 0.06 - 0.001 * number as f32);
+                        figure.set_limbs(2 * PERSON + number % PERSON, &limb, None).unwrap();
+                    }
+                    50 => figure.set_apart(std::iter::empty()).unwrap(),
                     60 => figure.shift(Vec3::X * 64.0).unwrap(),
                     70 => figure.shift(Vec3::X * -64.0).unwrap(),
                     90 => figure.change(&two.desc(), &two.rest, &goes).unwrap(),

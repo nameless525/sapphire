@@ -173,7 +173,8 @@ struct ViewUniforms {
     jitter: vec4<f32>,
     // x: the proximity fade's turn this frame (M1 C7; `temporal::fade_turn`): a sixteenth under
     // temporal AA, 0 without. y: 1 in a shadow cascade past the first, where the foliage field's
-    // casters drop leaf flutter (M6 G3; foliage.wgsl's `caster_weights`), else 0.
+    // casters drop leaf flutter (M6 G3; foliage.wgsl's `caster_weights`), else 0. z: how far from the eye foliage
+    // near it is gone, in metres; w: 1 over how much farther it's whole (foliage.wgsl's `near_fade`), 0 for no fade.
     dither: vec4<f32>,
     // What keeps outlines whole below render scale 1 (M4 T6; outline.wgsl's `whole_line`): x,
     // the output's height over this target's (1 at scale 1, and in every view but the main

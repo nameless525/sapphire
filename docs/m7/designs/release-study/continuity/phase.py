@@ -46,7 +46,8 @@ def test_move(days, plan, study):
 def build(cases):
     index = model.Study().index
     return [test_move(c['production']['days'], c['engineering']['witness'], index)
-            for c in cases if c['production']['days'] in (59, 40, 35, 34, 27)]
+            # With 59 days the last early phases end late, and no four slots are free before LC9.
+            for c in cases if c['production']['days'] in (51, 40, 35, 34, 27)]
 
 
 if __name__ == '__main__':

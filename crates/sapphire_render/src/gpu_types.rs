@@ -6,6 +6,7 @@ use glam::{Mat3, Mat4, Vec2, Vec3};
 use sapphire_assets::material;
 
 use crate::fog::{GpuFog, GpuFogVolumes, GpuUnderwater};
+use crate::foliage::FoliageFade;
 use crate::lights::LightUniforms;
 use crate::lights::capsule_bins::UNBINNED_CAPSULES;
 use crate::{CameraData, FramePacket};
@@ -201,7 +202,8 @@ pub(crate) struct ViewUniforms {
     /// x: the proximity fade's turn this frame (M1 C7, [`crate::temporal::fade_turn`]): a
     /// sixteenth under temporal AA, 0 without and in every other view. y: 1 in a shadow cascade
     /// past the first, where the foliage field's casters drop leaf flutter (M6 G3,
-    /// [`Self::without_flutter`]); 0 in every other view.
+    /// [`Self::without_flutter`]); 0 in every other view. zw: how foliage fades near the eye
+    /// ([`FoliageFade`]): 0, not at all, in every view but the main one.
     pub dither: [f32; 4],
     /// What keeps outlines whole below render scale 1 (M4 T6, `whole_line` in outline.wgsl):
     /// x, the output's height over this target's (1 at scale 1, and in every view but the main
@@ -249,7 +251,13 @@ impl ViewUniforms {
 
     /// The view with the proximity fade's dither turned by `turn` this frame (M1 C7).
     pub(crate) fn with_fade_turn(self, turn: f32) -> Self {
-        Self { dither: [turn, 0.0, 0.0, 0.0], ..self }
+        Self { dither: [turn, self.dither[1], self.dither[2], self.dither[3]], ..self }
+    }
+
+    /// The view with foliage near its eye fading by `fade`.
+    pub(crate) fn with_foliage_fade(self, fade: FoliageFade) -> Self {
+        let [gone, per_metre] = fade.lanes();
+        Self { dither: [self.dither[0], self.dither[1], gone, per_metre], ..self }
     }
 
     /// The view as a shadow cascade's past the first (M6 G3): field plants cast without leaf flutter

@@ -1153,6 +1153,30 @@ fn whoever_isnt_drawn_where_they_are_waits() {
     assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));
 }
 
+/// Whoever waits is asked for with every frame. To say that they can't be had yet takes nothing from the heap, whatever their
+/// size.
+#[test]
+fn no_allocation_says_not_now() {
+    let mut stage = Stage::pairs(SWAYS, 2);
+    for person in &mut stage.people[2..] {
+        person.root *= Mat4::from_scale(Vec3::splat(1.15));
+    }
+    stage.frames(3, 1.0);
+    stage.scene.set_motion_tier(TierId::MobileLow);
+    let who = [0, 1, 2, 3].map(|who| stage.people[who].entity);
+    stage.scene.hold(HANDSHAKE, &who[..2], Source::Authored).expect("the only group that tier has");
+    let mut ask = || stage.scene.hold(HANDSHAKE, &who[2..], Source::Authored);
+    let no_room = Err(HoldError::NotNow(NotNow::NoRoom));
+    // Each one's body is made in their own size once.
+    assert_eq!(ask(), no_room);
+    let (refused, heap) =
+        sapphire_core::alloc::count_in_scope(|| (0..100).filter(|_| ask() == no_room).count());
+    assert_eq!(refused, 100);
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(heap.allocations, 0);
+    }
+}
+
 /// Whoever holds somebody as the book is saved goes on as they began and lets go in the old way, and nobody begins that
 /// hold anew. A book that has it again has it as it says now.
 #[test]

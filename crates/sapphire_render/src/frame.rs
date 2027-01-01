@@ -61,6 +61,7 @@ use sapphire_assets::rig::ExpressionBinds;
 
 use crate::beams::Beam;
 use crate::fog::Underwater;
+use crate::foliage::FoliageFade;
 use crate::froxels::FroxelAir;
 use crate::precipitation::PrecipitationFrame;
 use crate::water::RingEvent;
@@ -541,12 +542,14 @@ pub struct ViewData {
     /// as unmoved. Set it for the first frame of the new shot only: if that frame is lost before
     /// its passes run, the cut applies to the next one that runs.
     pub cut: bool,
+    /// How foliage near this camera fades: [`FoliageFade::NONE`] unless whoever moves the camera says.
+    pub foliage_fade: FoliageFade,
 }
 
 impl ViewData {
     /// A view from `camera` that continues the last frame's.
     pub fn new(camera: CameraData) -> Self {
-        Self { camera, cut: false }
+        Self { camera, cut: false, foliage_fade: FoliageFade::NONE }
     }
 }
 

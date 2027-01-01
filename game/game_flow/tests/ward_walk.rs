@@ -8,7 +8,8 @@
 //! flow opens with its first choice each time. Nothing about the fight is tuned for it. It prints what
 //! hit the player, so a walk that loses says what to. With `SAPPHIRE_WALK_OUT=<file>` it writes the run's
 //! replay there: that's how `tests/replays/ward-whole-walk.sreplay` was made, and how it's made again when the
-//! fight changes under it (then `cargo xtask replay --update --replay ward-whole-walk`).
+//! fight changes under it (then `cargo xtask replay --update --replay ward-whole-walk`). `SAPPHIRE_WALK_REACHED=<m>`
+//! walks another way through the same ward ([`REACHED`]), for `flashes_in_the_ward` to judge beside it.
 //! `the_whole_walk_replays_to_the_win` plays the committed file through the same flow.
 //!
 //! Installs `CountingAllocator` as this test binary's global allocator.
@@ -106,10 +107,10 @@ impl Drop for Scratch {
     }
 }
 
-/// Close enough to a point of the tour to go on to the next. It's 1.4 for how the walk it makes looks: `game_app`'s
-/// `flashes_in_the_ward` judges that walk, and allows 6 transitions a second. Every value tried wins, each by another
-/// way through the fights. In rain, 1.4 makes 5, 1.3 and 1.6 make 6, and 1.5 makes 8. Dry, 1.4 makes 5 too. A walk
-/// recorded again is judged again, in both weathers.
+/// Close enough to a point of the tour to go on to the next. Every value tried wins, each by another way through the
+/// fights, and `game_app`'s `flashes_in_the_ward` judges the one recorded, allowing 6 transitions a second. From 1.2 to
+/// 1.8 they make 3 in rain, and from 1.3 to 1.6 dry 3 or 4. Before leaves faded near the eye and a cut-in's panel
+/// closed where it stands, 1.5 made 8. A walk recorded again is judged again, in both weathers.
 const REACHED: f32 = 1.4;
 /// Close enough to a foe to fight it where it stands, rather than run at it: the blade's reach and a cut's
 /// warp.
@@ -164,7 +165,7 @@ struct Danger {
 ///   A swing is read on its foe's own clock, as an eye on it does: a freeze or a slowed world makes it late.
 ///
 /// What it learns is a function of the run so far, so the same run teaches it the same things.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Walker {
     /// The zone's `tour` spline's points, on the ground (x, z): in the Lantern Ward, from the start east to
     /// the market's far end and back, west to the garden's and back, and south through the court and up the
@@ -172,6 +173,8 @@ struct Walker {
     tour: Vec<[f32; 2]>,
     /// The tour's point it's walking to.
     next: usize,
+    /// How close to it is close enough: [`REACHED`], unless asked otherwise.
+    reached: f32,
     /// Each foe's move, by actor.
     seen: Vec<(ActorId, Seen)>,
     /// How long each move's startup ran on its foe's clock, by the move's name, as first seen.
@@ -201,6 +204,18 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 impl Walker {
+    fn along(tour: Vec<[f32; 2]>) -> Self {
+        Self {
+            tour,
+            next: 0,
+            reached: REACHED,
+            seen: Vec::new(),
+            startups: Vec::new(),
+            mine: (0, 0),
+            dodging: false,
+        }
+    }
+
     /// Takes down each foe's move as it stands, and says what those near enough to `me` are about to do.
     fn watch(&mut self, sim: &Simulation, me: &sapphire_gameplay::ActorView) -> Danger {
         let (at, faction) = (ground(me.position), me.fighter.faction());
@@ -312,10 +327,10 @@ impl Walker {
             }
             _ if fighting => (Buttons::NONE, Stick::CENTER, Doing::Waiting),
             _ => {
-                while self.next + 1 < self.tour.len() && distance(at, self.tour[self.next]) < REACHED {
+                while self.next + 1 < self.tour.len() && distance(at, self.tour[self.next]) < self.reached {
                     self.next += 1;
                 }
-                let stick = if distance(at, self.tour[self.next]) < REACHED {
+                let stick = if distance(at, self.tour[self.next]) < self.reached {
                     Stick::CENTER
                 } else {
                     stick_toward(at, self.tour[self.next])
@@ -423,7 +438,10 @@ fn records_the_whole_walk() {
     let mut combat = Combat::new(&option).expect("the ward's run stands");
     assert_eq!(game.command(FlowCommand::NewGame), None);
     let mut runner = DialogueRunner::new(conversations(run()));
-    let mut walker = Walker { tour: tour(run()), ..Walker::default() };
+    let mut walker = Walker::along(tour(run()));
+    if let Ok(reached) = std::env::var("SAPPHIRE_WALK_REACHED") {
+        walker.reached = reached.parse().expect("SAPPHIRE_WALK_REACHED is meters");
+    }
     let player = combat.cast()[0];
     let mut doing = Doing::Waiting;
     let mut past_the_win = 0;
@@ -501,7 +519,7 @@ fn an_ultimate_across_the_courts_threshold_plays_out_and_then_the_gates_cutscene
     // Through the market, then back and straight to the court.
     let there = [[0.0, 6.0], [8.0, 3.0], [20.0, 0.0], [46.0, 0.0], [64.0, 0.0]];
     let back = [[46.0, 0.0], [20.0, 0.0], [8.0, 3.0], [0.0, -18.0], [0.0, -100.0]];
-    let mut walker = Walker { tour: [there, back].concat(), ..Walker::default() };
+    let mut walker = Walker::along([there, back].concat());
     let ultimate = Name::new("ultimate");
     let is_ultimate = |combat: &Combat| me(combat).moves.current.is_some_and(|mv| mv.name == ultimate);
     while !is_ultimate(&combat) {

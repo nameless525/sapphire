@@ -319,8 +319,8 @@
             ),
             // The effects pack (M5 L9): a sample of each, then the game's. A flash, a glitch and a
             // desaturation (whose reds turn grey) are full-screen flashes to the cue dispatcher, as an
-            // inversion, a duotone and speed lines are; the halftone and the CRT are looks, which fade in over tenths
-            // of a second.
+            // inversion, a duotone and speed lines are, and so are a CRT and a halftone over 0.24, under which its
+            // dots are too thin to be one.
             (
                 // The world in grey behind characters kept in their colors.
                 name: "desaturation",
@@ -383,12 +383,13 @@
             (
                 // The ultimate's sword rising and held (its timeline's cue): the world printed in ink
                 // dots behind the character, a comic panel, gone as the blade comes down. On real time,
-                // since the ultimate slows the world to a fifth.
+                // since the ultimate slows the world to a fifth. As thin as they are to be no flash: the cut-in's
+                // panel is over them and the finish is next, and those are the two its second has room for.
                 name: "ultimate_raise",
                 layers: [
                     (
                         halftone: (
-                            amount: 0.75,
+                            amount: 0.24,
                             cell: 0.011,
                             angle_degrees: 30.0,
                             ink: (0.01, 0.012, 0.04),

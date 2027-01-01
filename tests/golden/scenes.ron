@@ -5351,8 +5351,7 @@
                 dev: true,
                 ci_seconds: (lavapipe: 51.9, warp: 148.1),
             ),
-            // Partway through the enter: the band sliding in from the left, its picture with it, cut where the
-            // frame's left edge would be.
+            // Partway through the enter: the band opening from its middle, its picture standing where it holds.
             (
                 name: "cutin-enter",
                 ticks: 67,

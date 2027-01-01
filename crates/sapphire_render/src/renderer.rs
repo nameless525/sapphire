@@ -50,7 +50,7 @@ use crate::fog::{
     FogAdmission, FogCards, FogStats, FogVolumeSettings, FogVolumeSkip, GpuFog, GpuUnderwater,
     beam_constants, late_constants,
 };
-use crate::foliage::{self, FoliageSettings, FoliageWeatherStats, WindPush};
+use crate::foliage::{self, FoliageFade, FoliageSettings, FoliageWeatherStats, WindPush};
 use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldImpostor, FieldKind, FieldPreview, FieldSettings,
     FieldStats, FieldView, FoliageField, TrailFrameInputs,
@@ -1396,6 +1396,8 @@ pub struct Renderer {
     /// A camera cut that no frame that ran has applied yet. Prepared frames can be lost in many
     /// ways before their passes run, and the cut applies to the next frame that runs.
     pending_cut: bool,
+    /// How the main view fades foliage near its eye ([`ViewData::foliage_fade`](crate::ViewData::foliage_fade)).
+    foliage_fade: FoliageFade,
     /// Eye adaptation settles at once on the next frame that runs, as on a cut but with nothing else reset: asked
     /// by [`Self::settle_eye`] before a prepare, and pending from that prepare until a frame runs, as a cut is.
     settle_asked: bool,
@@ -1982,6 +1984,7 @@ impl Renderer {
             prepared: None,
             previous_clip_from_world: None,
             pending_cut: false,
+            foliage_fade: FoliageFade::NONE,
             settle_asked: false,
             pending_settle: false,
             frame_ran: AtomicBool::new(false),
@@ -5080,6 +5083,7 @@ impl Renderer {
         });
         self.stats.fog.underwater = underwater.on();
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
+        self.foliage_fade = main_view.map_or(FoliageFade::NONE, |view| view.foliage_fade);
         self.pending_settle |= std::mem::take(&mut self.settle_asked);
         // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
         // frame's constants place (M6 W7), and the rain on surfaces.
@@ -6188,6 +6192,7 @@ impl Renderer {
         });
         let view = ViewUniforms::new(&camera, size, previous_clip_from_world, jitter)
             .with_fade_turn(fade_turn)
+            .with_foliage_fade(self.foliage_fade)
             .upscaled_to(output, samples)
             .seeing_fog_volumes(seen_volumes);
         // The frame's effects, if any: a frame with none adds nothing to the graph below. Post reads temporal

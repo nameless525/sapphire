@@ -40,18 +40,18 @@ impl EffectPreset {
     }
 
     /// How long a push of it changes the whole frame's light, in its layers' seconds, if it does (M4 A3): what
-    /// a full-screen flash is, an inversion, a duotone, speed lines, a flash, a glitch or a desaturation
-    /// ([`EffectKind::flashes`]), to the last one's end after its delay. A
+    /// a full-screen flash is, an inversion, a duotone, speed lines, a flash, a glitch, a desaturation, a CRT or a
+    /// strong halftone ([`ScreenEffect::flashes`]), to the last one's end after its delay. A
     /// sustained one counts its attack and release, the most of it that's known at a push.
     #[must_use]
     pub fn flash_seconds(&self) -> Option<f32> {
-        self.seconds_of(EffectKind::flashes)
+        self.seconds_of(ScreenEffect::flashes)
     }
 
     /// How long a push of it tints the frame's edge, as [`Self::flash_seconds`], if it does (M6 W27).
     #[must_use]
     pub fn tint_seconds(&self) -> Option<f32> {
-        self.seconds_of(|kind| kind == EffectKind::Vignette)
+        self.seconds_of(|effect| effect.kind() == EffectKind::Vignette)
     }
 
     /// The strongest tint at the frame's edge it plays, if it plays one (M6 W27).
@@ -65,9 +65,9 @@ impl EffectPreset {
             .reduce(f32::max)
     }
 
-    /// The seconds to the end of its last layer of a kind `of` takes, if it has one.
-    fn seconds_of(&self, of: impl Fn(EffectKind) -> bool) -> Option<f32> {
-        let layers = self.layers.iter().filter(|layer| of(layer.effect.kind()));
+    /// The seconds to the end of its last layer whose effect `of` takes, if it has one.
+    fn seconds_of(&self, of: impl Fn(&ScreenEffect) -> bool) -> Option<f32> {
+        let layers = self.layers.iter().filter(|layer| of(&layer.effect));
         layers
             .map(|layer| {
                 let length = match layer.envelope {

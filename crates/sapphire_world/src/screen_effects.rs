@@ -115,7 +115,8 @@ pub use envelope::{Envelope, EnvelopeError, EnvelopeKeys, MAX_ENVELOPE_KEYS, MAX
 pub use layer::{
     ChromaticAberrationEffect, CrtEffect, DesaturationEffect, DuotoneEffect, EffectClock, EffectKind,
     EffectLayer, EffectMask, FlashEffect, GlitchEffect, HalftoneEffect, InversionEffect, LayerError,
-    MIN_TINT_START, RadialBlurEffect, ScreenEffect, SpeedLinesEffect, UNDER_FLASH_TINT, VignetteEffect,
+    MIN_TINT_START, RadialBlurEffect, ScreenEffect, SpeedLinesEffect, UNDER_FLASH_HALFTONE, UNDER_FLASH_TINT,
+    VignetteEffect,
 };
 pub use library::{EffectLibrary, EffectLibraryError, EffectPreset, EffectPresetId, MAX_PRESET_LAYERS};
 pub use stack::{

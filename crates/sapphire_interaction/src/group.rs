@@ -1,6 +1,8 @@
 //! One group: who sits in it, its clock, and what a frame does to it. [`Group::solve`] is that frame, a call a step.
 //!
-//! **To come:** *what stands around* is one more argument of [`Group::solve`], handed on to the problem.
+//! **What stands around is told in the world's space** ([`Group::stand_among`]) and kept until it's told otherwise. A solve takes
+//! the group's origin from it. So an origin that moves asks for nothing new, and nobody who tells it has to know where
+//! that is.
 
 use std::sync::Arc;
 
@@ -10,7 +12,7 @@ use sapphire_contact::{
     GroupKey, GroupTick, MemberKey, Row,
 };
 use sapphire_contact_solver::{
-    Free, Goal, Member, Problem, Report, Room, Scratch, Solution, Start, check_target, solve,
+    Free, Goal, Member, Obstacle, Problem, Report, Room, Scratch, Solid, Solution, Start, check_target, solve,
 };
 use sapphire_math::Vec3;
 
@@ -37,6 +39,9 @@ pub(crate) const ELSEWHERE: f32 = 0.10;
 /// The most iterations a solve has, for any number of members. Whoever has just come in begins at their clip. With four, a
 /// hand that could reach a neighbour's shoulder from there stops so far short that the hold is let go as open.
 pub(crate) const STEPS: u8 = 8;
+/// How far anything may be from the group's origin along an axis for a solve to read it, in metres. It's the solver's own
+/// limit, and it refuses a whole problem for one place past it.
+pub(crate) const FARTHEST: f32 = 256.0;
 /// The most time a frame may owe, in subticks.
 pub(crate) const MOST_SPAN: u64 = GroupClock::MAX_OWED as u64 * GroupClock::SUBTICKS as u64;
 /// How much farther than its pace an answer may be from what's drawn and still be drawn as it is: the solver adds up its
@@ -230,6 +235,10 @@ pub struct Group {
     /// How far the group's clock is to move this frame, in subticks, and how far the world's did.
     pub(crate) span: u64,
     world: u64,
+    /// What stands around, in the world's space.
+    around: Vec<Obstacle>,
+    /// Whether that's new since the last solve.
+    is_around_new: bool,
     /// Whether anybody gave a pose this frame, moved, or had time go by.
     pub(crate) has_news: bool,
     /// Whether a solve could come out otherwise than the last one did, or has something to count.
@@ -274,6 +283,25 @@ impl Solved {
     }
 }
 
+/// Where somebody in a group is, in the world.
+#[derive(Clone, Copy, Debug)]
+pub struct Whereabouts<'a> {
+    pub pelvis: Vec3,
+    /// Their root, which their soles are level with.
+    pub stands: Vec3,
+    pub body: &'a Body,
+}
+
+/// Whether a solve could read it if it were near.
+fn is_readable(Obstacle { shape, at, .. }: &Obstacle) -> bool {
+    let size = match *shape {
+        Solid::Capsule { half, radius } => Vec3::new(half, radius, 0.0),
+        Solid::Box { half } => half,
+    };
+    let is_sized = size.cmpge(Vec3::ZERO).all() && size.max_element() <= FARTHEST;
+    is_sized && at.translation.is_finite() && at.rotation.is_normalized()
+}
+
 /// Which of the solve's members each place is.
 pub(crate) type Lanes = [Option<u8>; MemberKey::SLOTS];
 
@@ -283,7 +311,7 @@ impl Group {
     /// they stay as they are nothing else does. While somebody who was struck isn't home their bodies run, by the world's
     /// clock if no member's moves. A second call in a frame has no time left to go by, and changes nothing.
     pub fn solve(&mut self, work: &mut Work) {
-        let has_news = std::mem::take(&mut self.has_news);
+        let has_news = std::mem::take(&mut self.has_news) || self.is_around_new;
         let Some(pushes) = &mut self.pushes else {
             if has_news {
                 self.answer(work);
@@ -309,10 +337,12 @@ impl Group {
         if !self.living().any(|seat| seat.given != Given::Never) {
             return;
         }
-        // Where somebody moves and nobody's clock does, the hands on them still have to follow.
+        // Where somebody moves and nobody's clock does, the hands on them still have to follow. So has everybody who's in the
+        // way of what moves around them.
         let is_moved =
             |seat: &Seat| seat.given == Given::Now || !is_same(&seat.given_clip.root, &seat.target.root);
-        let moves_out_of_time = self.span == 0 && self.living().any(is_moved);
+        let is_around_new = std::mem::take(&mut self.is_around_new);
+        let moves_out_of_time = self.span == 0 && (is_around_new || self.living().any(is_moved));
         let span = if moves_out_of_time { GroupClock::SUBTICKS.into() } else { self.span.min(MOST_SPAN) };
         let ticks = span as f32 / GroupClock::SUBTICKS as f32;
         let lost = self.place(work);
@@ -523,13 +553,14 @@ impl Group {
             });
         }
         let count = members.iter().flatten().count();
+        let (around, obstacles) = self.around_origin();
         let lanes = figures.map(|figure| figure.map(|figure| figure.lane));
         let report = members[0].map(|first| {
             let members = members.map(|member| member.unwrap_or(first));
             let problem = Problem {
                 members: &members[..count],
                 goals,
-                obstacles: &[],
+                obstacles: &around[..obstacles],
                 keep_out: true,
                 iterations: STEPS,
             };
@@ -548,6 +579,23 @@ impl Group {
             self.keep_starts(scratch, &lanes, [report.crossing, report.gave_up], solved.is_bad_for(tried));
         }
         solved
+    }
+
+    /// What stands around in the group's own frame, and how much of it there is. What a solve couldn't read isn't in it, or one
+    /// box would leave everybody without a pose.
+    fn around_origin(&self) -> ([Obstacle; GroupSize::MOST_AROUND], usize) {
+        const NOTHING: Obstacle =
+            Obstacle { shape: Solid::Capsule { half: 0.0, radius: 0.0 }, at: Frame::IDENTITY, key: 0 };
+        let origin = self.origin.unwrap_or_default();
+        let (mut around, mut count) = ([NOTHING; GroupSize::MOST_AROUND], 0);
+        for obstacle in &self.around {
+            let at = Frame { translation: obstacle.at.translation - origin, ..obstacle.at };
+            if at.translation.abs().max_element() <= FARTHEST {
+                around[count] = Obstacle { at, ..*obstacle };
+                count += 1;
+            }
+        }
+        (around, count)
     }
 
     /// Takes out where the next solve goes on from. `crossing` has whose limbs may have gone through somebody in this one, a
@@ -883,6 +931,40 @@ impl Group {
         self.span = self.span.max(span);
     }
 
+    /// Says what stands in everybody's way, in the world's space: scenery and heavy props, of which the first
+    /// [`GroupSize::MOST_AROUND`] are taken. It holds until it's told otherwise, so it's only to be told when it has changed. What's
+    /// the same to the bit, in the same order, changes nothing, and anything else has the next [`Self::solve`] pose
+    /// everybody again, however still they stand. A group is made with nothing around it.
+    ///
+    /// Bodies keep out of it as they do of each other. What a hold lays on one, and a sole that stands on it, joins it. Each
+    /// has a key of its own, which stays its own from frame to frame.
+    pub fn stand_among(&mut self, around: &[Obstacle]) {
+        let around = around.iter().filter(|obstacle| is_readable(obstacle)).take(GroupSize::MOST_AROUND);
+        if !around.clone().eq(&self.around) {
+            self.around.clear();
+            self.around.extend(around);
+            (self.is_around_new, self.is_stale) = (true, true);
+        }
+    }
+
+    /// What [`Self::stand_among`] was told last.
+    #[must_use]
+    pub fn around(&self) -> &[Obstacle] {
+        &self.around
+    }
+
+    /// Where everybody is who's in the group, told for this frame or before: their pelvis in the world, where they stand, and
+    /// their body. Whoever never gave a pose isn't among them, and neither is one that nobody can read.
+    pub fn whereabouts(&self) -> impl Iterator<Item = Whereabouts<'_>> {
+        let given = self.living().filter(|seat| seat.given != Given::Never);
+        given.filter_map(|seat| {
+            let Clip { root, pose, .. } = &seat.given_clip;
+            let pelvis = root.then(pose[0]).translation;
+            let can_tell = pelvis.is_finite() && root.translation.is_finite();
+            can_tell.then_some(Whereabouts { pelvis, stands: root.translation, body: &seat.body })
+        })
+    }
+
     /// A member's segments as they're to be drawn, against the root it gave last. A group at rest still has them, and
     /// [`Self::is_drawn_anew`] says whether they're this frame's. None for whoever has never given a pose, and for whoever is
     /// out.
@@ -917,6 +999,8 @@ impl Group {
             origin: None,
             span: 0,
             world: 0,
+            around: Vec::with_capacity(GroupSize::MOST_AROUND),
+            is_around_new: false,
             has_news: false,
             is_stale: true,
             is_drawn_anew: false,

@@ -1,0 +1,627 @@
+//! Six shipped bodies, two by two, by walls and furniture that are looked for as in a frame.
+
+use std::f32::consts::PI;
+use std::sync::Arc;
+
+use sapphire_body::{AnchorId, Body, Capsule, ProxyId, SegmentId};
+use sapphire_contact::{ContactKind, GroupClock, Source};
+use sapphire_core::alloc::{self, PER_THREAD_COUNTS};
+use sapphire_ground::{GroundProp, PropNumber, Weight};
+use sapphire_interaction::{Caps, Groups, Hold, HoldContact, HoldNews, Torn, Who, Work};
+use sapphire_math::det::{quat_from_axis_angle, sin};
+use sapphire_physics::{ColliderId, Group as Layer, HeightField, PhysicsWorld, StaticCollider, StaticShape};
+
+use super::super::seat_around;
+use super::*;
+
+#[path = "../../../../../../tools/sapphire_pipeline/tests/support/kept_bodies.rs"]
+#[allow(dead_code, reason = "the file's other user writes them too")]
+mod kept_bodies;
+use kept_bodies::Pose as Posed;
+
+const BODIES: &str = include_str!("../../../../../../tools/sapphire_pipeline/tests/contact_bodies.txt");
+const TICK: u64 = GroupClock::SUBTICKS as u64;
+
+/// A box of the scenery: its middle, its half size and how it's turned.
+type Slab = (Vec3, Vec3, Quat);
+
+/// The most that somebody may be in anything, in metres, past what their flesh gives.
+const DEEP: f32 = 0.002;
+const TICKS: usize = 120;
+
+struct Someone {
+    name: &'static str,
+    body: Arc<Body>,
+    clip: Posed,
+    at: Frame,
+    stands: [f32; 4],
+    /// What's drawn of them, against their root.
+    drawn: Posed,
+}
+
+struct Scene {
+    groups: Groups,
+    work: Work,
+    who: Vec<Someone>,
+    around: Around,
+    ground: Ground,
+    props: Vec<GroundProp>,
+    /// Whether the group hears of what stands around it, and whether clips give nothing new any more.
+    is_told: bool,
+    is_still: bool,
+    /// How often the hold was let go of or didn't come about.
+    lost: usize,
+    /// For how many frames nothing was posed.
+    rests: usize,
+}
+
+fn boxed(id: u32, (middle, half, rotation): Slab) -> StaticCollider {
+    StaticCollider {
+        id: ColliderId(id),
+        shape: StaticShape::Convex(Shape::Box { half_extents: half }),
+        pose: Pose::new(middle, rotation),
+        memberships: Layer::World.mask(),
+    }
+}
+
+fn level(middle: Vec3, half: Vec3) -> Slab {
+    (middle, half, Quat::IDENTITY)
+}
+
+/// A wall so thick and 3 m high behind the first of two, whose face is so far behind their root.
+fn behind(far: f32, thick: f32) -> Slab {
+    level(Vec3::new(0.0, 1.5, -far - 0.5 * thick), Vec3::new(3.0, 1.5, 0.5 * thick))
+}
+
+/// The same along their side: the right one of the first, and the left one of the other.
+fn beside(far: f32, thick: f32) -> Slab {
+    level(Vec3::new(-far - 0.5 * thick, 1.5, 0.3), Vec3::new(0.5 * thick, 1.5, 3.0))
+}
+
+fn hand(from: (usize, &str), to: (usize, &str), kind: ContactKind) -> HoldContact {
+    let [from, to] = [from, to].map(|(who, anchor)| (who, AnchorId::named(anchor).expect("a place")));
+    HoldContact { from, to, kind, facing: true, slide: 0.0, comes: 18, goes: 18, required: true }
+}
+
+fn handshake() -> Vec<HoldContact> {
+    vec![hand((0, "palm_r"), (1, "palm_r"), ContactKind::Grip)]
+}
+
+/// As the pipeline's tests have it for the same bodies.
+fn embrace() -> Vec<HoldContact> {
+    let touch = |from, to| HoldContact { slide: 0.05, ..hand(from, to, ContactKind::Touch) };
+    vec![
+        touch((0, "palm_l"), (1, "waist_r")),
+        touch((0, "palm_r"), (1, "waist_l")),
+        touch((1, "palm_l"), (0, "shoulder_top_r")),
+        touch((1, "palm_r"), (0, "shoulder_top_l")),
+    ]
+}
+
+/// A crate, half a metre across, that stands there.
+fn a_crate(number: u64, x: f32, z: f32) -> GroundProp {
+    GroundProp {
+        number: PropNumber(number),
+        named: None,
+        shape: Shape::Box { half_extents: Vec3::new(0.25, 0.5, 0.25) },
+        pose: Pose::at(Vec3::new(x, 0.5, z)),
+        velocity: Vec3::ZERO,
+        spin: Vec3::ZERO,
+        weight: Weight::Heavy,
+    }
+}
+
+impl Scene {
+    /// Two of the six, who face each other so far apart, as they hold each other.
+    fn two(pair: usize, apart: f32, contacts: &[HoldContact], walls: &[Slab]) -> Self {
+        let places = [(Vec3::ZERO, 0.0), (Vec3::Z * apart, PI)];
+        let mut scene = Self::standing(pair, &places);
+        scene.stand_by(walls);
+        scene.hold(contacts);
+        scene
+    }
+
+    fn standing(pair: usize, places: &[(Vec3, f32)]) -> Self {
+        let bodies = kept_bodies::read(BODIES);
+        let who = places.iter().zip(&bodies[2 * pair..]).map(|(&(translation, yaw), (name, body, clip))| {
+            let at = Frame { translation, rotation: quat_from_axis_angle(Vec3::Y, yaw) };
+            Someone { name, body: Arc::new(body.clone()), clip: *clip, at, stands: [1.0; 4], drawn: *clip }
+        });
+        let size = GroupSize::Six;
+        Self {
+            groups: Groups::new(1, Caps { groups: 1, size, all_members: 6, responses: 1 }),
+            work: Work::new(size),
+            who: who.collect(),
+            around: Around::default(),
+            ground: Ground::default(),
+            props: Vec::new(),
+            is_told: true,
+            is_still: false,
+            lost: 0,
+            rests: 0,
+        }
+    }
+
+    fn stand_by(&mut self, walls: &[Slab]) {
+        let walls = (0..).zip(walls).map(|(id, &wall)| boxed(id, wall)).collect();
+        self.ground.stand_on(&PhysicsWorld::new(walls, 0).expect("a world"));
+    }
+
+    fn hold(&mut self, contacts: &[HoldContact]) {
+        let hold = Hold::new(self.who.len(), contacts.to_vec()).expect("a hold");
+        let who = (0..).zip(&self.who).map(|(number, one)| (Who { number, body: 0 }, &one.body));
+        let who: Vec<_> = who.collect();
+        self.groups.hold(&hold, &who, Source::Authored).expect("they may");
+    }
+
+    fn frame(&mut self) {
+        let Self { groups, work, who, around, ground, props, is_told, is_still, lost, rests } = self;
+        ground.place_props(|placing| props.iter().for_each(|prop| placing.put(prop).expect("there's room")));
+        groups.settle(TICK, |_, _| ());
+        for group in groups.groups() {
+            if around.group != Some(group.key()) {
+                *around = Around::of(group.key());
+            }
+            let mut members = [None; 6];
+            group.members().zip(&mut members).for_each(|(member, place)| *place = Some(member));
+            for (key, one) in members.into_iter().flatten() {
+                let one = &who[one.number as usize];
+                group.pose(key, one.at, (!*is_still).then_some((&one.clip, one.stands)), TICK);
+            }
+            if *is_told {
+                around.tell(group, ground);
+            }
+            group.solve(work);
+            *rests = if group.is_drawn_anew() { 0 } else { *rests + 1 };
+            for (key, one) in members.into_iter().flatten() {
+                who[one.number as usize].drawn = *group.drawn(key).expect("they've given a pose");
+            }
+        }
+        groups.close();
+        *lost += groups.hold_events().iter().filter(|event| event.what != HoldNews::Begun).count();
+    }
+
+    fn frames(&mut self, count: usize) {
+        (0..count).for_each(|_| self.frame());
+    }
+
+    /// Runs on with clips that give nothing new until nothing is posed any more.
+    fn come_to_rest(&mut self) {
+        self.is_still = true;
+        let rests = (0..300).any(|_| {
+            self.frame();
+            self.rests > 2
+        });
+        assert!(rests, "they never rest");
+    }
+
+    /// What the group was told last, by key.
+    fn told(&mut self) -> Vec<u64> {
+        self.groups.groups()[0].around().iter().map(|obstacle| obstacle.key).collect()
+    }
+
+    fn at(&self, (who, anchor): (usize, AnchorId)) -> Vec3 {
+        let one = &self.who[who];
+        let anchor = one.body.anchor(anchor).expect("everybody has it");
+        one.at.then(Body::in_model(&one.drawn)[anchor.segment.index()]).point(anchor.point.into())
+    }
+
+    /// How far any hand is from its place, past what it may slide.
+    fn open(&self, contacts: &[HoldContact]) -> f32 {
+        let gap = |contact: &HoldContact| self.at(contact.from).distance(self.at(contact.to)) - contact.slide;
+        contacts.iter().map(gap).fold(0.0, f32::max)
+    }
+
+    /// Everything of somebody as they're drawn, as thin as it's pressed, but for a foot that stands: that stays where their clip
+    /// has it, in a wall too.
+    fn capsules(&self, who: usize) -> Vec<(SegmentId, [(Vec3, f32); 2])> {
+        let one = &self.who[who];
+        let model = Body::in_model(&one.drawn);
+        let stands = |id: SegmentId| match id {
+            SegmentId::LeftFoot => one.stands[0].max(one.stands[1]) > 0.0,
+            SegmentId::RightFoot => one.stands[2].max(one.stands[3]) > 0.0,
+            _ => false,
+        };
+        let capsules = ProxyId::ALL.iter().map(|&id| {
+            let proxy = one.body.proxy(id);
+            let frame = one.at.then(model[proxy.segment.index()]);
+            let of_it = one.body.soft().iter().filter(|region| region.proxy == id);
+            let gives = of_it.map(|region| region.compression_m).fold(0.0, f32::max);
+            let ends = [(proxy.a, proxy.radius_a), (proxy.b, proxy.radius_b)];
+            (proxy.segment, ends.map(|(end, thick)| (frame.point(end.into()), thick - gives)))
+        });
+        capsules.filter(|(id, _)| !stands(*id)).collect()
+    }
+
+    /// How deep somebody is in a box, as far as they'd have to go to be out of it. Below zero it's how far off they are.
+    fn deep(&self, who: usize, &(middle, half, rotation): &Slab) -> f32 {
+        let mut most = f32::MIN;
+        for (_, [(a, thick), (b, other)]) in self.capsules(who) {
+            for share in (0..=32).map(|at| at as f32 / 32.0) {
+                let own = quat_rotate(quat_conjugate(rotation), a.lerp(b, share) - middle).abs() - half;
+                let off = own.max(Vec3::ZERO).length() + own.max_element().min(0.0);
+                most = most.max(thick + (other - thick) * share - off);
+            }
+        }
+        most
+    }
+
+    fn deepest(&self, walls: &[Slab]) -> f32 {
+        let all = walls.iter().flat_map(|wall| [0, 1].map(|who| self.deep(who, wall)));
+        all.fold(f32::MIN, f32::max)
+    }
+
+    /// How deep the two are in each other, hands left out: those hold.
+    fn in_each_other(&self) -> f32 {
+        let [one, other] = [0, 1].map(|who| {
+            let is_hand = |id| matches!(id, SegmentId::LeftHand | SegmentId::RightHand);
+            let capsules = self.capsules(who).into_iter().filter(|(id, _)| !is_hand(*id));
+            let capsule = |(_, [(a, radius_a), (b, radius_b)]): (_, [(Vec3, f32); 2])| Capsule {
+                a: a.as_dvec3(),
+                b: b.as_dvec3(),
+                radius_a: radius_a.into(),
+                radius_b: radius_b.into(),
+            };
+            capsules.map(capsule).collect::<Vec<_>>()
+        });
+        let gaps = one.iter().flat_map(|one| other.iter().map(|other| one.nearest(other).gap));
+        -gaps.fold(f64::INFINITY, f64::min) as f32
+    }
+
+    /// The bits of all that's drawn.
+    fn bits(&self) -> Vec<u32> {
+        let frames = self.who.iter().flat_map(|one| &one.drawn);
+        let numbers = frames.flat_map(|frame| {
+            frame.translation.to_array().into_iter().chain(frame.rotation.to_array()).map(f32::to_bits)
+        });
+        numbers.collect()
+    }
+}
+
+/// A scene against walls: who holds whom, how far apart, what stands there, how deep they may be in it if they're told of
+/// it, and whether everybody's hold comes about.
+struct Case {
+    name: &'static str,
+    contacts: fn() -> Vec<HoldContact>,
+    apart: f32,
+    walls: Vec<Slab>,
+    deep: f32,
+    is_held: bool,
+}
+
+fn cases() -> Vec<Case> {
+    let case = |name, contacts: fn() -> Vec<HoldContact>, walls: &[Slab]| {
+        let apart = if contacts().len() > 1 { 0.32 } else { 0.75 };
+        Case { name, contacts, apart, walls: walls.to_vec(), deep: DEEP, is_held: true }
+    };
+    let between = |high: f32, thick: f32| {
+        level(Vec3::new(0.0, 0.5 * high, 0.375), Vec3::new(1.0, 0.5 * high, 0.5 * thick))
+    };
+    vec![
+        // Everybody's back is in it from the first.
+        case("a wall behind, 10 cm", handshake, &[behind(0.10, 0.2)]),
+        case("a wall behind, 15 cm", handshake, &[behind(0.15, 0.2)]),
+        case("an embrace, a wall behind, 10 cm", embrace, &[behind(0.10, 0.2)]),
+        case("an embrace, a wall behind, 15 cm", embrace, &[behind(0.15, 0.2)]),
+        case("a wall beside, 25 cm", handshake, &[beside(0.25, 0.2)]),
+        // Arms hang in it, and in a thin one past its middle.
+        case("a wall beside, 20 cm", handshake, &[beside(0.20, 0.2)]),
+        case("a thin wall beside, 20 cm", handshake, &[beside(0.20, 0.1)]),
+        case("an embrace, a wall beside, 20 cm", embrace, &[beside(0.20, 0.2)]),
+        case("an embrace, a thin wall beside, 20 cm", embrace, &[beside(0.20, 0.1)]),
+        case("a corner", handshake, &[behind(0.15, 0.2), beside(0.25, 0.2)]),
+        // Two of the three pairs have their arms hanging, and no way over it.
+        Case { is_held: false, ..case("a counter between them", handshake, &[between(0.9, 0.4)]) },
+        // A rail as thin as an arm: a forearm lies on its top edge, and the solver has it a little in it.
+        Case { is_held: false, deep: 0.020, ..case("a rail between them", handshake, &[between(1.0, 0.05)]) },
+    ]
+}
+
+/// Nobody stands in a wall who's told of it, whichever two hold each other, their hands stay closed, and they're no deeper in
+/// each other for it. Told of nothing they stand in all of these.
+#[test]
+fn shipped_people_keep_out_of_walls() {
+    let mut wrong = Vec::new();
+    for Case { name, contacts, apart, walls, deep, is_held } in cases() {
+        let contacts = contacts();
+        let mut untold_deepest = f32::MIN;
+        for pair in 0..3 {
+            let [untold, told] = [false, true].map(|is_told| {
+                let mut scene = Scene::two(pair, apart, &contacts, &walls);
+                scene.is_told = is_told;
+                scene.frames(TICKS);
+                scene
+            });
+            let depths = [&untold, &told].map(|scene| scene.deepest(&walls));
+            let each_other = [&untold, &told].map(Scene::in_each_other);
+            let open = [&untold, &told].map(|scene| scene.open(&contacts));
+            let in_mm = |lengths: [f32; 2]| lengths.map(|length| format!("{:.1}", length * 1e3)).join(" -> ");
+            let line = format!(
+                "{name}, {} and {}: {} mm in it, {} in each other, {} open, lost {} -> {}",
+                told.who[0].name,
+                told.who[1].name,
+                in_mm(depths),
+                in_mm(each_other),
+                in_mm(open),
+                untold.lost,
+                told.lost,
+            );
+            eprintln!("{line}");
+            untold_deepest = untold_deepest.max(depths[0]);
+            let holds = told.lost == 0 && open[1] < 0.005;
+            if depths[1] > deep || each_other[1] > DEEP.max(each_other[0]) || is_held && !holds {
+                wrong.push(line);
+            }
+        }
+        assert!(untold_deepest > 0.020, "{name}: {untold_deepest} m untold, so nothing is shown");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What people stand on and step onto isn't told: IK has their soles on it, and told of it a knee goes 10 cm for a foot that
+/// its clip has 7 mm in the floor. On a stair the next step would push a foot out by up to 37 cm.
+#[test]
+fn what_people_step_on_isnt_in_their_way() {
+    let floor = level(Vec3::new(0.0, -0.5, 0.0), Vec3::new(140.0, 0.5, 140.0));
+    // Steps of 30 by 18 cm, up the way that the first looks.
+    let stairs = (-3..4).map(|step| {
+        let (top, z) = (0.18 * step as f32, 0.3 * step as f32);
+        level(Vec3::new(0.0, 0.5 * top - 0.5, z), Vec3::new(2.0, 0.5 * top + 0.5, 0.15))
+    });
+    let ramp = {
+        let tilt = quat_from_axis_angle(Vec3::X, -0.4);
+        (quat_rotate(tilt, Vec3::NEG_Y * 0.3), Vec3::new(2.0, 0.3, 4.0), tilt)
+    };
+    let stands_on: [(&str, f32, Vec<Slab>); 4] = [
+        ("a floor", 0.0, vec![floor]),
+        ("a stair", 0.36, stairs.collect()),
+        ("a ramp", 0.75 * 0.4228, vec![ramp]),
+        (
+            "a crate, and a floor",
+            0.5,
+            vec![floor, level(Vec3::new(0.0, 0.25, 0.75), Vec3::new(0.5, 0.25, 0.4))],
+        ),
+    ];
+    for (name, up, slabs) in stands_on {
+        for pair in 0..3 {
+            let places = [(Vec3::ZERO, 0.0), (Vec3::new(0.0, up, 0.75), PI)];
+            let [bare, scene] = [false, true].map(|is_there| {
+                let mut scene = Scene::standing(pair, &places);
+                scene.stand_by(if is_there { &slabs } else { &[] });
+                scene.hold(&handshake());
+                scene.frames(TICKS);
+                scene
+            });
+            let mut scene = scene;
+            assert_eq!(scene.told(), [0; 0], "{name}");
+            assert_eq!(scene.bits(), bare.bits(), "{name}");
+        }
+    }
+    // What's as high as a table is.
+    let mut scene =
+        Scene::two(0, 0.75, &handshake(), &[floor, level(Vec3::new(1.0, 0.37, 0.4), Vec3::splat(0.37))]);
+    scene.frame();
+    assert_eq!(scene.told(), [1]);
+}
+
+/// Where there's more than a solve has room for, the nearest are told, and the same ones in whatever order they come: a problem
+/// with more would be refused as a whole. So what's drawn is the same to the bit.
+#[test]
+fn of_too_many_things_the_nearest_are_told() {
+    // Three by three in one place, so that only one of the sixth three is told.
+    let crates: Vec<_> =
+        (0..42).map(|number| a_crate(number, -0.5 - 0.02 * (number / 3) as f32, 0.0)).collect();
+    let run = |order: fn(&mut Vec<GroundProp>)| {
+        let mut scene = Scene::two(0, 0.75, &handshake(), &[]);
+        scene.props = crates.clone();
+        order(&mut scene.props);
+        scene.frames(TICKS);
+        (
+            scene.told(),
+            scene.bits(),
+            scene.deepest(&[level(Vec3::new(-0.5, 0.5, 0.0), Vec3::new(0.25, 0.5, 0.25))]),
+        )
+    };
+    let (told, bits, deep) = run(|_| ());
+    assert_eq!(told, (PROPS..PROPS + GroupSize::MOST_AROUND as u64).collect::<Vec<_>>());
+    assert!(deep < DEEP, "{deep} m in the nearest");
+    let back = run(|crates| crates.reverse());
+    let mixed = run(|crates| crates.sort_by_key(|one| (one.number.0 * 11 % 42, one.number.0)));
+    assert!((&told, &bits) == (&back.0, &back.1) && (&told, &bits) == (&mixed.0, &mixed.1));
+}
+
+/// Two who stand still cost nothing and stay as they are to the bit, and a heavy thing that's pushed against one of them moves
+/// them. So does a wall that's put there. A can and what's far off don't.
+#[test]
+fn whatever_comes_up_to_people_at_rest_wakes_them() {
+    let mut scene = Scene::two(1, 0.75, &handshake(), &[behind(2.5, 0.2)]);
+    scene.frames(60);
+    scene.come_to_rest();
+    let was = scene.bits();
+    let can = GroundProp { weight: Weight::Light, ..a_crate(1, -0.4, 0.0) };
+    for harmless in [can, a_crate(2, -4.0, 0.0)] {
+        scene.props = vec![harmless];
+        scene.frames(3);
+        assert!(scene.rests > 5 && scene.bits() == was, "{harmless:?} woke them");
+    }
+    let slab = |x: f32| level(Vec3::new(x, 0.5, 0.0), Vec3::new(0.25, 0.5, 0.25));
+    assert!(scene.deep(0, &slab(-0.38)) > 0.02, "it has to get into them");
+    for step in 0..=20 {
+        scene.props = vec![a_crate(3, -0.58 + 0.01 * step as f32, 0.0)];
+        scene.frame();
+        assert_eq!(scene.rests, 0, "{step}: they were posed anew");
+    }
+    scene.come_to_rest();
+    assert!(scene.deep(0, &slab(-0.38)) < DEEP, "{} m in it", scene.deep(0, &slab(-0.38)));
+    scene.props.clear();
+    scene.frame();
+    assert_eq!(scene.rests, 0, "it's gone");
+    scene.come_to_rest();
+
+    let wall = beside(0.20, 0.2);
+    assert!(scene.deepest(&[wall]) > 0.02);
+    scene.stand_by(&[wall]);
+    scene.come_to_rest();
+    assert!(scene.deepest(&[wall]) < DEEP, "{} m in it", scene.deepest(&[wall]));
+}
+
+/// Far from where the world begins a pair walks along a wall for 60 m, past where the group's own origin moves three times.
+/// They keep off it all the way, and nothing jumps as it moves. The wall's middle is farther off than a solve can read, so they
+/// hear of a part of it, which is another every 32 m.
+#[test]
+fn a_wall_stays_where_it_is_while_the_groups_origin_moves() {
+    let far = Vec3::new(310.0, 2.0, -90.0);
+    let wall = level(far + Vec3::new(-0.20 - 0.1, 1.5, -350.0), Vec3::new(0.1, 1.5, 480.0));
+    let mut scene = Scene::two(0, 0.75, &handshake(), &[wall]);
+    scene.who.iter_mut().for_each(|one| one.at.translation += far);
+    scene.frames(TICKS);
+    let (mut most, mut way) = (0.0_f32, 0.0_f32);
+    let (mut told, mut others) = (scene.groups.groups()[0].around().to_vec(), 0);
+    for _ in 0..1200 {
+        let before = scene.who.iter().map(|one| one.drawn).collect::<Vec<_>>();
+        scene.who.iter_mut().for_each(|one| one.at.translation.z += 0.05);
+        scene.frame();
+        most = most.max(scene.deepest(&[wall]));
+        let now = scene.groups.groups()[0].around();
+        if *now != *told {
+            (told, others) = (now.to_vec(), others + 1);
+        }
+        for (one, before) in scene.who.iter().zip(before) {
+            let [is, was] = [&one.drawn, &before].map(Body::in_model);
+            let ways = is.iter().zip(was).map(|(is, was)| is.translation.distance(was.translation));
+            way = ways.fold(way, f32::max);
+        }
+    }
+    assert!(most < DEEP && scene.open(&handshake()) < 0.005, "{most} m in it");
+    assert!(way < 0.002, "{way} m in a tick");
+    assert_eq!((scene.lost, others), (0, 2));
+}
+
+/// Who walks round the end of a wall isn't held by what it goes on with behind: what it's told as is looked at again on the way.
+#[test]
+fn a_thin_wall_is_told_thicker_only_away_from_everybody() {
+    let half = |scene: &mut Scene| {
+        let Solid::Box { half } = scene.groups.groups()[0].around()[0].shape else { panic!("a box") };
+        let at = scene.groups.groups()[0].around()[0].at.translation;
+        (half.z, at.z)
+    };
+    let wall = level(Vec3::new(0.0, 1.5, -0.5), Vec3::new(1.0, 1.5, 0.05));
+    let mut scene = Scene::two(0, 0.75, &handshake(), &[wall]);
+    scene.frame();
+    let (thick, middle) = half(&mut scene);
+    assert!(
+        (thick - 0.5).abs() < 1e-6 && (middle + thick + 0.45).abs() < 1e-6,
+        "its near face stays: {middle}"
+    );
+    // Both over to its other side, and then one of them alone.
+    scene.who.iter_mut().for_each(|one| one.at.translation.z -= 1.6);
+    scene.frame();
+    let (thick, middle) = half(&mut scene);
+    assert!((thick - 0.5).abs() < 1e-6 && (middle - thick + 0.55).abs() < 1e-6, "{middle}");
+    scene.who.iter_mut().for_each(|one| one.at.translation.z += 0.75);
+    scene.frame();
+    assert_eq!(half(&mut scene), (0.05, -0.5), "it's between them");
+
+    // A tabletop stays as thin as it is: hands lie on it.
+    let top = level(Vec3::new(0.0, 0.7, 0.3), Vec3::new(1.0, 0.02, 0.1));
+    let mut scene = Scene::two(0, 0.75, &handshake(), &[top]);
+    scene.frame();
+    let Solid::Box { half } = scene.groups.groups()[0].around()[0].shape else { panic!("a box") };
+    assert_eq!(half.y, 0.02);
+}
+
+/// A terrain and a mesh aren't told, as the solver has no shape for either: nobody keeps out of them yet.
+#[test]
+fn a_terrain_and_a_mesh_arent_told() {
+    let (columns, rows) = (9, 9);
+    let field = HeightField {
+        spacing: 0.5,
+        columns,
+        rows,
+        height_min: 0.0,
+        height_max: 2.0,
+        heights: (0..columns * rows).map(|at| if at % columns < 4 { u16::MAX } else { 0 }).collect(),
+        holes: vec![0; HeightField::hole_words(columns, rows)].into(),
+    };
+    let slope = StaticCollider {
+        id: ColliderId(0),
+        shape: StaticShape::HeightField(field),
+        pose: Pose::at(Vec3::new(-2.0, 0.0, -2.0)),
+        memberships: Layer::World.mask(),
+    };
+    let wall = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Mesh {
+            vertices: vec![Vec3::new(-1.0, 0.0, -0.1), Vec3::new(1.0, 0.0, -0.1), Vec3::new(0.0, 2.0, -0.1)],
+            indices: vec![[0, 1, 2]],
+        },
+        pose: Pose::IDENTITY,
+        memberships: Layer::World.mask(),
+    };
+    let mut scene = Scene::two(0, 0.75, &handshake(), &[]);
+    scene
+        .ground
+        .stand_on(&PhysicsWorld::new(vec![slope, wall, boxed(2, behind(0.5, 0.2))], 0).expect("a world"));
+    scene.frame();
+    assert_eq!(scene.told(), [2]);
+}
+
+/// Looking, telling and posing allocate nothing, whether something moves or everybody rests.
+#[test]
+fn nothing_allocates() {
+    if !alloc::is_installed() || !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut scene = Scene::two(0, 0.75, &handshake(), &[behind(0.15, 0.2), beside(0.25, 0.2)]);
+    scene.props = (0..30).map(|number| a_crate(number, 0.6 + 0.02 * number as f32, 0.0)).collect();
+    scene.frames(3);
+    let ((), counts) = alloc::count_in_scope(|| {
+        for tick in 0..60 {
+            scene.props[4].pose.position.x = 0.7 + 0.1 * sin(tick as f32 * 0.1);
+            scene.who[0].at.translation.x = 0.3 * sin(tick as f32 * 0.05);
+            scene.frame();
+        }
+    });
+    assert_eq!(counts.allocations, 0);
+}
+
+/// Each group keeps what it was told, whichever ones before it in the list have gone, and a new one in an old one's place begins
+/// with nothing.
+#[test]
+fn a_group_keeps_its_surroundings_when_others_go() {
+    let bodies = kept_bodies::read(BODIES);
+    let body = Arc::new(bodies[0].1.clone());
+    let caps = Caps { groups: 4, size: GroupSize::Six, all_members: 12, responses: 0 };
+    let mut groups = Groups::new(1, caps);
+    let hold = Hold::new(2, handshake()).expect("a hold");
+    let take = |groups: &mut Groups, first: u64| {
+        let who = [first, first + 1].map(|number| (Who { number, body: 0 }, &body));
+        groups.hold(&hold, &who, Source::Authored).expect("room");
+        groups.seat(who[0].0).expect("they're in one").0
+    };
+    let keys = [0, 10, 20].map(|first| take(&mut groups, first));
+    let mut around = Vec::new();
+    seat_around(&mut around, groups.groups());
+    // Something to know each by.
+    for (number, around) in around.iter_mut().enumerate() {
+        around.from[0] = Some(Vec3::X * number as f32);
+    }
+    groups.tear(Who { number: 0, body: 0 }, Torn::Gone);
+    groups.tear(Who { number: 1, body: 0 }, Torn::Gone);
+    groups.close();
+    assert_eq!(groups.groups().iter().map(Group::key).collect::<Vec<_>>(), keys[1..]);
+    seat_around(&mut around, groups.groups());
+    let new = take(&mut groups, 30);
+    seat_around(&mut around, groups.groups());
+    let order: Vec<_> = groups.groups().iter().map(Group::key).collect();
+    assert_eq!(
+        around.iter().map(|around| around.group).collect::<Vec<_>>(),
+        order.iter().copied().map(Some).collect::<Vec<_>>()
+    );
+    for (number, key) in [(1, keys[1]), (2, keys[2])] {
+        let its = around.iter().find(|around| around.group == Some(key)).expect("it's there");
+        assert_eq!(its.from[0], Some(Vec3::X * number as f32));
+    }
+    let its = around.iter().find(|around| around.group == Some(new)).expect("it's there");
+    assert!(its.seen.is_none() && its.from[0].is_none());
+}

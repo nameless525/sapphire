@@ -105,17 +105,23 @@ fn body<'a>(next: &mut impl FnMut(&str) -> SplitWhitespace<'a>) -> (Body, Pose) 
             parents.push(above);
             SegmentBinding::Joint { joint, helpers: Span::default() }
         };
+        use SegmentId as S;
+        let is_leg = matches!(
+            id,
+            S::LeftThigh | S::RightThigh | S::LeftShin | S::RightShin | S::LeftFoot | S::RightFoot
+        );
         Segment {
             id,
             parent: id.parent(),
             binding,
             has_solved_translation: id == SegmentId::Pelvis,
-            strength: SegmentStrength { frequency_hz: 8.0, damping_ratio: 1.0, max_torque: 90.0 },
+            strength: SegmentStrength { frequency_hz: if is_leg { 6.0 } else { 4.0 }, damping_ratio: 1.0 },
             mass: MASS,
             inertia: [0.02; 3],
             inertia_turn: Quat::IDENTITY.to_array(),
             com_offset: [0.0; 3],
             limit,
+            rest: None,
             pose_weight,
         }
     });

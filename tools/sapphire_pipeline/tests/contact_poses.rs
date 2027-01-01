@@ -16,10 +16,10 @@
 //! ```
 //!
 //! It prints first how far each case has moved and how much dearer it is, and it fails once it has written anything new, so
-//! that cargo shows them: read that before you keep what it wrote. The prototype isn't kept, so from then on the file holds
-//! the solver to itself, and `STOPS_SHORT` is empty. For bodies as they ship now set `SAPPHIRE_BAKE_CONTACT_BODIES`: then it
-//! writes `contact_bodies.txt` too, and never otherwise. Do that only while `every_case_ends_where_it_did` passes, or nobody
-//! can tell what the bodies changed from what the solver did.
+//! that cargo shows them: read that before you keep what it wrote. The prototype isn't in this repository, so from then on
+//! the file holds the solver to itself, and `STOPS_SHORT` is empty. For bodies as they ship now set
+//! `SAPPHIRE_BAKE_CONTACT_BODIES`: then it writes `contact_bodies.txt` too, and never otherwise. Do that only while
+//! `every_case_ends_where_it_did` passes, or nobody can tell what the bodies changed from what the solver did.
 //!
 //! Each case is solved with bodies free to be in each other, and again with them kept apart. Three more are solved only
 //! kept apart: an embrace, a palm on one's own chest, and palms on a table.
@@ -27,6 +27,8 @@
 //! Huddles and rows of three to eight aren't held to a pose, only to [`Room`]: they fill it as nothing else does. They
 //! are of the bodies as they ship, cooked here, since a room has to hold those. The same groups also play the first ticks of
 //! their clips, each going on from the last, for what a room lets a solve work.
+//!
+//! And two by two, as they ship, one is hit while they shake hands, by the game's own blows.
 
 #![expect(clippy::print_stderr, reason = "how far off each case is, is the figure owed")]
 
@@ -34,18 +36,22 @@ use std::f32::consts::PI;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use sapphire_anim::{Clip, Skeleton};
+use sapphire_anim::{Clip, HitTaken, Skeleton};
 use sapphire_assets::physique::body_on;
 use sapphire_body::{AnchorId, Body, Frame, Physique, SegmentId};
-use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad, GroupClock, Source};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
 };
-use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin, sin_cos};
-use sapphire_math::{Quat, Transform, Vec3};
+use sapphire_interaction::{Caps, GroupSize, Groups, Hold, HoldContact, Who, Work};
+use sapphire_math::det::{
+    quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate, sin, sin_cos,
+};
+use sapphire_math::{Mat4, Quat, Transform, Vec2, Vec3};
 use sapphire_pipeline::cook::{Cook, CookReport};
+use sapphire_ragdoll::RagdollReactions;
 
 #[path = "support/characters.rs"]
 mod characters;
@@ -58,39 +64,45 @@ use kept_bodies::Pose;
 /// The most that a place on a body may be from where the file has it, in millimetres.
 const NEAR: f32 = 0.1;
 
+/// What's left of a pose's distance from the file when that was written from it: the file has hundredths of a millimetre.
+const SAME: f32 = 0.01;
+
 /// The most that an answer's cost may differ from the file's, as a share of it.
 const COST_NEAR: f32 = 1e-3;
 
 /// The cases that end farther off, and the most each may, in millimetres. The file has where the prototype stood when
 /// nothing moved any more, and the crate stops once it reckons less than a millimetre is left (`SETTLED_WAY` in its
-/// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding: the three
-/// that vary most, and all that are kept apart, have the most of 400 tries whose targets lay a hair apart. Run on in
-/// `f64` until nothing moves, every case that the file has from the prototype ends within 0.01 mm. One that comes
-/// within [`NEAR`] leaves this list.
+/// `tuning.rs`). Where steps shrink slowly, some of that is, and which step it stops at hangs on rounding. So each has the
+/// most of 400 tries whose targets lay up to a thousandth of a millimetre from the case's, measured when arms began to give
+/// (`arms.rs` there). Run on in `f64` until nothing moves, every case that the file has from the prototype ended within
+/// 0.01 mm then. Those whose most is over [`NEAR`] are here, wherever they end now. One that ends where the file has it
+/// ([`SAME`]) was recorded from the crate since, and leaves this list.
+///
+/// Nothing says so when a case gets better: it keeps the most it's given here until the 400 tries are run again.
 const STOPS_SHORT: &[(&str, f32)] = &[
-    ("hero wren: a handshake out of reach", 0.21),
-    ("hero wren: five hold one", 0.22),
-    ("hero wren: seven hold one", 0.20),
-    ("character dockhand: a handshake out of reach", 0.57),
-    ("character dockhand: one alone on low ground", 0.12),
-    ("character dockhand: a ring of six", 0.21),
-    ("character dockhand: five hold one", 0.38),
+    ("hero wren: a handshake out of reach", 0.11),
+    ("hero wren: five hold one", 0.21),
+    ("hero wren: seven hold one", 0.19),
+    ("character dockhand: a handshake out of reach", 0.56),
+    ("character dockhand: one alone on low ground", 0.11),
+    ("character dockhand: a ring of six", 0.23),
+    ("character dockhand: five hold one", 0.41),
     ("character dockhand: seven hold one", 0.42),
-    ("lady porter: a handshake out of reach", 0.43),
-    ("lady porter: one alone on low ground", 0.20),
-    ("lady porter: a ring of six", 0.28),
-    ("lady porter: five hold one", 0.24),
-    ("lady porter: seven hold one", 0.33),
-    ("hero wren: a handshake out of reach, kept apart", 0.22),
+    ("lady porter: a handshake out of reach", 0.32),
+    ("lady porter: one alone on low ground", 0.19),
+    ("lady porter: five hold one", 0.35),
+    ("lady porter: seven hold one", 0.20),
+    ("hero wren: a handshake out of reach, kept apart", 0.15),
     ("hero wren: leaning back to back, kept apart", 0.24),
-    ("hero wren: five hold one, kept apart", 1.6),
-    ("character dockhand: a handshake out of reach, kept apart", 0.6),
+    ("hero wren: five hold one, kept apart", 1.63),
+    ("character dockhand: a handshake at half weight, kept apart", 0.12),
+    ("character dockhand: a handshake out of reach, kept apart", 0.58),
     ("character dockhand: one alone on low ground, kept apart", 0.18),
-    ("lady porter: a handshake, kept apart", 0.2),
-    ("lady porter: a handshake out of reach, kept apart", 0.31),
-    ("lady porter: leaning back to back, kept apart", 0.21),
-    ("lady porter: one alone on low ground, kept apart", 0.2),
-    ("lady porter: seven hold one, kept apart", 0.33),
+    ("lady porter: a handshake out of reach, kept apart", 0.30),
+    ("lady porter: leaning back to back, kept apart", 0.20),
+    ("lady porter: one alone on low ground, kept apart", 0.19),
+    ("lady porter: five hold one, kept apart", 0.61),
+    ("lady porter: seven hold one, kept apart", 0.29),
 ];
 
 /// Who meets whom: a body and the clip it stands in, twice.
@@ -105,7 +117,7 @@ const NEW_BODIES: &str = "SAPPHIRE_BAKE_CONTACT_BODIES";
 
 /// How long the groups play, in ticks of a sixtieth of a second. In 54 other groups the dearest of 60 ticks took 2.1, 3.0
 /// and 8.7 million of work for four, six and eight, and the dearest of the first ten 2.0, 2.9 and 8.7.
-const PLAYS: usize = 10;
+const PLAYS: usize = 60;
 
 struct Someone {
     name: &'static str,
@@ -550,7 +562,7 @@ fn every_case_ends_where_it_did() {
         let near = off <= listed.unwrap_or(NEAR) && dearer.abs() < COST_NEAR;
         if !near || !report.settled || report.past_limit > 1e-4 || report.deepest > 1e-3 {
             wrong.push(format!("{name}: {off:.3} mm off, {dearer:+.1e} dearer, {report:?}"));
-        } else if listed.is_some() && off <= NEAR {
+        } else if listed.is_some() && off <= SAME {
             wrong.push(format!("{name}: {off:.3} mm off, so it leaves STOPS_SHORT"));
         }
     }
@@ -577,14 +589,14 @@ fn close_groups_fit_their_rooms() {
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
 }
 
-/// Nor is what a room lets a solve work ever used up while such a group plays its clips, each tick going on from the last.
-/// That can take more than a solve from the clips. Seven tenths of each limit is enough for these, and half isn't in the
-/// smallest and the largest room.
+/// Hardly a solve leaves a row out while such a group plays its clips, each tick going on from the last, and none uses up
+/// the work that its room lets it do. That can take more than a solve from the clips. Seven tenths of each limit is enough
+/// for these, and half isn't in the smallest and the largest room.
 #[test]
 fn close_groups_have_work_left() {
     let rooms = [Room::FOUR, Room::SIX, Room::EIGHT];
     let mut benches = rooms.map(|room| (room, Scratch::new(room), Solution::new(room)));
-    let mut wrong = Vec::new();
+    let (mut wrong, mut full) = (Vec::new(), 0);
     for mut case in close_groups() {
         let count = case.who.len();
         let (_, scratch, out) = benches.iter_mut().find(|(room, ..)| room.members >= count).unwrap();
@@ -593,6 +605,7 @@ fn close_groups_have_work_left() {
             case.play(tick);
             let report = case.solve(&starts, 8, scratch, out);
             starts = (0..count).map(|member| scratch.start(member)).collect();
+            full += usize::from(report.left_out > 0);
             // One that has used it up gives up, or takes fewer steps than it was asked for.
             if report.gave_up | report.crossing != 0 || !report.settled && report.iterations < 8 {
                 let who = case.who[0].name;
@@ -600,7 +613,130 @@ fn close_groups_have_work_left() {
             }
         }
     }
+    eprintln!("{full} solves left some rows out");
     assert!(wrong.is_empty(), "{} of them, {wrong:#?}", wrong.len());
+    // Of 4,320 it was 3 when arms began to give, and 705 in rooms with 340, 260 and 210 rows. Two in those went through
+    // each other.
+    assert!(full <= 10, "{full} solves left some rows out, so the rooms are getting too small");
+}
+
+/// Two who shake hands, a frame of a tick at a time.
+struct Pair {
+    groups: Groups,
+    work: Work,
+    who: [(Arc<Body>, Pose); 2],
+    /// What's drawn of each, where they stand.
+    drawn: [Pose; 2],
+}
+
+impl Pair {
+    /// Their hands have met.
+    fn shaking(pair: [&Someone; 2]) -> Self {
+        let size = GroupSize::Four;
+        let mut groups = Groups::new(1, Caps { groups: 1, size, all_members: 2, responses: 1 });
+        let who = pair.map(|one| (Arc::new(one.body.clone()), one.stands));
+        groups.hold(&handshake(), &[0, 1].map(|n| (Self::name(n), &who[n].0)), Source::Authored).unwrap();
+        let mut pair = Self { groups, work: Work::new(size), drawn: who.each_ref().map(|who| who.1), who };
+        (0..61).for_each(|_| pair.frame());
+        pair
+    }
+
+    fn name(number: usize) -> Who {
+        Who { number: number as u64, body: 0 }
+    }
+
+    fn frame(&mut self) {
+        let tick = u64::from(GroupClock::SUBTICKS);
+        self.groups.settle(tick, |_, _| {});
+        let group = &mut self.groups.groups()[0];
+        for (member, who) in group.members().collect::<Vec<_>>() {
+            let number = who.number as usize;
+            group.pose(member, root(number), Some((&self.who[number].1, [1.0; 4])), tick);
+        }
+        group.solve(&mut self.work);
+        for (member, who) in group.members() {
+            let mut drawn = *group.drawn(member).unwrap();
+            drawn[0] = root(who.number as usize).then(drawn[0]);
+            self.drawn[who.number as usize] = drawn;
+        }
+        self.groups.close();
+    }
+
+    /// How far their palms are drawn apart, in metres.
+    fn hands(&self) -> f32 {
+        let palm = |number: usize| {
+            let palm = self.who[number].0.anchor(AnchorId::named("palm_r").unwrap()).unwrap();
+            Body::in_model(&self.drawn[number])[palm.segment.index()].point(Vec3::from_array(palm.point))
+        };
+        palm(0).distance(palm(1))
+    }
+}
+
+/// Where each of two stands who shake hands.
+fn root(number: usize) -> Frame {
+    let facing = if number == 0 { 0.0 } else { PI };
+    Frame { translation: Vec3::Z * (0.8 * number as f32), rotation: quat_from_axis_angle(Vec3::Y, facing) }
+}
+
+fn handshake() -> Hold {
+    let palm = AnchorId::named("palm_r").unwrap();
+    let (kind, facing, slide) = (ContactKind::Grip, true, 0.0);
+    let (from, to, comes, goes) = ((0, palm), (1, palm), 0, 0);
+    Hold::new(2, vec![HoldContact { from, to, kind, facing, slide, comes, goes, required: true }]).unwrap()
+}
+
+/// Each of the six is hit while they shake hands, light to heavy, from in front, from their left and from behind, as the
+/// game's hits have it. How far their joints go, and that they come back to the bit with their hand in the other's.
+#[test]
+fn whoever_is_hit_in_a_handshake_comes_back() {
+    let reactions = RagdollReactions::shipped();
+    let mut wrong = Vec::new();
+    for (pair, struck) in everybody().chunks(2).flat_map(|pair| [(pair, 0), (pair, 1)]) {
+        let pair = [&pair[0], &pair[1]];
+        for (weight, (least, most, ticks)) in
+            [(0.012, 0.03, 24), (0.022, 0.045, 30), (0.035, 0.065, 36)].into_iter().enumerate()
+        {
+            for from in [Vec2::Y, Vec2::X, Vec2::NEG_Y] {
+                let [mut hit, mut quiet] = [(); 2].map(|()| Pair::shaking(pair));
+                let Frame { translation, rotation } = root(struck);
+                let place = Mat4::from_rotation_translation(rotation, translation);
+                let blow = HitTaken::new(from, None, weight as u8, 0.0).unwrap();
+                assert!(hit.groups.strike(Pair::name(struck), reactions.strike(&blow, &place)));
+                let (mut far, mut back, mut open) = (0.0_f32, 0, 0.0_f32);
+                for tick in 1..=75 {
+                    hit.frame();
+                    quiet.frame();
+                    let [now, without] = [&hit, &quiet].map(|pair| Body::in_model(&pair.drawn[struck]));
+                    let off = now.iter().zip(&without).map(|(a, b)| a.translation.distance(b.translation));
+                    let off = off.fold(0.0, f32::max);
+                    far = far.max(off);
+                    let turned =
+                        now.iter().zip(&without).map(|(a, b)| quat_angle_between(a.rotation, b.rotation));
+                    if off > 0.005 || turned.fold(0.0, f32::max) > 1.0_f32.to_radians() {
+                        back = tick;
+                    }
+                    open = open.max(hit.hands() - quiet.hands());
+                    assert!(hit.drawn[1 - struck] == quiet.drawn[1 - struck], "the other feels nothing yet");
+                }
+                let name = pair[struck].name;
+                eprintln!(
+                    "{name}, weight {weight}, from {from}: {:.1} mm, under 5 and 1° after {back} ticks, hands {:.2} mm",
+                    far * 1e3,
+                    open * 1e3
+                );
+                // The character's arm is all but straight in this hold (0.98 of its length, where the others' are 0.78 to
+                // 0.85), so it can't follow its trunk as far as that goes.
+                let gap = if name == "character" { 0.007 } else { 0.001 };
+                let is_right = (least..most).contains(&far) && back <= ticks && open < gap;
+                if !is_right || hit.drawn != quiet.drawn {
+                    wrong.push(format!(
+                        "{name}, weight {weight}, from {from}: {far} m, {back} ticks, {open} m"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

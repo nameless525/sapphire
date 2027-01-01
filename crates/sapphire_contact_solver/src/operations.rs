@@ -133,7 +133,7 @@ const CEILINGS: [(&str, [u64; 2]); 10] = [
     ("one alone on low ground", [182, 24]),
     ("palms on a table", [247, 26]),
     ("two back to back", [95, 12]),
-    ("a ring of six", [640, 86]),
+    ("a ring of six", [709, 86]),
     ("five hold one", [346, 89]),
     ("seven hold one", [646, 131]),
 ];
@@ -209,15 +209,15 @@ fn no_tick_costs_more_than_it_did() {
 /// and one is anything from 20 thousand operations to over a million.
 ///
 /// These are drawn, and a search finds dearer ones: with whole frames asked for in every row, and then changed little by
-/// little for the worse, 73 million, 39 and 18.
+/// little for the worse, 73 million, 39 and 18. All that was with arms that gave no more than their pose weights say.
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;
     let rooms = [
-        (2, 30, Room::FOUR, [8, 1]),
+        (2, 30, Room::FOUR, [9, 1]),
         (4, 12, Room::FOUR, [14, 2]),
         (6, 6, Room::SIX, [20, 3]),
-        (8, 4, Room::EIGHT, [36, 5]),
+        (8, 4, Room::EIGHT, [38, 6]),
     ];
     for (people, heaps, room, most) in rooms {
         let mut dearest = [0; 2];

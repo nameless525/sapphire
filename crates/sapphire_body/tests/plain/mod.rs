@@ -53,6 +53,12 @@ pub fn limbs(rig: AssetId, joints: u16, trunk: [u16; 3]) -> (Physique, Vec<u16>)
     (physique(rig, joints + added.len() as u16, |id| paths[id.index()].clone()), added)
 }
 
+/// Whether it's part of a leg, which pulls harder, as in every cooked body.
+fn is_leg(id: SegmentId) -> bool {
+    use SegmentId as S;
+    matches!(id, S::LeftThigh | S::RightThigh | S::LeftShin | S::RightShin | S::LeftFoot | S::RightFoot)
+}
+
 /// The body profile of a mesh on the skeleton `rig` of `joint_count` joints. `path` says which of them lead to a segment
 /// from the one above it, its own the last. It gives none for one that has no joint and rides its parent, a little up it
 /// and turned.
@@ -77,7 +83,10 @@ pub fn physique(rig: AssetId, joint_count: u16, path: impl Fn(SegmentId) -> Vec<
             parent: id.parent(),
             binding,
             has_solved_translation: id == SegmentId::Pelvis,
-            strength: SegmentStrength { frequency_hz: 8.0, damping_ratio: 1.0, max_torque: 90.0 },
+            strength: SegmentStrength {
+                frequency_hz: if is_leg(id) { 6.0 } else { 4.0 },
+                damping_ratio: 1.0,
+            },
             mass: 2.0,
             inertia: [0.02, 0.01, 0.02],
             inertia_turn: [0.0, 0.0, 0.0, 1.0],
@@ -110,6 +119,7 @@ pub fn physique(rig: AssetId, joint_count: u16, path: impl Fn(SegmentId) -> Vec<
                     margin: 0.1,
                 },
             },
+            rest: None,
             pose_weight: 1.0,
         });
     }

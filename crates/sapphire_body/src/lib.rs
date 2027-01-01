@@ -12,6 +12,7 @@
 //! - **How far a joint may turn, and how a turn is read against that** ([`JointLimit`], [`Body::read_limits`]): the
 //!   cook reads its clips by it and a solver its poses.
 //! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by.
+//! - **How far somebody is drawn from their pose, and how that dies away** ([`Offset`]).
 //!
 //! # Does not own
 //!
@@ -33,9 +34,13 @@
 //! | | Where a contact's end is, and the hand it occupies | [`Body::anchor`], [`Body::effectors`] |
 //! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests, at the size drawn | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
 //! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
-//! | The ragdoll | How far each of its joints goes, and what each of its parts weighs | [`Body::segment`], [`Body::rest`] |
+//! | The ragdoll | Where each of its joints sits, a clavicle or a neck between, and how far it goes | [`Body::link`], [`Body::segment`], [`Body::rest`] |
+//! | | What each of its parts weighs, how hard its joint pulls it while it's held ([`Segment::strength`]), and where it comes to rest while it isn't ([`Segment::rest`]) | [`Body::segment`] |
+//! | | A limit that yanks no joint while two poses are pulled between | [`Body::limits_widened_to`], [`JointLimit::either`] |
+//! | | What a blow does to a body, and which segments it reaches | [`Blow`] |
 //! | A group's settle (M7 I5) | The body of whoever is drawn larger or smaller than they were made, and where their root has them | [`Body::at_size`], [`Body::placed`] |
 //! | | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
+//! | A group, and what a blow does in one (M7 D5) | What's left on whoever leaves, and what a push adds | [`Offset`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
 //! | The cook | The same reading of a limit, a capsule and a joint's segment | [`Turn`], [`Capsule`], [`segments_by_joint`] |
@@ -71,13 +76,17 @@
 #![forbid(unsafe_code)]
 
 mod anchor;
+mod blow;
 mod body;
 mod capsule;
 mod effector;
 mod frame;
 mod id;
 mod limit;
+mod link;
+mod offset;
 mod profile;
+mod segments;
 
 /// The tests' plain body, which names this crate as every other's tests do.
 #[cfg(test)]
@@ -87,14 +96,19 @@ mod plain;
 extern crate self as sapphire_body;
 
 pub use anchor::{ANCHORS, AnchorId};
+pub use blow::Blow;
 pub use body::{Body, Joints, Ride, segments_by_joint};
 pub use capsule::{Capsule, line_distance, line_share};
 pub use effector::{EffectorId, EffectorMap, EffectorMapError};
 pub use frame::Frame;
 pub use id::{ProxyId, SegmentId};
 pub use limit::{JointLimit, LimitReading, Turn, across, swing_excess, swing_sides};
+pub use link::Link;
+pub use offset::Offset;
 pub use profile::{
-    ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, LEAST_RADIUS, MAX_SELF_PAIRS,
-    MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_TORQUE, PHYSIQUE_SUB_ASSET, Physique,
-    PhysiqueError, Segment, SegmentBinding, SegmentStrength, SelfPair, SoftRegion, Span,
+    ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, JointRest, LEAST_RADIUS,
+    MAX_SELF_PAIRS, MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_STIFFNESS,
+    PHYSIQUE_SUB_ASSET, Physique, PhysiqueError, Segment, SegmentBinding, SegmentStrength, SelfPair,
+    SoftRegion, Span,
 };
+pub use segments::Segments;

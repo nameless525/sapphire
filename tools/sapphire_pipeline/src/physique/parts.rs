@@ -18,7 +18,6 @@ const REST: f32 = 0.35;
 const FALLOFF: f32 = 0.006;
 const BULGE: f32 = 0.5;
 const BULGE_WIDTH: f32 = 0.02;
-const GRAVITY: f64 = 9.81;
 
 /// The body's sizes, from its joints, capsules and anchors.
 pub fn measures(body: &Body, skin: &Skin, capsules: &[Capsule; PROXIES], places: &[Place]) -> BodyMeasures {
@@ -112,29 +111,31 @@ pub fn inertia(body: &Body, capsules: &[Capsule; PROXIES], id: SegmentId) -> ([f
     (about, (segment.frame.rotation.conjugate() * axes).normalize())
 }
 
-/// How hard segment `id` holds its pose. Its torque holds three times the weight of all that hangs from its joint,
-/// straight out.
-pub fn strength(body: &Body, id: SegmentId) -> SegmentStrength {
+/// How hard segment `id` holds its pose, for every solver that pulls a body to one: the legs hold their stance harder than
+/// the upper body reels. When a struck body must be back (`RagdollReactions`) is tuned to these.
+pub const fn strength(id: SegmentId) -> SegmentStrength {
     let frequency_hz = match id {
-        SegmentId::Pelvis | SegmentId::Abdomen | SegmentId::Chest => 8.0,
-        SegmentId::LeftClavicle
-        | SegmentId::RightClavicle
-        | SegmentId::LeftUpperArm
-        | SegmentId::RightUpperArm => 9.0,
-        SegmentId::Neck
-        | SegmentId::Head
-        | SegmentId::LeftForearm
-        | SegmentId::RightForearm
-        | SegmentId::LeftThigh
+        SegmentId::LeftThigh
         | SegmentId::RightThigh
         | SegmentId::LeftShin
-        | SegmentId::RightShin => 10.0,
-        SegmentId::LeftHand | SegmentId::RightHand | SegmentId::LeftFoot | SegmentId::RightFoot => 12.0,
+        | SegmentId::RightShin
+        | SegmentId::LeftFoot
+        | SegmentId::RightFoot => 6.0,
+        SegmentId::Pelvis
+        | SegmentId::Abdomen
+        | SegmentId::Chest
+        | SegmentId::Neck
+        | SegmentId::Head
+        | SegmentId::LeftClavicle
+        | SegmentId::RightClavicle
+        | SegmentId::LeftUpperArm
+        | SegmentId::RightUpperArm
+        | SegmentId::LeftForearm
+        | SegmentId::RightForearm
+        | SegmentId::LeftHand
+        | SegmentId::RightHand => 4.0,
     };
-    let (mass, center) = body.subtree(id);
-    // A pelvis is near the middle of all it holds, and would have no lever at all.
-    let lever = (center - body.pivot(id)).length().max(0.05 * body.landmarks.size);
-    SegmentStrength { frequency_hz, damping_ratio: 1.0, max_torque: (3.0 * mass * GRAVITY * lever) as f32 }
+    SegmentStrength { frequency_hz, damping_ratio: 1.0 }
 }
 
 /// How much a solver resists moving segment `id` away from its pose.
@@ -308,24 +309,6 @@ mod tests {
             // Wide is side to side, and along is up or down the bone.
             let axes = segment.frame.rotation * turn;
             assert!((axes * DVec3::X).x.abs() > 0.999_999 && (axes * DVec3::Y).y.abs() > 0.999_999, "{id:?}");
-        }
-    }
-
-    /// Three times the weight of what hangs from the joint, straight out: the forearm's middle is 0.12 m from the
-    /// elbow and its hand's, a fifth of the two, at 0.27 m. The hand's own is nearer its wrist than any lever counts.
-    #[test]
-    fn a_joint_holds_three_times_what_hangs_from_it() {
-        let body = figure().body;
-        let mass = |id: SegmentId| body.segment(id).mass;
-        let hand = mass(SegmentId::LeftHand);
-        let arm = mass(SegmentId::LeftForearm) + hand;
-        for (id, torque, frequency) in [
-            (SegmentId::LeftForearm, 3.0 * 9.81 * arm * 0.15, 10.0),
-            (SegmentId::LeftHand, 3.0 * 9.81 * hand * 0.05, 12.0),
-        ] {
-            let found = strength(&body, id);
-            assert!(close(f64::from(found.max_torque), torque), "{id:?}: {}, not {torque}", found.max_torque);
-            assert_eq!((found.frequency_hz, found.damping_ratio), (frequency, 1.0), "{id:?}");
         }
     }
 }

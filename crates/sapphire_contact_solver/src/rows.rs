@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use sapphire_contact::{ContactFlags, ContactKind};
 
+use crate::arms::gives;
 use crate::capsule::{RIDDEN, Roll};
 use crate::figure::{Eases, Figure, PATH, SEGMENTS};
 use crate::limits::{LimitRow, Limits, SIDES};
@@ -470,13 +471,15 @@ pub(crate) struct Miss<R> {
 
 impl<R: Real> Aim<R> {
     fn new(at: usize, goal: &Goal, figures: &[Figure<R>]) -> Self {
+        let mut hold = hold(goal.kind);
+        hold.softness /= gives(figures, goal);
         Self {
             goal: at as u16,
             ends: [Spot::new(&goal.ends[0], figures), Spot::new(&goal.ends[1], figures)],
             gap: R::of(goal.gap),
             slides: Slides::new(goal, figures),
             facing: Facing::of(goal.flags),
-            hold: hold(goal.kind),
+            hold,
             weight: R::of(goal.weight.share()),
             rows: 0..0,
             softness: [R::ZERO; 2],
@@ -486,6 +489,11 @@ impl<R: Real> Aim<R> {
     /// Whose joints its two ends hang from.
     pub fn movers(&self) -> [Option<On>; 2] {
         [self.ends[0].mover, self.ends[1].mover]
+    }
+
+    /// Whether it's on two people, and not on one and the world or themselves.
+    pub fn joins_two(&self) -> bool {
+        matches!(self.movers(), [Some(a), Some(b)] if a.member() != b.member())
     }
 
     /// Whether any joint changes it: its ends aren't one rigid part, nor both held.
@@ -865,6 +873,45 @@ impl<R: Real> Rows<R> {
         self.aims.iter().map(|aim| aim.all_rows().len()).sum()
     }
 
+    /// The goals in full force that are within `near` metres of their place, and how far each is off it.
+    pub fn holding(&self, near: R) -> impl Iterator<Item = (&Aim<R>, R)> {
+        let off = |aim: &Aim<R>| open(&self.list[aim.rows.start..aim.rows.start + aim.place_rows()]);
+        let aims = self.aims.iter().filter(|aim| aim.weight >= R::ONE && !aim.rows.is_empty());
+        aims.map(move |aim| (aim, off(aim))).filter(move |&(_, off)| off < near)
+    }
+
+    /// Leaves of `wanted`, by row, what those [that hold](Self::holding) two people together want, and `with_others` what
+    /// the others that hold, the limits and the pairs do.
+    pub fn keep_wanted(&self, wanted: &mut [R], near: R, with_others: bool) {
+        let mut at = 0;
+        for (aim, _) in self.holding(near).filter(|(aim, _)| with_others || aim.joins_two()) {
+            wanted[at..aim.all_rows().start].fill(R::ZERO);
+            at = aim.all_rows().end;
+        }
+        let of_goals = self.of_goals();
+        wanted[at..of_goals].fill(R::ZERO);
+        if !with_others {
+            wanted[of_goals..].fill(R::ZERO);
+        }
+    }
+
+    /// Puts each limit in force that's broken and isn't, if there's room for it, and lists them in `new`.
+    pub fn take_up_broken_limits(&mut self, new: &mut Vec<u16>) {
+        new.clear();
+        for at in 0..self.list.len() {
+            let row = &mut self.list[at];
+            if row.why != Why::Limit || row.on || row.waits || !row.can_change() || row.error >= R::ZERO {
+                continue;
+            }
+            row.on = true;
+            if self.numbers() > self.most[1] {
+                self.list[at].on = false;
+            } else {
+                new.push(at as u16);
+            }
+        }
+    }
+
     /// The rows of the facing that `row` is one of, and whose joints its two ends hang from.
     #[cfg(test)]
     pub fn facing_of(&self, row: usize) -> Option<(Range<usize>, [Option<On>; 2])> {
@@ -1156,8 +1203,67 @@ impl<R: Real> Rows<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::f32::consts::PI;
+
     use sapphire_body::SegmentId;
+
+    use super::*;
+    use crate::common::{Dice, Left, Right, Scene, heap};
+    use crate::report::Room;
+    use crate::solve::Work;
+    use crate::tuning::ARM_GIVES;
+
+    /// A hand holds as firmly as its kind says, however easily its arm gives: what the arm gives more is taken out once.
+    #[test]
+    fn an_easy_arm_holds_no_softer() {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.6, PI)]);
+        let hand = scene.grip((0, "palm", Right), (1, "shoulder", Left));
+        scene.problem(1, |problem| {
+            let figures: Vec<Figure<f64>> = (problem.members.iter())
+                .map(|member| Figure::new(member, member.target.try_into().expect("a frame a segment")))
+                .collect();
+            let softness = Aim::new(hand, &problem.goals[hand], &figures).hold.softness;
+            let of_its_kind = hold(problem.goals[hand].kind).softness;
+            assert!((softness * ARM_GIVES / of_its_kind - 1.0).abs() < 1e-5, "{softness}");
+        });
+    }
+
+    /// Broken limits are taken up while there's room, also behind one that had none, and never beyond it.
+    #[test]
+    fn broken_limits_are_taken_up_as_far_as_they_fit() {
+        let scene = heap(&mut Dice(4), 3, 0.5, 0.1);
+        let mut work = Work::<f64>::new(Room::EIGHT);
+        scene.problem(1, |problem| work.solve(problem)).expect("it's solved");
+        let rows = &mut work.rows;
+        let put_off = |rows: &mut Rows<f64>| {
+            for row in &mut rows.list {
+                (row.on, row.waits) = (row.why != Why::Limit && row.can_change(), false);
+                if row.why == Why::Limit {
+                    row.error = -0.1;
+                }
+            }
+        };
+        let (mut new, mut left_out) = (Vec::new(), 0);
+        put_off(rows);
+        let bare = rows.numbers();
+        rows.take_up_broken_limits(&mut new);
+        let (all, whole) = (new.len(), rows.numbers());
+        for room in bare..whole {
+            rows.most[1] = room;
+            put_off(rows);
+            rows.take_up_broken_limits(&mut new);
+            assert!(rows.numbers() <= room, "{} numbers in a room of {room}", rows.numbers());
+            left_out += all - new.len();
+            for at in 0..rows.list.len() {
+                if rows.list[at].why == Why::Limit && !rows.list[at].on && rows.list[at].can_change() {
+                    rows.list[at].on = true;
+                    assert!(rows.numbers() > room, "row {at} would have had room in {room}");
+                    rows.list[at].on = false;
+                }
+            }
+        }
+        assert!(all > 5 && left_out > 100, "of {all} limits {left_out} were left out in all");
+    }
 
     #[test]
     fn a_leg_is_its_thigh_shin_and_foot() {

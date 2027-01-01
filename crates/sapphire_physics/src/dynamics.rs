@@ -7,7 +7,7 @@
 //! - **It solves** contacts, joints and their limits, in fixed steps the caller asks for ([`Figure::step`]). Parts meet
 //!   the ground and each other, but not a part they're jointed to, nor one they overlap in the pose they're made in.
 //! - **It doesn't** damp, drive or put anything to sleep. The caller has every part's velocity between steps, and
-//!   changes it as it likes: [`damp_joint`], [`pull`] and [`strike`] are for that.
+//!   changes it as it likes: [`damp_joint`], [`ease`], [`pull`] and [`strike`] are for that.
 //! - **Parts and joints have places.** One may stand empty, so that somebody can go and no other part's number changes.
 //! - **Nothing allocates** after [`Figure::new`] or [`Figure::with_room`] (rule R6): not a start, new ground, new limits
 //!   or a step.
@@ -19,7 +19,9 @@ mod drive;
 
 use glam::{Quat, Vec3};
 
-pub use drive::{Pull, damp_joint, pull, strike};
+pub use drive::{
+    Hung, Near, Pull, carried, damp_joint, damp_joints, ease, is_back, off_target, pull, strike,
+};
 
 use crate::native::figure::NativeFigure;
 use crate::shape::Shape;
@@ -127,6 +129,10 @@ pub struct FigureDesc<'a> {
     pub restitution: f32,
     /// How far two shapes may stay inside each other, in metres: what keeps a resting contact from flickering.
     pub overlap: f32,
+    /// How fast two that wait until they're clear of each other are moved apart, in m/s, 0 to 10. Two wait that
+    /// [`Figure::set_apart`] no longer has, and above 0 those too that are in each other as it starts. With 0 those meet at
+    /// once and are thrown apart, and whoever waits is left to move by itself.
+    pub parting: f32,
     /// The fastest a part moves, in m/s, and turns, in rad/s.
     pub max_speed: f32,
     pub max_spin: f32,
@@ -207,6 +213,10 @@ pub struct FigureStep<'a> {
     pub seconds: f32,
     pub gravity: Vec3,
     /// How many times the solver goes over the velocities, 2 to 32, and then over what's still apart, at most 32.
+    ///
+    /// The second is at least 12 while a joint stands more than 3° past its limit as the step begins, since a body's weight
+    /// can hold one there against fewer. That's for everybody who hangs together with it, by joints and touches, and for
+    /// nobody who lies apart. How they stand decides, and nothing is kept from one step to the next.
     pub velocity_passes: u32,
     pub position_passes: u32,
     /// The parts that are led, by rising number. The others fall.
@@ -276,6 +286,10 @@ pub struct FigureWork {
     pub touching: PartSet,
     /// Pairs of surfaces that met, the figure's own among them.
     pub contacts: u32,
+    /// Its joints, once for each pass over what's still apart that one took.
+    pub joint_passes: u32,
+    /// Pairs that would have met but waited, since they weren't clear of each other yet.
+    pub waiting: u32,
     /// Whether more met than there was room for, and some were left out.
     pub overflowed: bool,
     /// The most of the step's own memory it used, and what there is, in bytes.
@@ -317,7 +331,8 @@ impl Figure {
         Ok(Self { native: NativeFigure::new(room, desc, rest)? })
     }
 
-    /// Starts it afresh from `states`. `desc` is what it has now, in the same places, though perhaps of other sizes.
+    /// Starts it afresh from `states`. `desc` is what it has now, in the same places, though perhaps of other sizes. Two that
+    /// are in each other meet as [`FigureDesc::parting`] says.
     pub fn start(&mut self, desc: &FigureDesc<'_>, states: &[PartState]) -> Result<(), FigureError> {
         self.native.start(desc, states)
     }

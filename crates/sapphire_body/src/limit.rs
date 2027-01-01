@@ -11,6 +11,7 @@
 
 use std::f64::consts::PI;
 
+use sapphire_math::det::{max, min, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::glam::{DQuat, DVec3};
 use sapphire_math::{Quat, Vec3};
 
@@ -389,11 +390,58 @@ impl JointLimit {
         }
         wider
     }
+
+    /// It, letting its joint go wherever `other` does too: for whoever goes from one pose to another, with a limit widened
+    /// to each. They're one joint's, so of one kind and about the same axes.
+    #[must_use]
+    pub fn either(self, other: &Self) -> Self {
+        let wider = |[a, b]: [f32; 2], [c, d]: [f32; 2]| [min(a, c), max(b, d)];
+        let mut both = self;
+        match (&mut both, other) {
+            (
+                Self::SwingTwist { swing, twist, .. },
+                Self::SwingTwist { swing: swings, twist: twists, .. },
+            )
+            | (Self::Wrist { swing, twist, .. }, Self::Wrist { swing: swings, twist: twists, .. }) => {
+                let ([a, b, c, d], [e, f, g, h]) = (*swing, *swings);
+                let ([a, b], [c, d]) = (wider([a, b], [e, f]), wider([c, d], [g, h]));
+                (*swing, *twist) = ([a, b, c, d], wider(*twist, *twists));
+            }
+            (
+                Self::Hinge { range, slack, turn, .. },
+                Self::Hinge { range: ranges, slack: slacks, turn: turns, .. },
+            ) => {
+                (*range, *slack, *turn) =
+                    (wider(*range, *ranges), max(*slack, *slacks), wider(*turn, *turns));
+            }
+            _ => debug_assert!(matches!((self, other), (Self::Free, Self::Free)), "{self:?} and {other:?}"),
+        }
+        both
+    }
+
+    /// The two axes it's measured about: the one it twists about and the one it swings about, or a hinge's own and the one
+    /// along its segment. Each as the segment has it that this one hangs from, by the turn `seat`
+    /// ([`Link::seat`](crate::Link::seat)), and then as this one has it. Where the joint reads 0 the two are one. None where
+    /// it turns freely.
+    #[must_use]
+    pub fn axes(&self, seat: Quat) -> Option<[[Vec3; 2]; 2]> {
+        let (Self::SwingTwist { twist_axis: one, swing_axis: other, reference, .. }
+        | Self::Wrist { twist_axis: one, swing_axis: other, reference, .. }
+        | Self::Hinge { axis: one, along: other, reference, .. }) = *self
+        else {
+            return None;
+        };
+        let reads_0 = quat_normalize(quat_mul(seat, Quat::from_array(reference)));
+        Some([one, other].map(|axis| {
+            let own = Vec3::from(axis);
+            [quat_rotate(reads_0, own), own]
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize};
+    use sapphire_math::det::quat_from_axis_angle;
 
     use super::*;
     use crate::profile::limit_holds;
@@ -452,6 +500,57 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    /// Each bound is the wider of the two's, whichever limit is asked, and nothing else changes.
+    #[test]
+    fn a_limit_of_two_poses_goes_wherever_either_does() {
+        let mut others = [BALL, WRIST, HINGE];
+        for other in &mut others {
+            match other {
+                JointLimit::SwingTwist { swing, twist, .. } | JointLimit::Wrist { swing, twist, .. } => {
+                    (*swing, *twist) = ([-0.7, 0.6, -0.1, 0.9], [-0.2, 1.8]);
+                }
+                JointLimit::Hinge { range, slack, turn, .. } => {
+                    (*range, *slack, *turn) = ([-0.3, 2.0], 0.2, [-0.9, 0.4]);
+                }
+                JointLimit::Free => unreachable!(),
+            }
+        }
+        for (limit, other) in [BALL, WRIST, HINGE].into_iter().zip(others) {
+            let mut wanted = limit;
+            match &mut wanted {
+                JointLimit::SwingTwist { swing, twist, .. } | JointLimit::Wrist { swing, twist, .. } => {
+                    (*swing, *twist) = ([-0.7, 1.0, -0.5, 0.9], [twist[0], 1.8]);
+                }
+                JointLimit::Hinge { range, slack, turn, .. } => {
+                    (*range, *slack, *turn) = ([-0.3, 2.6], 0.2, [-0.9, 0.9]);
+                }
+                JointLimit::Free => unreachable!(),
+            }
+            assert_eq!((limit.either(&other), other.either(&limit)), (wanted, wanted));
+            assert_eq!(limit.either(&limit), limit);
+        }
+        assert_eq!(JointLimit::Free.either(&JointLimit::Free), JointLimit::Free);
+    }
+
+    /// The segment turned as its limit reads 0 has both axes where the one above has them, however it's seated there.
+    #[test]
+    fn a_limits_axes_are_one_where_its_joint_reads_0() {
+        let seat = quat_normalize(Quat::from_xyzw(0.3, -0.2, 0.5, 0.7));
+        for (limit, axes) in
+            [(BALL, [Vec3::Y, Vec3::X]), (WRIST, [Vec3::Y, Vec3::X]), (HINGE, [Vec3::Z, Vec3::Y])]
+        {
+            let q = Quat::from_array(REFERENCE);
+            let found = read(&limit, q, 0.0);
+            assert!([found.swing[0], found.swing[1], found.twist].into_iter().all(|part| near(part, 0.0)));
+            for ([above, own], axis) in limit.axes(seat).expect("it has axes").into_iter().zip(axes) {
+                assert_eq!(own, axis);
+                let there = quat_rotate(quat_mul(seat, q), own);
+                assert!((above - there).length() < 1e-6, "{above} and {there}");
+            }
+        }
+        assert_eq!(JointLimit::Free.axes(seat), None);
     }
 
     #[test]

@@ -5296,7 +5296,7 @@
           "side": 1.5,
           "extra": 0.0,
           "tail": 1.0,
-          "lead_work": "Pin the I2 binding, Springs fixture, D2's group world and its pushes. Build 19-segment drives, body modes, recoil and impact routing.",
+          "lead_work": "Pin the I2 binding, Springs fixture, D2's group world and its pushes. Build 19-segment drives, what holds, recoil and impact routing.",
           "side_work": "Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room.",
           "extra_work": "-",
           "merge_check": "Join both steps. Force a full group, one contact more than there is room for, and a seat that somebody new takes. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11."
@@ -22783,8 +22783,8 @@
         "ED14"
       ],
       "record": "m7-plan.md#pkg-d5",
-      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and waits for that one. It needs nothing of `D3`, though the graph still requires it. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, 4 `BodyMode`s (`±30 mm` `SpringAnchored`), `StrengthProfile`, once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
-      "done_when": "`G6` holds, recovery <1° in 30 ticks, supine recoil avoids bed slide, and sim digests match. `1/N` joins them with the solver's [second thread](#physics-now). **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives.",
+      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and waits for that one. It needs nothing of `D3`, though the graph still requires it. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, [what holds led and every other segment pulled by its own strength](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#segment-drives), once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
+      "done_when": "`G6` holds, whoever is hit while their clip plays is under 5 mm and 1° off it after 24, 30 and 36 ticks (light, medium, heavy), supine recoil avoids bed slide, and sim digests match. `1/N` joins them with the solver's [second thread](#physics-now). **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives.",
       "verification_and_fallback": "Test pose order, masked drives, limp, hitstop, and 0–4 tick catch-up against single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else (`<=30 mm` pelvis). Its ticks go between the last two quiet poses. Fallback: serial step or `R3.mobile` Springs. **Recovery** Refuse the group before stepping if any bound exceeds its reservation. [S1](m7-integration.md#work-d5)",
       "original_days": 3.0,
       "build_days": 1.0,
@@ -23145,7 +23145,7 @@
         "I3"
       ],
       "record": "m7-plan.md#pkg-i4",
-      "specification": "**Coupled kinematic core.** One solve for all of a group's members, in `sapphire_contact_solver` (L3, which names only the two data crates `sapphire_body` and `sapphire_contact` and the maths). [D1 §3.2](subsystems/01-character-and-physics/m7-d1-contact-posing.md) says what it does and what of it is built: contacts, limits, keeping bodies apart, starts and lanes. What's left for `I8` is around the solve, not in it. Its own memory is `220 KiB` for eight members, `171 KiB` for six and `125 KiB` for four, more than was planned. Posture is outside it. Allocate `I4`/`I18`/`Q`/`R13` scratch strictly inside `PresContactTransient`, one group at a time, its ghosts among them (`206.9/166.2 KiB` DH-DL/MH-ML; [m7-capacity.md](m7-capacity.md)), keeping Group Scratch Jolt-exclusive (`512 KiB` per physical group, none on ML). Its time isn't measured. The aim is `S9`'s `12.0 µs` a member. [Active 10.5 owner-days](m7-delivery.md#job-i4). **Integration** Accumulate root and raw helper rotations before folding, bounding vector stretch and capsule-offset motion with segment rotation. Restrict parallelogram tests to translation in fixed box frames. A step turns a ball joint by a normalized Cayley turn in its parent's axes, before the turn it had, and adds to a hinge's angle. A pose has no timestep, so softness isn't scaled by one.",
+      "specification": "**Coupled kinematic core.** One solve for all of a group's members, in `sapphire_contact_solver` (L3, which names only the two data crates `sapphire_body` and `sapphire_contact` and the maths). [D1 §3.2](subsystems/01-character-and-physics/m7-d1-contact-posing.md) says what it does and what of it is built: contacts, limits, keeping bodies apart, starts and lanes. What's left for `I8` is around the solve, not in it. Its own memory is `220 KiB` for eight members, `171 KiB` for six and `125 KiB` for four, more than was planned. Posture is outside it. Allocate `I4`/`I18`/`Q`/`R13` scratch strictly inside `PresContactTransient`, one group at a time, its ghosts among them (`205.2/163.7 KiB` DH-DL/MH-ML; [m7-capacity.md](m7-capacity.md)), keeping Group Scratch Jolt-exclusive (`512 KiB` per physical group, none on ML). Its time isn't measured. The aim is `S9`'s `12.0 µs` a member. [Active 10.5 owner-days](m7-delivery.md#job-i4). **Integration** Accumulate root and raw helper rotations before folding, bounding vector stretch and capsule-offset motion with segment rotation. Restrict parallelogram tests to translation in fixed box frames. A step turns a ball joint by a normalized Cayley turn in its parent's axes, before the turn it had, and adds to a hinge's angle. A pose has no timestep, so softness isn't scaled by one.",
       "done_when": "`contact-pair-standing`, self-touch, overflow, and multi-worker `G2` determinism pass geometric gates. **Regression** Check cancelling helpers and transverse motion against peak chord deviation. Hold every bit to the same code with a number that's never in lanes. Require starts of another body refused, full overflow checks for complementarity and, once a solve has settled, equilibrium below 0.05 mm and limits below 0.05°.",
       "verification_and_fallback": "Check self-touch, preflight rejection of 257 mandatory pairs, streaming the 257th automatic hard pair, starts dropped on cuts/gen-bumps, a settled answer vs one run on until nothing moves, and 250 mm correction across workers. Fallback: none behind it. A solve that gives up hands out its last pose and says so. **Recovery** Serialize conflicts, cold-start ambiguous rows and report unresolved constraints when iterations run out. [S1, S118](m7-integration.md#work-i4)",
       "original_days": 3.5,
@@ -23229,8 +23229,8 @@
         "I5"
       ],
       "record": "m7-plan.md#pkg-i6",
-      "specification": "**Stage API, grips & pose passes.** Open `I5`'s `create_group`, the only way to make a group, to the game and to scenes (`Q4`), with membership, single contacts, unified `ContactKey` (`ContactKind::Grip`, `u16` tick ramps across `D1`–`D3`) `set_grip`, `BeforeSolve`, `AfterSolve`. Bind the acting endpoint to its cooked effector slot. Refuse in `add_contact` a mandatory contact that `ContactSet` would refuse the whole batch for, so one bad call cannot hold up its group. Compare it with every mandatory contact asked for, not only those in force. Refuse in `update_contact` a change the set would leave out as `Changed` (its ends, kind, acting end or break settings): that takes a new generation. Never reuse a number that is still in force. Give a newer request by the same hand the higher priority, or the lower number decides. When a grip breaks, withdraw every request for it, or the scene’s identical one takes hold. Freeze one break owner per tick (K at Off/Springs, D6 at Bodies). Carry one consecutive overload count per `ContactKey` across switches and emit one `ContactEvent::Broken` at commit, in the one list of events that cues, the report (`I7`) and the game all read. [Active 3.0 owner-days](m7-delivery.md#job-i6). **Integration** Compare both final socket and local-offset compositions against one world trajectory at the handoff and each neighboring sample. Check one-sided linear and angular rates over actual elapsed time with separate discontinuity witnesses.",
-      "done_when": "game crate creates a group and breaks a grip across a level swap in `break_ticks` (one or two consecutive overloads) without solver code. **Regression** Inject equal switch poses with a wrong tangent and require rejection. Exercise live playback without a certified continuation and verify no unreleased choice is read.",
+      "specification": "**Holds & grips.** `Scene::hold` begins a hold and `Scene::let_go` ends it: the only way in, for the game and for scenes (`Q4`). Nobody outside the stage sees a group, a member, a contact's number or a generation. The hold's name stands for a description of who takes whom by which anchors, with `u16` tick ramps across `D1`–`D3` and each acting endpoint bound to its cooked effector slot. It lasts until somebody ends it, one of its people is torn out, or it breaks. If a hand can't reach, the hold opens, waits and is tried again by itself. The newest has a hand that two of them want, the game's before a scene's. No hold asks for a mandatory contact, so nothing that's asked for can hold up its group. A grip that breaks ends its hold, and nobody asks for that one again. Freeze one break owner per tick (K at Off/Springs, D6 at Bodies). Carry one consecutive overload count per `ContactKey` across switches and emit one `ContactEvent::Broken` at commit, in the one list of events that cues, the report (`I7`) and the game all read. [Active 3.0 owner-days](m7-delivery.md#job-i6). **Integration** Compare both final socket and local-offset compositions against one world trajectory at the handoff and each neighboring sample. Check one-sided linear and angular rates over actual elapsed time with separate discontinuity witnesses.",
+      "done_when": "game crate has two characters take hold of each other and breaks a grip across a level swap in `break_ticks` (one or two consecutive overloads) without solver code. **Regression** Inject equal switch poses with a wrong tangent and require rejection. Exercise live playback without a certified continuation and verify no unreleased choice is read.",
       "verification_and_fallback": "Break grip during level swap (incl. catch-up) checking single emission in ≤2 ticks. Use sourced fixtures until D6 joins at I11. Missing Bodies loads fail the candidate, never changing break owner mid-tick. **Recovery** Keep a revalidated outgoing attachment or refuse the switch. [S11](m7-integration.md#work-i6)",
       "original_days": 0.5,
       "build_days": 1.5,
@@ -23872,7 +23872,7 @@
         "I5"
       ],
       "record": "m7-plan.md#pkg-q4",
-      "specification": "**Stage instances.** Pool generational scene handles; `check_scene` rejects tick-posed members, unaffordable clips, and bad props; `start_scene` atomically reserves cast, working set, group, events, and exit. It makes the group through `I6`'s `create_group`, on a fixture until that lands and live at `I11`. Provide `stop_scene`, per-tick effects, `SceneStats`, and opt-in `ClipOnly` within slot and solved-member caps. Join Q3 and I4 here: a role's joints become segments (`Body::segments_from_joints`), which the solver takes. [Active 9.0 owner-days](m7-delivery.md#job-q4). **Integration** Run every owed step through the single writer with 16 retained ground-first contacts per lease and one non-growing 40 KiB update span per lane. Drain deferred events and audio retirements before empty-span acknowledgment. Conclude scenes and gather cameras once per display. Keep Stage attachment changes separate from confirmed inventory transfers.",
+      "specification": "**Stage instances.** Pool generational scene handles; `check_scene` rejects tick-posed members, unaffordable clips, and bad props; `start_scene` atomically reserves cast, working set, group, events, and exit. Its people hold each other through `I6`'s `Scene::hold`, on a fixture until that lands and live at `I11`. Provide `stop_scene`, per-tick effects, `SceneStats`, and opt-in `ClipOnly` within slot and solved-member caps. Join Q3 and I4 here: a role's joints become segments (`Body::segments_from_joints`), which the solver takes. [Active 9.0 owner-days](m7-delivery.md#job-q4). **Integration** Run every owed step through the single writer with 16 retained ground-first contacts per lease and one non-growing 40 KiB update span per lane. Drain deferred events and audio retirements before empty-span acknowledgment. Conclude scenes and gather cameras once per display. Keep Stage attachment changes separate from confirmed inventory transfers.",
       "done_when": "sample starts/stops a pair, handles overflow, and leaks zero reservations. **Regression** Replay every restore cut with one to four owed ticks. Use Q4's own fixtures. The inn cup's custody and socket are `AK6`'s. Require zero Stage inventory writes, no duplication, paused voices and zero-time cuts on lost grants.",
       "verification_and_fallback": "Fail final reservation, reuse slot, and verify stale commands/tick-posed bodies fail cleanly. Fallback: atomic rollback of partial reservations. **Recovery** Suppress stale display and resume from a verified checkpoint under fresh authority. [S10](m7-integration.md#work-q4)",
       "original_days": 3.0,
@@ -24599,7 +24599,7 @@
         "R3.mobile"
       ],
       "record": "m7-plan.md#pkg-r3",
-      "specification": "**12-bone response spring chain.** Ship `R3.mobile` before I11 with D5 (A8 adaptation, tick-stamped kicks, cap-loss handoff, basic ML/ungated-MH recoil); finish per-joint delay, scene impact calibration, `apply_impulse`, contact kicks, and `StrengthProfile`/`ResponseLevel` in M7-B1. [Active 10.5 owner-days](m7-delivery.md#job-r3). **Integration** Precompute deterministic fixed-goal spring limits and compose bounded kicks once at step six. Screen up to 32 authorized ferry variants in order against released input and current revisions. On prescribed level turns cancel the growing solution, transfer three quarters over six ticks and verify continuous friction, swing clearance and opposite deck reactions.",
+      "specification": "**12-bone response spring chain.** Ship `R3.mobile` before I11 with D5 (A8 adaptation, tick-stamped kicks, cap-loss handoff, basic ML/ungated-MH recoil); finish per-joint delay, scene impact calibration, `apply_impulse`, contact kicks and `ResponseLevel` in M7-B1. [Active 10.5 owner-days](m7-delivery.md#job-r3). **Integration** Precompute deterministic fixed-goal spring limits and compose bounded kicks once at step six. Screen up to 32 authorized ferry variants in order against released input and current revisions. On prescribed level turns cancel the growing solution, transfer three quarters over six ticks and verify continuous friction, swing clearance and opposite deck reactions.",
       "done_when": "A8 goldens hold, hitstop freezes, recovery <1° in 30 ticks, phone ≤0.02 ms. **Regression** Test zero and near-critical damping at 15–120 Hz, including a 12 Hz profile at 30 Hz. Mirror the ferry, distinguish the failed 170 mm plant from the valid (240, 40) mm plant, reject the .185 inter-join slip and unresolved friction, and check both pins below 149 µm through k+21 after six increments.",
       "verification_and_fallback": "Switch modes mid-kick over 4 owed ticks: single kick routing, exact hitstop freeze, <1° recovery in 30 ticks. **Recovery** Skip invalid variants without inventing a kick, fall or steering decision. [S12, S121](m7-integration.md#work-r3)",
       "original_days": 3.0,
@@ -38775,7 +38775,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L374"
+        "L382"
       ],
       "scenarios": {
         "S1": [
@@ -38848,7 +38848,7 @@
       ],
       "groups": [],
       "passages": [
-        "L374"
+        "L382"
       ],
       "scenarios": {
         "S1": [
@@ -38872,8 +38872,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L374",
-        "L379"
+        "L382",
+        "L387"
       ],
       "scenarios": {
         "S1": [
@@ -38900,8 +38900,8 @@
       ],
       "groups": [],
       "passages": [
-        "L379",
-        "L395"
+        "L387",
+        "L403"
       ],
       "scenarios": {
         "S12": [
@@ -38956,9 +38956,9 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L158",
-        "L307",
-        "L362"
+        "L159",
+        "L293",
+        "L348"
       ],
       "scenarios": {
         "S9": [
@@ -38987,10 +38987,10 @@
       ],
       "groups": [],
       "passages": [
-        "L151",
-        "L158",
-        "L160",
-        "L362"
+        "L152",
+        "L159",
+        "L161",
+        "L348"
       ],
       "scenarios": {
         "S1": [
@@ -39018,7 +39018,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L307"
+        "L293"
       ],
       "scenarios": {
         "S10": [
@@ -39049,7 +39049,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L123"
+        "L124"
       ],
       "scenarios": {
         "S11": [
@@ -39085,8 +39085,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L124",
-        "L160"
+        "L125",
+        "L161"
       ],
       "scenarios": {
         "S1": [
@@ -39110,7 +39110,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L177"
+        "L178"
       ],
       "scenarios": {
         "S5": [
@@ -39136,11 +39136,11 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L151",
-        "L158",
-        "L160",
-        "L307",
-        "L350"
+        "L152",
+        "L159",
+        "L161",
+        "L293",
+        "L336"
       ],
       "scenarios": {
         "S1": [
@@ -39166,10 +39166,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L151",
-        "L186",
-        "L188-L190",
-        "L307"
+        "L152",
+        "L187",
+        "L189-L191",
+        "L293"
       ],
       "scenarios": {
         "S4": [
@@ -39199,7 +39199,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L151"
+        "L152"
       ],
       "scenarios": {
         "S14": [
@@ -39566,8 +39566,8 @@
       "groups": [],
       "passages": [
         "L10",
-        "L74",
-        "L207"
+        "L67",
+        "L200"
       ],
       "scenarios": {
         "S7": [
@@ -39593,8 +39593,8 @@
       ],
       "groups": [],
       "passages": [
-        "L178",
-        "L197-L198"
+        "L171",
+        "L190-L191"
       ],
       "scenarios": {
         "S12": [
@@ -39628,8 +39628,8 @@
       "groups": [],
       "passages": [
         "L10",
-        "L72",
-        "L329-L348"
+        "L65",
+        "L321-L340"
       ],
       "scenarios": {
         "S12": [
@@ -39657,10 +39657,10 @@
       "groups": [],
       "passages": [
         "L10",
-        "L194-L195",
-        "L197-L205",
-        "L207",
-        "L478"
+        "L187-L188",
+        "L190-L198",
+        "L200",
+        "L470"
       ],
       "scenarios": {
         "S12": [
@@ -39684,10 +39684,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L200-L201",
-        "L204",
-        "L207",
-        "L229"
+        "L193-L194",
+        "L197",
+        "L200",
+        "L222"
       ],
       "scenarios": {
         "S12": [
@@ -39713,13 +39713,13 @@
       "groups": [],
       "passages": [
         "L10",
-        "L194-L195",
-        "L197-L205",
+        "L187-L188",
+        "L190-L198",
+        "L200",
+        "L205",
         "L207",
-        "L212",
-        "L214",
-        "L229",
-        "L478"
+        "L222",
+        "L470"
       ],
       "scenarios": {
         "S12": [
@@ -39739,10 +39739,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L205",
-        "L207",
-        "L229",
-        "L478"
+        "L198",
+        "L200",
+        "L222",
+        "L470"
       ],
       "scenarios": {
         "S12": [
@@ -39764,11 +39764,11 @@
       "timings": [],
       "groups": [],
       "passages": [
+        "L198",
+        "L200",
         "L205",
-        "L207",
-        "L212",
-        "L229",
-        "L478"
+        "L222",
+        "L470"
       ],
       "scenarios": {
         "S3": [
@@ -49313,7 +49313,7 @@
         "D6",
         "D7"
       ],
-      "limits": "**Stop** `>0.24/0.17 ms` `DH`/`DL` rigid stress, `>5 mm` grip, `>1.5 mm` kiss/pelvis push-out, `>2 mm` core pierce, `>2 mm/s` RMS jitter, or 10-min blow-up (`≤0.18/0.13 ms` release). Qualify conditioning (`I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`), the ten minutes with `LargeIslandSplitter` on and off (`1/2/3/4/8`-worker parity [comes with the workers](m7-plan.md#physics-now)), ragdolls that fall as before to the bit in the world they share with a group, `GroupPhysicsWorld` (exclusive `GroupScratch <= 512 KiB` [`441.09 KiB` budget; `298,240 B` measured on real Jolt 5.7.0 with six ragdolls, one soft body and the splitter on, [`J6`](tools/jolt_v2/README.md)] strictly separated from `GroupPersistent` [`~237 KiB` = `15`p in `PersPhys`, incl. `23,552 B` leaf-hashed tap + `1,749 B` `SoftContactPairOverride`]). The spike's soft mattress and its substep-fused passive compliant XPBD (`ΔE ≤ 0`) come with package [`D7`](m7-plan.md#pkg-d7), under these same lines. Publish six-ragdoll stress and actual `DL` cap runs separately.",
+      "limits": "**Stop** `>0.24/0.17 ms` `DH`/`DL` rigid stress, `>5 mm` grip, `>1.5 mm` kiss/pelvis push-out, `>2 mm` core pierce, `>2 mm/s` RMS jitter, or 10-min blow-up (`≤0.18/0.13 ms` release). Qualify conditioning (`I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`), the ten minutes with `LargeIslandSplitter` on and off (`1/2/3/4/8`-worker parity [comes with the workers](m7-plan.md#physics-now)), ragdolls that fall as before to the bit in the world they share with a group, `GroupPhysicsWorld` (exclusive `GroupScratch <= 512 KiB` [`441.09 KiB` budget; `298,240 B` measured on real Jolt 5.7.0 with six ragdolls, one soft body and the splitter on, [`J6`](tools/jolt_v2/README.md)] strictly separated from `GroupPersistent` [`~237 KiB` = `15`p in `PersPhys`, incl. `23,552 B` for the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) + `1,749 B` `SoftContactPairOverride`]). The spike's soft mattress and its substep-fused passive compliant XPBD (`ΔE ≤ 0`) come with package [`D7`](m7-plan.md#pkg-d7), under these same lines. Publish six-ragdoll stress and actual `DL` cap runs separately.",
       "recovery": "Tune controls and effective masses on unchanged fixture; resolve any body-count cut separately."
     },
     "I1": {
@@ -57667,8 +57667,8 @@
       ],
       "owner_delays": {},
       "due": "A, B, C, E, J, P, Q, R",
-      "fixture": "Match M6 feet and COM, shallow graze, one-skin wall and peer stops (x = 0.69 and 0.39 m), final sweep remainder, climb and low stair without double snap. Test sensor-only ground over void, moving trigger over solid ground and both after restore. Run [`physics_bench`](#query-bench) at p95 `≤100 µs` per crowd and round on Jolt `5.7.0` (3-pt `patches.lock`), 1,000 allocation-free steps under `SIM_STEP_ALLOC_GUARD` with pre-committed Jolt pools + `TLS_JPH_ARENA_SCOPE` (`0` trips), `LargeIslandSplitter` off, a pile of 256 bodies all awake, timed and soaked, the admitted ML 24/25 boundary, `DefaultFloats` held by whoever computes for the simulation, `xtask check-fused`, and ARM64↔x86-64 digests. Run the [inherited query controls](tools/jolt/geometry/overlap_m6.rs), including the 10 mm corner contact, centered exit normal, touching versus penetrating cases and an inert third collider that flips the first hit while sorted lists remain stable. Check the same-pose split between deepest 2 and cast 1 after restore, bypass and topology replacement. Use the [one-box differential](tools/jolt/sharp/README.md) for both cast modes, the 2.728 mm gap and the 25 mm exit. These controls say what M6 answers. Shipping queries need true geometry and answers that an inert collider, a restore or a bypass does not change. Check them and the mover against the frozen M6 suite covering Sapphire milestones 1–6 under the [marks for native queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) (rerun at `M7-B` w/ `D9`/`I13`); verify 4-plane `HST-Actor` and, once something [parks a layer](m7-plan.md#after-m7-a), `LAYER_TIER2_PARKED` on a separate 1,000-body stress world. With the `D2` group compare two distinct children striking a plane with equal normals. Disable manifold reduction for attributable bodies and preserve both IDs under cache reuse. Test the 512/513 pair and constraint boundaries, every earlier capacity failure and the impulse tap limit. Reject overflow before publishing. **With the solver's [first second thread](m7-plan.md#physics-now), not at A:** compare serial and split contact cache allocations, including a one-pair first block, and require the certified bound or pre-admitted common serial path. Run `sapphire_jobs v2` (`X = 0.90/1.40 µs`) with four `192 KiB` sweep spans and `1/2/3/4/8`-worker `G2` parity. Run `W→SF1→SF2` with joined span publication (`SF` `6.2–13.0 µs`), `BP_SLEEPING` and the `static_bp_epoch` oracle when each comes. For broadphase patch (b) verify the canonical portable C++17 lock-free `std::atomic<uint64>` circular `BodyPair` ring (exact pair coverage at any inline share, zero TSan reports without suppressions, [memory orders](tools/jolt/queue/README.md#memory-orders) with their relaxed control, delayed reader & early drain). The retired linear-cap `Q=1,024, W=8` case (`128` queued / `8,064` inline) is a model in `test_m7_physics.py`, not a native test. The caps and the stress of Jolt's own controller are in [S20](#checks-s20), for `M6`. Verify 1/8-worker wrapper drain, same-slot rebind and replay identity. For an [exact restore](subsystems/05-ux-studio-and-liveops/m7-d40-desktop-scaling-coop-liveops.md#restore-order) of a running world, [with `NW2`](m7-plan.md#physics-now), save and restore in every tick, on as many workers as the solver then has: characters among exact ties, wheels on plates of equal height with each wheel tester (`VehicleCollisionTesterSapphire` with the tile path on and off, from `M3`), `LinearCast` bolts between equal crates, and queries beside widened boxes. Stock Jolt must differ, the four parts of patch (a) must give `0` differences, and leaving out any one part must be found. Test the body and contact limits of each row of the [world limits](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#world-limits) at the limit and one above. Require the core allocator and replay tests at `M7-A`, then repeat parity, cost, overflow, restore (from `NW2` on) and ordered `WorldChangeSet` tests before enabling each live producer or consumer. Start with fixtures for missing channels. Use streamed `M2` geometry (with `QbvhWindow128 + QbvhWindowTag24` if `M2` [brings it](m7-plan.md#physics-now)), `M5` supports and `M9` debris at C, WL4/WL5/WL12 at E, AI1/AI2 navigation at J, WS2 at P, WK0 and FD0/FD1 Channel 6 at Q, and `BS2 v2` carves at R ([D7](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md)). At `I11` run a group at 2×, a frame that owes more than four ticks and an empty redraw. The `D3 → I5` receipt path, its 2+2 drain and reader stall come with the [confirmed-prefix reader](m7-plan.md#after-m7-a). With [`NW2`](m7-plan.md#physics-now) require the [solo 6/2/12 round trip](m7-architecture.md#replay-and-recovery), and that recordings that play the same are stamped and not recorded again. Reject crossed version tuples, wraparound, an unfinalized suffix and a changed command at a zero-step control. Repeat on that phase's signed build. At A compare shipped Warrior, complete, chestless and overridden rigs through `I2/D4/D5` handoff and mobile recook. Require one write per driven joint, correct fixed frames, no changed G1 bytes and [mass and first-moment preservation](tools/jolt/rig/README.md) under `I_min >= 0.500001 * I_max` inertia eigenvalue conditioning (retiring `Stabilize()+ScaleToMass()`). Test lock residual and flexed-wrist support separately. Compare the [native fixture](tools/jolt/queue/README.md) on both sides of the cache limits and the [controller differential](tools/jolt/controller/README.md) on every replay. Test one producing batch of 16 movers with 64 overlapping static AABBs apiece but no physical hits, P=Q=1,024: verify the canonical portable circular `BodyPair` ring (all `1,024` pairs processed once, queued or inline, and `1,024` empty cached pairs). At A verify [the joined first build](m7-plan.md#first-shipping-build). Recheck inherited scripts and diagnostic exclusions at I11. Inject a crossed condition companion and independent native and managed capture regressions. Reject a changed I2 map or mass revision before releasing D4. <a id=\"checks-s17\"></a>**Package checks** [D0](m7-integration.md#work-d0) · [D1](m7-integration.md#work-d1) · [D3](m7-integration.md#work-d3) · [D9](m7-integration.md#work-d9) · [AI1](m7-integration.md#work-ai1) · [ED12](m7-integration.md#work-ed12) · [ED13](m7-integration.md#work-ed13) · [ED14](m7-integration.md#work-ed14)",
-      "checks": "Match M6 feet and COM, shallow graze, one-skin wall and peer stops (x = 0.69 and 0.39 m), final sweep remainder, climb and low stair without double snap. Test sensor-only ground over void, moving trigger over solid ground and both after restore. Run [`physics_bench`](#query-bench) at p95 `≤100 µs` per crowd and round on Jolt `5.7.0` (3-pt `patches.lock`), 1,000 allocation-free steps under `SIM_STEP_ALLOC_GUARD` with pre-committed Jolt pools + `TLS_JPH_ARENA_SCOPE` (`0` trips), `LargeIslandSplitter` off, a pile of 256 bodies all awake, timed and soaked, the admitted ML 24/25 boundary, `DefaultFloats` held by whoever computes for the simulation, `xtask check-fused`, and ARM64↔x86-64 digests. Run the [inherited query controls](tools/jolt/geometry/overlap_m6.rs), including the 10 mm corner contact, centered exit normal, touching versus penetrating cases and an inert third collider that flips the first hit while sorted lists remain stable. Check the same-pose split between deepest 2 and cast 1 after restore, bypass and topology replacement. Use the [one-box differential](tools/jolt/sharp/README.md) for both cast modes, the 2.728 mm gap and the 25 mm exit. These controls say what M6 answers. Shipping queries need true geometry and answers that an inert collider, a restore or a bypass does not change. Check them and the mover against the frozen M6 suite covering Sapphire milestones 1–6 under the [marks for native queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) (rerun at `M7-B` w/ `D9`/`I13`); verify 4-plane `HST-Actor` and, once something [parks a layer](m7-plan.md#after-m7-a), `LAYER_TIER2_PARKED` on a separate 1,000-body stress world. With the `D2` group compare two distinct children striking a plane with equal normals. Disable manifold reduction for attributable bodies and preserve both IDs under cache reuse. Test the 512/513 pair and constraint boundaries, every earlier capacity failure and the impulse tap limit. Reject overflow before publishing. **With the solver's [first second thread](m7-plan.md#physics-now), not at A:** compare serial and split contact cache allocations, including a one-pair first block, and require the certified bound or pre-admitted common serial path. Run `sapphire_jobs v2` (`X = 0.90/1.40 µs`) with four `192 KiB` sweep spans and `1/2/3/4/8`-worker `G2` parity. Run `W→SF1→SF2` with joined span publication (`SF` `6.2–13.0 µs`), `BP_SLEEPING` and the `static_bp_epoch` oracle when each comes. For broadphase patch (b) verify the canonical portable C++17 lock-free `std::atomic<uint64>` circular `BodyPair` ring (exact pair coverage at any inline share, zero TSan reports without suppressions, [memory orders](tools/jolt/queue/README.md#memory-orders) with their relaxed control, delayed reader & early drain). The retired linear-cap `Q=1,024, W=8` case (`128` queued / `8,064` inline) is a model in `test_m7_physics.py`, not a native test. The caps and the stress of Jolt's own controller are in [S20](#checks-s20), for `M6`. Verify 1/8-worker wrapper drain, same-slot rebind and replay identity. For an [exact restore](subsystems/05-ux-studio-and-liveops/m7-d40-desktop-scaling-coop-liveops.md#restore-order) of a running world, [with `NW2`](m7-plan.md#physics-now), save and restore in every tick, on as many workers as the solver then has: characters among exact ties, wheels on plates of equal height with each wheel tester (`VehicleCollisionTesterSapphire` with the tile path on and off, from `M3`), `LinearCast` bolts between equal crates, and queries beside widened boxes. Stock Jolt must differ, the four parts of patch (a) must give `0` differences, and leaving out any one part must be found. Test the body and contact limits of each row of the [world limits](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#world-limits) at the limit and one above. Require the core allocator and replay tests at `M7-A`, then repeat parity, cost, overflow, restore (from `NW2` on) and ordered `WorldChangeSet` tests before enabling each live producer or consumer. Start with fixtures for missing channels. Use streamed `M2` geometry (with `QbvhWindow128 + QbvhWindowTag24` if `M2` [brings it](m7-plan.md#physics-now)), `M5` supports and `M9` debris at C, WL4/WL5/WL12 at E, AI1/AI2 navigation at J, WS2 at P, WK0 and FD0/FD1 Channel 6 at Q, and `BS2 v2` carves at R ([D7](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md)). At `I11` run a group at 2×, a frame that owes more than four ticks and an empty redraw. The `D3 → I5` receipt path, its 2+2 drain and reader stall come with the [confirmed-prefix reader](m7-plan.md#after-m7-a). With [`NW2`](m7-plan.md#physics-now) require the [solo 6/2/12 round trip](m7-architecture.md#replay-and-recovery), and that recordings that play the same are stamped and not recorded again. Reject crossed version tuples, wraparound, an unfinalized suffix and a changed command at a zero-step control. Repeat on that phase's signed build. At A compare shipped Warrior, complete, chestless and overridden rigs through `I2/D4/D5` handoff and mobile recook. Require one write per driven joint, correct fixed frames, no changed G1 bytes and [mass and first-moment preservation](tools/jolt/rig/README.md) under `I_min >= 0.500001 * I_max` inertia eigenvalue conditioning (retiring `Stabilize()+ScaleToMass()`). Test lock residual and flexed-wrist support separately. Compare the [native fixture](tools/jolt/queue/README.md) on both sides of the cache limits and the [controller differential](tools/jolt/controller/README.md) on every replay. Test one producing batch of 16 movers with 64 overlapping static AABBs apiece but no physical hits, P=Q=1,024: verify the canonical portable circular `BodyPair` ring (all `1,024` pairs processed once, queued or inline, and `1,024` empty cached pairs). At A verify [the joined first build](m7-plan.md#first-shipping-build). Recheck inherited scripts and diagnostic exclusions at I11. Inject a crossed condition companion and independent native and managed capture regressions. Reject a changed I2 map or mass revision before releasing D4. <a id=\"checks-s17\"></a>**Package checks** [D0](m7-integration.md#work-d0) · [D1](m7-integration.md#work-d1) · [D3](m7-integration.md#work-d3) · [D9](m7-integration.md#work-d9) · [AI1](m7-integration.md#work-ai1) · [ED12](m7-integration.md#work-ed12) · [ED13](m7-integration.md#work-ed13) · [ED14](m7-integration.md#work-ed14)"
+      "fixture": "Match M6 feet and COM, shallow graze, one-skin wall and peer stops (x = 0.69 and 0.39 m), final sweep remainder, climb and low stair without double snap. Test sensor-only ground over void, moving trigger over solid ground and both after restore. Run [`physics_bench`](#query-bench) at p95 `≤100 µs` per crowd and round on Jolt `5.7.0` (3-pt `patches.lock`), 1,000 allocation-free steps under `SIM_STEP_ALLOC_GUARD` with pre-committed Jolt pools + `TLS_JPH_ARENA_SCOPE` (`0` trips), `LargeIslandSplitter` off, a pile of 256 bodies all awake, timed and soaked, the admitted ML 24/25 boundary, `DefaultFloats` held by whoever computes for the simulation, `xtask check-fused`, and ARM64↔x86-64 digests. Run the [inherited query controls](tools/jolt/geometry/overlap_m6.rs), including the 10 mm corner contact, centered exit normal, touching versus penetrating cases and an inert third collider that flips the first hit while sorted lists remain stable. Check the same-pose split between deepest 2 and cast 1 after restore, bypass and topology replacement. Use the [one-box differential](tools/jolt/sharp/README.md) for both cast modes, the 2.728 mm gap and the 25 mm exit. These controls say what M6 answers. Shipping queries need true geometry and answers that an inert collider, a restore or a bypass does not change. Check them and the mover against the frozen M6 suite covering Sapphire milestones 1–6 under the [marks for native queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) (rerun at `M7-B` w/ `D9`/`I13`); verify 4-plane `HST-Actor` and, once something [parks a layer](m7-plan.md#after-m7-a), `LAYER_TIER2_PARKED` on a separate 1,000-body stress world. With the `D2` group compare two distinct children striking a plane with equal normals. Disable manifold reduction for attributable bodies and preserve both IDs under cache reuse. Test the 512/513 pair and constraint boundaries, every earlier capacity failure and a step with more contacts than room, which has no [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes). Reject overflow before publishing. **With the solver's [first second thread](m7-plan.md#physics-now), not at A:** compare serial and split contact cache allocations, including a one-pair first block, and require the certified bound or pre-admitted common serial path. Run `sapphire_jobs v2` (`X = 0.90/1.40 µs`) with four `192 KiB` sweep spans and `1/2/3/4/8`-worker `G2` parity. Run `W→SF1→SF2` with joined span publication (`SF` `6.2–13.0 µs`), `BP_SLEEPING` and the `static_bp_epoch` oracle when each comes. For broadphase patch (b) verify the canonical portable C++17 lock-free `std::atomic<uint64>` circular `BodyPair` ring (exact pair coverage at any inline share, zero TSan reports without suppressions, [memory orders](tools/jolt/queue/README.md#memory-orders) with their relaxed control, delayed reader & early drain). The retired linear-cap `Q=1,024, W=8` case (`128` queued / `8,064` inline) is a model in `test_m7_physics.py`, not a native test. The caps and the stress of Jolt's own controller are in [S20](#checks-s20), for `M6`. Verify 1/8-worker wrapper drain, same-slot rebind and replay identity. For an [exact restore](subsystems/05-ux-studio-and-liveops/m7-d40-desktop-scaling-coop-liveops.md#restore-order) of a running world, [with `NW2`](m7-plan.md#physics-now), save and restore in every tick, on as many workers as the solver then has: characters among exact ties, wheels on plates of equal height with each wheel tester (`VehicleCollisionTesterSapphire` with the tile path on and off, from `M3`), `LinearCast` bolts between equal crates, and queries beside widened boxes. Stock Jolt must differ, the four parts of patch (a) must give `0` differences, and leaving out any one part must be found. Test the body and contact limits of each row of the [world limits](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#world-limits) at the limit and one above. Require the core allocator and replay tests at `M7-A`, then repeat parity, cost, overflow, restore (from `NW2` on) and ordered `WorldChangeSet` tests before enabling each live producer or consumer. Start with fixtures for missing channels. Use streamed `M2` geometry (with `QbvhWindow128 + QbvhWindowTag24` if `M2` [brings it](m7-plan.md#physics-now)), `M5` supports and `M9` debris at C, WL4/WL5/WL12 at E, AI1/AI2 navigation at J, WS2 at P, WK0 and FD0/FD1 Channel 6 at Q, and `BS2 v2` carves at R ([D7](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md)). At `I11` run a group at 2×, a frame that owes more than four ticks and an empty redraw. The `D3 → I5` receipt path, its 2+2 drain and reader stall come with the [confirmed-prefix reader](m7-plan.md#after-m7-a). With [`NW2`](m7-plan.md#physics-now) require the [solo 6/2/12 round trip](m7-architecture.md#replay-and-recovery), and that recordings that play the same are stamped and not recorded again. Reject crossed version tuples, wraparound, an unfinalized suffix and a changed command at a zero-step control. Repeat on that phase's signed build. At A compare shipped Warrior, complete, chestless and overridden rigs through `I2/D4/D5` handoff and mobile recook. Require one write per driven joint, correct fixed frames, no changed G1 bytes and [mass and first-moment preservation](tools/jolt/rig/README.md) under `I_min >= 0.500001 * I_max` inertia eigenvalue conditioning (retiring `Stabilize()+ScaleToMass()`). Test lock residual and flexed-wrist support separately. Compare the [native fixture](tools/jolt/queue/README.md) on both sides of the cache limits and the [controller differential](tools/jolt/controller/README.md) on every replay. Test one producing batch of 16 movers with 64 overlapping static AABBs apiece but no physical hits, P=Q=1,024: verify the canonical portable circular `BodyPair` ring (all `1,024` pairs processed once, queued or inline, and `1,024` empty cached pairs). At A verify [the joined first build](m7-plan.md#first-shipping-build). Recheck inherited scripts and diagnostic exclusions at I11. Inject a crossed condition companion and independent native and managed capture regressions. Reject a changed I2 map or mass revision before releasing D4. <a id=\"checks-s17\"></a>**Package checks** [D0](m7-integration.md#work-d0) · [D1](m7-integration.md#work-d1) · [D3](m7-integration.md#work-d3) · [D9](m7-integration.md#work-d9) · [AI1](m7-integration.md#work-ai1) · [ED12](m7-integration.md#work-ed12) · [ED13](m7-integration.md#work-ed13) · [ED14](m7-integration.md#work-ed14)",
+      "checks": "Match M6 feet and COM, shallow graze, one-skin wall and peer stops (x = 0.69 and 0.39 m), final sweep remainder, climb and low stair without double snap. Test sensor-only ground over void, moving trigger over solid ground and both after restore. Run [`physics_bench`](#query-bench) at p95 `≤100 µs` per crowd and round on Jolt `5.7.0` (3-pt `patches.lock`), 1,000 allocation-free steps under `SIM_STEP_ALLOC_GUARD` with pre-committed Jolt pools + `TLS_JPH_ARENA_SCOPE` (`0` trips), `LargeIslandSplitter` off, a pile of 256 bodies all awake, timed and soaked, the admitted ML 24/25 boundary, `DefaultFloats` held by whoever computes for the simulation, `xtask check-fused`, and ARM64↔x86-64 digests. Run the [inherited query controls](tools/jolt/geometry/overlap_m6.rs), including the 10 mm corner contact, centered exit normal, touching versus penetrating cases and an inert third collider that flips the first hit while sorted lists remain stable. Check the same-pose split between deepest 2 and cast 1 after restore, bypass and topology replacement. Use the [one-box differential](tools/jolt/sharp/README.md) for both cast modes, the 2.728 mm gap and the 25 mm exit. These controls say what M6 answers. Shipping queries need true geometry and answers that an inert collider, a restore or a bypass does not change. Check them and the mover against the frozen M6 suite covering Sapphire milestones 1–6 under the [marks for native queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) (rerun at `M7-B` w/ `D9`/`I13`); verify 4-plane `HST-Actor` and, once something [parks a layer](m7-plan.md#after-m7-a), `LAYER_TIER2_PARKED` on a separate 1,000-body stress world. With the `D2` group compare two distinct children striking a plane with equal normals. Disable manifold reduction for attributable bodies and preserve both IDs under cache reuse. Test the 512/513 pair and constraint boundaries, every earlier capacity failure and a step with more contacts than room, which has no [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes). Reject overflow before publishing. **With the solver's [first second thread](m7-plan.md#physics-now), not at A:** compare serial and split contact cache allocations, including a one-pair first block, and require the certified bound or pre-admitted common serial path. Run `sapphire_jobs v2` (`X = 0.90/1.40 µs`) with four `192 KiB` sweep spans and `1/2/3/4/8`-worker `G2` parity. Run `W→SF1→SF2` with joined span publication (`SF` `6.2–13.0 µs`), `BP_SLEEPING` and the `static_bp_epoch` oracle when each comes. For broadphase patch (b) verify the canonical portable C++17 lock-free `std::atomic<uint64>` circular `BodyPair` ring (exact pair coverage at any inline share, zero TSan reports without suppressions, [memory orders](tools/jolt/queue/README.md#memory-orders) with their relaxed control, delayed reader & early drain). The retired linear-cap `Q=1,024, W=8` case (`128` queued / `8,064` inline) is a model in `test_m7_physics.py`, not a native test. The caps and the stress of Jolt's own controller are in [S20](#checks-s20), for `M6`. Verify 1/8-worker wrapper drain, same-slot rebind and replay identity. For an [exact restore](subsystems/05-ux-studio-and-liveops/m7-d40-desktop-scaling-coop-liveops.md#restore-order) of a running world, [with `NW2`](m7-plan.md#physics-now), save and restore in every tick, on as many workers as the solver then has: characters among exact ties, wheels on plates of equal height with each wheel tester (`VehicleCollisionTesterSapphire` with the tile path on and off, from `M3`), `LinearCast` bolts between equal crates, and queries beside widened boxes. Stock Jolt must differ, the four parts of patch (a) must give `0` differences, and leaving out any one part must be found. Test the body and contact limits of each row of the [world limits](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#world-limits) at the limit and one above. Require the core allocator and replay tests at `M7-A`, then repeat parity, cost, overflow, restore (from `NW2` on) and ordered `WorldChangeSet` tests before enabling each live producer or consumer. Start with fixtures for missing channels. Use streamed `M2` geometry (with `QbvhWindow128 + QbvhWindowTag24` if `M2` [brings it](m7-plan.md#physics-now)), `M5` supports and `M9` debris at C, WL4/WL5/WL12 at E, AI1/AI2 navigation at J, WS2 at P, WK0 and FD0/FD1 Channel 6 at Q, and `BS2 v2` carves at R ([D7](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md)). At `I11` run a group at 2×, a frame that owes more than four ticks and an empty redraw. The `D3 → I5` receipt path, its 2+2 drain and reader stall come with the [confirmed-prefix reader](m7-plan.md#after-m7-a). With [`NW2`](m7-plan.md#physics-now) require the [solo 6/2/12 round trip](m7-architecture.md#replay-and-recovery), and that recordings that play the same are stamped and not recorded again. Reject crossed version tuples, wraparound, an unfinalized suffix and a changed command at a zero-step control. Repeat on that phase's signed build. At A compare shipped Warrior, complete, chestless and overridden rigs through `I2/D4/D5` handoff and mobile recook. Require one write per driven joint, correct fixed frames, no changed G1 bytes and [mass and first-moment preservation](tools/jolt/rig/README.md) under `I_min >= 0.500001 * I_max` inertia eigenvalue conditioning (retiring `Stabilize()+ScaleToMass()`). Test lock residual and flexed-wrist support separately. Compare the [native fixture](tools/jolt/queue/README.md) on both sides of the cache limits and the [controller differential](tools/jolt/controller/README.md) on every replay. Test one producing batch of 16 movers with 64 overlapping static AABBs apiece but no physical hits, P=Q=1,024: verify the canonical portable circular `BodyPair` ring (all `1,024` pairs processed once, queued or inline, and `1,024` empty cached pairs). At A verify [the joined first build](m7-plan.md#first-shipping-build). Recheck inherited scripts and diagnostic exclusions at I11. Inject a crossed condition companion and independent native and managed capture regressions. Reject a changed I2 map or mass revision before releasing D4. <a id=\"checks-s17\"></a>**Package checks** [D0](m7-integration.md#work-d0) · [D1](m7-integration.md#work-d1) · [D3](m7-integration.md#work-d3) · [D9](m7-integration.md#work-d9) · [AI1](m7-integration.md#work-ai1) · [ED12](m7-integration.md#work-ed12) · [ED13](m7-integration.md#work-ed13) · [ED14](m7-integration.md#work-ed14)"
     },
     "S18": {
       "packages": [
@@ -62651,7 +62651,7 @@
     },
     "G7": {
       "scope": "I4, D5, D6, D8 and active R3",
-      "checks": "After blend-back keep support and grip within authored tolerance plus 2 mm, touch within tolerance plus 5 mm and all tighter local gates. Require `<1°` recovery within 30 ticks, break after one or two consecutive overloads per the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks) and verified `ResponseStats`. Test equality, interrupted counts, opposite signed impulses, friction exclusion and missing evidence. Preserve unreduced child identities and attribute each solved point to at most one eligible logical contact by the D1 witness rule. Reverse body order and permute manifolds. Check both final visual witnesses before Step 12b and after subsequent deformation and interpolation. Enforce `≤5 mm` visual gap error and tighter authored limits. On failure correct or exit safely without replaying a Step 8 impulse, changing its loads or publishing an invalid pose."
+      "checks": "After blend-back keep support and grip within authored tolerance plus 2 mm, touch within tolerance plus 5 mm and all tighter local gates. Require recovery to under 5 mm and 1° within 24, 30 and 36 ticks of a light, medium and heavy blow (R3's springs: `<1°` within 30), break after one or two consecutive overloads per the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks) and verified `ResponseStats`. Test equality, interrupted counts, opposite signed impulses, friction exclusion and missing evidence. Preserve unreduced child identities and attribute each solved point to at most one eligible logical contact by the D1 witness rule. Reverse body order and permute manifolds. Check both final visual witnesses before Step 12b and after subsequent deformation and interpolation. Enforce `≤5 mm` visual gap error and tighter authored limits. On failure correct or exit safely without replaying a Step 8 impulse, changing its loads or publishing an invalid pose."
     },
     "G8": {
       "scope": "Presentation independence",

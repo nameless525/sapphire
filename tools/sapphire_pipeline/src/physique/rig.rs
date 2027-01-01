@@ -300,22 +300,6 @@ impl Body {
     pub fn pivot(&self, id: SegmentId) -> DVec3 {
         self.segment(id).frame.position
     }
-
-    /// The mass of `id` and everything that hangs from it, and its middle.
-    pub fn subtree(&self, id: SegmentId) -> (f64, DVec3) {
-        let (mut mass, mut moment) = (0.0, DVec3::ZERO);
-        for (&segment, part) in SegmentId::ALL.iter().zip(&self.segments) {
-            let mut at = Some(segment);
-            while at.is_some_and(|at| at != id) {
-                at = at.and_then(SegmentId::parent);
-            }
-            if at.is_some() {
-                mass += part.mass;
-                moment += part.center * part.mass;
-            }
-        }
-        (mass, moment / mass)
-    }
 }
 
 /// A mass at a point of the model's space.
@@ -630,7 +614,6 @@ pub(crate) mod tests {
             let (mass, sum) = moments(body.segments.iter().map(|part| (part.mass, part.center)));
             assert!((mass - total).abs() < 1e-5, "{mass} {total}");
             assert!(close(sum, moment, ROUNDING), "{flags:07b}: {sum} {moment}");
-            assert!((body.subtree(SegmentId::Pelvis).0 - mass).abs() < 1e-12);
         }
     }
 

@@ -50,6 +50,7 @@ members = [
     "crates/sapphire_ui",
     # L4 framework
     "crates/sapphire_ragdoll",
+    "crates/sapphire_response",
     "crates/sapphire_world",
     "crates/sapphire_gameplay",
     "crates/sapphire_ground",
@@ -154,6 +155,7 @@ sapphire_dialogue = { path = "crates/sapphire_dialogue" }
 sapphire_jolt_sys = { path = "crates/sapphire_jolt_sys" }
 sapphire_physics = { path = "crates/sapphire_physics" }
 sapphire_ragdoll = { path = "crates/sapphire_ragdoll" }
+sapphire_response = { path = "crates/sapphire_response" }
 sapphire_audio = { path = "crates/sapphire_audio" }
 sapphire_vfx = { path = "crates/sapphire_vfx" }
 sapphire_text = { path = "crates/sapphire_text" }

@@ -1,6 +1,6 @@
 //! The test humanoid's body, which holds its ragdoll's joints.
 
-use sapphire_body::{Body, JointLimit, Joints, SegmentBinding, SegmentId};
+use sapphire_body::{Body, JointLimit, JointRest, Joints, SegmentBinding, SegmentId, SegmentStrength};
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::Vec3;
 use sapphire_serialize::AssetId;
@@ -39,20 +39,43 @@ fn path(id: SegmentId) -> Vec<u16> {
 /// about the axes of its own joint.
 #[allow(dead_code, reason = "for the tests that open a limit")]
 pub fn body(pose: &CharacterPose, rest: &[Transform]) -> Body {
-    made(pose, rest, |_, limit| limit)
+    made(pose, rest, None, |_, limit| limit, |_, strength| strength)
 }
 
 /// Its body with a person's limits, about its bones: what a drop is measured with. An elbow and a knee stray by 5°, a
 /// forearm rolls and a shin hardly turns, as every cooked body has them.
 #[allow(dead_code, reason = "for the tests that drop it")]
 pub fn person(pose: &CharacterPose) -> Body {
+    person_with(pose, None, |_, strength| strength)
+}
+
+/// The same, each joint pulling as `strength` changes the plain one.
+#[allow(dead_code, reason = "for the test of what each pulls")]
+pub fn person_pulling(
+    pose: &CharacterPose,
+    strength: impl Fn(SegmentId, SegmentStrength) -> SegmentStrength,
+) -> Body {
+    person_with(pose, None, strength)
+}
+
+/// The same, whose feet come to rest at `foot` when nobody holds them.
+#[allow(dead_code, reason = "for the test that lets go of its feet")]
+pub fn person_whose_feet_rest(pose: &CharacterPose, foot: Option<JointRest>) -> Body {
+    person_with(pose, foot, |_, strength| strength)
+}
+
+fn person_with(
+    pose: &CharacterPose,
+    foot: Option<JointRest>,
+    strength: impl Fn(SegmentId, SegmentStrength) -> SegmentStrength,
+) -> Body {
     use SegmentId as S;
     let rest = pose.rest();
     // The way to a segment's joint from the one over it, past any helper between them.
     let to = |next: SegmentId| {
         path(next).iter().map(|&joint| rest[usize::from(joint)].translation).sum::<Vec3>().normalize()
     };
-    made(pose, rest, |id, limit| {
+    let limit = |id, limit| {
         // Its bone, and how far it swings and twists, or how far it closes, in degrees.
         let (bone, swing, most) = match id {
             S::Abdomen => (to(S::Chest), 30.0, 25.0),
@@ -108,7 +131,8 @@ pub fn person(pose: &CharacterPose) -> Body {
             },
             JointLimit::Free => limit,
         }
-    })
+    };
+    made(pose, rest, foot, limit, strength)
 }
 
 /// What a segment weighs, in kilograms: about a person's 63 in all.
@@ -127,11 +151,14 @@ fn mass(id: SegmentId) -> f32 {
     }
 }
 
-/// Its body, each joint's limit as `limit` changes the plain one.
+/// Its body, each joint's limit as `limit` changes the plain one, its feet resting at `foot`, and how hard each pulls as
+/// `strength` changes it.
 fn made(
     pose: &CharacterPose,
     rest: &[Transform],
+    foot: Option<JointRest>,
     limit: impl Fn(SegmentId, JointLimit) -> JointLimit,
+    strength: impl Fn(SegmentId, SegmentStrength) -> SegmentStrength,
 ) -> Body {
     let parents: Vec<_> =
         (0..rest.len()).map(|joint| pose.parent(joint).map(|parent| parent as u16)).collect();
@@ -141,6 +168,8 @@ fn made(
             *rotation = [0.0, 0.0, 0.0, 1.0];
         }
         segment.limit = limit(segment.id, segment.limit);
+        segment.strength = strength(segment.id, segment.strength);
+        segment.rest = foot.filter(|_| segment.id.is_foot());
         segment.mass = mass(segment.id);
     }
     body.measures.mass = body.segments.iter().map(|segment| segment.mass).sum();

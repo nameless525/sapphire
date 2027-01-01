@@ -675,7 +675,7 @@ pub const REFLECTIONS_PART: &str = "reflections";
 
 /// The `.sambient` writer (M5 C10): a zone's ambient characters, an asset of its own. Bump the version
 /// whenever it changes output for the same section.
-pub const AMBIENT_COOKER: Stage = Stage { name: "sambient", version: 1 };
+pub const AMBIENT_COOKER: Stage = Stage { name: "sambient", version: 2 };
 
 /// What keys a zone's reflection probes in place of the document (see [`ZonePlan::reflections_recipe`]).
 #[derive(Serialize)]

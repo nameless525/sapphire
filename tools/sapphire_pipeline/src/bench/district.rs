@@ -713,6 +713,7 @@ fn crowd(district: &BenchDistrict, scale: DistrictScale, plan: &Plan) -> Result<
                 who: None,
                 gestures: crowd.gestures.clone(),
                 every: [8.0, 16.0],
+                greets: None,
             });
         }
         if crowd.walkers_per_side > 0 {

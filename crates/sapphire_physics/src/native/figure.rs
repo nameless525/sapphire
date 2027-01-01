@@ -155,6 +155,7 @@ impl Given {
             friction: desc.friction,
             restitution: desc.restitution,
             overlap: desc.overlap,
+            parting: desc.parting,
             max_speed: desc.max_speed,
             max_spin: desc.max_spin,
         })
@@ -391,6 +392,8 @@ impl NativeFigure {
         Ok(FigureWork {
             touching: PartSet(report.touching),
             contacts: report.contacts,
+            joint_passes: report.joint_passes,
+            waiting: report.waiting,
             overflowed: report.overflow != 0,
             memory_used: report.temp_peak as usize,
             memory: report.temp_capacity as usize,

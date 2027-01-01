@@ -374,7 +374,7 @@ pub fn segments_by_joint(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::alloc::System;
 
     use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -382,13 +382,14 @@ mod tests {
     use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_rotate};
 
     use super::*;
+    use crate::profile::JointRest;
     use crate::profile::tests::{RIG, body, mesh};
 
     #[global_allocator]
     static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
 
     /// A pose of `count` joints that all turn and move, a different one for each `seed`.
-    fn pose(count: usize, seed: u32) -> Vec<Transform> {
+    pub(crate) fn pose(count: usize, seed: u32) -> Vec<Transform> {
         (0..count as u32)
             .map(|joint| {
                 let part = |by: u32| ((joint * 31 + seed * 17 + 5) * by % 101) as f32 / 101.0 - 0.5;
@@ -402,7 +403,7 @@ mod tests {
             .collect()
     }
 
-    fn worn() -> (Body, Vec<Option<u16>>) {
+    pub(crate) fn worn() -> (Body, Vec<Option<u16>>) {
         let (profile, parents) = body();
         let rest = pose(parents.len(), 0);
         let joints = Joints { parents: &parents, rest: &rest };
@@ -590,6 +591,8 @@ mod tests {
     fn a_body_at_a_size_has_every_length_at_it_and_its_own_weight() {
         let (mut profile, parents) = body();
         profile.soft[0].center = [0.01, 0.02, 0.03];
+        let hangs = JointRest { turn: [0.0, 0.0, 0.0, 1.0], stiffness: 6.0 };
+        profile.segments[SegmentId::LeftFoot.index()].rest = Some(hangs);
         let rest = pose(parents.len(), 0);
         let joints = Joints { parents: &parents, rest: &rest };
         let body = Body::new(profile, RIG, joints).expect("its own skeleton").expect("a body");
@@ -615,10 +618,11 @@ mod tests {
         }
         for &id in SegmentId::ALL {
             let (near, far) = (small.segment(id), body.segment(id));
-            assert_eq!((near.mass, near.limit), (far.mass, far.limit));
+            assert_eq!((near.mass, near.limit, near.strength), (far.mass, far.limit, far.strength));
             assert_eq!(near.inertia, far.inertia.map(|about| about * 0.25));
-            assert_eq!(near.strength.max_torque, far.strength.max_torque * 0.5);
             assert_eq!(near.com_offset, far.com_offset.map(|along| along * 0.5));
+            // What it weighs pulls at half the arm.
+            assert_eq!(near.rest, far.rest.map(|rest| JointRest { stiffness: rest.stiffness * 0.5, ..rest }));
         }
         let (near, far) = (small.soft()[0], body.soft()[0]);
         assert_eq!((near.compression_m, near.falloff_m), (far.compression_m * 0.5, far.falloff_m * 0.5));

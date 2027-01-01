@@ -35,10 +35,15 @@ impl Scene {
         let (plays_clip, plays_graph) = (self.animating, self.graph_show.is_some());
         let clip = if plays_clip { content.clip() } else { None };
         let graphs = plays_graph.then(|| content.character_clips());
+        if plays_graph {
+            self.tell_partner();
+        }
+        let world_ticks = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha);
         self.pose_frame(
             show,
             |show, zone, props| show.place_props(alpha, zone, props),
             |scene, show, list| {
+                list.set_world_ticks(world_ticks);
                 if plays_clip || plays_graph {
                     scene.list_own(list, clip, plays_graph, alpha);
                 }

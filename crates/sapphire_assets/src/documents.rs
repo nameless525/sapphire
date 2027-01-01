@@ -2,7 +2,7 @@
 //!
 //! The numbers a simulation or a frame needs before anything's loaded are documents compiled into their
 //! crates (`default_targeting.ron`, `default_body.ron`, `default_character_motion.ron`, `default_hud.ron`,
-//! `combat_bindings.ron`). A game names its own in `content/game.documents.ron`, a
+//! `default_holds.ron`, `combat_bindings.ron`). A game names its own in `content/game.documents.ron`, a
 //! [`GameDocuments`]: the cook checks what it names and copies it beside the packs, under [`SHIPPED_DIR`], and
 //! the game reads them at its start. They aren't assets: nothing streams them, nothing refers to them by ID,
 //! and they go into no pack, so a game's own numbers move no pack's bytes.
@@ -13,7 +13,7 @@
 //! **What a patch may change (M4 P1):** a document a replay's run reads ([`NamedDocument::simulation`]: the
 //! targeting and body tuning, the flow and the flags) changes only with an app build, as everything the
 //! simulation reads does (m4-plan §3 "What a patch may carry"), and so does this manifest, which says which
-//! files those are. The rest are presentation (hair and cloth, the HUD, the bindings, which turn input into
+//! files those are. The rest are presentation (hair and cloth, the HUD, the holds, the bindings, which turn input into
 //! the actions a replay records, and the screens), which a patch may change. The release manifest
 //! (`crate::manifest`) records which is which, file by file.
 //!
@@ -61,12 +61,15 @@ pub struct GameDocuments {
     /// A `MenuDocument`: the game's screens, and what each of their rows does (M3 U9).
     #[serde(default)]
     pub menus: Option<String>,
+    /// A `HoldBook`: how people hold each other, by name (M7 I6).
+    #[serde(default)]
+    pub holds: Option<String>,
 }
 
 impl Versioned for GameDocuments {
     /// 1: M3 S3. G1's `flow` and `flags` and U9's `menus` are fields a version 1 manifest leaves out. 2: M6 N1,
     /// `effects` gone, since an effects library is a cooked asset: a version 1 manifest reads as it is unless it
-    /// names one.
+    /// names one. M7 I6's `holds` is a field that a manifest of either may leave out, and version 1 never had.
     const VERSION: u32 = 2;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
@@ -122,7 +125,18 @@ mod v1 {
                      table's `effect_library`"
                 ));
             }
-            Ok(Self(super::GameDocuments { targeting, body, motion, hud, bindings, flow, flags, menus }))
+            let holds = None;
+            Ok(Self(super::GameDocuments {
+                targeting,
+                body,
+                motion,
+                hud,
+                bindings,
+                flow,
+                flags,
+                menus,
+                holds,
+            }))
         }
     }
 
@@ -163,6 +177,7 @@ impl GameDocuments {
             ("flow", "sapphire::game::FlowDocument", true, &self.flow),
             ("flags", "sapphire::dialogue::FlagRegistry", true, &self.flags),
             ("menus", "sapphire::game::MenuDocument", false, &self.menus),
+            ("holds", "sapphire::stage::HoldBook", false, &self.holds),
         ]
         .into_iter()
         .filter_map(|(field, type_name, simulation, path)| {

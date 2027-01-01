@@ -38,11 +38,11 @@
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
-//! - **Its limits and masses are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
-//!   character's mesh, which says what each segment weighs and how far its joints go, so the clips are read against and
-//!   a ragdoll is held to one set of numbers. The ragdoll opens the limits itself where a pose goes further: nothing
-//!   here has to know. A mesh the cook made no body for, whose why it warned of, has no ragdoll either and keeps its
-//!   authored motion.
+//! - **Its limits, masses and strength are its mesh's body's (M7 I2):** [`MeshBody`] loads the body the cook made for the
+//!   character's mesh, which says what each segment weighs, how far its joints go and how hard they pull it, so the
+//!   clips are read against and a ragdoll is held to one set of numbers. The ragdoll opens the limits itself where a
+//!   pose goes further: nothing here has to know. A mesh the cook made no body for, whose why it warned of, has no
+//!   ragdoll either and keeps its authored motion.
 //! - **[`gather_ground`]** reads what a fall meets of the ground near a box ([`Ground::near`]), in ID order,
 //!   into a [`RagdollGround`]:
 //!   boxes, spheres and capsules as themselves, a mesh's triangles one by one, and a terrain's squares
@@ -69,6 +69,7 @@ use sapphire_assets::physique::body_on;
 use sapphire_assets::ragdoll::ArchivedCookedRagdoll;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_assets::{AssetId, Handle};
+pub use sapphire_body::Blow;
 use sapphire_body::{Body, Physique};
 use sapphire_ground::{Ground, Near, Purpose, Seen};
 use sapphire_math::det::{quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate};
@@ -77,7 +78,7 @@ use sapphire_physics::{
     Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
 use sapphire_platform::AppInitError;
-pub use sapphire_ragdoll::{DeathFall, RagdollReactions, RagdollThrow};
+pub use sapphire_ragdoll::{DeathFall, RagdollReactions};
 use sapphire_ragdoll::{
     MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality,
     RagdollShape, RagdollWork,
@@ -419,8 +420,22 @@ impl MeshBody {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
+        Self::asked(mesh, content, |content, id| content.hold(id, renderer, gpu))
+    }
+
+    /// The same, asked for as `ask` does.
+    pub(crate) fn asked<E>(
+        mesh: AssetId,
+        content: &mut Content,
+        ask: impl FnOnce(&mut Content, AssetId) -> Result<Handle<Physique>, E>,
+    ) -> Result<Self, E> {
         let id = Physique::id(mesh);
-        content.contains(id).then(|| content.hold(id, renderer, gpu)).transpose().map(Self)
+        content.contains(id).then(|| ask(content, id)).transpose().map(Self)
+    }
+
+    /// What's loaded, if the cook made any.
+    pub(crate) fn handle(&self) -> Option<&Handle<Physique>> {
+        self.0.as_ref()
     }
 
     /// `body`, loaded already.
@@ -448,8 +463,9 @@ impl MeshBody {
         Ok(self.body(skeleton, content)?.map(BodyLimits))
     }
 
-    /// The body on the mesh's skeleton, for a [group](crate::Scene::join) that its character joins, or none if the cook
-    /// made none. A body made for another version of the skeleton is an error, and so is one that isn't loaded. Allocates.
+    /// The body on the mesh's skeleton, for a character that may [take hold](crate::Scene::hold) of others, or none if the
+    /// cook made none. A body made for another version of the skeleton is an error, and so is one that isn't loaded.
+    /// Allocates.
     pub fn body(&self, skeleton: &Handle<Skeleton>, content: &Content) -> Result<Option<Arc<Body>>, String> {
         let Some(body) = &self.0 else { return Ok(None) };
         let (Some(body), Some(joints)) = (content.read(body), content.read(skeleton)) else {
@@ -461,8 +477,8 @@ impl MeshBody {
     }
 }
 
-/// How far a character's joints go and what its parts weigh, by its body ([`MeshBody::limits`]): what a
-/// [`RagdollDriver`] is held to.
+/// How far a character's joints go, how hard they pull and what its parts weigh, by its body ([`MeshBody::limits`]): what
+/// a [`RagdollDriver`] is held to.
 #[derive(Clone, Debug)]
 pub struct BodyLimits(Arc<Body>);
 
@@ -481,8 +497,8 @@ pub struct PoweredReaction {
     /// anchor, else the blow at its first tick.
     pub lands: Option<f64>,
     /// The blow, as [`Ragdoll::strike`] takes it.
-    pub strike: RagdollThrow,
-    /// The drives, the counts and the hand-back.
+    pub strike: Blow,
+    /// The counts and the hand-back.
     pub reactions: RagdollReactions,
 }
 
@@ -568,7 +584,7 @@ impl Motion {
 /// A ragdoll asked for and not yet started.
 #[derive(Clone, Copy, Debug)]
 enum Ask {
-    Fall(RagdollThrow),
+    Fall(Blow),
     Powered(PoweredReaction),
 }
 
@@ -638,7 +654,7 @@ impl RagdollDriver {
     /// pose already, throws it at once (a second blow on a falling body), waking it if it slept. A powered
     /// reaction it holds falls from where its body is, as it moves (M6 A12), forced; one asked and not yet
     /// started becomes this drop, its slot kept.
-    pub fn ask(&mut self, throw: RagdollThrow) {
+    pub fn ask(&mut self, throw: Blow) {
         if self.is_active() {
             if self.powered.take().is_some() {
                 self.events.forced = true;
@@ -861,9 +877,8 @@ impl RagdollDriver {
         (world_from_model, placed_before): (&Mat4, &Mat4),
         ground: &Ground,
     ) {
-        let drives = reaction.reactions.drives();
         let moving = (pose.locals(), &self.motion.before[..], seconds);
-        self.ragdoll.start_powered(moving, world_from_model, placed_before, drives);
+        self.ragdoll.start_powered(moving, world_from_model, placed_before);
         self.ragdoll.strike(reaction.strike.velocity, reaction.strike.spin);
         self.powered = Some(Powered { reaction, phase: Phase::Driving, shown: 0.0 });
         self.events.started = true;
@@ -976,7 +991,7 @@ impl RagdollDriver {
     fn start(
         &mut self,
         pose: &mut CharacterPose,
-        throw: RagdollThrow,
+        throw: Blow,
         seconds: f32,
         ticks: f64,
         (world_from_model, placed_before): (&Mat4, &Mat4),
@@ -1138,11 +1153,11 @@ impl RagdollBed {
 
     /// How the character is thrown as it drops: tipped back on the paving, toward the step, back against
     /// the wall.
-    pub fn throw(self) -> RagdollThrow {
+    pub fn throw(self) -> Blow {
         match self {
-            Self::Floor => RagdollThrow { velocity: Vec3::new(0.0, 0.0, -1.0), spin: Vec3::X * -1.5 },
-            Self::Step => RagdollThrow { velocity: Vec3::new(1.2, 0.0, 0.0), spin: Vec3::Z * -1.5 },
-            Self::Wall => RagdollThrow { velocity: Vec3::new(0.0, 1.0, -3.0), spin: Vec3::X * -2.0 },
+            Self::Floor => Blow { velocity: Vec3::new(0.0, 0.0, -1.0), spin: Vec3::X * -1.5 },
+            Self::Step => Blow { velocity: Vec3::new(1.2, 0.0, 0.0), spin: Vec3::Z * -1.5 },
+            Self::Wall => Blow { velocity: Vec3::new(0.0, 1.0, -3.0), spin: Vec3::X * -2.0 },
         }
     }
 }
@@ -1552,7 +1567,7 @@ mod tests {
         };
 
         place(&mut ground, &[table, can(3.0)]);
-        driver.ask(RagdollThrow { velocity: Vec3::X * 0.5, spin: Vec3::ZERO });
+        driver.ask(Blow { velocity: Vec3::X * 0.5, spin: Vec3::ZERO });
         assert!(driver.take_slot(&mut slots));
         let (_, on_the_table) = rest(&mut driver, &ground);
         assert!(on_the_table > 0.45, "{on_the_table}");
@@ -1639,7 +1654,7 @@ mod tests {
         let slid = |speed: f32| {
             let (mut pose, mut driver) = two_bodies();
             let ground = Ground::on(&bed);
-            driver.ask(RagdollThrow { velocity: Vec3::X * speed, spin: Vec3::ZERO });
+            driver.ask(Blow { velocity: Vec3::X * speed, spin: Vec3::ZERO });
             assert!(driver.take_slot(&mut RagdollSlots::new(1)));
             let asleep = (0..600).find(|&k| {
                 frame(&mut driver, &mut pose, &ground, k);
@@ -1709,7 +1724,7 @@ mod tests {
         PoweredReaction {
             serial,
             lands: None,
-            strike: RagdollThrow { velocity: Vec3::new(0.0, 0.0, -5.0), spin: Vec3::ZERO },
+            strike: Blow { velocity: Vec3::new(0.0, 0.0, -5.0), spin: Vec3::ZERO },
             reactions: *RagdollReactions::shipped(),
         }
     }
@@ -1725,7 +1740,7 @@ mod tests {
             let ground = Ground::on(&RagdollBed::Floor.world());
             let rest = pose.rest().to_vec();
             driver.ask_powered(PoweredReaction {
-                strike: RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO },
+                strike: Blow { velocity: Vec3::ZERO, spin: Vec3::ZERO },
                 ..heavy(1)
             });
             assert!(driver.take_slot(&mut RagdollSlots::new(1)));
@@ -1765,7 +1780,7 @@ mod tests {
         let lean = |ticks: f64| quat_from_axis_angle(Vec3::X, (ticks / f64::from(TICK_HZ)) as f32);
         let combat =
             Some(CombatInput { name: sapphire_core::Name::new("stagger_heavy"), serial: 1, position: 0.0 });
-        let still = RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
+        let still = Blow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
         let sets_off = |length: f64, (jumps, powered): (bool, bool)| {
             let (mut pose, mut driver) = two_bodies();
             let ground = Ground::on(&RagdollBed::Floor.world());
@@ -1819,7 +1834,7 @@ mod tests {
         let ground = Ground::on(&RagdollBed::Floor.world());
         let mut slots = RagdollSlots::new(1);
         let rest = pose.rest().to_vec();
-        driver.ask(RagdollThrow::default());
+        driver.ask(Blow::default());
         assert!(driver.take_slot(&mut slots));
         let posed = |ticks| PosedAt { ticks, root: Mat4::IDENTITY };
         // It leant forward a radian a second; the clip twists its spine round.

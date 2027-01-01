@@ -141,6 +141,7 @@ impl Crowd {
             friction: 0.5,
             restitution: 0.0,
             overlap: 0.005,
+            parting: 0.0,
             max_speed: 12.0,
             max_spin: 30.0,
         }

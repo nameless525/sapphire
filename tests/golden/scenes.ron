@@ -1889,7 +1889,7 @@
                        "--ragdoll-drop", "floor", "--time-of-day", "17",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "45",
                        "--capture-step", "4"],
-                ci_seconds: (lavapipe: 15.9, warp: 68.9),
+                ci_seconds: (lavapipe: 21.9, warp: 75.8),
             ),
             // A defeat (M2 N4) through the graph, after its move has ended: the character is on its back
             // where `death_back` has left it, eyes shut, and nothing's breathing. Its whole body is past the
@@ -1989,7 +1989,7 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake", "--view", "90,4",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "80",
                        "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
-                ci_seconds: (lavapipe: 87.7, warp: 230.8),
+                ci_seconds: (lavapipe: 135.8, warp: 228.2),
             ),
             (
                 name: "lookdev-handshake-let-go",
@@ -1997,7 +1997,17 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake", "--view", "90,4",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "60",
                        "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
-                ci_seconds: (lavapipe: 117.1, warp: 122.6),
+                ci_seconds: (lavapipe: 121.9, warp: 216.1),
+            ),
+            // The same two, and one of them is hit three times meanwhile (M7 D5, `--graph handshake-struck`). A heavy
+            // blow from behind at tick 102 has bent the character as far as it goes. Its hand is still in the other's.
+            (
+                name: "lookdev-handshake-struck",
+                ticks: 106,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "handshake-struck",
+                       "--view", "90,4", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "106", "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
+                ci_seconds: (lavapipe: 205.2, warp: 246.7),
             ),
             // The frame after a strike cancels into a dodge: its first frame back on the new move's clip
             // and most of the way there, with the arm's swing carried into it rather than faded in.
@@ -5418,7 +5428,7 @@
                 args: ["--springs", "off", "--look-dev", "down", "--graph", "defeat", "--ragdoll-drop", "floor",
                        "--time-of-day", "17", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "45",
                        "--capture-step", "4"],
-                ci_seconds: (lavapipe: 15.5, warp: 71.8),
+                ci_seconds: (lavapipe: 16.9, warp: 40.8),
             ),
             // A powered knockdown (M6 A12, `--graph knockdown --ragdoll-drop floor`): a heavy hit from in front at
             // tick 20 forces the knockdown, and its reaction is held on a powered ragdoll struck by the blow, its

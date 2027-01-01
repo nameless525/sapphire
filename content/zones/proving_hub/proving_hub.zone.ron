@@ -52,6 +52,7 @@
         // People about the square (M5 C10), as its presentation alone: two by the posts, a pair talking
         // on the north side, one watching the door's road, and three walking a lap outside the posts.
         // The cast is `content/ambient/`'s; nothing here reaches the simulation or the zone's digest.
+        // The porter shakes hands with whoever stops in front of them (M7 I6).
         ambient: Some((
             seed: 11,
             graph: "9fb02cf8-5a3d-4ed9-9651-c89bc8ccfecd",
@@ -62,7 +63,8 @@
             ],
             posts: [
                 (name: "west_post", position: (-7.5, 0.0, 4.5), yaw_degrees: 121.0, gestures: ["shift", "look_around"]),
-                (name: "east_post", position: (8.0, 0.0, 7.5), yaw_degrees: 227.0, who: Some("porter"), gestures: ["shift"]),
+                (name: "east_post", position: (8.0, 0.0, 7.5), yaw_degrees: 227.0, who: Some("porter"), gestures: ["shift"],
+                 greets: Some("handshake")),
                 (name: "talker_west", position: (-3.0, 0.0, 12.0), yaw_degrees: 70.0, who: Some("lady"),
                  gestures: ["shift"], every: (6.0, 12.0)),
                 (name: "talker_east", position: (-1.8, 0.0, 12.4), yaw_degrees: 250.0, who: Some("dockhand"),

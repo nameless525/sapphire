@@ -771,6 +771,40 @@ fn a_foot_planted_again_starts_from_the_weight_there_is_and_not_from_the_old_pin
 }
 
 #[test]
+fn a_weight_goes_on_from_whatever_was_the_same_contact_and_still_had_one() {
+    let who = member(0);
+    let [last, next, other] =
+        [(1, LEFT_HEEL), (2, LEFT_HEEL), (3, RIGHT_HEEL)].map(|(n, on)| step_on(n, who, on));
+    let mut group = Group::new();
+    group.tick(&[follow(last), follow(other)]);
+    group.tick(&[follow(last), follow(other)]);
+    let mut met = [0; 2];
+    for tick in 0..12 {
+        let before = group.set.rows().to_vec();
+        // Let go for a tick, wanted again under another number, and then under the first.
+        let again = ContactSpec { generation: 2, ..last };
+        let wanted = follow(if tick < 10 { next } else { again });
+        group.tick(if tick == 0 { &[] } else { std::slice::from_ref(&wanted) });
+        for row in group.set.rows() {
+            let former: Vec<_> = before.iter().filter(|former| row.goes_on_from(former)).collect();
+            let most = former.iter().map(|former| former.weight().units()).max().unwrap_or(0);
+            assert!(row.weight().units() <= most + STEP, "tick {tick}");
+            met[usize::from(former.first().is_some_and(|former| former.key() != row.key()))] += 1;
+        }
+    }
+    assert!(met[0] > 0 && met[1] == 2, "{met:?}");
+    // What has let go altogether is another's beginning.
+    let mut group = Group::new();
+    group.tick(&[follow(last)]);
+    while group.set.rows()[0].weight() > ContactLoad::ZERO {
+        group.tick(&[]);
+    }
+    let before = group.set.rows().to_vec();
+    group.tick(&[follow(next)]);
+    assert!(!group.set.rows()[0].goes_on_from(&before[0]));
+}
+
+#[test]
 fn mandatory_contacts_that_do_the_same_are_one_with_all_their_flags() {
     let cup = grip(1, member(0), LEFT_PALM, handle(prop(0), 0));
     let with = |number, flags| ContactSpec { id: id(number), flags: flags | ContactFlags::REQUIRED, ..cup };
@@ -807,6 +841,42 @@ fn one_hand_holds_one_part_of_a_partner() {
     let two_handles =
         [0, 1].map(|at| required(grip(1 + at, who, 38 + 4 * at as u8, handle(prop(0), at as u8))));
     assert_eq!(first_answer(&two_handles), Ok(vec![]));
+}
+
+#[test]
+fn what_excludes_what_is_said_as_it_is_done() {
+    let (who, partner) = (member(0), member(1));
+    let all = [
+        grip(1, who, LEFT_PALM, anchor(partner, RIGHT_PALM)),
+        grip(2, who, LEFT_FINGERTIPS, anchor(partner, 41)),
+        grip(3, who, LEFT_PALM, anchor(partner, 33)),
+        grip(4, partner, RIGHT_PALM, anchor(who, LEFT_PALM)),
+        grip(5, who, RIGHT_PALM, anchor(partner, 33)),
+        spec(6, ContactKind::Touch, anchor(who, LEFT_PALM), anchor(partner, 33)),
+        spec(7, ContactKind::KeepOut, anchor(who, LEFT_PALM), anchor(partner, 33)),
+    ];
+    let mut found = 0;
+    for one in &all {
+        for other in all.iter().filter(|other| other.id != one.id) {
+            let mut group = Group::new();
+            let [first, second] = [one, other].map(|spec| Contact::new(*spec).expect("a contact"));
+            let both = group.tick(&[follow(*one), follow(*other)]).is_empty();
+            assert_eq!(
+                group.set.exclude(&first, &second),
+                !both,
+                "{} and {}",
+                one.id.number(),
+                other.id.number()
+            );
+            found += usize::from(!both);
+        }
+    }
+    assert!((4..all.len() * (all.len() - 1)).contains(&found), "{found}");
+    // Nobody acts by such an anchor, so it's in nobody's way.
+    let group = Group::new();
+    let [none, palm] =
+        [80, LEFT_PALM].map(|by| Contact::new(grip(1, who, by, anchor(partner, 33))).expect("a contact"));
+    assert!(!group.set.exclude(&none, &palm) && group.set.exclude(&palm, &palm));
 }
 
 #[test]

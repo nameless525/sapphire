@@ -1,0 +1,34 @@
+// How people hold each other, by name. `sapphire_stage::scene::joined::HoldBook` reads it, and docs/how-to-add.md says what
+// each field is ("A hold between people").
+(
+    type: "sapphire::stage::HoldBook",
+    version: 1,
+    data: (
+        holds: [
+            // Right hand in right hand.
+            (
+                name: "handshake",
+                people: ["one", "other"],
+                apart: Some((0.5, 0.85)),
+                contacts: [
+                    (
+                        from: ("one", "palm_r"), to: ("other", "palm_r"), kind: Grip, facing: true,
+                        comes: 18, goes: 18, required: true,
+                    ),
+                ],
+            ),
+            // Whoever is first lays their right hand on the other's left shoulder, the one in front of it.
+            (
+                name: "hand_on_shoulder",
+                people: ["one", "other"],
+                apart: Some((0.5, 0.65)),
+                contacts: [
+                    (
+                        from: ("one", "palm_r"), to: ("other", "shoulder_top_l"), kind: Touch, facing: true,
+                        comes: 18, goes: 18, required: true,
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

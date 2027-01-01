@@ -16,6 +16,7 @@
 //!         // A light person, with heavy boots.
 //!         weight: 52.0,
 //!         masses: {LeftFoot: 1.6},
+//!         resting: {LeftFoot: (down: 30.0)},
 //!         limits: {Head: SwingTwist(swing: (-30.0, 40.0, -30.0, 30.0), twist: (-60.0, 60.0))},
 //!     ),
 //! )
@@ -24,7 +25,9 @@
 use std::collections::BTreeMap;
 
 use bevy_reflect::TypePath;
-use sapphire_body::{AnchorId, Body, Joints, LEAST_RADIUS, Physique, PhysiqueError, ProxyId, SegmentId};
+use sapphire_body::{
+    AnchorId, Body, Joints, LEAST_RADIUS, MOST_STIFFNESS, Physique, PhysiqueError, ProxyId, SegmentId,
+};
 use sapphire_math::{Quat, Transform};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::{AssetId, DocumentError};
@@ -137,13 +140,16 @@ pub struct PhysiqueOverride {
     /// What a segment weighs, in kilograms, whatever `weight` is: the whole weighs so much more or less.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub masses: BTreeMap<SegmentId, f32>,
+    /// Where a foot comes to rest that nobody holds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub resting: BTreeMap<SegmentId, RestOverride>,
     /// Joint limits, which no clip then widens.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub limits: BTreeMap<SegmentId, LimitOverride>,
 }
 
 impl Versioned for PhysiqueOverride {
-    /// 1: M7 I2, with `weight` and `masses` since the ragdoll's document lost its own.
+    /// 1: M7 I2, with `weight` and `masses` since the ragdoll's document lost its own, and `resting`.
     const VERSION: u32 = 1;
 }
 
@@ -186,6 +192,20 @@ pub struct AnchorOverride {
     pub tangent: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
+}
+
+/// What a document sets of how a loose foot rests. What it leaves out stays the cook's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RestOverride {
+    /// How far its toes hang from how the skeleton rests, in degrees, or below 0 how far they're up. Within the foot's limit.
+    /// The cook's own is 22.5: on a skeleton that has its feet pitched it comes on top of that, so set this there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down: Option<f32>,
+    /// Its spring's, in newton metres a radian, no weaker than the foot's weight pulls at the ankle. 0 for a foot that stays as
+    /// it falls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<f32>,
 }
 
 /// A joint's bounds in degrees from its [`JointLimit`](sapphire_body::JointLimit)'s `reference`, as that has them. A
@@ -283,6 +303,24 @@ impl PhysiqueOverride {
         {
             if !positive(mass) {
                 return Err(invalid(field, format!("{mass} isn't a weight above zero")));
+            }
+        }
+        for (id, rest) in &self.resting {
+            let field = format!("resting.{id:?}");
+            if !id.is_foot() {
+                return Err(invalid(field, "only a foot comes to rest somewhere"));
+            }
+            if *rest == RestOverride::default() {
+                return Err(invalid(field, "it sets nothing: leave the foot out to keep the cook's"));
+            }
+            if let Some(down) = rest.down.filter(|down| !(-180.0..=180.0).contains(down)) {
+                return Err(invalid(format!("{field}.down"), format!("{down} isn't an angle in degrees")));
+            }
+            if let Some(stiffness) =
+                rest.stiffness.filter(|stiffness| !(0.0..=MOST_STIFFNESS).contains(stiffness))
+            {
+                let problem = format!("{stiffness} isn't a spring's stiffness, or 0 for none");
+                return Err(invalid(format!("{field}.stiffness"), problem));
             }
         }
         for (id, limit) in &self.limits {
@@ -383,6 +421,7 @@ mod tests {
             soft: {Abdomen: 0.02, UpperChest: 0.0},
             weight: 52.0,
             masses: {LeftFoot: 1.6},
+            resting: {LeftFoot: (down: 30.0, stiffness: 4.0)},
             limits: {
                 Head: SwingTwist(swing: (-30.0, 40.0, -30.0, 30.0), twist: (-60.0, 60.0)),
                 LeftShin: Hinge(range: (0.0, 140.0)),
@@ -402,6 +441,8 @@ mod tests {
         assert_eq!(document.limits[&SegmentId::LeftForearm], forearm);
         assert_eq!(document.anchors["palm_l"].point, None);
         assert_eq!((document.weight, document.masses[&SegmentId::LeftFoot]), (Some(52.0), 1.6));
+        let foot = RestOverride { down: Some(30.0), stiffness: Some(4.0) };
+        assert_eq!(document.resting[&SegmentId::LeftFoot], foot);
         let text = sapphire_serialize::to_ron(&document).expect("writes");
         assert_eq!(PhysiqueOverride::parse(&text).expect("reads what it wrote"), document);
         let empty = sapphire_serialize::to_ron(&PhysiqueOverride::default()).expect("writes");
@@ -416,6 +457,7 @@ mod tests {
             ("radius_a:", "radius:"),
             ("normal:", "facing:"),
             ("LeftThigh:", "LeftTail:"),
+            ("down:", "up:"),
             ("range:", "bounds:"),
             ("turn:", "roll:"),
         ] {
@@ -436,6 +478,10 @@ mod tests {
             ("-2.0", "0.0", "anchors.palm_l.normal"),
             ("radius: 0.03", "radius: -0.03", "anchors.palm_l.radius"),
             ("Abdomen: 0.02", "Abdomen: -0.02", "soft.Abdomen"),
+            ("resting: {LeftFoot", "resting: {LeftShin", "resting.LeftShin"),
+            ("(down: 30.0, stiffness: 4.0)", "()", "resting.LeftFoot"),
+            ("down: 30.0", "down: 190.0", "resting.LeftFoot.down"),
+            ("stiffness: 4.0", "stiffness: -4.0", "resting.LeftFoot.stiffness"),
             ("(-30.0, 40.0", "(30.0, 40.0", "limits.Head.swing"),
             ("(-60.0, 60.0)", "(-60.0, 190.0)", "limits.Head.twist"),
             ("(0.0, 140.0)", "(150.0, 140.0)", "limits.LeftShin.range"),

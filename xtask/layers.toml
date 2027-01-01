@@ -123,6 +123,8 @@ sapphire_text = { kind = "runtime", layer = 3 }
 # Ragdolls on the physics crate's solver (spec §5.13). The profiles that the cook makes are in
 # `sapphire_pose_formats`, since the cooker may not reach physics. Presentation only.
 sapphire_ragdoll = { kind = "runtime", layer = 4 }
+# How people in a group take a blow, on the same solver (M7 D5). Presentation only.
+sapphire_response = { kind = "runtime", layer = 4 }
 sapphire_world = { kind = "runtime", layer = 4 }
 sapphire_simulation = { kind = "runtime", layer = 4 }
 sapphire_gameplay = { kind = "runtime", layer = 4 }
@@ -352,6 +354,7 @@ forbidden = [
     "sapphire_platform",
     "sapphire_ragdoll",
     "sapphire_render",
+    "sapphire_response",
     "sapphire_rhi",
     "sapphire_vfx",
     "sapphire_world",
@@ -371,7 +374,7 @@ forbidden = [
 # every workspace ban too, since it replaces the workspace's file (M4 C3).
 [cooker]
 crates = ["sapphire_pipeline"]
-forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphire_physics", "sapphire_ragdoll", "sapphire_render", "sapphire_world"]
+forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphire_physics", "sapphire_ragdoll", "sapphire_render", "sapphire_response", "sapphire_world"]
 
 # Crates only the ones named may depend on, in any way: normal, optional, build or dev. Jolt's bindings are
 # `unsafe` functions over raw handles, and `sapphire_physics` is what makes them safe (ADR 0005).
@@ -385,7 +388,7 @@ sapphire_jolt_sys = ["sapphire_physics"]
 # `forbidden`: what no solver may reach either. The ground is asked by whoever runs one, who hands it the shapes. The
 # table and both lists have to be here.
 [solvers]
-crates = ["sapphire_contact_solver", "sapphire_ragdoll"]
+crates = ["sapphire_contact_solver", "sapphire_ragdoll", "sapphire_response"]
 forbidden = ["sapphire_ground"]
 
 # Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
@@ -397,12 +400,14 @@ forbidden = ["sapphire_ground"]
 #
 # `sapphire_body` and `sapphire_contact` have one for another reason: whatever solves a body or a contact reads them,
 # and must link no asset server, no skeleton's format and no other solver by them (ADR 0006). So has the solver of
-# contacts, which takes nothing but what those two say. And so has the crate that asks it for a group.
+# contacts, which takes nothing but what those two say, and the one of blows, which takes physics too. And so has the
+# crate that asks both for a group.
 [names]
 sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 sapphire_contact = ["sapphire_body", "sapphire_math"]
 sapphire_contact_solver = ["sapphire_body", "sapphire_contact", "sapphire_math"]
-sapphire_interaction = ["sapphire_body", "sapphire_contact", "sapphire_contact_solver", "sapphire_math"]
+sapphire_response = ["sapphire_body", "sapphire_contact", "sapphire_math", "sapphire_physics"]
+sapphire_interaction = ["sapphire_body", "sapphire_contact", "sapphire_contact_solver", "sapphire_math", "sapphire_response"]
 sapphire_assets = [
     "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",
@@ -434,13 +439,15 @@ sapphire_cues = [
 sapphire_camera = ["sapphire_ground", "sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 # `sapphire_body` (M7 I2): the stage loads a mesh's body, for its own characters and for the game's, and gives its
 # limits to their ragdolls (`ragdolls::MeshBody`), so the game names neither. `sapphire_interaction` and
-# `sapphire_contact` (M7 I5): its characters' groups, and the keys they go by.
+# `sapphire_contact` (M7 I5): its characters' groups, and the keys they go by. `sapphire_reflect` and
+# `sapphire_serialize` (M7 I6): it reads the book of holds, a document, as whoever owns one does. The book is made of
+# holds, so it can't be in `sapphire_assets`, and `sapphire_interaction` reads no files.
 sapphire_stage = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_body", "sapphire_camera", "sapphire_contact",
     "sapphire_core", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground",
     "sapphire_interaction", "sapphire_jobs", "sapphire_loc", "sapphire_look", "sapphire_math", "sapphire_moves",
-    "sapphire_physics", "sapphire_platform", "sapphire_ragdoll", "sapphire_render", "sapphire_rhi", "sapphire_time",
-    "sapphire_timeline", "sapphire_vfx", "sapphire_world", "sapphire_zone",
+    "sapphire_physics", "sapphire_platform", "sapphire_ragdoll", "sapphire_reflect", "sapphire_render", "sapphire_rhi",
+    "sapphire_serialize", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
 game_combat = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_colliders",

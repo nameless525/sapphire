@@ -1,17 +1,12 @@
 // How a powered heavy-hit reaction holds a struck body (M6 A12): `sapphire_ragdoll::RagdollReactions`,
 // compiled in as `RagdollReactions::shipped`. Presentation's only, so no replay takes these. An enemy kind's
 // `heavy` and `poise_break` reactions are powered: the body reels from the blow on a ragdoll whose joints pull
-// it back to what its graph plays, its hips held where the graph has them, then hands the pose back.
+// it back to what its graph plays, its hips held where the graph has them, then hands the pose back. How hard each
+// pulls is its body's to say (`sapphire_body::Segment::strength`).
 (
     type: "sapphire::anim::RagdollReactions",
-    version: 1,
+    version: 2,
     data: (
-        // Each body is pulled to where its graph has it at this frequency (hertz, scaled by all it carries,
-        // so a heavy chain answers as a light one) and damping ratio (1 comes back without swinging past);
-        // the legs hold their stance harder than the upper body reels.
-        torso: (frequency: 4.0, damping: 1.0),
-        arms: (frequency: 4.0, damping: 1.0),
-        legs: (frequency: 6.0, damping: 1.0),
         // Metres a second along the blow's push given the spine, the chest and the head, by its weight:
         // light, medium, heavy. The heavy's moves the body about 8 cm off its pose.
         strike: (2.1, 3.35, 5.0),

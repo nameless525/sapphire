@@ -49,9 +49,9 @@ pub const LEAST_RADIUS: f32 = 0.012;
 pub const MOST_LENGTH: f32 = 100.0;
 /// The most a segment may weigh, in kilograms, for the same reason: more than a whole body [`MOST_LENGTH`] tall does.
 pub const MOST_MASS: f32 = 1.0e8;
-/// The most torque a segment may hold, in newton metres: three times the weight of [`MOST_MASS`], [`MOST_LENGTH`]
-/// out from its joint.
-pub const MOST_TORQUE: f32 = 3.0e11;
+/// The stiffest a [`JointRest`]'s spring may be, in newton metres a radian: three times what [`MOST_MASS`] weighs,
+/// [`MOST_LENGTH`] out from its joint.
+pub const MOST_STIFFNESS: f32 = 3.0e11;
 /// The most a segment's frequency in hertz, its damping ratio and its pose weight may be.
 pub const MOST_FACTOR: f32 = 1000.0;
 /// How far off its forearm's length a hand's limit may have its own: what rounding leaves, and no angle that the sum
@@ -115,14 +115,23 @@ pub enum SegmentBinding {
     FixedParent { translation: [f32; 3], rotation: [f32; 4] },
 }
 
-/// How hard a segment holds its pose: a damped spring about its pivot.
+/// How hard a segment holds its pose: a damped spring about its pivot. It's the one place that says so, for every solver
+/// that pulls a body to a pose.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct SegmentStrength {
     pub frequency_hz: f32,
     pub damping_ratio: f32,
-    /// In newton metres.
-    pub max_torque: f32,
+}
+
+/// Where a joint comes to rest that nobody holds, and the spring that takes it there.
+#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct JointRest {
+    /// The segment's rotation in its parent's frame.
+    pub turn: [f32; 4],
+    /// In newton metres a radian.
+    pub stiffness: f32,
 }
 
 /// One segment of the body.
@@ -143,6 +152,8 @@ pub struct Segment {
     /// Its middle of mass.
     pub com_offset: [f32; 3],
     pub limit: JointLimit,
+    /// Within `limit`. None for a joint that stays as it falls, as all but an ankle do.
+    pub rest: Option<JointRest>,
     /// How much a solver resists moving it away from its pose, against the others.
     pub pose_weight: f32,
 }
@@ -245,8 +256,10 @@ pub struct Physique {
 }
 
 impl Versioned for Physique {
-    /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own.
-    const VERSION: u32 = 2;
+    /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own. 3: a segment's strength is
+    /// what a ragdoll pulls it by, with no torque that it stops at. Those cooked before were never tried on one. 4: a joint
+    /// may come to rest somewhere.
+    const VERSION: u32 = 4;
 }
 
 /// A body profile that can't be read.
@@ -350,12 +363,13 @@ impl Physique {
                            parent,
                            binding,
                            has_solved_translation,
-                           strength: SegmentStrength { frequency_hz, damping_ratio, max_torque },
+                           strength,
                            mass,
                            inertia,
                            inertia_turn,
                            com_offset,
                            limit,
+                           rest,
                            pose_weight,
                        }: &Segment| Segment {
             id,
@@ -367,12 +381,14 @@ impl Physique {
                 SegmentBinding::Joint { .. } => binding,
             },
             has_solved_translation,
-            strength: SegmentStrength { frequency_hz, damping_ratio, max_torque: long(max_torque) },
+            strength,
             mass,
             inertia: inertia.map(|about| about * size * size),
             inertia_turn,
             com_offset: at(com_offset),
             limit,
+            // It holds up a weight that's as much farther out.
+            rest: rest.map(|JointRest { turn, stiffness }| JointRest { turn, stiffness: stiffness * size }),
             pose_weight,
         };
         let proxy = |&BodyProxy { id, segment, a, b, radius_a, radius_b }: &BodyProxy| BodyProxy {
@@ -537,11 +553,9 @@ impl Physique {
             if segment.has_solved_translation != (name == SegmentId::Pelvis) {
                 return Err(format!("the pelvis moves and nothing else does, not {name:?}"));
             }
-            let SegmentStrength { frequency_hz, damping_ratio, max_torque } = segment.strength;
+            let SegmentStrength { frequency_hz, damping_ratio } = segment.strength;
             let factors = [frequency_hz, damping_ratio, segment.pose_weight];
-            if !(factors.into_iter().all(|factor| within(factor, MOST_FACTOR))
-                && within(max_torque, MOST_TORQUE))
-            {
+            if !factors.into_iter().all(|factor| within(factor, MOST_FACTOR)) {
                 return Err(format!("{name:?}'s strength or weight isn't above zero, or is absurd"));
             }
             let [x, y, z] = segment.inertia;
@@ -570,6 +584,9 @@ impl Physique {
             }
             if !limit_holds(&segment.limit) {
                 return Err(format!("{name:?}'s limit isn't unit axes and angles in order"));
+            }
+            if segment.rest.is_some_and(|rest| !rests(&rest, name, &segment.limit)) {
+                return Err(format!("{name:?}'s rest isn't a turn within its limit, held by a spring"));
             }
         }
         if paths != self.joint_paths.len() {
@@ -730,6 +747,15 @@ fn unit(values: &[f32]) -> bool {
     (values.iter().map(|value| value * value).sum::<f32>() - 1.0).abs() < 1e-3
 }
 
+/// Whether segment `id` can come to `rest` within `limit`. A hand's counts its forearm's turn, so none of its own can be told
+/// to be within it.
+fn rests(rest: &JointRest, id: SegmentId, limit: &JointLimit) -> bool {
+    let read = || limit.read(&limit.turn(Quat::from_array(rest.turn), 0.0)?);
+    // What rounding leaves of a rest at the limit itself.
+    let is_within = || read().is_some_and(|read| read.past() < 1e-3);
+    !id.is_hand() && unit(&rest.turn) && within(rest.stiffness, MOST_STIFFNESS) && is_within()
+}
+
 pub(crate) fn limit_holds(limit: &JointLimit) -> bool {
     // Bounds each side of the rest pose, which is 0.
     let around = |least: f32, most: f32| {
@@ -797,12 +823,28 @@ pub(crate) mod tests {
         assert_ne!(Physique::id(mesh(1)), Physique::id(mesh(2)));
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "as a segment has it")]
+    const fn resting(turn: [f32; 4], stiffness: f32) -> Option<JointRest> {
+        Some(JointRest { turn, stiffness })
+    }
+
+    /// One within its limit cooks and reads back.
+    #[test]
+    fn a_joint_rests_within_its_limit() {
+        let (mut profile, _) = body();
+        for foot in [SegmentId::LeftFoot, SegmentId::RightFoot] {
+            profile.segments[foot.index()].rest = resting([0.195, 0.0, 0.0, 0.981], 3.0);
+        }
+        let bytes = profile.to_cooked().expect("cooks");
+        assert_eq!(Physique::from_cooked(&bytes).expect("reads"), profile);
+    }
+
     /// A change that breaks a profile, and a word of what the check says of it.
     type Damage = (&'static str, fn(&mut Physique));
 
     #[test]
     fn damage_is_refused() {
-        let damages: [Damage; 55] = [
+        let damages: [Damage; 59] = [
             ("19", |p| p.segments.truncate(18)),
             ("19", |p| p.segments.swap(3, 4)),
             ("wrong segment", |p| p.segments[4].parent = None),
@@ -819,7 +861,6 @@ pub(crate) mod tests {
             ("pelvis moves", |p| p.segments[2].has_solved_translation = true),
             ("mass", |p| p.segments[2].mass = f32::NAN),
             ("mass", |p| p.segments[2].mass = 1.1e8),
-            ("Chest's strength", |p| p.segments[2].strength.max_torque = 3.1e11),
             ("Chest's strength", |p| p.segments[2].strength.frequency_hz = 1000.1),
             ("Chest's strength", |p| p.segments[2].strength.damping_ratio = 1000.1),
             ("Chest's strength", |p| p.segments[2].pose_weight = 1000.1),
@@ -895,6 +936,18 @@ pub(crate) mod tests {
                     *margin = 3.2;
                 }
             }),
+            // An eighth of a turn, where it swings by 0.5 either way.
+            ("LeftFoot's rest", |p| {
+                p.segments[SegmentId::LeftFoot.index()].rest = resting([0.0, 0.0, 0.383, 0.924], 3.0)
+            }),
+            ("LeftFoot's rest", |p| p.segments[SegmentId::LeftFoot.index()].rest = resting([0.0; 4], 3.0)),
+            ("LeftFoot's rest", |p| {
+                p.segments[SegmentId::LeftFoot.index()].rest = resting([0.0, 0.0, 0.0, 1.0], 0.0)
+            }),
+            ("LeftHand's rest", |p| {
+                p.segments[SegmentId::LeftHand.index()].rest = resting([0.0, 0.0, 0.0, 1.0], 3.0)
+            }),
+            ("Pelvis's rest", |p| p.segments[0].rest = resting([0.0, 0.0, 0.0, 1.0], 3.0)),
             ("18", |p| p.proxies.swap(0, 1)),
             ("capsule", |p| p.proxies[0].radius_a = 0.011),
             ("capsule", |p| p.proxies[0].segment = SegmentId::Head),

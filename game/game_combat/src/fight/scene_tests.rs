@@ -21,12 +21,12 @@ use crate::arena::{ArenaGround, ArenaShot};
 use crate::timeline;
 use sapphire_stage::bodies::ClipPlayer;
 use sapphire_stage::lookdev::{self, FigureJoints, Shot, TownMeshes};
-use sapphire_stage::scene::{Figure, LookDev};
+use sapphire_stage::scene::{Figure, Greeter, LookDev};
 use sapphire_stage::turntable::Turntable;
 
 #[path = "../../../../crates/sapphire_stage/tests/limbed/mod.rs"]
 pub(super) mod limbed;
-use limbed::{limbed, plain};
+use limbed::limbed;
 
 const HIPS: [f32; 3] = [0.0, 0.8, 0.0];
 
@@ -483,7 +483,7 @@ fn hair(pose: &CharacterPose) -> sapphire_anim::SpringBones {
 /// One who shows the body the simulation solved stands on the stage's list where that body is, not where its last two
 /// steps have the fighter, and its hair takes a turn like everyone else's.
 #[test]
-fn a_solved_body_is_listed_where_it_stands_wears_its_springs_and_joins_nobody() {
+fn a_solved_body_is_listed_where_it_stands_wears_its_springs_and_holds_nobody() {
     let bytes = clip().to_cooked().unwrap();
     let cooked = Clip::read(&bytes).unwrap();
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
@@ -519,16 +519,9 @@ fn a_solved_body_is_listed_where_it_stands_wears_its_springs_and_joins_nobody() 
     let stats = scene.anim_stats();
     assert_eq!((stats.evaluated, stats.springs), (2, 2), "{stats:?}");
 
-    // The simulation reads its hits from it, so nobody may be joined to it.
-    let (profile, parents) = plain::body(AssetId::from_bytes([9; 16]));
-    let rest = vec![sapphire_math::Transform::IDENTITY; parents.len()];
-    let joints = sapphire_body::Joints { parents: &parents, rest: &rest };
-    let body =
-        Arc::new(sapphire_body::Body::new(profile, AssetId::from_bytes([9; 16]), joints).unwrap().unwrap());
-    let group = scene.groups_mut().unwrap().create_group().unwrap();
-    for entity in fighters {
-        assert_eq!(scene.join(group, entity, &body), Err(sapphire_stage::bodies::JoinError::Solved));
-    }
+    // The simulation reads its hits from it, so nobody may take hold of it.
+    use sapphire_stage::scene::joined::{HANDSHAKE, NotNow, Source};
+    assert_eq!(scene.hold(HANDSHAKE, &fighters, Source::Runtime), Err(NotNow::Solved.into()));
     fight.finish().unwrap();
 }
 
@@ -1025,7 +1018,7 @@ fn combat_views_read_the_drawn_socket_of_each_visible_blade() {
         let drawn = stage.world().get::<RenderTransform>(blade).unwrap().0;
         assert_eq!(position(&stage, actor), Some(drawn.w_axis.truncate()));
     }
-    stage.show.blade.as_mut().unwrap().shown = false;
+    stage.show.blade.as_mut().unwrap().away = true;
     assert_eq!(position(&stage, cast[0]), None);
     stage.show.fighters_posed = false;
     assert_eq!(position(&stage, cast[1]), None);
@@ -1178,17 +1171,69 @@ fn a_party_can_start_unarmed_and_reuse_one_attachment_for_different_weapons() {
     show.reserve_blade(scene, first);
     let entity = show.blade.expect("shared attachment").entity;
     for mesh in [first, MeshHandle::from_raw(10), first] {
-        assert!(!show.blade.expect("kept").shown);
+        assert_eq!(show.blade.expect("kept").shown(), None);
         assert!(scene.world().get::<RenderMesh>(entity).is_none());
         let hand = Mat4::from_translation(Vec3::Y);
         show.equip_blade(scene, Some((mesh, hand, socket())));
         show.follow_hand(scene);
-        assert!(show.blade.expect("equipped").shown);
+        assert_eq!(show.blade.expect("equipped").shown(), Some(mesh));
         assert_eq!(scene.world().get::<RenderMesh>(entity).expect("visible").0, mesh);
         let place = scene.world().get::<RenderTransform>(entity).expect("placed").0;
         assert!(place.abs_diff_eq(hand * socket(), 1e-5));
         show.equip_blade(scene, None);
     }
+}
+
+/// The blade that's put away isn't drawn, whatever becomes of its mesh meanwhile, and comes back as what the kind holds.
+#[test]
+fn a_blade_put_away_comes_back() {
+    let mut stage = stage();
+    let Staged { scene, show, .. } = &mut stage;
+    let [first, second] = [9, 10].map(MeshHandle::from_raw);
+    show.hold_blade(scene, first, Mat4::IDENTITY, socket());
+    let entity = show.blade.expect("held").entity;
+    let drawn = |scene: &Scene| scene.world().get::<RenderMesh>(entity).map(|mesh| mesh.0);
+    assert_eq!(drawn(scene), Some(first));
+    show.put_blade_away(scene, true);
+    assert_eq!(drawn(scene), None);
+    show.set_blade_mesh(scene, second);
+    assert_eq!(drawn(scene), None, "a new device doesn't draw it");
+    show.put_blade_away(scene, false);
+    assert_eq!(drawn(scene), Some(second));
+    show.put_blade_away(scene, true);
+    show.equip_blade(scene, None);
+    show.put_blade_away(scene, false);
+    assert_eq!(drawn(scene), None, "a kind without one has none to take in hand again");
+}
+
+/// The player's hand is empty for a greeting, and has the blade again after, or if they can't be greeted.
+#[test]
+fn the_hand_for_a_greeting_holds_no_blade() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut stage, mut sim, cast) = fighting(&table);
+    stage.spawn_blade(MeshHandle::from_raw(9), Mat4::IDENTITY);
+    let entity = stage.show.blade.expect("held").entity;
+    let in_a_frame = |stage: &mut Staged| {
+        stage.show.shake_hands(&mut stage.scene);
+        stage.scene.world().get::<RenderMesh>(entity).is_some()
+    };
+    let mut is_drawn = |stage: &mut Staged| {
+        sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+        stage.follow_simulation(&sim, &cast);
+        in_a_frame(stage)
+    };
+    assert!(is_drawn(&mut stage));
+    stage.show.greeting = greeting::Greeting::over();
+    assert!(!is_drawn(&mut stage));
+    stage.show.greeting = greeting::Greeting::default();
+    assert!(is_drawn(&mut stage));
+    let who = stage.scene.character();
+    let hold = sapphire_core::Name::new("no_such_hold");
+    let greeter = Greeter { who, hold, apart: (0.5, 0.85), at: Vec3::ZERO, faces: Vec3::Z };
+    stage.show.greeting = greeting::Greeting::offered(greeter);
+    assert!(in_a_frame(&mut stage), "there's no hand to take");
 }
 
 /// The blade is where the hand is, held or playing, and goes with the character when root

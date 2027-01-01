@@ -1,6 +1,5 @@
 //! Groups beside what was made without knowing of them: reactions that a ragdoll holds, and props to stand on.
 
-use sapphire_contact::Contact;
 use sapphire_ground::{PropNumber, Weight};
 use sapphire_physics::{Pose, Shape};
 use sapphire_ragdoll::RagdollReactions;
@@ -8,32 +7,33 @@ use sapphire_ragdoll::RagdollReactions;
 use super::*;
 use crate::ragdolls::PoweredReaction;
 
-/// Pelvis and chest: a blow moves everything of a torso but its root.
+/// Pelvis and chest: a blow moves everything of a torso but its root. The chest's middle is over its joint, or no blow
+/// would tilt it.
 fn reels() -> RagdollDriver {
+    const HIGH: Vec3 = Vec3::new(0.0, 0.15, 0.0);
     let bytes = skeleton();
     let pose = CharacterPose::new(Skeleton::read(&bytes).expect("a valid skeleton"), &[], &[], Vec::new());
     let part = |id: SegmentId| RagdollBody {
         joint: id.index() as u16,
         shape: BodyShape::Box { half_extents: Vec3::splat(0.1) },
-        offset: Vec3::ZERO,
+        offset: if id == SegmentId::Chest { HIGH } else { Vec3::ZERO },
         turn: Quat::IDENTITY,
     };
     let (pelvis, chest) = (SegmentId::Pelvis.index(), SegmentId::Chest.index());
     let up = pose.model()[chest].translation - pose.model()[pelvis].translation;
-    let spine =
-        RagdollJoint { parent: 0, child: 1, anchor_in_parent: up.into(), anchor_in_child: Vec3::ZERO };
+    let spine = RagdollJoint { parent: 0, child: 1, anchor_in_parent: up.into(), anchor_in_child: -HIGH };
     let profile =
         RagdollProfile { bodies: vec![part(SegmentId::Pelvis), part(SegmentId::Chest)], joints: vec![spine] };
     RagdollDriver::new(&profile, Body::clone(&body()).into(), &pose).expect("a valid ragdoll")
 }
 
-/// A heavy blow takes somebody out of a hold, the ragdoll gives them back to their clip, and they take the same hand
+/// A blow takes somebody out of a hold, the ragdoll gives them back to their clip, and they take the same hand
 /// again. Neither hand jumps, from the blow until they hold on again.
 #[test]
 fn whoever_was_struck_takes_the_hand_again() {
     let mut stage = Stage::pairs(SWAYS, 1);
     stage.frames(3, 1.0);
-    let group = stage.shake(0, 1);
+    stage.shake(0, 1);
     stage.frames(60, 1.0);
     assert!(stage.hands(0, 1) < 0.005, "{} m apart", stage.hands(0, 1));
 
@@ -42,7 +42,7 @@ fn whoever_was_struck_takes_the_hand_again() {
     ragdoll.ask_powered(PoweredReaction {
         serial: STRUCK,
         lands: None,
-        strike: RagdollThrow { velocity: Vec3::Z * -reactions.strike[2], spin: Vec3::ZERO },
+        strike: Blow { velocity: Vec3::Z * -reactions.strike[0], spin: Vec3::ZERO },
         reactions,
     });
     assert!(ragdoll.take_slot(&mut stage.slots));
@@ -64,19 +64,13 @@ fn whoever_was_struck_takes_the_hand_again() {
         assert!(held < 40, "it never gave them back");
     }
     let least = reactions.timing(false).least;
-    assert!(held > least && reeled > 0.05, "for {held} ticks, by {reeled}");
+    // The handshake alone has them lean by 0.03 as the blow falls.
+    assert!(held > least && reeled > 0.1, "for {held} ticks, by {reeled}");
 
-    let entity = stage.people[0].entity;
-    let came = stage.scene.join(group, entity, &stage.body).expect("room for one");
-    let other = stage.scene.who(stage.people[1].entity).expect("in the group");
-    let groups = stage.scene.groups_mut().expect("no frame has them");
-    let (_, other) = groups.seat(other).expect("in the group");
-    // The blow ended the last use of the contact's number.
-    let mut again = handshake([came, other]);
-    let mut spec = *again.contact.spec();
-    spec.generation = groups.next_generation(group, spec.id).expect("a number");
-    again.contact = Contact::new(spec).expect("the same two hands");
-    groups.want(group, Source::Authored, &[again]).expect("a list that can be had");
+    // As long as the last frame drew them reeling, nobody can take their hand.
+    assert_eq!(stage.try_to_shake(0, 1), Err(NotNow::NotDrawn.into()));
+    most = most.max(stage.farthest(&[0, 1], 1));
+    stage.shake(0, 1);
     most = most.max(stage.farthest(&[0, 1], 60));
     assert!(most < JUMP, "{most} m in a tick");
     assert!(stage.is_in(0) && stage.hands(0, 1) < 0.005, "{} m apart", stage.hands(0, 1));

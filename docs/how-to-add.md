@@ -596,13 +596,36 @@ People standing about a zone and walking its streets are its presentation alone:
        ],
    )),
    ```
-   A post is someone standing, facing `yaw_degrees` (from +Z, counter-clockwise seen from above), playing a gesture of the list every `every` seconds, least and most. A walk is a line walked round (`closed`) or there and back, each way on its right, by `count` people spread along it at `pace` m/s (0.2 to 3). No `who` picks from the cast by the seed. A cast member's `head` and `feet` default to `head`, `foot.l` and `foot.r`. Names are unique; a zone holds at most 16 cast members, 512 posts, 512 walks of 64 and 1,024 people. A person belongs to the cell their post stands in or their walk's middle lies in, so give a long street several walks.
+   A post is someone standing, facing `yaw_degrees` (from +Z, counter-clockwise seen from above), playing a gesture of the list every `every` seconds, least and most. A walk is a line walked round (`closed`) or there and back, each way on its right, by `count` people spread along it at `pace` m/s (0.2 to 3). No `who` picks from the cast by the seed. `greets: Some("handshake")` on a post has whoever stands there shake hands for two seconds with a player who stops in front of them, 0.5 to 0.85 m off (M7 I6): leave them that much free ground. Any hold with an `apart` will do ("A hold between people"), and the log warns of another name. A cast member's `head` and `feet` default to `head`, `foot.l` and `foot.r`. Names are unique; a zone holds at most 16 cast members, 512 posts, 512 walks of 64 and 1,024 people. A person belongs to the cell their post stands in or their walk's middle lies in, so give a long street several walks.
 3. **Cook and look:** `cargo xtask content` writes `<zone>.sambient` beside the `.szone`, which stays the bytes it was, and packs the cast with the zone. The cook names the zone, the post or walk and the field it refuses, and holds the graph and the cast to their kinds; `tests/zone_ambient.rs` holds that a shipped zone names what content has. `--zone <stem>:<spawner> --capture people.png` shows them; `--ambient off` takes them away for the same shot. The fight bench's count rows say how many stood and how many were in view, and its "ambient activation" row what choosing them cost.
 4. **What each tier draws:** the tier's count of the people within its reach of the focus, nearest cells first, then by the seed (Desktop-High 60 within 72 m, Desktop-Low 60 within 60 m, Mobile-High 30 within 48 m, Mobile-Low 30 within 40 m). Who stands depends on the focus and nothing before, so a capture shows the same people at the same tick however it got there.
 5. **A golden** of them is a row ("A golden"). A scene from before them in a zone that now has them pins `--ambient off`, as `zone-trip-*`, `trip-wipe-*`, `reflect-hub-square` and `wet-hub-dusk` do. Then `cargo xtask replay` to show no checksum moved.
 
 6. **What a crowd costs, in counts (M5 C11):** a person a view draws is a skinned instance of 23 palette joints (the Lancer's skeleton, of which a figure uses 20) and 4,000 to 5,300 skinned vertices the frames C1's levels pose it, five draws a view (spec §5.21, "As built (M5 C10)"), and a capsule shadow. C1's levels pose 4 to 11 people a frame at the median at the tiers' caps, and nobody holds springs at any distance (the count row "ambient spring rigs" is never exercised). The bench's rows "ambient characters in view", "ambient in the middle band", "ambient in the far band" and "skinned instances above level 0" say where they stand and how many D5 draws coarser; spec §5.21's "As built (M5 C11)" has the district's table. Near people never draw coarser or pose less often, by C1's bands and D5's pixel rule, since they're the ones the eye reads.
 7. **What would make the crowd cheaper:** D5 saves only what a figure's cooked levels drop (`<model>.glb.meta`'s `lods`: the shipped cast's level 1 is about 5% lighter, and the phones cook one level), so a deeper cook-side simplification of the figures is what pays, checked with D5's switch gates. A joint order for presentation alone (the joints a figure uses first, so a level skins a shorter palette) would save the two hand slots and the root today, and costs a remap between the simulation's skeleton and the drawn one in every place a joint is named. Poses shared by phase bucket were measured and not built (spec §5.13, "As built (M5 C11)"): walkers need hundreds of buckets a cycle to keep a pixel, so only people standing still would share.
+
+### A hold between people (M7 I6)
+
+How people hold each other is a document, the book of holds ([default_holds.ron](../crates/sapphire_stage/default_holds.ron)), so there's no Rust step. A game has its own in its place: `holds: Some("my.holds.ron")` in `content/game.documents.ron`. Spec §5.33 ("The book of holds") is the reference.
+
+1. **The hold,** another entry of `holds`:
+   ```ron
+   (
+       name: "hand_on_shoulder",
+       people: ["one", "other"],
+       apart: Some((0.5, 0.65)),
+       contacts: [
+           (
+               from: ("one", "palm_r"), to: ("other", "shoulder_top_l"), kind: Touch, facing: true,
+               comes: 18, goes: 18, required: true,
+           ),
+       ],
+   ),
+   ```
+   Each contact is one hand or foot, `from` whom and by which place of it, and the place it takes `to`. The places are `ANCHORS` in `crates/sapphire_body/src/anchor.rs`, left and right as the body's owner has them. `kind` is `Grip` (holds it; one hand grips one thing), `Touch` (lies against it) or `Support` (rests on it). `facing` turns the two places to each other, as palms are; `slide` is how far off its place, in metres, it may lie. `comes` and `goes` are ticks, 300 at most. A long way takes longer, so 0 is as fast as a hand may go. If a `required` contact opens, all let go; an optional one, a hug's second arm, comes and goes by itself. At least one is required.
+2. **Within reach.** Keep the place within 1.2 arm's lengths of the shoulder in the pose that the clips have, 0.59 m for the heroine: from farther they bend to reach. `apart` is how far from each other two stand, from the feet, who greet each other with it, up to 1.5 m. Without it nobody greets with it, and it's only for whoever asks for it by name.
+3. **Who asks:** a post's `greets` ("Ambient characters in a zone"), or code by `Scene::hold(name, &[one, other], source)` between two frames, which gives the key to let go with.
+4. **Look:** `--look-dev hero --graph handshake` in the sandbox (a `dev` build) has two who take hold once, by the hold called `handshake`: give yours that name while you look. It reads `crates/sapphire_stage/default_holds.ron` as it's saved, and any other file of that name after `--watch-document`; `cargo xtask link push <file>` sends one of another name. Whoever takes hold next does as it says. The log names the hold and what's wrong with it. A game's own is read at its start, and a fault in it stops the game: the cook looks only at what kind of document it is.
 
 ### Which characters draw coarser, and a close-up (M5 D5)
 

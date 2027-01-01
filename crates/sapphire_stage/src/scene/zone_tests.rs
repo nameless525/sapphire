@@ -43,6 +43,7 @@ use sapphire_zone::{
 };
 
 use super::*;
+use crate::bodies::two_hold_hands;
 use crate::content::Content;
 use crate::extract::RenderMesh;
 use crate::orbit::OrbitCamera;
@@ -854,6 +855,7 @@ impl RoomLook {
                 cast: ANYONE,
                 gestures: Vec::new(),
                 every: [5.0, 6.0],
+                greets: (index == 0).then(|| "handshake".to_owned()),
             };
             let walk = CookedWalk {
                 name: "past the posts".to_owned(),
@@ -1447,20 +1449,21 @@ fn closing_a_zone_clears_its_prints() {
     assert!(!scene.may_print(), "nor declared");
 }
 
-/// Whether `groups` have the group `key`.
-fn is_in(groups: Option<&mut sapphire_interaction::Groups>, key: sapphire_contact::GroupKey) -> bool {
-    groups.expect("no frame has them").groups().iter().any(|group| group.key() == key)
+/// How many groups there are.
+fn groups(scene: &mut Scene) -> usize {
+    scene.joins().expect("somebody has held somebody").groups_mut().groups().len()
 }
 
-/// Whoever is joined together in a zone isn't in the next.
+/// Whoever has hold of each other in a zone hasn't in the next, and that hold's key names nothing there.
 #[test]
-fn a_zone_trip_empties_the_groups() {
+fn a_zone_trip_ends_every_hold() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
-    let group = scene.groups_mut().expect("no frame has them").create_group().expect("room");
-    assert!(is_in(scene.groups_mut(), group));
+    let hold = two_hold_hands(&mut scene);
+    assert_eq!(groups(&mut scene), 1);
     assert!(scene.close_zone(&mut content).is_none(), "nothing was open to give back");
-    assert!(!is_in(scene.groups_mut(), group));
+    assert_eq!(groups(&mut scene), 0);
+    assert!(!scene.let_go(hold) && scene.hold_events().is_empty());
 }
 
 /// A little of everything, near enough to see all at once.
@@ -1524,7 +1527,7 @@ fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
     walk.settle();
     let drawing = walk.drawing();
     for _ in 0..4 {
-        let group = walk.scene.groups_mut().expect("no frame has them").create_group().expect("room");
+        let hold = two_hold_hands(&mut walk.scene);
         let next = ZoneStage::open(
             &mut walk.content,
             SyntheticZone::id(),
@@ -1536,7 +1539,7 @@ fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
         )
         .expect("replacement loaded");
         walk.scene.open_zone(next, &mut walk.content).expect("replacement installed");
-        assert!(!is_in(walk.scene.groups_mut(), group));
+        assert!(groups(&mut walk.scene) == 0 && !walk.scene.let_go(hold));
         walk.settle();
         assert_eq!(walk.drawing(), drawing);
         assert!(walk.content.streaming_parts().0.is_mounted(PACK));
@@ -5747,6 +5750,72 @@ fn a_crowd_poses_its_recooked_cast() {
         assert!(frames < 5_000, "the crowd kept its old cast: {:?} joints", joints(&mut walk));
         std::thread::sleep(Duration::from_micros(200));
     }
+}
+
+/// A zone's people are listed with their clock, and as cut until they've been posed. By that clock a group goes in which
+/// nobody else is, and whoever is cut is taken out of theirs.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_people_are_listed_with_their_clock_and_cut_until_theyre_posed() {
+    let look = RoomLook { crowd: Some(Some(2)), ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    walk.trip(0, small_settings());
+    walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+    let mut frames = 0;
+    while walk.scene.ambient_stats().spawned != 2 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "{:?}", walk.scene.ambient_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    // Everyone's ticks a step later, and whether they're cut.
+    let listed = |walk: &mut Walk| {
+        walk.scene.step();
+        walk.scene.animate(&walk.content, 1.0, &mut ());
+        let world = walk.scene.ecs.world_mut();
+        let mut people = world.query_filtered::<Entity, With<AmbientPerson>>();
+        let people: Vec<_> = people.iter(world).collect();
+        let lines = walk.scene.finished.as_mut().expect("a frame").lines_mut();
+        let of = |who| lines.iter().find(|line| line.entity == who).map(|line| (line.ticks, line.cut));
+        people.into_iter().filter_map(of).collect::<Vec<_>>()
+    };
+    let (first, next) = (listed(&mut walk), listed(&mut walk));
+    assert_eq!((first.len(), next.len()), (2, 2));
+    for (first, next) in first.into_iter().zip(next) {
+        assert_eq!((first.1, next.1), (true, false), "cut, and then not");
+        assert_eq!(next.0.expect("a clock") - first.0.expect("a clock"), 1.0, "a tick a step");
+    }
+}
+
+/// Whoever's post greets does so while the book has their greeting, as it's saved while they stand there.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn the_book_says_who_greets() {
+    use super::joined::{HANDSHAKE, HoldBook};
+
+    let look = RoomLook { crowd: Some(Some(2)), ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    walk.trip(0, small_settings());
+    let there = Vec3::new(8.0, 0.0, 8.0);
+    walk.look_from(there);
+    let mut frames = 0;
+    while walk.scene.ambient_stats().spawned != 2 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "{:?}", walk.scene.ambient_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let greets = |scene: &Scene| scene.greeter_near(there, 5.0).map(|greeter| (greeter.hold, greeter.apart));
+    let shipped = include_str!("../../default_holds.ron");
+    assert_eq!(greets(&walk.scene), Some((HANDSHAKE, (0.5, 0.85))));
+    let saved =
+        |from: &str, to: &str| HoldBook::from_ron(&shipped.replacen(from, to, 1)).expect("a good book");
+    walk.scene.set_holds(saved("handshake", "wave"));
+    assert_eq!(greets(&walk.scene), None);
+    walk.scene.set_holds(saved("(0.5, 0.85)", "(0.4, 0.7)"));
+    assert_eq!(greets(&walk.scene), Some((HANDSHAKE, (0.4, 0.7))));
 }
 
 /// A walker makes way for the player from where the player was drawn last frame, though whoever plays the player has

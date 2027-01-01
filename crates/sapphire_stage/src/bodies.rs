@@ -45,8 +45,8 @@
 //! - **Solve**, between the last pose and the read, in [`Posed::finish`]: a group moves its members' poses together.
 //!
 //! So a member's job poses it and stops there, leaving its [`FinishInput`](finish::FinishInput) with the character.
-//! A group is one job after that: it solves, puts every member's joints where they're drawn, and then runs
-//! [`finish()`](finish::finish) on each. Its members wait for their own group alone, and whoever is in none is
+//! After that a group is solved, every member's joints are put where they're drawn, and
+//! [`finish()`](finish::finish) runs on each. A job does so for one group after the other, and whoever is in none is
 //! finished in their own job as ever.
 //!
 //! A pose that its group alone moved is [`PoseChange::Carried`](finish::PoseChange): all follows it as it does any
@@ -80,8 +80,10 @@ mod read;
 pub use clip::ClipPlayer;
 pub use drawn::{Drawn, RenderPose};
 pub use graph::GraphDriver;
-pub use joined::JoinError;
 pub(crate) use joined::Joins;
+#[cfg(all(test, feature = "dev"))]
+pub(crate) use joined::tests::two_hold_hands;
+pub use joined::{HoldError, Never, NotNow};
 pub use list::{List, Listed, Posing, SpringTurn};
 pub(crate) use midway::{Midway, assert_settled};
 pub(crate) use pose::{ClipEvaluation, Posed, StandFrame};

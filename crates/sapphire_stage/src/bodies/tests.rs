@@ -26,7 +26,7 @@ use crate::anim_graph::ClipTable;
 use crate::extract::RenderTransform;
 use crate::limbed::limbed;
 use crate::lookdev::FigureJoints;
-use crate::ragdolls::{RagdollDriver, RagdollSlots, RagdollThrow};
+use crate::ragdolls::{Blow, RagdollDriver, RagdollSlots};
 use crate::scene::Figure;
 
 const CLIP: AssetId = AssetId::from_bytes([8; 16]);
@@ -337,7 +337,7 @@ fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
     let &(ticks, x, _) = frames.last().expect("a frame");
     for (index, &(ticks, x, cut)) in frames.iter().chain([&(ticks + 1.0, x, false)]).enumerate() {
         if index == asked {
-            fall.ask(RagdollThrow::default());
+            fall.ask(Blow::default());
             assert!(fall.take_slot(&mut slots));
         }
         let listed = Listed::standing(entity, Mat4::from_translation(Vec3::X * x));

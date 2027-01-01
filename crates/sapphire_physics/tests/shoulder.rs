@@ -100,7 +100,16 @@ impl Arm {
 
     fn desc<'a>(parts: &'a [Option<Part>], joints: &'a [Option<Joint>]) -> FigureDesc<'a> {
         let (friction, restitution, overlap) = (0.5, 0.0, 0.005);
-        FigureDesc { parts, joints, friction, restitution, overlap, max_speed: 12.0, max_spin: 30.0 }
+        FigureDesc {
+            parts,
+            joints,
+            friction,
+            restitution,
+            overlap,
+            parting: 0.0,
+            max_speed: 12.0,
+            max_spin: 30.0,
+        }
     }
 
     /// Starts it still, turned to `pose`.

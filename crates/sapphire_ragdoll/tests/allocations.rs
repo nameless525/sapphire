@@ -13,9 +13,7 @@ use sapphire_math::det::{quat_from_rotation_x, quat_from_rotation_z};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::dynamics::solver_allocations;
 use sapphire_pose_formats::skeleton::Skeleton;
-use sapphire_ragdoll::{
-    Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
-};
+use sapphire_ragdoll::{Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
 
 mod held;
 #[path = "../../sapphire_pose_formats/tests/humanoid/mod.rs"]
@@ -126,13 +124,12 @@ fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
     ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
     let rest = pose.rest().to_vec();
     let mut target = rest.clone();
-    let reactions = RagdollReactions::shipped();
     let ((sum, moved), counts) = counted(|| {
         let (mut sum, mut moved) = (0.0, 0);
         for frame in 0..1_200_u32 {
             let place = Mat4::from_translation(Vec3::new(0.0, 0.05, frame as f32 * 0.01));
             if frame % 120 == 0 {
-                ragdoll.start_powered((&rest, &rest, 1.0 / 60.0), &place, &place, reactions.drives());
+                ragdoll.start_powered((&rest, &rest, 1.0 / 60.0), &place, &place);
                 ragdoll.strike(Vec3::new(0.0, 0.0, -3.0), Vec3::Y);
             }
             if frame % 120 == 40 {

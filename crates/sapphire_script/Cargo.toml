@@ -31,7 +31,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # Itself with the compiler, for the tests and examples, whose scripts are written in them. What a build without it
-# does is `game_combat`'s `shipping_scripts` test.
+# does is `game_app`'s `shipping_scripts` test.
 sapphire_script = { workspace = true, features = ["compile"] }
 # Q2's proof that a save's flags start a later run where the first left off goes through the real store.
 sapphire_save.workspace = true

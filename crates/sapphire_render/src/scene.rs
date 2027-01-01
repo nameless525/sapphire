@@ -808,6 +808,7 @@ impl InstanceSlots {
             let near = entry.live
                 && data.unfading == 0
                 && reach.is_some_and(|reach| {
+                    let reach = if entry.near { reach.kept() } else { reach };
                     meshes.get(entry.mesh.index()).is_some_and(|record| {
                         let transform = Mat4::from_cols_array_2d(&data.world_from_object);
                         let bounds = entry.posed.unwrap_or(record.bounds);
@@ -1631,6 +1632,12 @@ mod tests {
             (vec![1], vec![0, 1]),
             "one goes and one comes, not the unfading"
         );
+        // The wall's face is at 8.95, and the reach its 1.6 m over the cosine of the angle out to a corner.
+        let line = 8.95 - 1.6 * (1.0 + 2.0 * 0.45_f32.tan().powi(2)).sqrt();
+        assert_eq!(near(&mut slots, reach(line - 0.05)), (vec![1], vec![]), "one just past the line stays");
+        assert_eq!(near(&mut slots, reach(line - 0.2)), (vec![], vec![1]), "and goes a little farther on");
+        assert_eq!(near(&mut slots, reach(line - 0.05)), (vec![], vec![]), "and comes only within it");
+        assert_eq!(near(&mut slots, reach(7.5)), (vec![1], vec![1]));
         assert_eq!(near(&mut slots, None), (vec![], vec![1]), "a view that doesn't ask has none");
         assert_eq!(near(&mut slots, reach(7.5)), (vec![1], vec![1]));
         // An instance that moves keeps saying it never fades; one in its freed slot doesn't.

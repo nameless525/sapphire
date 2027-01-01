@@ -1352,6 +1352,13 @@ fn a_timeline_takes_the_view_and_the_post_and_gives_them_back() {
     assert!(scene.show.holds_simulation());
     assert!(eye.distance(eye_before) > 3.0, "on the shot: {eye} from {eye_before}");
     assert!(eye.z < 3.0, "in front of the player, where no rig goes: {eye}");
+    let shot = *scene.frame_packet(1.0, Some((640, 360))).main_view().expect("a view");
+    assert_eq!(
+        (shot.solid_fade, shot.foliage_fade),
+        (SOLID_FADE, FOLIAGE_FADE),
+        "a shot fades as the fight does"
+    );
+    assert_eq!(shot.feet, Some(scene.show.player_feet(1.0).expect("a player").y));
     assert!((post.exposure - post_before.exposure + 0.35).abs() < 1e-3, "{}", post.exposure);
     assert!((post.vignette.intensity - post_before.vignette.intensity - 0.8).abs() < 1e-3);
 

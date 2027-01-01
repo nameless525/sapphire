@@ -17,8 +17,9 @@
 //!
 //! **What stays whole.** An instance the packet says never fades ([`InstanceDeltas::unfading`], a zone's backdrop),
 //! and a floor: a pixel of a face that looks up, below the eye and at most [`FLOOR_ABOVE_FEET`] above the feet of
-//! whom the camera follows ([`ViewData::feet`]). `solid_fade` in `frame.wgsl` asks that of each pixel, since one mesh
-//! holds a court's ground and its posts.
+//! whom the camera follows ([`ViewData::feet`]), easing into the fade over the next half metre, so that none goes at
+//! once as they fall. `solid_fade` in `frame.wgsl` asks that of each pixel, since one mesh holds a court's ground and
+//! its posts.
 //!
 //! [`InstanceDeltas::unfading`]: crate::InstanceDeltas::unfading
 
@@ -29,6 +30,10 @@ use crate::frame::ViewData;
 /// How high over the feet of whom the camera follows a floor still stays whole: a terrace or a flight of stairs
 /// beside them does, and a roof or a floor over their head, which hides them, fades.
 pub(crate) const FLOOR_ABOVE_FEET: f32 = 2.0;
+
+/// How much farther than where it comes near an instance has to go to be near no more, in metres: an eye that trembles
+/// on that line would have the draw list patched every frame.
+const KEPT_NEAR: f32 = 0.1;
 
 /// How a view fades what comes near its eye: whole from `whole` metres of depth out, gone by `gone`, easing between,
 /// as a dither every pass that draws it shares (a fading character's).
@@ -76,6 +81,11 @@ impl Reach {
         let up = (1.0 + proj.z_axis.y.abs()) / proj.y_axis.y.abs();
         let distance = view.solid_fade.whole * (1.0 + across * across + up * up).sqrt();
         distance.is_finite().then_some(Self { eye: view.camera.position, distance })
+    }
+
+    /// It for an instance that's near already.
+    pub(crate) fn kept(self) -> Self {
+        Self { distance: self.distance + KEPT_NEAR, ..self }
     }
 
     /// Whether a sphere in the world comes within it.

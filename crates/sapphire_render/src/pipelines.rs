@@ -5563,9 +5563,10 @@ fn build_near_scene_prepass(
     if target.screen_reflections {
         constants.push((crate::screen_reflections::override_constant::ASK, 1.0));
     }
-    target.build_prepass(
+    target.build_prepass_through(
         device,
         ("near scene prepass", Sides::One.cull(), target.depth_format()),
+        ("vs_scene_prepass", "fs_near_scene_prepass"),
         &modules.prepass,
         &MeshPass::ScenePrepass.buffers(format),
         &target.scene_prepass_targets(None),

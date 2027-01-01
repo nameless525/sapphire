@@ -376,8 +376,7 @@ struct EnvironmentPrepassVaryings {
     @location(2) previous: vec4<f32>,
     @location(3) uv: vec2<f32>,
     @location(4) @interpolate(flat) material: u32,
-    @location(5) world_position: vec3<f32>,
-    @location(6) @interpolate(flat) unfading: u32,
+    @location(5) @interpolate(flat) unfading: u32,
 }
 
 // Whether the cut prepass asks for traced reflections as the plain one does (prepass.wgsl's `REFLECTION_ASK`, the same
@@ -405,7 +404,6 @@ fn vs_environment_prepass(
     out.world_normal = instance.normal_from_object * oct_decode(normal);
     out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;
     out.material = draw.material;
-    out.world_position = world_position.xyz;
     out.unfading = instance.unfading;
     return out;
 }
@@ -427,7 +425,7 @@ fn fs_environment_prepass(in: EnvironmentPrepassVaryings) -> ScenePrepassTargets
     if REFLECTION_ASK {
         targets.outline.y = reflection_ask(safe_normalize(in.world_normal));
     }
-    let fade = solid_fade(in.clip_position, in.world_position, dpdx(in.world_position), dpdy(in.world_position));
+    let fade = solid_fade(in.clip_position);
     let faded = in.unfading == 0u && near_faded_out(fade, in.clip_position.xy);
     if faded || alpha < environment_materials[material].shaping.z {
         discard;
@@ -839,7 +837,7 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
 // How much of the pixel the near fade leaves out of an alpha-tested surface, or of an opaque one drawn through its
 // pipeline near the eye (`pipelines::SurfaceVariant::NEAR`): none of an instance that never fades.
 fn environment_fade(in: EnvironmentVaryings) -> f32 {
-    let fade = solid_fade(in.clip_position, in.world_position, dpdx(in.world_position), dpdy(in.world_position));
+    let fade = solid_fade(in.clip_position);
     return select(0.0, fade, (in.instance & INSTANCE_UNFADING) == 0u);
 }
 

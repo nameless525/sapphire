@@ -17,6 +17,11 @@ const EYE: f32 = 1.5;
 
 /// A box `half` metres each way about the origin, of an environment material.
 fn solid(half: Vec3, alpha: AlphaMode) -> Mesh {
+    solid_of(half, alpha, 1.0)
+}
+
+/// The same with its base colour's alpha `base`, which an opaque material ignores.
+fn solid_of(half: Vec3, alpha: AlphaMode, base: f32) -> Mesh {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     for axis in 0..3 {
         for sign in [-1.0, 1.0] {
@@ -36,7 +41,7 @@ fn solid(half: Vec3, alpha: AlphaMode) -> Mesh {
             indices.extend(quad.map(|index| first + index));
         }
     }
-    let document = EnvironmentMaterial { base_color: [0.9, 0.1, 0.05, 1.0], alpha, ..Default::default() };
+    let document = EnvironmentMaterial { base_color: [0.9, 0.1, 0.05, base], alpha, ..Default::default() };
     let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
     let material = Material::from_document(&document, &swizzles).expect("a valid material");
     let submeshes = vec![Submesh { first_index: 0, index_count: indices.len() as u32, material: 0 }];
@@ -207,8 +212,13 @@ fn floors_stay_and_the_roof_over_a_hero_fades() {
         assert!(whole(own), "{name}: the floor they stand on stays, {own}");
         assert!(whole(terrace), "{name}: and one 1.99 m over their feet, {terrace}");
         assert!(whole(nobody), "{name}: and one below the eye with nobody followed, {nobody}");
-        let roof = share(4.0, down, Some(0.99));
+        let roof = share(4.0, down, Some(0.49));
         assert!(roof < 0.7, "{name}: a roof over their head fades, {roof}");
+        let [first, later] = [0.98, 0.7].map(|feet| share(4.0, down, Some(feet)));
+        assert!(
+            first > 0.95 && later < 0.95 && later > roof + 0.05,
+            "{name}: one they fall past goes little by little, {first} and {later}"
+        );
         let ceiling = share(1.9, up, Some(0.0));
         assert!(ceiling < 0.7, "{name}: and a ceiling over the eye, {ceiling}");
     }
@@ -320,4 +330,77 @@ fn what_fades_casts_its_whole_shadow() {
     assert!(shaded > 500, "its shadow shows at {shaded} pixels");
     assert!(whole == faded, "the floor's the same");
     assert_eq!(near, cast, "and the shadow passes draw the same");
+}
+
+/// A slope a little under the facing that makes a floor stays whole to its last pixel, and one a little over it fades,
+/// however far from the world's origin they stand: world positions there step by as much as a pixel's width.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_slope_is_a_floor_or_not_far_from_the_origin() {
+    let gpu = gpu();
+    for (name, settings) in arms() {
+        for place in [Vec3::new(42.0, 3.0, -100.0), Vec3::new(700.0, 3.0, -900.0)] {
+            for (degrees, floor) in [(45.0_f32, true), (46.2, false)] {
+                let mut stage = Stage::new(&gpu, settings);
+                stage.texture = target(&gpu, FORMAT, (1920, 1080));
+                let slab = stage.upload(Vec3::new(4.0, 0.05, 4.0), AlphaMode::Opaque);
+                let turn = Mat4::from_rotation_x(degrees.to_radians());
+                let at = Mat4::from_translation(place) * turn * Mat4::from_translation(Vec3::Y * -0.05);
+                // Square at it from 0.6 m off.
+                let eye = place + turn.transform_vector3(Vec3::Y) * 0.6;
+                let camera = CameraData::look_at(eye, place, Vec3::X, 0.9, 16.0 / 9.0, 0.05);
+                let mut red = |solid_fade| {
+                    stage.view =
+                        ViewData { solid_fade, feet: Some(place.y), cut: true, ..ViewData::new(camera) };
+                    stage.red(&[instance(1, slab, at)])
+                };
+                let share = red(DepthFade::NONE).recip() * red(FADE);
+                eprintln!("near: {name}, {degrees} degrees at {place}: {share}");
+                let right = if floor { (share - 1.0).abs() < 1e-3 } else { share < 0.1 };
+                assert!(right, "{name}: {degrees} degrees at {place}: {share} of it stays");
+            }
+        }
+    }
+}
+
+/// An opaque material's alpha is nobody's business: one of 0 draws every byte one of 1 does, near the eye too, where a
+/// main pass with a depth of its own draws it through the alpha-tested surfaces' pipeline.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_opaque_materials_alpha_opens_no_holes() {
+    let gpu = gpu();
+    for (name, settings) in arms() {
+        let draw = |base: f32, depth: f32| {
+            let mut stage = Stage::new(&gpu, settings);
+            let mesh = solid_of(Vec3::new(0.05, 3.0, 0.005), AlphaMode::Opaque, base);
+            let post = upload(&mut stage.frames.renderer, &mesh);
+            stage.frame(&[instance(1, post, Mat4::from_translation(Vec3::new(0.0, EYE, -depth)))])
+        };
+        for depth in [5.0, 1.0] {
+            assert!(draw(1.0, depth) == draw(0.0, depth), "{name}: at {depth} m");
+        }
+    }
+}
+
+/// The holes show what's behind, a grey sky here, and not black (docs/conventions.md, "Fragment stages that cut pixels
+/// out").
+#[test]
+#[ignore = "needs a GPU"]
+fn the_holes_show_what_is_behind() {
+    let gpu = gpu();
+    for (name, settings) in arms() {
+        let mut stage = Stage::new(&gpu, settings);
+        stage.frames.sky =
+            SkyGradient { zenith: Vec3::splat(0.4), horizon: Vec3::splat(0.4), ..stage.frames.sky };
+        let wall = stage.upload(Vec3::new(4.0, 3.0, 0.005), AlphaMode::Opaque);
+        let mut darkest = |solid_fade| {
+            stage.view.solid_fade = solid_fade;
+            stage.view.cut = true;
+            let at = [instance(1, wall, Mat4::from_translation(Vec3::new(0.0, EYE, -1.0)))];
+            stage.frame(&at).into_iter().map(|[red, ..]| red).min().expect("pixels")
+        };
+        let (whole, holed) = (darkest(DepthFade::NONE), darkest(FADE));
+        eprintln!("near: {name}: the darkest red is {whole} whole and {holed} with holes");
+        assert!(whole > 60 && holed > 60, "{name}: {whole}, {holed}");
+    }
 }

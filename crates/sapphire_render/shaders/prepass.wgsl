@@ -168,39 +168,9 @@ fn fs_scene_prepass(in: CharacterScenePrepassVaryings, @builtin(front_facing) fr
 // The environment's opaque surfaces near the eye (`pipelines::SurfaceVariant::NEAR`): what the scene prepass draws,
 // without the pixels `solid_fade` leaves out. A main pass testing `Equal` against this depth then draws them through
 // their opaque pipeline, cut alike.
-struct NearScenePrepassVaryings {
-    @builtin(position) @invariant clip_position: vec4<f32>,
-    @location(0) world_normal: vec3<f32>,
-    @location(1) current: vec4<f32>,
-    @location(2) previous: vec4<f32>,
-    @location(3) world_position: vec3<f32>,
-}
-
-@vertex
-fn vs_near_scene_prepass(
-    @location(0) position: vec4<f32>,
-    @location(1) normal: vec2<f32>,
-    @location(10) previous_position: vec4<f32>,
-    draw: DrawRecord,
-) -> NearScenePrepassVaryings {
-    let instance = instances[draw.instance];
-    let world_position = instance.world_from_object * vec4<f32>(object_position(position, draw), 1.0);
-    var out: NearScenePrepassVaryings;
-    out.clip_position = view.clip_from_world * world_position;
-    if SCENE_PREPASS_VELOCITY {
-        let previous_world =
-            instance.previous_world_from_object * vec4<f32>(object_position(previous_position, draw), 1.0);
-        out.current = view.unjittered_clip_from_world * world_position;
-        out.previous = view.previous_clip_from_world * previous_world;
-    }
-    out.world_normal = instance.normal_from_object * oct_decode(normal);
-    out.world_position = world_position.xyz;
-    return out;
-}
-
 @fragment
-fn fs_near_scene_prepass(in: NearScenePrepassVaryings) -> ScenePrepassTargets {
-    let fade = solid_fade(in.clip_position, in.world_position, dpdx(in.world_position), dpdy(in.world_position));
+fn fs_near_scene_prepass(in: CharacterScenePrepassVaryings) -> ScenePrepassTargets {
+    let fade = solid_fade(in.clip_position);
     let surface = ScenePrepassVaryings(in.clip_position, in.world_normal, in.current, in.previous);
     var targets = scene_prepass_targets(surface);
     if REFLECTION_ASK {

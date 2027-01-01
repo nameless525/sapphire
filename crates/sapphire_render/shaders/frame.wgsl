@@ -525,16 +525,32 @@ fn depth_fade(at: vec4<f32>, range: vec2<f32>) -> f32 {
 // The upward facing (the face's normal's y) past which a surface is a floor to `solid_fade`.
 const SOLID_FLOOR_FACING: f32 = 0.7;
 
-// The same of a surface of the environment there, whose point `position` changes by `dx` and `dy` a pixel: 0 on a
-// floor, a face that looks up, lies below the eye and no higher than the view says floors stay whole at. By the face
-// and not the vertices' normals, which round edges off.
-fn solid_fade(at: vec4<f32>, position: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
-    let to_eye = view.position.xyz - position;
-    let across = cross(dx, dy);
+// The metres over the height floors stay whole at (`view.solids`) in which one comes to fade like anything else: whom
+// the view follows may fall past that height in a frame, and the floor mustn't go with it in one.
+const SOLID_FLOOR_EASE: f32 = 0.5;
+
+// The point seen at framebuffer position `at`, from the eye and along the view's axes.
+fn from_eye(at: vec4<f32>) -> vec3<f32> {
+    let depth = view.clip_from_view[3][2] / max(at.z, 1e-6);
+    let ndc = vec2<f32>(2.0, -2.0) * at.xy * view.viewport.zw + vec2<f32>(-1.0, 1.0);
+    let scale = vec2<f32>(view.clip_from_view[0][0], view.clip_from_view[1][1]);
+    return vec3<f32>((ndc + view.clip_from_view[2].xy) / scale, -1.0) * depth;
+}
+
+// How much of the pixel there a surface of the environment leaves out, as `depth_fade` says it: none of a floor, a face
+// that looks up, lies below the eye and no higher than the view says floors stay whole at. By the face and not the
+// vertices' normals, which round edges off; and by the depth and not the world position, whose steps some hundred
+// metres from the origin are as long as a pixel's here.
+fn solid_fade(at: vec4<f32>) -> f32 {
+    let point = from_eye(at);
+    let across = cross(dpdx(point), dpdy(point));
     // The side the eye sees.
-    let face = select(-across, across, dot(across, to_eye) > 0.0);
-    let floor_below = face.y > SOLID_FLOOR_FACING * length(face) && to_eye.y > 0.0 && position.y <= view.solids.z;
-    return select(depth_fade(at, view.solids.xy), 0.0, floor_below);
+    let face = select(-across, across, dot(across, point) < 0.0);
+    let up = view.view_from_world[1].xyz;
+    let height = dot(point, up);
+    let floor_below = height < 0.0 && dot(face, up) > SOLID_FLOOR_FACING * length(face);
+    let over = saturate((view.position.y + height - view.solids.z) / SOLID_FLOOR_EASE);
+    return depth_fade(at, view.solids.xy) * select(1.0, over, floor_below);
 }
 
 // The main pass's samples a pixel, as the view's narrowest line says them (`view.lines`).

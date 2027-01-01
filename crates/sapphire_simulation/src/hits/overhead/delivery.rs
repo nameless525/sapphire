@@ -4,7 +4,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_physics::GroupMask;
 use sapphire_time::{SimDuration, SimTime};
 
-use super::{END, FIRST, OVERHEAD, OverheadShadowShape, OverheadShadowWitness};
+use super::{Capsule, END, FIRST, OVERHEAD, OverheadShadowShape, OverheadShadowWitness};
 use crate::checksum::{StateHasher, write_shape};
 use crate::controller::CharacterWorld;
 use crate::hits::{HitEvent, HurtboxId, hit_shape, published_hurtbox};
@@ -42,6 +42,7 @@ impl Route {
         attacker: ActorId,
         target: ActorId,
         shape: &OverheadShadowShape,
+        anatomy: &[Capsule],
         mesh_identities: [[u8; 32]; 2],
     ) -> Option<Self> {
         if simulation.actors().len() != 2 || simulation.party().is_formed() {
@@ -79,7 +80,7 @@ impl Route {
             body: body.shape,
             fingerprint: 0,
         };
-        route.fingerprint = route.profile_fingerprint(shape, mesh_identities);
+        route.fingerprint = route.profile_fingerprint(shape, anatomy, mesh_identities);
         Some(route)
     }
 
@@ -105,7 +106,12 @@ impl Route {
         })
     }
 
-    fn profile_fingerprint(&self, shape: &OverheadShadowShape, mesh_identities: [[u8; 32]; 2]) -> u64 {
+    fn profile_fingerprint(
+        &self,
+        shape: &OverheadShadowShape,
+        anatomy: &[Capsule],
+        mesh_identities: [[u8; 32]; 2],
+    ) -> u64 {
         let mut hash = StateHasher::new();
         hash.bytes(b"sapphire.applied-overhead.v2");
         for digest in mesh_identities {
@@ -140,8 +146,8 @@ impl Route {
                 hash.u32(index);
             }
         }
-        hash.u64(shape.anatomy.len() as u64);
-        for capsule in &shape.anatomy {
+        hash.u64(anatomy.len() as u64);
+        for capsule in anatomy {
             hash.f32(capsule.radius);
             for end in capsule.ends {
                 hash.u16(end.joint);

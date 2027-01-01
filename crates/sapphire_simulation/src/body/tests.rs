@@ -15,8 +15,8 @@ use self::fixtures::{
 use super::*;
 use crate::checksum::legacy_state;
 use crate::{
-    ActorSpawn, ActorTransform, CombatSet, OverheadShadowShape, ShadowCapsule, ShadowEndpoint, SimConfig,
-    Simulation, TickActions,
+    ActorSpawn, ActorTransform, CombatSet, OverheadBindError, OverheadShadowShape, ShadowCapsule,
+    ShadowEndpoint, SimConfig, Simulation, TickActions,
 };
 
 fn with_body(scale: f32) -> (Simulation, ActorId) {
@@ -516,13 +516,26 @@ pub(crate) fn attach_late_overhead(
     bracket: crate::OverheadShadowBracket,
     meshes: Option<[[u8; 32]; 2]>,
 ) {
+    attach_overhead_bodies(sim, [hero, warrior]);
+    let shape = overhead_shape(bracket, "root");
+    if let Some(meshes) = meshes {
+        sim.attach_overhead_application(warrior, hero, shape, meshes).unwrap();
+    } else {
+        sim.attach_overhead_shadow(warrior, hero, shape).unwrap();
+    }
+}
+
+fn attach_overhead_bodies(sim: &mut Simulation, [hero, warrior]: [ActorId; 2]) {
     for (actor, target, joint) in [(hero, warrior, "root"), (warrior, hero, "handslot.r")] {
         let options = BodyProfileOptions { contact_joints: &[joint], ..test_options(1.0) };
         let profile = BodyProfile::bind(test_assets_with_joint(joint), options).unwrap();
         sim.attach_body(actor, Some(target), profile).unwrap();
     }
-    let point = |y| ShadowEndpoint { joint: 0, name: Name::new("root"), local: Vec3::Y * y };
-    let shape = OverheadShadowShape {
+}
+
+fn overhead_shape(bracket: crate::OverheadShadowBracket, joint: &'static str) -> OverheadShadowShape {
+    let point = |y| ShadowEndpoint { name: joint, local: Vec3::Y * y };
+    OverheadShadowShape {
         socket: 0,
         bracket,
         warrior_scale: 1.0,
@@ -530,12 +543,26 @@ pub(crate) fn attach_late_overhead(
         steel_vertices: vec![Vec3::new(-0.2, 0.5, 0.5), Vec3::new(0.2, 0.5, 0.5), Vec3::new(0.0, 1.4, 0.5)],
         steel_triangles: vec![[0, 1, 2]],
         anatomy: vec![ShadowCapsule { ends: [point(0.7), point(0.9)], radius: 0.12 }],
-    };
-    if let Some(meshes) = meshes {
-        assert!(sim.attach_overhead_application(warrior, hero, shape, meshes));
-    } else {
-        assert!(sim.attach_overhead_shadow(warrior, hero, shape));
     }
+}
+
+#[test]
+fn an_overhead_on_a_body_without_its_joint_says_which_and_attaches_nothing() {
+    let mut sim = Simulation::new(SimConfig::default());
+    let actors = [(); 2].map(|()| sim.spawn(ActorSpawn::default()).unwrap());
+    attach_overhead_bodies(&mut sim, actors);
+    let [hero, warrior] = actors;
+    let bracket = crate::OverheadShadowBracket::Strict;
+    let before = sim.checksum();
+    assert_eq!(
+        sim.attach_overhead_shadow(warrior, hero, overhead_shape(bracket, "J_Bip_C_Head")),
+        Err(OverheadBindError::Joint("J_Bip_C_Head"))
+    );
+    assert!(sim.overhead_shadow().is_none());
+    assert_eq!(sim.checksum(), before);
+    sim.attach_overhead_shadow(warrior, hero, overhead_shape(bracket, "root")).unwrap();
+    let again = sim.attach_overhead_shadow(warrior, hero, overhead_shape(bracket, "root"));
+    assert_eq!(again, Err(OverheadBindError::Setup));
 }
 
 fn late_overhead_fixture_with_meshes(

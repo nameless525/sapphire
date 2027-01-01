@@ -132,12 +132,9 @@ impl StockArenaAssets {
         let (shape, meshes) = overhead_profile::bind(socket, [&self.heroine_mesh, &self.weapon])?;
         simulation.attach_body(hero, Some(warrior), heroine).map_err(|error| error.to_string())?;
         simulation.attach_body(warrior, Some(hero), enemy).map_err(|error| error.to_string())?;
-        if !simulation.attach_overhead_application(warrior, hero, shape, meshes) {
-            return Err(
-                "the stock overhead could not bind its authored attack or the protected bodies".into()
-            );
-        }
-        Ok(())
+        simulation
+            .attach_overhead_application(warrior, hero, shape, meshes)
+            .map_err(|error| format!("the stock overhead could not bind: {error}"))
     }
 }
 
@@ -148,3 +145,6 @@ fn skin_skeleton(mesh: &CpuResident<Mesh>, actor: &str) -> Result<AssetId, Strin
         .and_then(|skin| skin.skeleton.as_ref().copied())
         .ok_or_else(|| format!("{actor} needs a cooked skin skeleton for overhead binding"))
 }
+
+#[cfg(test)]
+mod tests;

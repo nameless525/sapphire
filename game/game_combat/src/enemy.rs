@@ -408,8 +408,8 @@ fn rig_joints(skeleton: &ArchivedSkeleton) -> Result<RigJoints, String> {
     Ok(RigJoints::of_bones(bones))
 }
 
-/// Every joint name the warrior's rig needs, the hand slot last if it has one: for hot reload's test rigs.
-#[cfg(all(test, feature = "dev"))]
+/// Every joint name the warrior's rig needs, the hand slot last if it has one: for tests' own rigs.
+#[cfg(test)]
 pub(crate) fn joint_names(hand: Option<&str>) -> Vec<&str> {
     BONES.iter().chain(&LEG_BONES).map(|&(name, _)| name).chain(hand).collect()
 }

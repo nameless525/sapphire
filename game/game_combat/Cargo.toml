@@ -63,6 +63,9 @@ sapphire_body.workspace = true
 # How far apart two elements' colours stay for a dichromat's eyes (M6 N15).
 sapphire_look.workspace = true
 sapphire_reflect.workspace = true
+# Cooks the shipped heroine as each platform's cook does, for the stock arena's test of her joints. Tools may be
+# dev-dependencies (xtask check-layers).
+sapphire_pipeline.workspace = true
 # The benchmark district's builder, for the tests that play every committed replay (M5 B5).
 sapphire_synthetic_zone.workspace = true
 # The tests hold allocations to their budgets, so they count them as an app does.

@@ -78,6 +78,11 @@ fn beside(far: f32, thick: f32) -> Slab {
     level(Vec3::new(-far - 0.5 * thick, 1.5, 0.3), Vec3::new(0.5 * thick, 1.5, 3.0))
 }
 
+/// A counter or a rail so high and deep, half way between two who stand 0.75 m apart.
+fn between(high: f32, thick: f32) -> Slab {
+    level(Vec3::new(0.0, 0.5 * high, 0.375), Vec3::new(1.0, 0.5 * high, 0.5 * thick))
+}
+
 fn hand(from: (usize, &str), to: (usize, &str), kind: ContactKind) -> HoldContact {
     let [from, to] = [from, to].map(|(who, anchor)| (who, AnchorId::named(anchor).expect("a place")));
     HoldContact { from, to, kind, facing: true, slide: 0.0, comes: 18, goes: 18, required: true }
@@ -294,9 +299,6 @@ fn cases() -> Vec<Case> {
         let apart = if contacts().len() > 1 { 0.32 } else { 0.75 };
         Case { name, contacts, apart, walls: walls.to_vec(), deep: DEEP, is_held: true }
     };
-    let between = |high: f32, thick: f32| {
-        level(Vec3::new(0.0, 0.5 * high, 0.375), Vec3::new(1.0, 0.5 * high, 0.5 * thick))
-    };
     vec![
         // Everybody's back is in it from the first.
         case("a wall behind, 10 cm", handshake, &[behind(0.10, 0.2)]),
@@ -402,6 +404,145 @@ fn what_people_step_on_isnt_in_their_way() {
         Scene::two(0, 0.75, &handshake(), &[floor, level(Vec3::new(1.0, 0.37, 0.4), Vec3::splat(0.37))]);
     scene.frame();
     assert_eq!(scene.told(), [1]);
+}
+
+/// Turns a segment so that the one after it lies that way from it, in the model's space.
+fn lay(clip: &mut Posed, id: SegmentId, next: SegmentId, way: Vec3) {
+    let is = Body::in_model(clip)[id.index()].rotation;
+    let along = quat_rotate(is, clip[next.index()].translation).normalize();
+    let own = clip[id.index()].rotation;
+    clip[id.index()].rotation = own * quat_conjugate(is) * Quat::from_rotation_arc(along, way) * is;
+}
+
+impl Someone {
+    /// Turns both forearms that way.
+    fn hold_out(&mut self, way: Vec3) {
+        lay(&mut self.clip, SegmentId::LeftForearm, SegmentId::LeftHand, way);
+        lay(&mut self.clip, SegmentId::RightForearm, SegmentId::RightHand, way);
+    }
+
+    /// Thighs level, shins upright and hands over the lap. What they sit with is down to `seat`.
+    fn sit(&mut self, seat: f32) {
+        use SegmentId::*;
+        for (id, next, way) in [
+            (LeftThigh, LeftShin, Vec3::Z),
+            (RightThigh, RightShin, Vec3::Z),
+            (LeftShin, LeftFoot, Vec3::NEG_Y),
+            (RightShin, RightFoot, Vec3::NEG_Y),
+        ] {
+            lay(&mut self.clip, id, next, way);
+        }
+        self.hold_out(Vec3::Z);
+        let model = Body::in_model(&self.clip);
+        let sits = ProxyId::ALL.iter().map(|&id| self.body.proxy(id));
+        let sits = sits.filter(|proxy| matches!(proxy.segment, Pelvis | LeftThigh | RightThigh));
+        let low = sits.flat_map(|proxy| {
+            let frame = model[proxy.segment.index()];
+            [(proxy.a, proxy.radius_a), (proxy.b, proxy.radius_b)]
+                .map(|(end, thick)| frame.point(end.into()).y - thick)
+        });
+        self.clip[0].translation.y += seat - low.fold(f32::INFINITY, f32::min);
+        self.drawn = self.clip;
+    }
+}
+
+/// What people sit on and in isn't told either: a cushion gives, and a sofa may be one box up to its back. Told of a cushion that
+/// they're 10 cm in, people were lifted by up to 18, and with a sofa or a chair of one box no hold came about.
+#[test]
+fn what_people_sit_in_isnt_in_their_way() {
+    let contacts = [HoldContact {
+        facing: false,
+        slide: 0.05,
+        ..hand((0, "palm_l"), (1, "palm_r"), ContactKind::Touch)
+    }];
+    let bench = level(Vec3::new(0.3, 0.225, 0.0), Vec3::new(1.0, 0.225, 0.22));
+    let chair = |x: f32| level(Vec3::new(x, 0.45, 0.0), Vec3::new(0.24, 0.45, 0.24));
+    let seats: [(&str, f32, Vec<Slab>); 5] = [
+        ("a bench", 0.0, vec![bench]),
+        ("a cushion, 6 cm in it", 0.06, vec![bench]),
+        ("a cushion, 10 cm in it", 0.10, vec![bench]),
+        ("one sofa", 0.0, vec![level(Vec3::new(0.3, 0.4, -0.10), Vec3::new(1.0, 0.4, 0.32))]),
+        ("a chair each", 0.0, vec![chair(0.0), chair(0.6)]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, sinks, slabs) in seats {
+        for pair in 0..3 {
+            let seated = |slabs: &[Slab]| {
+                let mut scene = Scene::standing(pair, &[(Vec3::ZERO, 0.0), (Vec3::X * 0.6, 0.0)]);
+                scene.who.iter_mut().for_each(|one| one.sit(0.45 - sinks));
+                scene.stand_by(slabs);
+                scene.hold(&contacts);
+                scene.frames(TICKS);
+                scene
+            };
+            let (bare, mut scene) = (seated(&[]), seated(&slabs));
+            let open = scene.open(&contacts);
+            let off = |one: &Someone| one.drawn[0].translation.distance(one.clip[0].translation);
+            let off = scene.who.iter().map(off).fold(0.0, f32::max);
+            let (lost, told) = (scene.lost, scene.told());
+            let line = format!(
+                "{name}, {}: {:.1} mm open, {:.1} mm off the seat, lost {lost}, told of {told:?}",
+                scene.who[0].name,
+                open * 1e3,
+                off * 1e3
+            );
+            eprintln!("{line}");
+            let is_as_good = open < 0.005 && off < 0.005 && lost == 0;
+            if !is_as_good || !told.is_empty() || scene.bits() != bare.bits() {
+                wrong.push(line);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A seat's own back is told, and so is the table in front of it.
+    let back = level(Vec3::new(0.3, 0.5, -0.35), Vec3::new(1.0, 0.5, 0.10));
+    let table = level(Vec3::new(0.3, 0.37, 0.75), Vec3::new(1.0, 0.37, 0.30));
+    let mut scene = Scene::standing(0, &[(Vec3::ZERO, 0.0), (Vec3::X * 0.6, 0.0)]);
+    scene.who.iter_mut().for_each(|one| one.sit(0.45));
+    scene.stand_by(&[bench, back, table]);
+    scene.hold(&contacts);
+    scene.frame();
+    assert_eq!(scene.told(), [1, 2]);
+}
+
+/// Nobody sits in what they only stand at, however near.
+#[test]
+fn what_people_stand_at_is_in_their_way() {
+    for (name, slab) in [
+        ("a counter", between(0.9, 0.5)),
+        ("a low one", between(0.7, 0.5)),
+        ("a rail", between(1.0, 0.05)),
+        ("a wall at their back", behind(0.05, 0.2)),
+        ("a wall at their side", beside(0.05, 0.1)),
+    ] {
+        for pair in 0..3 {
+            let mut scene = Scene::two(pair, 0.75, &handshake(), &[slab]);
+            scene.frame();
+            assert_eq!(scene.told(), [0], "{name}, {pair}");
+        }
+    }
+}
+
+/// Whoever sits down on what they were told of isn't told any more, though they've hardly moved since it was looked for.
+#[test]
+fn a_seat_is_let_go_of_as_somebody_sits_down() {
+    let mut scene = Scene::two(0, 0.75, &handshake(), &[]);
+    let pelvis = scene.who[0].clip[0].translation;
+    let top = pelvis.y - SEAT - 0.02;
+    // In a capsule's case it's over the middle of one that lies.
+    let lies = StaticShape::Convex(Shape::Capsule { half_height: 0.5, radius: 0.5 * top });
+    let pose = Pose::new(Vec3::Y * (0.5 * top), quat_from_axis_angle(Vec3::Z, 0.5 * PI));
+    let beam = StaticCollider { id: ColliderId(0), shape: lies, pose, memberships: Layer::World.mask() };
+    let stool = boxed(0, level(Vec3::Y * (0.5 * top), Vec3::new(0.2, 0.5 * top, 0.2)));
+    for seat in [stool, beam] {
+        scene.ground.stand_on(&PhysicsWorld::new(vec![seat], 0).expect("a world"));
+        scene.who[0].clip[0].translation = pelvis;
+        scene.frames(2);
+        assert_eq!(scene.told(), [0], "they stand over it");
+        scene.who[0].clip[0].translation.y -= 0.04;
+        scene.frame();
+        assert_eq!(scene.told(), [0; 0], "they sit on it");
+    }
 }
 
 /// Where there's more than a solve has room for, the nearest are told, and the same ones in whatever order they come: a problem

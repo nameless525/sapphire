@@ -1,8 +1,8 @@
 //! What stands in a group's way: which walls, furniture and heavy props the group is told of, and as what.
 //!
 //! - **When it's looked for:** as a group is made, once anybody has gone [`ROOM`] from where they were the last time, and
-//!   when something there has moved. Otherwise it's only asked whether anything has, so what a group at rest costs here is a
-//!   comparison. The group poses everybody anew only if it's told something else than before.
+//!   when something there has moved, or somebody has sat down on it. Otherwise it's only asked whether any of that is so, and
+//!   that's what a group at rest costs here. The group poses everybody anew only if it's told something else than before.
 //! - **In the world's space.** The group takes its own origin from it.
 //! - **The nearest,** if it's more than a solve has room for, which would refuse all of it: by how far each is from the
 //!   nearest pelvis, and of equals by their keys. Scenery goes by its collider's ID and a prop by its number, so the order
@@ -11,12 +11,14 @@
 //!   thin one that's the wrong one. So each box goes on behind its far side until it's [`THICK`], if everybody is on its near
 //!   side. What people have between them, as a counter or a fence, stays as thick as it is.
 //! - **What people step on isn't in their way.** IK has the soles on it. See [`STEP`].
+//! - **Neither is what they sit on.** They sink into a cushion, and a sofa or a chair may be one box that goes up to the top of
+//!   its back, with them in it. See [`SEAT`].
 //!
 //! **A mesh and a terrain aren't told.** The solver has no shape for them, and a box round one would hold people off what
 //! isn't there. So nobody keeps out of a slope, or of a wall that's a mesh. The shipped zones have neither: all of their
 //! colliders are boxes.
 
-use sapphire_body::Frame;
+use sapphire_body::{Capsule, Frame};
 use sapphire_contact::GroupKey;
 use sapphire_ground::{Ground, Near, Purpose, Seen};
 use sapphire_interaction::{Group, GroupSize, Obstacle, Solid, Whereabouts};
@@ -39,6 +41,9 @@ const THICK: f32 = 1.0;
 /// How far over somebody's soles the top of what they step on may be, in metres: as far as the simulation's mover steps up,
 /// by its shipped tuning.
 const STEP: f32 = 0.3;
+/// How far straight under somebody's pelvis the thing may be that they sit on, in metres. Less than a leg, so that nobody sits on
+/// what they stand astride of.
+const SEAT: f32 = 0.3;
 /// How upright an axis of a box may be for the box to go on along it. A tabletop has people over it and under it.
 const LEVEL: f32 = 0.5;
 /// How far a box may go on from where people are, in metres. The solver takes no place that's over 256 m from a group's
@@ -65,7 +70,9 @@ impl Around {
     /// given their pose. Allocates nothing.
     pub(super) fn tell(&mut self, group: &mut Group, ground: &Ground) {
         let from = pelvises(group);
-        if self.seen.is_some_and(|seen| are_near(&self.from, &from) && !ground.moved_since(&seen)) {
+        let is_known =
+            self.seen.is_some_and(|seen| are_near(&self.from, &from) && !ground.moved_since(&seen));
+        if is_known && !group.around().iter().any(|obstacle| is_sat_on(obstacle, group)) {
             return;
         }
         let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
@@ -86,7 +93,7 @@ impl Around {
                 Near::Prop(prop) => (prop.shape, prop.pose, prop.number.0.wrapping_add(PROPS)),
             };
             let obstacle = obstacle(shape, pose, key);
-            if !is_stepped_on(&obstacle, group) {
+            if !is_stepped_on(&obstacle, group) && !is_sat_on(&obstacle, group) {
                 let far = group.whereabouts().map(|one| distance(&obstacle, one.pelvis));
                 nearest.offer(far.fold(f32::INFINITY, f32::min), obstacle);
             }
@@ -129,6 +136,38 @@ fn obstacle(shape: Shape, pose: Pose, key: u64) -> Obstacle {
 /// Whether anybody has their soles on it, or may step onto it from where they are.
 fn is_stepped_on(obstacle: &Obstacle, group: &Group) -> bool {
     group.whereabouts().any(|Whereabouts { stands, .. }| top(obstacle, stands) - stands.y <= STEP)
+}
+
+/// Whether anybody's pelvis is in it, or over it by no more than [`SEAT`].
+fn is_sat_on(Obstacle { shape, at, .. }: &Obstacle, group: &Group) -> bool {
+    let turn = quat_conjugate(at.rotation);
+    let down = quat_rotate(turn, Vec3::NEG_Y * SEAT);
+    group.whereabouts().any(|one| {
+        let from = quat_rotate(turn, one.pelvis - at.translation);
+        match *shape {
+            Solid::Box { half } => {
+                // Which part of the way down is between each two of its sides, and so between all of them.
+                let (mut first, mut last) = (0.0_f32, 1.0_f32);
+                for ((from, down), half) in
+                    from.to_array().into_iter().zip(down.to_array()).zip(half.to_array())
+                {
+                    if down.abs() > 1e-6 {
+                        let sides = [-half, half].map(|side| (side - from) / down);
+                        first = first.max(sides[0].min(sides[1]));
+                        last = last.min(sides[0].max(sides[1]));
+                    } else if from.abs() > half {
+                        return false;
+                    }
+                }
+                first <= last
+            }
+            Solid::Capsule { half, radius } => {
+                let line = |a: Vec3, b: Vec3| Capsule { a: a.into(), b: b.into(), ..Capsule::default() };
+                let own = line(Vec3::NEG_Y * half, Vec3::Y * half);
+                line(from, from + down).nearest(&own).gap <= radius.into()
+            }
+        }
+    })
 }
 
 /// How far `point` is from it, in metres, and 0 in it.

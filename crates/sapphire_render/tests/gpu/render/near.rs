@@ -5,7 +5,7 @@
 //! `cargo test -p sapphire_render --test gpu render::near:: -- --ignored`.
 
 use sapphire_assets::material::{AlphaMode, EnvironmentMaterial, MaterialDocument};
-use sapphire_render::quality::TierTable;
+use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{DepthFade, MainDepth, PipelineInventory, RenderStats};
 
 use super::killed_fragments::derivatives_read_a_killed_fragment_whole;
@@ -127,6 +127,18 @@ fn arms() -> [(&'static str, RenderSettings); 3] {
         ("own", plain),
         ("msaa", RenderSettings { msaa: Msaa::X4, ..plain }),
     ]
+}
+
+/// Has `stage` draw at another tier's `settings` from its next frame on, as a player's setting does.
+fn change_tier(stage: &mut Stage<'_>, gpu: &std::sync::Arc<GpuContext>, settings: RenderSettings) {
+    let mut build = stage.frames.renderer.build_tier(gpu, settings).expect("builds");
+    for _ in 0..600 {
+        if build.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    stage.frames.renderer.take_tier(build, None).expect("taken");
 }
 
 /// How often the scene's draws were listed, whole or in part.
@@ -272,6 +284,31 @@ fn testing_equal_draws_what_cutting_in_the_main_pass_draws() {
     // on which was, so there it's printed alone.
     if derivatives_read_a_killed_fragment_whole(&gpu) {
         assert!(differing.iter().all(|&count| count == 0), "{differing:?}");
+    }
+}
+
+/// A player may change the tier and change it back before anything comes near. The phones' low tier draws no scene
+/// prepass, so it builds no near one, and the tier after it has to know all the same that one's wanted.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_declared_fade_lasts_through_a_tier_without_the_prepass() {
+    let gpu = std::sync::Arc::new(gpu());
+    let table = TierTable::shipped();
+    let tier = |id: TierId| table.get(id).render_settings();
+    let (high, low) = (tier(TierId::MobileHigh), tier(TierId::MobileLow));
+    let mut stage = Stage::new(&gpu, high);
+    let post = stage.upload(Vec3::new(0.1, 3.0, 0.1), AlphaMode::Opaque);
+    let at = |depth: f32| [instance(1, post, Mat4::from_translation(Vec3::new(0.0, EYE, -depth)))];
+    stage.frames.renderer.prewarm(&PipelineInventory { solid_fades: true, ..PipelineInventory::default() });
+    let _ = stage.frame(&at(5.0));
+    for (name, settings) in [("down", low), ("and up again", high)] {
+        change_tier(&mut stage, &gpu, settings);
+        let _ = stage.frame(&at(5.0));
+        let far = stage.stats().pipelines;
+        let _ = stage.frame(&at(1.0));
+        let near = stage.stats().pipelines;
+        assert_eq!(near.hitches(), far.hitches(), "{name}: nothing's built on the frame the post came near");
+        let _ = stage.frame(&at(5.0));
     }
 }
 

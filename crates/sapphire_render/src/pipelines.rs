@@ -2777,6 +2777,9 @@ pub(crate) struct MeshShape {
     weather: SurfaceWeather,
     /// The weathers kept beside it ([`Pipelines::keep_weathers`]).
     kept: SurfaceWeather,
+    /// Solid things fade near the eye ([`Pipelines::prepare_solid_fades`]): said apart, as a tier without the scene
+    /// prepass has no piece that the next would know it by.
+    solid_fades: bool,
 }
 
 impl MeshShape {
@@ -3990,6 +3993,7 @@ impl Pipelines {
             pieces: self.mesh.each_ref().map(|mesh| mesh.as_ref().map(MeshPipelines::built_pieces)),
             weather: self.target.weather,
             kept: self.other_weather.kept,
+            solid_fades: self.solid_fades,
         }
     }
 
@@ -4046,6 +4050,9 @@ impl Pipelines {
             for (&piece, built) in missing.iter().zip(built) {
                 mesh.store(piece, built);
             }
+        }
+        if shape.solid_fades {
+            self.prepare_solid_fades(device, on);
         }
         self.build_twins(device, on);
     }

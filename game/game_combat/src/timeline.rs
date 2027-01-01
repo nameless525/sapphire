@@ -12,7 +12,7 @@ use sapphire_camera::{CameraDirector, CameraPose, ShotEye, TakeoverTerms};
 use sapphire_core::Name;
 use sapphire_gameplay::{Simulation, TimelineProgress};
 use sapphire_sequencer::{CharacterCue, HoldCue, Origin, Shot, StepClock, TimelinePlayer};
-use sapphire_timeline::{EyeRule, Timeline};
+use sapphire_timeline::{EyeRule, MAX_ENTRIES, Timeline};
 
 use crate::arena::{ArenaActors, FighterKind};
 
@@ -22,6 +22,9 @@ const FOE: Name = Name::new("foe");
 
 /// Set in a staged row's serial, which no simulation move's reaches.
 const STAGED_SERIAL: u32 = 1 << 31;
+
+/// How many bits of it a track's row takes, which counts from 1. The rest have the timeline's number.
+const ROW_BITS: u32 = MAX_ENTRIES.trailing_zeros() + 1;
 
 /// The fighter a timeline's or a conversation's role names: `hero` is the fight's player, the fighter drawn as
 /// its playable kind (M5 C7), and `foe` whoever they face, the active encounter's first spawn or a duel's second fighter.
@@ -39,13 +42,14 @@ pub(crate) fn fighter_of_role(role: Name, arena: &ArenaActors) -> Option<usize> 
     (0..count).find(|&fighter| arena.kind(fighter) == kind)
 }
 
-/// What a fighter's graph plays in its combat slot for `cue`: its track's row there, if any.
-pub(crate) fn staged_row(cue: &CharacterCue) -> Option<CombatInput> {
+/// What a fighter's graph plays in its combat slot for `cue`, of the stage's timeline number `timeline`: its track's row
+/// there, if any.
+pub(crate) fn staged_row(cue: &CharacterCue, timeline: u32) -> Option<CombatInput> {
     Some(CombatInput {
         name: cue.row?,
         // Apart from every serial the simulation's moves count, so that a row's start, and the move after it,
-        // are each a transition.
-        serial: STAGED_SERIAL | cue.serial,
+        // are each a transition. So is the same row at the same place of the next timeline's track.
+        serial: STAGED_SERIAL | timeline.wrapping_shl(ROW_BITS) | cue.serial,
         position: cue.position_ticks,
     })
 }

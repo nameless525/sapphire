@@ -272,9 +272,8 @@ impl FightShow {
             return;
         };
         let arena = &mut **arena;
-        let (held_ticks, kinds) = (*held_ticks, &assets.kinds);
-        let mut faces =
-            Faces { dt, generation: *timeline_generation, dialogue: dialogue_faces, mouth, held: held_face };
+        let (held_ticks, kinds, generation) = (*held_ticks, &assets.kinds, *timeline_generation);
+        let mut faces = Faces { dt, generation, dialogue: dialogue_faces, mouth, held: held_face };
         let mut stats = std::mem::take(posing_stats);
 
         let world = scene.world_mut();
@@ -340,7 +339,7 @@ impl FightShow {
             // Only a fighter a role names has a track: `hero`, `foe`, or the first of a kind of enemy by its
             // name (M5 C5). A crowd's others play what the simulation says (the whole walk's ultimate among
             // three found this, M3 G1c).
-            if let Some(combat) = cue.as_ref().and_then(timeline::staged_row) {
+            if let Some(combat) = cue.as_ref().and_then(|cue| timeline::staged_row(cue, generation)) {
                 input.combat = Some(combat);
             }
             if let Some(ik) = driver.ik_mut() {

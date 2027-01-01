@@ -140,6 +140,7 @@ mod tests {
     use sapphire_render::MeshHandle;
     use sapphire_sequencer::Origin;
     use sapphire_stage::anim_graph::ClipTable;
+    use sapphire_stage::bodies::RenderPose;
     use sapphire_stage::scene::Greeter;
     use sapphire_stage::scene::joined::{Ending, HoldNews};
     use sapphire_timeline::{Timeline, TimelineDocument};
@@ -218,6 +219,11 @@ mod tests {
             let number = u64::from(self.stage.show.timeline_generation) << 32 | u64::from(0.5_f32.to_bits());
             let hold = WantedHold { hold: Name::new("handshake"), who: &who, number };
             self.stage.show.holding.keeper.follow(&[hold], &mut self.stage.scene).to_vec()
+        }
+
+        fn hips(&self) -> Mat4 {
+            let pose = self.stage.world().get::<RenderPose>(self.stage.character()).expect("posed");
+            Mat4::from(pose.palette()[2])
         }
     }
 
@@ -349,6 +355,27 @@ mod tests {
             assert!(two.stage.hold_events().is_empty());
         }
         assert_eq!(two.blades(), [false, true], "it's away until they've gone");
+    }
+
+    /// The same row at the same place of the next timeline begins anew, out of the pose that it's in.
+    #[test]
+    fn the_same_row_again_blends() {
+        let clip = turning();
+        let mut two = Two::new(&clip);
+        let row = r#"characters: [(role: "hero", plays: [(row: "strike", from: 0.0, to: 1.0)])]"#;
+        let far = |one: Mat4, other: Mat4| one.x_axis.distance(other.x_axis);
+        two.stage.show.play_timeline(cooked(row), Origin::default());
+        two.frame();
+        two.frames(0.1);
+        let begun = two.hips();
+        two.frames(0.7);
+        let turned = two.hips();
+        assert!(far(begun, turned) > 0.5);
+        two.stage.show.play_timeline(cooked(row), Origin::default());
+        two.frame();
+        assert!(far(two.hips(), turned) < 0.5 * far(begun, turned), "no jump");
+        two.frames(0.1);
+        assert!(far(two.hips(), begun) < 0.5 * far(begun, turned), "and then it's the row's");
     }
 
     /// A role that nobody plays: the others' holds are still theirs, and it isn't asked for.

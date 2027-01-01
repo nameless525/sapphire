@@ -2636,7 +2636,9 @@ fn the_gates_tracks_stage_each_fighter_in_turn() {
         show.present(1.0, None);
         ["hero", "foe"].map(|role| {
             let cue = show.player().character(sapphire_core::Name::new(role))?;
-            timeline::staged_row(&cue)
+            let [one, next] = [1, 2].map(|timeline| timeline::staged_row(&cue, timeline));
+            assert!(one.is_none() || one != next, "the next timeline's is another");
+            one
         })
     };
     assert_eq!(at(1.0), [None, None]);

@@ -57,7 +57,7 @@ pub use cooked::{
 };
 pub use document::{
     CameraKey, CameraTrack, CharacterTrack, CueKey, DEFAULT_FACE_BLEND, Ease, EventKey, EyeRule,
-    FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn, HoldSpan, LookKey, MAX_FACE_CURVES, MAX_FOCUS_BLUR,
-    MAX_FOCUS_RANGE, MAX_HOLD_PEOPLE, MAX_HOLDS_ON, PlaceKey, PlayRange, PostParameter, PostTrack, ScalarKey,
-    ScaleKey, SubtitleKey, TimelineClock, TimelineDocument, TimelineError,
+    FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn, HoldSpan, LookKey, MAX_ENTRIES, MAX_FACE_CURVES,
+    MAX_FOCUS_BLUR, MAX_FOCUS_RANGE, MAX_HOLD_PEOPLE, MAX_HOLDS_ON, PlaceKey, PlayRange, PostParameter,
+    PostTrack, ScalarKey, ScaleKey, SubtitleKey, TimelineClock, TimelineDocument, TimelineError,
 };

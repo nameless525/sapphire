@@ -1,5 +1,5 @@
 //! Once a group is made and its members are in, a frame allocates nothing: posing, taking and letting go, waiting, leaving,
-//! giving way to a blow, being told what stands around, and reading what happened.
+//! giving way to a blow, being told what stands around, and reading what happened and what was done.
 //! Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
@@ -11,8 +11,8 @@ use sapphire_contact::Source;
 use sapphire_contact_solver::{Scratch, Solution, Start};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_interaction::{
-    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
-    NoHold, Obstacle, Solid, Torn, What, Who, Work,
+    Caps, Group, GroupCounts, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews,
+    Kept, NoHold, Obstacle, Solid, Torn, What, Who, Work,
 };
 use sapphire_math::{Quat, Vec3};
 
@@ -60,6 +60,8 @@ fn no_frame_allocates() {
             let (first, _) = group.members().next().expect("somebody");
             assert!(group.drawn(first).is_some() && group.is_drawn_anew());
         }
+        let counts = groups.take_counts([&mut *work]);
+        assert!(counts.ticks == 1 && counts.obstacles == around.len() as u32 && counts.ticks_lost == 0);
         groups.close();
         for event in groups.hold_events() {
             begun += usize::from(event.what == HoldNews::Begun);

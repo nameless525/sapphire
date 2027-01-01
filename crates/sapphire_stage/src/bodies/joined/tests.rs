@@ -19,7 +19,7 @@ use sapphire_contact_solver::{
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_ground::{Ground, GroundProp};
-use sapphire_interaction::{Groups, Torn, What, Who};
+use sapphire_interaction::{GroupCounts, Groups, Torn, What, Who};
 use sapphire_math::{Affine3A, Mat4, Quat, Transform, Vec3};
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_render::MeshHandle;
@@ -466,6 +466,9 @@ fn without_a_group_jobs_allocations_and_bytes_are_the_same() {
             assert_eq!(without.drawn(who), beside.drawn(who), "frame {frame}");
         }
         assert_eq!(without.who(0), None);
+        assert_eq!(without.scene.hold_counts(), GroupCounts::default());
+        let counts = beside.scene.hold_counts();
+        assert_eq!((counts.groups, counts.members, counts.holds), (1, 2, 1));
     }
     assert!(beside.hands(2, 3) < 0.005 && without.hands(2, 3) > 0.1);
     if sapphire_core::alloc::PER_THREAD_COUNTS {
@@ -1176,6 +1179,12 @@ fn no_allocation_says_not_now() {
     if sapphire_core::alloc::PER_THREAD_COUNTS {
         assert_eq!(heap.allocations, 0);
     }
+    // Each time it was asked for counts, with the frame that follows.
+    let counted = [(); 2].map(|()| {
+        stage.frame(1.0);
+        stage.scene.hold_counts().holds_without_room
+    });
+    assert_eq!(counted, [101, 0]);
 }
 
 /// Whoever holds somebody as the book is saved goes on as they began and lets go in the old way, and nobody begins that
@@ -1263,7 +1272,9 @@ fn nobody_takes_hold_midway() {
     let who = [0, 1].map(|who| stage.people[who].entity);
     let is_midway = |scene: &mut Scene| {
         assert_eq!(scene.hold(HANDSHAKE, &who, Source::Authored), Err(NotNow::Midway.into()));
+        assert_eq!(scene.hold_counts(), GroupCounts::default());
     };
+    assert_eq!(stage.scene.hold_counts().members, 2);
     stage.scene.pose_frame(
         &mut (),
         |(), _, _| false,

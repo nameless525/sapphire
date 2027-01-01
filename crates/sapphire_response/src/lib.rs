@@ -51,7 +51,8 @@
 //! ticks' offsets, blended, on the pose of the frame. So a blow looks the same at any frame rate.
 //!
 //! **It costs no more than there's room for.** Of a group's members at most 6 × 18 capsules are looked at against each other
-//! once a tick, and a step takes 64 contacts a member. If more meet, that tick isn't drawn, and what was there fades.
+//! once a tick, and a step takes 64 contacts a member. If more meet, that tick isn't drawn, what was there fades, and
+//! [`Response::step`] says so.
 //!
 //! # Not built yet
 //!
@@ -175,6 +176,17 @@ impl Tick<'_> {
     }
 }
 
+/// What came of a tick. Nothing in it is needed to draw anybody.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Went {
+    /// It came to nothing that could be drawn, as more met than there's room for or the solver had none of it. Everybody's
+    /// bodies are gone, and what was there fades.
+    pub is_lost: bool,
+    /// How deep it left anybody in what stands around ([`Tick::ground`]) at most, in metres, with what the pose has there
+    /// already and for all that flesh gives. What the pose keeps in place doesn't count.
+    pub in_ground: f32,
+}
+
 /// The people of one group, for as long as a push moves any of them.
 #[derive(Debug)]
 pub struct Response {
@@ -267,7 +279,7 @@ impl Response {
     }
 
     /// One tick.
-    pub fn step(&mut self, tick: &Tick<'_>) {
+    pub fn step(&mut self, tick: &Tick<'_>) -> Went {
         let goes_on = std::mem::replace(&mut self.epoch, tick.epoch) == tick.epoch;
         let goes_on = self.go_to(tick.origin) && goes_on;
         self.new.fill([None; PARTS]);
@@ -283,7 +295,20 @@ impl Response {
         self.grips.settle(tick.ties(), &self.people, self.states.as_flattened(), &mut self.apart);
         self.make_room(tick.ground);
         let is_good = self.seat() && self.solve(tick);
+        let in_ground = if is_good { self.in_ground() } else { 0.0 };
         self.end(tick, is_good);
+        Went { is_lost: !is_good, in_ground }
+    }
+
+    /// How deep the bodies are in what stands around, as thick as the skin.
+    fn in_ground(&self) -> f32 {
+        let mut most = 0.0_f32;
+        for (person, states) in self.people.iter().zip(&self.states) {
+            let Some(person) = person.as_ref().filter(|person| person.has_bodies()) else { continue };
+            let loose = person.skins_at(0, states).filter(|skin| !person.is_led(skin.part));
+            most = loose.map(|skin| self.walls.deepest(&skin)).fold(most, f32::max);
+        }
+        most
     }
 
     /// Moves everybody to a space that begins at `origin`. False if that's too far.

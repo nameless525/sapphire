@@ -158,6 +158,8 @@ pub struct Stage {
     pub offs: Vec<(f32, f32)>,
     /// The same push on somebody who stands: so two runs can be compared whose clips are elsewhere.
     pub ticks: Vec<Pose>,
+    /// What the response said of each.
+    pub went: Vec<sapphire_response::Went>,
     stands: Pose,
 }
 
@@ -172,6 +174,7 @@ impl Stage {
             ground: Vec::new(),
             offs: Vec::new(),
             ticks: Vec::new(),
+            went: Vec::new(),
             stands: people::standing(1.0),
         }
     }
@@ -200,7 +203,7 @@ impl Stage {
 
     /// A frame of `span` subticks. Whoever has a blow takes it with its first tick.
     pub fn frame(&mut self, span: u64) {
-        let Self { response, actors, clock, origin, ties, ground, offs, ticks, stands } = self;
+        let Self { response, actors, clock, origin, ties, ground, offs, ticks, went, stands } = self;
         for actor in &mut *actors {
             actor.time += if actor.is_frozen { 0 } else { span };
             actor.was = actor.is;
@@ -221,14 +224,14 @@ impl Stage {
                 });
             }
             let crossing = tick.crossing();
-            response.step(&Tick {
+            went.push(response.step(&Tick {
                 share: crossing.numerator as f32 / crossing.denominator as f32,
                 epoch: tick.epoch(),
                 origin: *origin,
                 members: &members,
                 ties,
                 ground,
-            });
+            }));
             let first = &actors[0];
             let on = |pose: &Pose| response.pushed(first.key, 1.0, pose).unwrap_or(*pose);
             offs.push(apart(&first.body, &first.is, &on(&first.is)));

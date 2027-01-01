@@ -12,12 +12,13 @@ use sapphire_math::{Pcg32, Vec3};
 use crate::goals::names;
 use crate::group::{LONGEST_GHOST, Standing, has_let_go, key_of};
 use crate::{
-    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
-    NoHold, Torn, What, Who, Why, Work,
+    Caps, Group, GroupCounts, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews,
+    Kept, NoHold, Torn, What, Who, Why, Work,
 };
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod counts;
 mod groups;
 mod pushes;
 use common::*;

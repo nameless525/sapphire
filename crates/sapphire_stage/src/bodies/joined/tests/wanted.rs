@@ -221,7 +221,14 @@ fn waiting_allocates_nothing() {
 
 /// What's logged, by its message.
 #[derive(Clone, Default)]
-struct Said(Arc<Mutex<Vec<String>>>);
+pub(super) struct Said(Arc<Mutex<Vec<String>>>);
+
+impl Said {
+    /// How often something was that begins like this.
+    pub(super) fn times(&self, begins: &str) -> usize {
+        self.0.lock().unwrap().iter().filter(|said| said.starts_with(begins)).count()
+    }
+}
 
 impl tracing::field::Visit for Said {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
@@ -261,7 +268,7 @@ fn who_waits_for_long_is_said_once() {
             stage.scene.step();
             let waits = stage.wants(&mut keeper, &[[0, 1]]) == [Wish::Waits(NotNow::NotDrawn)];
             waited = if waits { waited + 1 } else { 0 };
-            let count = said.0.lock().unwrap().iter().filter(|said| *said == "a hold still waits").count();
+            let count = said.times("a hold still waits");
             counts.push((waited, count));
         }
     });

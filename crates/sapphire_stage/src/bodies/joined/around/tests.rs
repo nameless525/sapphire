@@ -416,6 +416,7 @@ fn of_too_many_things_the_nearest_are_told() {
         scene.props = crates.clone();
         order(&mut scene.props);
         scene.frames(TICKS);
+        assert_eq!(scene.around.left_out as usize, crates.len() - GroupSize::MOST_AROUND);
         (
             scene.told(),
             scene.bits(),

@@ -17,10 +17,11 @@ use sapphire_contact_solver::{
 use sapphire_math::Vec3;
 
 use crate::approach::{Approaches, ramp_ticks};
+use crate::counts::{GroupCounts, SolveFor};
 use crate::event::{GroupEvent, HoldEvent, What, Who, Why};
 use crate::goals::{self, Asked, Figure, Figures, names};
 use crate::groups::GroupSize;
-use crate::holds::{Asks, Holds, Present};
+use crate::holds::{Asks, Holds, Present, without_room};
 use crate::judge::{Answer, Finding, Notes, Patience, Tries};
 use crate::leave::{Pose, Torn};
 use crate::push::Pushes;
@@ -52,7 +53,8 @@ const NEARLY: f32 = 1.02;
 /// hand go home at some 25 mm a tick, and from farther away faster.
 pub(crate) const LONGEST_GHOST: u16 = 18;
 
-/// The memory that solving takes, one a job. Groups may take turns in it: it holds nothing from one solve to the next.
+/// The memory that solving takes, one a job. Groups may take turns in it: it holds nothing from one solve to the next but what
+/// it counts.
 #[derive(Debug)]
 pub struct Work {
     pub(crate) scratch: Scratch,
@@ -67,6 +69,8 @@ pub struct Work {
     /// What a frame's ticks ask for, and what one of them makes of it.
     asks: Asks,
     draft: Draft,
+    /// What was done in it since [`crate::Groups::take_counts`] took this last. No solve reads it.
+    pub(crate) counts: GroupCounts,
 }
 
 impl Work {
@@ -87,6 +91,7 @@ impl Work {
             asked: Vec::with_capacity(ContactSet::MAX_ROWS * 2),
             asks: Asks::new(),
             draft: Draft::new(),
+            counts: GroupCounts::default(),
         }
     }
 }
@@ -329,7 +334,7 @@ impl Group {
         }
         let moved = origin - self.origin.unwrap_or_default();
         was.iter_mut().flatten().for_each(|pose| pose[0].translation += moved);
-        self.respond(&was, span);
+        self.respond(&was, span, &mut work.counts);
     }
 
     /// Steps 1 to 5: how everybody would be drawn if nobody were struck.
@@ -459,6 +464,7 @@ impl Group {
         }
         let Ok(interval) = self.clock.advance(&[span.min(MOST_SPAN)]) else { return };
         let ticks = interval.ticks().len() as u64;
+        work.counts.ticks += ticks as u32;
         for seat in self.seats.iter_mut().flatten() {
             if !seat.is_judged {
                 seat.astray.pause(ticks);
@@ -487,7 +493,7 @@ impl Group {
     /// One tick's contacts. What some hold can't do without may be out of its reach or another's. Then that hold has none,
     /// and the tick is decided anew.
     fn tick(&mut self, work: &mut Work, tick: GroupTick) {
-        let Work { poses, segments, asks, draft, .. } = work;
+        let Work { poses, segments, asks, draft, counts, .. } = work;
         let Self { key, contacts, before, holds, notes, events, news, seats, is_stale, .. } = self;
         let number = tick.number();
         let mut say = |what| events.push(GroupEvent { group: *key, tick: number, what });
@@ -499,9 +505,11 @@ impl Group {
             // The clock is the group's, no hold's contact is mandatory, and each source has room for all that it asks for.
             let proposal =
                 contacts.propose(tick, &asks.batch(), draft).expect("a batch that can't be refused");
-            if holds.take_back(proposal.left_out(), asks) {
+            if let Some(had_no_room) = holds.take_back(proposal.left_out(), asks) {
+                counts.contacts_without_room += had_no_room;
                 continue;
             }
+            counts.contacts_without_room += without_room(proposal.left_out(), |_| true);
             for former in before.iter().filter(|row| !has_let_go(row)) {
                 let ended = former.key();
                 if proposal.rows().iter().any(|row| row.key() == ended && !has_let_go(row)) {
@@ -528,7 +536,7 @@ impl Group {
     fn pose_all(&mut self, work: &mut Work, tried: u8, ticks: f32) -> Solved {
         let goes_in = |seat: &Seat| !seat.is_new() || tried >> seat.key.slot() & 1 != 0;
 
-        let Work { scratch, solution, poses, segments, goals, asked, .. } = work;
+        let Work { scratch, solution, poses, segments, goals, asked, counts, .. } = work;
         let figures = in_solve(&self.seats, segments, goes_in);
         let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
         goals::list([&self.before, self.contacts.rows()], share, &self.approaches, &figures, goals, asked);
@@ -564,7 +572,9 @@ impl Group {
                 keep_out: true,
                 iterations: STEPS,
             };
-            solve(&problem, scratch, solution)
+            let report = solve(&problem, scratch, solution);
+            counts.solved(SolveFor::Answer, &problem, &report);
+            report
         });
         let is_settled = matches!(report, None | Some(Ok(Report { settled: true, .. })));
         let answers = lanes.map(|lane| {
@@ -1021,6 +1031,20 @@ impl Group {
             if seat.given == Given::Now {
                 seat.given = Given::Before;
             }
+        }
+    }
+
+    /// What there is of it as a frame ends, at rest too.
+    pub(crate) fn counts(&self) -> GroupCounts {
+        let (_, obstacles) = self.around_origin();
+        GroupCounts {
+            groups: 1,
+            members: self.living().count() as u32,
+            holds: self.holds.len() as u32,
+            responses: u32::from(self.pushes.is_some()),
+            obstacles: obstacles as u32,
+            obstacles_left_out: (self.around.len() - obstacles) as u32,
+            ..GroupCounts::default()
         }
     }
 

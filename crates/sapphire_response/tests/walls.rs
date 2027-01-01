@@ -68,6 +68,35 @@ fn nobody_is_struck_into_a_wall() {
     }
 }
 
+/// What a tick says of how deep it left somebody in a wall is what their skin shows, with what their pose has there. Once their
+/// bodies have gone there's nothing to say.
+#[test]
+fn a_tick_says_how_deep_somebody_is_in_a_wall() {
+    let skin = back(&still().actors[0], &standing(1.0));
+    for face in [skin - GAP, skin + 0.02] {
+        let mut stage = still();
+        stage.ground.push(behind(face));
+        stage.actors[0].blow = Some(blow(2, 0));
+        stage.frames(90);
+        let (mut most, mut wrong, mut told) = (0.0_f32, 0.0_f32, 0);
+        for (went, pose) in stage.went.iter().zip(&stage.ticks) {
+            assert!(!went.is_lost);
+            if went.in_ground > 0.0 {
+                let deep = (face - back(&stage.actors[0], pose)).max(0.0);
+                (most, wrong) = (most.max(went.in_ground), wrong.max((went.in_ground - deep).abs()));
+                told += 1;
+            }
+        }
+        eprintln!("{:.1} mm in it at most, {:.2} off, {told} ticks", most * 1e3, wrong * 1e3);
+        // The wall holds them off its face, so in front of it they're hardly in it.
+        assert!(
+            most > (face - skin - 1e-4).max(5e-5) && wrong < 1e-4 && told > 3,
+            "{most} m, and {wrong} off"
+        );
+        assert!(stage.went.last().is_some_and(|went| went.in_ground == 0.0));
+    }
+}
+
 /// Whoever leans on a wall, or has their clip deep in it, is thrown out of it by no blow that they don't feel, and nobody sees
 /// them go deeper than they were from one that they do, as long as their flesh could give as much.
 #[test]
@@ -118,10 +147,13 @@ fn a_hand_that_is_kept_in_a_wall_leaves_it_there_for_the_back() {
         let face = trunk(&stage.actors[0], &clip(0.0)) - GAP;
         stage.ground.extend(is_there.then(|| behind(face)));
         stage.actors[0].blow = Some(blow(2, 0));
-        (0..60).fold(f32::MIN, |most, _| {
+        let most = (0..60).fold(f32::MIN, |most, _| {
             stage.frame(TICK);
             most.max(face - trunk(&stage.actors[0], &stage.actors[0].drawn))
-        })
+        });
+        let said = stage.went.iter().map(|went| went.in_ground).fold(0.0, f32::max);
+        assert!(said < 0.006, "the hand, which stays there, is no news: {said} m");
+        most
     });
     eprintln!("{:.1} mm past it, and {:.1} with a wall", bare * 1e3, held * 1e3);
     assert!(bare > 0.02 && held < 0.006, "{held} m in it, and {bare} without a wall");

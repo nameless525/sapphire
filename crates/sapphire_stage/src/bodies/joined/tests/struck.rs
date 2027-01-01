@@ -1,9 +1,10 @@
 //! Somebody is hit while another holds their hand: both give way and come back, and the hands stay together.
 
-use sapphire_interaction::Caps;
+use sapphire_interaction::{Caps, GroupCounts, SolveFor};
 use sapphire_physics::{ColliderId, Group as Layer, PhysicsWorld, Shape, StaticCollider, StaticShape};
 use sapphire_ragdoll::RagdollReactions;
 
+use super::wanted::Said;
 use super::*;
 use crate::anim_graph::{HANDSHAKE_HITS, SHAKES_TO};
 
@@ -90,18 +91,25 @@ fn whoever_is_hit_in_a_hold_stays_out_of_the_wall_behind() {
         }
         stage.frame(1.0);
         assert!(strike(&mut stage, 0, 2));
-        let mut most = f32::MIN;
+        let (mut most, mut said) = (f32::MIN, 0.0_f32);
         for _ in 0..60 {
             stage.frame(1.0);
             most = most.max(face - back(&stage));
+            let counts = stage.scene.hold_counts();
+            assert_eq!((counts.obstacles, counts.obstacles_left_out), (is_there.into(), 0));
+            said = said.max(counts.pushed_in_um as f32 / 1e6);
         }
+        assert!(
+            if is_there { (0.5 * most..0.006).contains(&said) } else { said == 0.0 },
+            "{said} m, of {most}"
+        );
         most
     });
     assert!(bare > 0.02 && held < 0.006, "{held} m in it, and {bare} without a wall");
 }
 
 /// Four pairs, with somebody struck again, the two of a pair at once and two groups at once: everybody is drawn as in one job,
-/// to the bit, in however many jobs and with however many groups solved at once.
+/// to the bit, in however many jobs and with however many groups solved at once. What's counted is the same as well.
 #[test]
 fn groups_struck_in_jobs_draw_the_same() {
     // When, who, how hard, and whether there are bodies for it: there are for two groups at a time.
@@ -132,9 +140,10 @@ fn groups_struck_in_jobs_draw_the_same() {
                 assert_eq!(strike(&mut stage, who, weight), is_taken, "frame {frame}, {who}");
             }
             stage.frame(1.0);
-            std::array::from_fn::<_, 8, _>(|who| stage.drawn(who)[..SegmentId::COUNT].to_vec())
+            let drawn = std::array::from_fn::<_, 8, _>(|who| stage.drawn(who)[..SegmentId::COUNT].to_vec());
+            (drawn, stage.scene.hold_counts())
         });
-        drawn.collect::<Vec<_>>()
+        drawn.collect::<(Vec<_>, Vec<_>)>()
     };
     let (one, quiet) = (play(1, false, true), play(1, false, false));
     for works in [1, 2, 4] {
@@ -142,6 +151,14 @@ fn groups_struck_in_jobs_draw_the_same() {
             assert!(play(works, jobs, true) == one, "{works} at once, jobs {jobs}");
         }
     }
+    let ((one, counts), (quiet, _)) = (one, quiet);
+    for (frame, counts) in counts.iter().enumerate() {
+        assert_eq!((counts.groups, counts.members, counts.ticks), (4, 8, 4), "frame {frame}");
+        assert_eq!(counts.solves(SolveFor::Answer).solves, 4, "frame {frame}");
+        let refused = blows.iter().filter(|&&(at, .., is_taken)| at == frame && !is_taken).count();
+        assert_eq!(counts.blows_without_bodies as usize, refused, "frame {frame}");
+    }
+    assert!(counts.iter().any(|counts| counts.responses == 2) && counts[139].responses == 0);
     // Everybody who was struck or held by whoever was is moved in the frames after it, and nobody else ever.
     let is_moved =
         |frames: std::ops::Range<usize>, who: usize| frames.clone().any(|at| one[at][who] != quiet[at][who]);
@@ -271,4 +288,36 @@ fn whoever_has_no_bodies_is_told() {
     stage.shake(0, 1);
     stage.frames(60, 1.0);
     assert!(!strike(&mut stage, 0, 1));
+    let counted = [(); 2].map(|()| {
+        stage.frame(1.0);
+        stage.scene.hold_counts().blows_without_bodies
+    });
+    assert_eq!(counted, [1, 0]);
+}
+
+/// A push that comes to nothing counts each time and is said once a run. No blow that the game gives does it, so it's one that
+/// the solver refuses.
+#[test]
+fn a_push_that_is_lost_is_counted_and_said_once() {
+    let mut stage = Stage::shaking(SWAYS);
+    let said = Said::default();
+    let mut lost = Vec::new();
+    tracing::subscriber::with_default(said.clone(), || {
+        for run in 0..2 {
+            for _ in 0..3 {
+                let nowhere = Blow { velocity: Vec3::splat(f32::NAN), spin: Vec3::ZERO };
+                assert!(stage.scene.hit(stage.people[0].entity, nowhere));
+                stage.frame(1.0);
+                lost.push(stage.scene.hold_counts().ticks_lost);
+                stage.frames(20, 1.0);
+                lost.push(stage.scene.hold_counts().ticks_lost);
+            }
+            assert_eq!(said.times("a push on people who hold each other is lost"), run + 1);
+            stage.scene.start_run_over();
+            assert_eq!(stage.scene.hold_counts(), GroupCounts::default());
+            stage.shake(0, 1);
+            stage.frames(60, 1.0);
+        }
+    });
+    assert_eq!(lost, [1, 0].repeat(6));
 }

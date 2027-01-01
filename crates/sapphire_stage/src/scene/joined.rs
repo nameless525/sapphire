@@ -19,7 +19,7 @@ use super::Scene;
 use crate::bodies::{Joins, assert_settled};
 
 pub use sapphire_contact::Source;
-pub use sapphire_interaction::{Ending, HoldEvent, HoldKey, HoldNews};
+pub use sapphire_interaction::{Ending, GroupCounts, HoldEvent, HoldKey, HoldNews, SolveCounts, SolveFor};
 
 pub use self::keeper::{HoldKeeper, WantedHold, Wish, Wishes};
 pub use super::book::{BookFault, HANDSHAKE, HoldBook, HoldBookError};
@@ -129,6 +129,16 @@ impl Scene {
         match &self.joined {
             Joined::Here(joins) => joins.groups().hold_events(),
             Joined::None | Joined::InAFrame => &[],
+        }
+    }
+
+    /// What the last frame did for everybody who's in a hold, in numbers, with what was refused in the calls before it. All 0
+    /// while nobody is, and while others are being posed.
+    #[must_use]
+    pub fn hold_counts(&self) -> GroupCounts {
+        match (&self.finished, &self.joined) {
+            (Some(_), Joined::Here(joins)) => joins.counts(),
+            _ => GroupCounts::default(),
         }
     }
 

@@ -6,9 +6,10 @@ use sapphire_body::{Blow, Body};
 use sapphire_contact::{Budget, ContactSet, GroupKey, MemberKey, Source};
 use sapphire_contact_solver::Room;
 
+use crate::counts::GroupCounts;
 use crate::event::{Ending, GroupEvent, HoldEvent, NoHold, Who};
 use crate::goals;
-use crate::group::Group;
+use crate::group::{Group, Work};
 use crate::hold::{Hold, HoldKey};
 use crate::leave::{Kept, Torn};
 use crate::push::Pushes;
@@ -86,6 +87,8 @@ pub struct Groups {
     kept: Vec<(Who, Kept)>,
     events: Vec<GroupEvent>,
     news: Vec<HoldEvent>,
+    /// What was refused since the last [`Self::take_counts`].
+    refused: GroupCounts,
 }
 
 impl Groups {
@@ -104,6 +107,7 @@ impl Groups {
             kept: Vec::with_capacity(caps.all_members.into()),
             events: Vec::with_capacity(most * ContactSet::MAX_ROWS),
             news: Vec::with_capacity(most * ContactSet::MAX_ROWS),
+            refused: GroupCounts::default(),
         }
     }
 
@@ -118,6 +122,12 @@ impl Groups {
     ///
     /// With an error nothing has changed: nobody has joined, and no ghost has made room.
     pub fn hold(&mut self, hold: &Hold, who: &[(Who, &Arc<Body>)], by: Source) -> Result<HoldKey, NoHold> {
+        let begun = self.begin(hold, who, by);
+        self.refused.holds_without_room += u32::from(begun == Err(NoHold::NoRoom));
+        begun
+    }
+
+    fn begin(&mut self, hold: &Hold, who: &[(Who, &Arc<Body>)], by: Source) -> Result<HoldKey, NoHold> {
         let is_twice = |place: usize| who[..place].iter().any(|(other, _)| *other == who[place].0);
         if who.len() != hold.people() || (0..who.len()).any(is_twice) {
             return Err(NoHold::WrongPeople);
@@ -195,9 +205,12 @@ impl Groups {
     /// [`Self::tear`] or with their last hold, it's gone, and what they keep has nothing of it.
     pub fn strike(&mut self, who: Who, blow: Blow) -> bool {
         let Some((key, member)) = self.seat(who) else { return false };
-        let Self { groups, responses, .. } = self;
-        let group = groups.iter_mut().find(|group| group.key() == key);
-        group.is_some_and(|group| group.strike(member, blow, responses))
+        let Self { groups, responses, refused, .. } = self;
+        let Some(group) = groups.iter_mut().find(|group| group.key() == key) else { return false };
+        let is_answered = group.strike(member, blow, responses);
+        // Whoever still waits to come in is hit like anybody who's in no group.
+        refused.blows_without_bodies += u32::from(!is_answered && group.poses(member));
+        is_answered
     }
 
     /// Which group somebody is in, and the key that its contacts name them by.
@@ -236,6 +249,16 @@ impl Groups {
         &mut self.groups
     }
 
+    /// What the frame did, once all groups have solved and before [`Self::close`]: in `works`, which are all that they were
+    /// solved in, in the groups as they are now, and in the calls since this was called last. Which group was solved in which
+    /// of them changes nothing.
+    pub fn take_counts<'a>(&mut self, works: impl IntoIterator<Item = &'a mut Work>) -> GroupCounts {
+        let mut all = std::mem::take(&mut self.refused);
+        works.into_iter().for_each(|work| all.add(&std::mem::take(&mut work.counts)));
+        self.groups.iter().for_each(|group| all.add(&group.counts()));
+        all
+    }
+
     /// All groups have solved, and what's drawn has been read. Whoever has no hold left and has let go leaves, a group
     /// without anybody goes, and the frame's events are there to read.
     pub fn close(&mut self) {
@@ -262,6 +285,7 @@ impl Groups {
         self.kept.clear();
         self.events.clear();
         self.news.clear();
+        self.refused = GroupCounts::default();
     }
 
     pub(crate) fn group(&mut self, key: GroupKey) -> Option<&mut Group> {

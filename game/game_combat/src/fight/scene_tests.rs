@@ -1334,6 +1334,31 @@ fn timeline_frame(scene: &mut Staged, dt: f32) -> (Vec3, PostParams) {
     (scene.camera().eye(), post)
 }
 
+/// The view's told where the player is drawn, and not where the simulation has them: else the floor under somebody whom a
+/// timeline stands on a roof would fade.
+#[test]
+fn floors_stay_whole_under_a_player_whom_a_timeline_lifts() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let feet = |scene: &mut Staged| {
+        let packet = scene.frame_packet(1.0, Some((640, 360)));
+        packet.main_view().expect("a view").feet.expect("somebody's followed")
+    };
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    timeline_frame(&mut scene, FRAME);
+    let before = feet(&mut scene);
+    let text = include_str!("../../../../content/sequences/square_handshake.timeline.ron");
+    let handshake = sapphire_timeline::TimelineDocument::from_ron(text).expect("reads");
+    let roof = Origin { position: Vec3::Y * 3.0, ..Origin::default() };
+    scene.show.play_timeline(Arc::new(handshake.cook().expect("cooks")), roof);
+    timeline_frame(&mut scene, FRAME);
+    assert_eq!(feet(&mut scene), 3.0, "where the timeline has them");
+    for _ in 0..600 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.show.timeline_player().is_none(), "it's over");
+    assert!((feet(&mut scene) - before).abs() < 1e-3, "and where the fight has them again");
+}
+
 /// What Q1's golden shows, all the way through: the fight's held, the view goes to the shot and the post
 /// takes its offsets, and at the end everything's as it was, the post at once and the view by its blend.
 #[test]

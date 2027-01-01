@@ -1743,8 +1743,8 @@ jobs:
   # fight it walks through is this commit's, so there is no replay to keep up) and judged whole at both settings with
   # the camera turned throughout (`SAPPHIRE_FLASH_LOOK`). On Metal, in a job of its own: on lavapipe the two would be
   # 26 more lanes, and the nightly tests below have no room for them. A walk takes an M5 about 2 minutes a setting, so
-  # by that job's measure (3 to 7 times an M5's) up to half an hour for both, over about 45 to build and cook. No
-  # night has timed it yet.
+  # by that job's measure (3 to 7 times an M5's) up to half an hour for both settings, over about 45 to build and
+  # cook. No night has timed it yet.
   nightly-hand-on-camera:
     name: Nightly flashes (metal, a hand on the camera, ${{ matrix.walk }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

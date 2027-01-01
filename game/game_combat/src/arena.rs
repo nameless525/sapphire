@@ -2265,8 +2265,10 @@ impl ArenaActors {
     /// Aims the camera at the fighters, `alpha` of the way between their last two steps, with `ground` round it.
     fn aim(&mut self, world: &mut World, ground: &Ground, alpha: f32, aspect: Option<f32>) {
         let feet = self.fighters[0].root.position(alpha);
+        // Floors stay whole by where they're drawn, which a timeline may lift off where the simulation has them.
+        let drawn_at = self.drawn(0, alpha).w_axis.y;
         let mut view = world.resource_mut::<OrbitCamera>();
-        view.follow_feet(Some(feet.y));
+        view.follow_feet(Some(drawn_at));
         if self.follows {
             view.set_target(follow_target(feet));
         }

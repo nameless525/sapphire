@@ -212,7 +212,7 @@ One owner would need 662.8 five-day weeks. A 20% reserve for rework, integration
 
 #### Comparison paths without helper assignments
 
-The graph contains 2,713 unique internal edges before barriers. Each path assumes unlimited owners, enforces `A.receipt` and `H.ready` and includes the campaign receipt. With all work on the parents, the 75 early interfaces and both barriers take zero time. The [priced model](#priced-interfaces) assigns work to each interface from its parent's budget. Each row shows one longest chain. These are lower bounds on engineering time. The [package estimates](m7-estimates.md#critical-and-near-critical-packages) list tied branches and available float.
+The graph contains 2,714 unique internal edges before barriers. Each path assumes unlimited owners, enforces `A.receipt` and `H.ready` and includes the campaign receipt. With all work on the parents, the 75 early interfaces and both barriers take zero time. The [priced model](#priced-interfaces) assigns work to each interface from its parent's budget. Each row shows one longest chain. These are lower bounds on engineering time. The [package estimates](m7-estimates.md#critical-and-near-critical-packages) list tied branches and available float.
 
 | Model | Estimate | Working days | Weeks | Critical chain |
 |---|---|---:|---:|---|

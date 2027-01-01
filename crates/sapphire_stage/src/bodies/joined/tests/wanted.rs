@@ -151,6 +151,33 @@ fn nothing_overtakes_whoever_waits() {
     assert!(came.is_some_and(|frames| frames < 40), "{came:?}");
 }
 
+/// Somebody lies on the ground as the scene begins. Whoever was to hold them has a hand for the others all the same, in
+/// whichever order they're listed, and holds them too once they're up.
+#[test]
+fn whoever_isnt_drawn_keeps_nobody_waiting() {
+    let mut stage = Stage::pairs(SWAYS, 1);
+    stage.spawn(Mat4::from_rotation_translation(Quat::from_rotation_y(PI), Vec3::new(0.5, 0.0, 0.5)), 60.0);
+    stage.frames(3, 1.0);
+    let mut ragdoll = fall();
+    ragdoll.ask(Blow::default());
+    assert!(ragdoll.take_slot(&mut stage.slots));
+    stage.people[2].fall = Some(ragdoll);
+    stage.frame(1.0);
+    let mut keeper = HoldKeeper::new(Source::Authored);
+    let [a, b, c] = [0, 1, 2].map(|who| stage.people[who].entity);
+    let (shoulder, shake) = ([c, b], [a, b]);
+    let wanted = [(SHOULDER, &shoulder), (HANDSHAKE, &shake)];
+    let wanted = wanted.map(|(hold, who)| WantedHold { hold, who, number: 0 });
+    for _ in 0..30 {
+        let wishes = keeper.follow(&wanted, &mut stage.scene);
+        assert_eq!(*wishes, [Wish::Waits(NotNow::NotDrawn), Wish::On]);
+        stage.frame(1.0);
+    }
+    stage.people[2].fall = None;
+    stage.frame(1.0);
+    assert_eq!(*keeper.follow(&wanted, &mut stage.scene), [Wish::On; 2]);
+}
+
 /// Those past what there's room for aren't asked for, and the same hold twice is one.
 #[test]
 fn there_is_room_for_as_many_as_a_timeline_has() {

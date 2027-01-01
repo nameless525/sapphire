@@ -134,11 +134,6 @@ impl Greeting {
         }
     }
 
-    /// Every hold is over, as the player is in another zone.
-    pub(super) fn forget_hold(&mut self) {
-        self.keeper.forget();
-    }
-
     fn step(&mut self, guest: &Guest, near: Option<Greeter>) {
         let by = near.map(|greeter| greeter.who);
         if by != self.by {

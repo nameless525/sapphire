@@ -21,6 +21,7 @@ use sapphire_stage::scene::joined::{HoldKeeper, Source, WantedHold, Wish};
 use sapphire_timeline::{MAX_HOLD_PEOPLE, MAX_HOLDS_ON};
 
 use super::FightShow;
+use super::greeting::Greeting;
 use crate::LOG_TARGET;
 use crate::arena::ArenaActors;
 use crate::timeline::fighter_of_role;
@@ -36,13 +37,6 @@ pub(super) struct Holding {
 impl Default for Holding {
     fn default() -> Self {
         Self { keeper: HoldKeeper::new(Source::Authored), incomplete: None }
-    }
-}
-
-impl Holding {
-    /// Every hold is over, as a run starts over or the fight is in another zone.
-    pub(super) fn forget(&mut self) {
-        self.keeper.forget();
     }
 }
 
@@ -77,6 +71,13 @@ impl Cast {
 }
 
 impl FightShow {
+    /// Every hold is over, as a run starts over or the fight is in another zone. Whoever greeted the player isn't there any
+    /// more. A timeline that goes on has its people hold each other anew.
+    pub(super) fn forget_hands(&mut self) {
+        self.greeting = Greeting::default();
+        self.holding.keeper.forget();
+    }
+
     /// Has everybody's hands do what the greeting and the timeline want of them, and puts blades away for it or gives them
     /// back. Once a frame, between frames.
     pub(super) fn follow_hands(&mut self, scene: &mut Scene) {
@@ -145,7 +146,6 @@ mod tests {
     use sapphire_stage::scene::joined::{Ending, HoldNews};
     use sapphire_timeline::{Timeline, TimelineDocument};
 
-    use super::super::greeting;
     use super::super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting_on, graph, with_body};
     use super::*;
 
@@ -293,6 +293,40 @@ mod tests {
         assert_eq!((two.wishes(), two.blades()), (vec![Wish::On], [false; 2]));
     }
 
+    /// A trip to another zone ends every hold and says so to nobody, and a timeline goes on through it. Its two hold each
+    /// other there as well, until it has them let go.
+    #[test]
+    fn a_timeline_that_goes_on_in_another_zone_has_its_holds_again() {
+        let clip = turning();
+        let mut two = Two::new(&clip);
+        two.stage.show.play_timeline(cooked(MEETING), Origin::default());
+        two.frames(0.8);
+        // Ends them as an arrival does.
+        two.stage.scene.start_run_over();
+        two.stage.show.forget_hands();
+        two.frames(0.5);
+        assert_eq!((two.ended(), two.blades()), (None, [false; 2]));
+        let ended: Vec<_> = (0..20).filter_map(|_| (two.frame(), two.ended()).1).collect();
+        assert_eq!(ended, [Ending::LetGo], "they held each other there");
+        assert_eq!(two.blades(), [true; 2]);
+    }
+
+    /// A hold that's there as the scene begins waits until the scene has stood its two where they meet, or they'd take hands
+    /// where they are and be torn apart.
+    #[test]
+    fn a_hold_from_the_beginning_waits_for_its_places() {
+        let clip = turning();
+        let mut two = Two::new(&clip);
+        two.stage
+            .show
+            .play_timeline(cooked(&MEETING.replacen("from: 0.5", "from: 0.0", 1)), Origin::default());
+        for _ in 0..60 {
+            two.frame();
+            assert_eq!(two.ended(), None);
+        }
+        assert_eq!(two.blades(), [false; 2]);
+    }
+
     /// Nobody puts a blade away for a hold that can't be had.
     #[test]
     fn a_blade_stays_for_a_hold_that_never_comes() {
@@ -343,7 +377,7 @@ mod tests {
         let who = two.stage.show.warriors[0].body;
         let hold = Name::new("handshake");
         let greeter = Greeter { who, hold, apart: (0.5, 0.85), at: Vec3::Z * 0.6, faces: Vec3::NEG_Z };
-        two.stage.show.greeting = greeting::Greeting::offered(greeter);
+        two.stage.show.greeting = Greeting::offered(greeter);
         two.frames(0.5);
         assert_eq!((two.ended(), two.blades()), (None, [false, true]));
         stand(&mut two, 0, -3.0, 0.0);

@@ -1174,8 +1174,7 @@ impl FightShow {
             // The last run's prints, weather and characters' soaking and breath aren't this one's, though they're in
             // the same zone (M6 V7, after M6 Z3's review).
             scene.start_run_over();
-            self.greeting = greeting::Greeting::default();
-            self.holding.forget();
+            self.forget_hands();
         }
         self.follow_slow_motion(scene, simulation);
         if let Some(cues) = &mut self.cues {
@@ -3787,7 +3786,7 @@ impl SceneShow for Fight {
         self.advance_trip(scene, content);
         // A timeline that holds the fight from before its first step has its people all the same, as the fight begins.
         if self.show.followed_run.is_none()
-            && self.show.holds_simulation()
+            && self.show.plays_cutscene()
             && let Some(combat) = &self.combat
         {
             self.show.follow_combat(scene, combat);

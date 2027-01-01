@@ -6,7 +6,8 @@
 //! **The order in which they're asked for** is the asker's, with two exceptions, since two groups never become one:
 //! - What shares somebody with a hold that's on goes first. Else a b, c d, b c would have c and d begin a group of their own,
 //!   and b and c never meet.
-//! - Nothing overtakes a hold that waits for one of the same people: it would keep them where the other can't have them.
+//! - Nothing overtakes a hold that waits for room or for one of its people to leave another group, if it's for one of the same
+//!   people: it would keep them where the other can't have them. One that waits for somebody to be drawn keeps nobody waiting.
 //!
 //! Neither helps if the people of a hold stay in two groups for as long as it's wanted. It waits, and its asker is told.
 
@@ -244,14 +245,18 @@ impl HoldKeeper {
     }
 
     /// The reason of the one that the one at `at` has to wait behind, if there is one: it has waited for longer, for one of
-    /// the same people.
+    /// the same people, and for what they could take from it. Whoever isn't drawn is in no group, and may not be for long.
     fn ahead_of(&self, at: usize) -> Option<NotNow> {
         let kept = &self.kept[at];
         if !kept.is_open() {
             return None;
         }
         self.kept.iter().find_map(|other| match other.stands {
-            Stands::Waits(first) if first.turn < kept.turn() && other.shares_somebody_with(kept) => {
+            Stands::Waits(first)
+                if matches!(first.why, NotNow::NoRoom | NotNow::TwoGroups)
+                    && first.turn < kept.turn()
+                    && other.shares_somebody_with(kept) =>
+            {
                 Some(first.why)
             }
             _ => None,

@@ -723,8 +723,8 @@ fn warrior_subject(sizes: enemy::Sizes, position: Vec3) -> Subject {
 /// How high the character's eyes stand over its feet, in metres: what the warrior looks at.
 pub(crate) const PLAYER_EYES: f32 = 1.5;
 
-/// Farther than this from one frame to the next, in metres, nobody has walked: a run at 7 m/s comes to half of it at 30 fps.
-const ELSEWHERE: f32 = 0.5;
+/// Farther than this from one frame to the next, in metres, nobody has run: 7 m/s comes to 0.7 m in a tenth of a second.
+const ELSEWHERE: f32 = 0.75;
 
 /// The cosine of how far somebody turns at most between two frames: 60°.
 const TURNED: f32 = 0.5;
@@ -2404,7 +2404,7 @@ mod tests {
     }
 
     /// Where a timeline puts a fighter as it begins, ends or cuts is a cut of its graph if it's elsewhere, and none if it's
-    /// where they stand, or as far as they'd walk in a frame.
+    /// where they stand, or as far as they'd run in a frame.
     #[test]
     fn a_fighter_who_is_staged_elsewhere_cuts() {
         let (mut actors, _, mut sim, cast) = fight();
@@ -2418,7 +2418,7 @@ mod tests {
         let (_, turn, at) = actors.drawn(0, 1.0).to_scale_rotation_translation();
         let yaw = turn.to_euler(sapphire_math::EulerRot::YXZ).0;
         assert!(!cuts(&mut actors, Some((at, yaw))), "it begins where they stand");
-        assert!(!cuts(&mut actors, Some((at + Vec3::X * 0.24, yaw + 0.3))), "they walk");
+        assert!(!cuts(&mut actors, Some((at + Vec3::X * 0.7, yaw + 0.3))), "they run, in a slow frame");
         assert!(cuts(&mut actors, Some((at + Vec3::X * 3.0, yaw))), "it jumps");
         assert!(!cuts(&mut actors, Some((at + Vec3::X * 3.0, yaw))), "once");
         assert!(cuts(&mut actors, Some((at + Vec3::X * 3.0, yaw + 2.0))), "they face elsewhere at once");

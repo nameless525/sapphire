@@ -91,7 +91,9 @@ pub enum OverheadBindError {
         "the attack, its blade or the target's hurtbox isn't the one the overhead's contact route is for"
     )]
     Route,
-    #[error("the overhead's hand socket, scales, steel or capsules are out of range")]
+    #[error(
+        "the overhead's hand socket, scales, steel or capsules aren't what it binds to, or are out of range"
+    )]
     Shape,
     #[error("the target's joint {0:?} is absent or ambiguous")]
     Joint(&'static str),

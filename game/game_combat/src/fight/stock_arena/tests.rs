@@ -1,11 +1,11 @@
 //! The stock arena on the heroine as each platform cooks her (M7 C046). She and the warrior's blade cook from their
-//! shipped sources in a scratch tree, their materials unbound so that no texture cooks, she with the cap
-//! `sapphire_pipeline`'s `mobile_skeleton` test cuts her by. The rest is plain: the warrior is his joints in a chain,
-//! and each body holds one clip that moves nothing. No GPU, and no cooked content.
+//! shipped sources and sidecars in a scratch tree, only their materials unbound so that no texture cooks. The rest is
+//! plain: the warrior is his joints in a chain, and each body holds one clip that moves nothing. No GPU, and no cooked
+//! content.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::{env, fs, process};
 
 use sapphire_anim::{AnimGraph, Clip, Joint, JointTransform, Target};
@@ -14,29 +14,45 @@ use sapphire_assets::skeleton::Skeleton;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 use sapphire_pipeline::cook::{Cook, CookOptions, cook_dir};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
-use sapphire_pipeline::skeleton::JointCap;
 use sapphire_serialize::cooked::AlignedVec;
 
 use super::*;
 use crate::arena;
 
+/// A cook's sources and what it writes, gone once it's read or has failed.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(cook: Cook) -> Self {
+        let dir = env::temp_dir().join(format!("sapphire_stock_arena_{cook}_{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("tree")).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// What one cook makes of the two models, by asset.
 struct Cooked(BTreeMap<AssetId, AlignedVec>);
 
+static DESKTOP: LazyLock<Cooked> = LazyLock::new(|| Cooked::on(Cook::Desktop));
+
 impl Cooked {
     fn on(cook: Cook) -> Self {
-        let dir = env::temp_dir().join(format!("sapphire_stock_arena_{cook}_{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let scratch = Scratch::new(cook);
         let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-        let tree = dir.join("tree");
-        fs::create_dir_all(&tree).unwrap();
+        let tree = scratch.0.join("tree");
 
         let source = content.join("lookdev/character/character.vrm");
         let mut sidecar = meta::read(&sidecar_path(&source)).unwrap();
         let ImportSettings::Vrm(settings) = &mut sidecar.importer else { panic!("she is a VRM") };
         settings.mesh.materials.clear();
         settings.mesh.merge.clear();
-        settings.joints = JointCap { desktop: None, mobile: NonZeroU16::new(140) };
         sidecar.budget = None;
         let model = tree.join("character.vrm");
         fs::copy(&source, &model).unwrap();
@@ -51,7 +67,7 @@ impl Cooked {
         fs::copy(source.with_extension("bin"), model.with_extension("bin")).unwrap();
         fs::write(sidecar_path(&model), sapphire_serialize::to_ron(&sidecar).unwrap()).unwrap();
 
-        let out = dir.join("out");
+        let out = scratch.0.join("out");
         let options = CookOptions { cook, cache: None, locked: true, editor: false };
         let report = cook_dir(&tree, &out, &options).unwrap_or_else(|error| panic!("{cook}: {error:?}"));
         let read = |path: &PathBuf| {
@@ -60,13 +76,18 @@ impl Cooked {
             aligned.extend_from_slice(&bytes);
             aligned
         };
-        let cooked = report.assets.iter().map(|asset| (asset.id, read(&asset.output))).collect();
-        let _ = fs::remove_dir_all(&dir);
-        Self(cooked)
+        Self(report.assets.iter().map(|asset| (asset.id, read(&asset.output))).collect())
     }
 
     fn mesh(&self, id: AssetId) -> Mesh {
         Mesh::from_cooked(&self.0[&id]).unwrap()
+    }
+
+    /// The number of her skeleton's joint called `name`.
+    fn joint(&self, name: &str) -> usize {
+        let skeleton = self.mesh(BODY_MESH).skin.unwrap().skeleton.unwrap();
+        let names = Skeleton::from_cooked(&self.0[&skeleton]).unwrap().names;
+        names.iter().position(|joint| joint == name).unwrap_or_else(|| panic!("she has no {name}"))
     }
 
     /// The stock arena with the heroine drawn by `mesh`.
@@ -137,30 +158,65 @@ fn stand(assets: &StockArenaAssets) -> Result<Simulation, String> {
     Ok(simulation)
 }
 
+/// Each capsule's numbers on her desktop's skeleton, where it was fitted. A name that's another joint's binds too, and
+/// then hits play on a body that isn't hers.
+#[test]
+fn each_capsule_is_on_the_joints_it_was_fitted_to() {
+    let arena = DESKTOP.arena(&DESKTOP.mesh(BODY_MESH));
+    let (shape, _) = overhead_profile::bind(0, [&arena.heroine_mesh, &arena.weapon]).unwrap();
+    let joints: Vec<_> =
+        shape.anatomy.iter().map(|c| c.ends.each_ref().map(|end| DESKTOP.joint(end.name))).collect();
+    let fitted = [
+        [22, 22],
+        [21, 22],
+        [18, 20],
+        [1, 1],
+        [146, 147],
+        [147, 148],
+        [92, 92],
+        [93, 93],
+        [148, 149],
+        [94, 94],
+        [151, 152],
+        [152, 153],
+        [121, 121],
+        [122, 122],
+        [153, 154],
+        [123, 123],
+    ];
+    assert_eq!(joints, fitted);
+}
+
+/// Where her feet solve to is the arena's own number. A mesh's lowest vertex depends on the levels a cook keeps, and
+/// the height is in the tables' hash, which every platform has to agree on.
+#[test]
+fn her_floor_is_the_arenas_and_not_the_drawn_meshs() {
+    let mut mesh = DESKTOP.mesh(BODY_MESH);
+    assert_eq!(
+        BODY.floor.to_bits(),
+        mesh.streams.bounds.min[1].max(0.0).to_bits(),
+        "the number is her desktop mesh's lowest vertex, or 0 where that's under it"
+    );
+    let hash = |mesh: &Mesh| stand(&DESKTOP.arena(mesh)).expect("the desktop's fight stands").tables_hash();
+    let stood = hash(&mesh);
+    mesh.streams.bounds.min[1] = 0.01;
+    assert_eq!(hash(&mesh), stood, "the drawn mesh's lowest vertex moved her floor");
+}
+
 /// The blade's 16 capsules find their joints by name, so her desktop's skeleton and the phones' cut of it both bind
 /// them, though a cut gives most another number. Her mesh's identity is all that refuses the phones' fight, which is
 /// refused until both cooks hold one skeleton: with two, a phone and a desktop would never agree on a checksum.
 #[test]
 fn both_cooks_of_the_heroine_bind_by_name_and_only_her_meshs_identity_refuses_the_phones() {
-    let [desktop, phones] = [Cook::Desktop, Cook::Mobile].map(Cooked::on);
-    let mesh = desktop.mesh(BODY_MESH);
-    assert_eq!(
-        BODY.floor.to_bits(),
-        mesh.streams.bounds.min[1].max(0.0).to_bits(),
-        "the floor her body stands on is her desktop mesh's lowest vertex"
-    );
-    let fight = stand(&desktop.arena(&mesh)).expect("the desktop's fight stands");
+    let mesh = DESKTOP.mesh(BODY_MESH);
+    let fight = stand(&DESKTOP.arena(&mesh)).expect("the desktop's fight stands");
     assert!(fight.overhead_presentation_pair().is_some());
 
-    let mut cut = phones.mesh(BODY_MESH);
-    let number = |cooked: &Cooked, name: &str| {
-        let skeleton = cooked.mesh(BODY_MESH).skin.unwrap().skeleton.unwrap();
-        let names = Skeleton::from_cooked(&cooked.0[&skeleton]).unwrap().names;
-        names.iter().position(|joint| joint == name).unwrap()
-    };
+    let phones = Cooked::on(Cook::Mobile);
     for name in ["J_Bip_L_UpperArm", "J_Bip_R_UpperArm", "J_Bip_L_UpperLeg", "J_Bip_R_UpperLeg"] {
-        assert_ne!(number(&desktop, name), number(&phones, name), "{name}: the cut moves no number");
+        assert_ne!(DESKTOP.joint(name), phones.joint(name), "{name}: the cut moves no number");
     }
+    let mut cut = phones.mesh(BODY_MESH);
     let refused = stand(&phones.arena(&cut)).err().expect("the phones' fight is refused");
     assert!(refused.contains("heroine mesh lacks the authored geometry"), "{refused}");
 

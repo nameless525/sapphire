@@ -6967,7 +6967,7 @@
         "effort": 7.0,
         "planned_days": 7.0,
         "coordination_days": 0.0,
-        "total_float": 30.5,
+        "total_float": 23.0,
         "critical": false,
         "helpers": [],
         "split": null
@@ -7543,7 +7543,7 @@
         "effort": 6.0,
         "planned_days": 6.0,
         "coordination_days": 0.0,
-        "total_float": 28.0,
+        "total_float": 20.5,
         "critical": false,
         "helpers": [],
         "split": null
@@ -7559,7 +7559,7 @@
         "effort": 12.5,
         "planned_days": 12.5,
         "coordination_days": 0.0,
-        "total_float": 50.5,
+        "total_float": 43.0,
         "critical": false,
         "helpers": [],
         "split": null
@@ -11628,7 +11628,7 @@
         "effort": 9.0,
         "planned_days": 10.5,
         "coordination_days": 0.0,
-        "total_float": 35.0,
+        "total_float": 12.5,
         "critical": false,
         "helpers": [],
         "split": null
@@ -11676,7 +11676,7 @@
         "effort": 0.5,
         "planned_days": 0.5,
         "coordination_days": 0.0,
-        "total_float": 133.0,
+        "total_float": 110.5,
         "critical": false,
         "helpers": [],
         "split": null
@@ -11756,7 +11756,7 @@
         "effort": 10.5,
         "planned_days": 10.5,
         "coordination_days": 0.0,
-        "total_float": 17.0,
+        "total_float": 12.5,
         "critical": false,
         "helpers": [],
         "split": null
@@ -23943,6 +23943,7 @@
         "D5",
         "I5",
         "I7",
+        "O4",
         "R3.mobile"
       ],
       "record": "m7-plan.md#pkg-r3",
@@ -49210,6 +49211,7 @@
       "D5",
       "I5",
       "I7",
+      "O4",
       "R3.mobile"
     ],
     "R4": [
@@ -53121,10 +53123,10 @@
         "total_float": 26.0
       },
       "BS5": {
-        "earliest_start": 74.5,
-        "earliest_finish": 81.5,
+        "earliest_start": 85.5,
+        "earliest_finish": 92.5,
         "latest_finish": 125.0,
-        "total_float": 43.5
+        "total_float": 32.5
       },
       "BS6": {
         "earliest_start": 115.5,
@@ -53337,16 +53339,16 @@
         "total_float": 90.5
       },
       "CR0": {
-        "earliest_start": 68.5,
-        "earliest_finish": 74.5,
+        "earliest_start": 79.5,
+        "earliest_finish": 85.5,
         "latest_finish": 117.0,
-        "total_float": 42.5
+        "total_float": 31.5
       },
       "CR1": {
-        "earliest_start": 74.5,
-        "earliest_finish": 87.0,
+        "earliest_start": 85.5,
+        "earliest_finish": 98.0,
         "latest_finish": 150.5,
-        "total_float": 63.5
+        "total_float": 52.5
       },
       "CR2": {
         "earliest_start": 99.0,
@@ -55059,10 +55061,10 @@
         "total_float": 5.0
       },
       "R3": {
-        "earliest_start": 46.5,
-        "earliest_finish": 57.0,
+        "earliest_start": 69.0,
+        "earliest_finish": 79.5,
         "latest_finish": 103.0,
-        "total_float": 46.0
+        "total_float": 23.5
       },
       "R3.mobile": {
         "earliest_start": 35.0,
@@ -55083,10 +55085,10 @@
         "total_float": 55.5
       },
       "R6": {
-        "earliest_start": 57.0,
-        "earliest_finish": 57.5,
+        "earliest_start": 79.5,
+        "earliest_finish": 80.0,
         "latest_finish": 204.5,
-        "total_float": 147.0
+        "total_float": 124.5
       },
       "SC0": {
         "earliest_start": 62.0,
@@ -55113,10 +55115,10 @@
         "total_float": 33.5
       },
       "SC2": {
-        "earliest_start": 74.0,
-        "earliest_finish": 84.5,
+        "earliest_start": 79.5,
+        "earliest_finish": 90.0,
         "latest_finish": 113.5,
-        "total_float": 29.0
+        "total_float": 23.5
       },
       "SC3": {
         "earliest_start": 112.5,
@@ -55862,7 +55864,7 @@
         "policy": "backward"
       },
       "B1-S": {
-        "fifo_days": 644.0,
+        "fifo_days": 640.5,
         "optimized_days": 624.0,
         "lower_bound_days": 623.5,
         "policy": "opening",
@@ -55882,8 +55884,8 @@
         "rehearsal": null
       },
       "B1": {
-        "integration_finish_day": 101.5,
-        "receipt_ready_day": 101.5,
+        "integration_finish_day": 101.0,
+        "receipt_ready_day": 101.0,
         "rehearsal": null
       },
       "B2": {
@@ -56000,14 +56002,14 @@
       "R": 616.5,
       "S": 670.0
     },
-    "fifo_days": 727.5,
+    "fifo_days": 724.0,
     "optimized_days": 704.0,
     "lower_bound_days": 703.5,
     "optimized_weeks": 140.8,
-    "saved_days": 23.5,
-    "fifo_idle_owner_days": 323.5,
+    "saved_days": 20.0,
+    "fifo_idle_owner_days": 306.0,
     "optimized_idle_owner_days": 206.0,
-    "reduction_percent": 3.23
+    "reduction_percent": 2.76
   },
   "five_owner_priced_schedule": {
     "owners": 5,
@@ -56021,7 +56023,7 @@
         "positive_split_lower_bound_days": 47.0
       },
       "B1-S": {
-        "fifo_days": 642.0,
+        "fifo_days": 641.0,
         "optimized_days": 623.0,
         "lower_bound_days": 622.5,
         "policy": "opening",
@@ -56161,14 +56163,14 @@
       "R": 617.5,
       "S": 671.0
     },
-    "fifo_days": 726.0,
+    "fifo_days": 725.0,
     "optimized_days": 705.5,
     "lower_bound_days": 705.0,
     "optimized_weeks": 141.1,
-    "saved_days": 20.5,
-    "fifo_idle_owner_days": 316.0,
+    "saved_days": 19.5,
+    "fifo_idle_owner_days": 311.0,
     "optimized_idle_owner_days": 213.5,
-    "reduction_percent": 2.82,
+    "reduction_percent": 2.69,
     "interface_owner_days": 41.0,
     "positive_split_prefix_lower_bound_days": 669.0,
     "positive_split_lower_bound_days": 703.0,

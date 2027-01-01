@@ -311,7 +311,7 @@ Sum **job** effort once across this table. **Family** includes the parent, its s
 | <a id="job-cb0"></a>[CB0](m7-plan.md#pkg-cb0) | Q | B18 | 59.5 | 62 | 2.5 | 2.5 | 41.5 | Lead |
 | <a id="job-an7"></a>[AN7](m7-plan.md#pkg-an7) | D | B05 | 60 | 65 | 5 | 5 | 13 | Lead |
 | <a id="job-o16"></a>[O16](m7-plan.md#pkg-o16) | B1 | B03 | 60.5 | 69 | 8.5 | 8.5 | 7 | Lead |
-| <a id="job-r3"></a>[R3](m7-plan.md#pkg-r3) | B1 | B06 | 60.5 | 69.5 | 9 | 10.5 | 35 | Lead |
+| <a id="job-r3"></a>[R3](m7-plan.md#pkg-r3) | B1 | B06 | 60.5 | 69.5 | 9 | 10.5 | 12.5 | Lead |
 | <a id="job-q17"></a>[Q17](m7-plan.md#pkg-q17) | B2 | B07 | 60.5 | 62 | 1.5 | 1.5 | 137 | Lead |
 | <a id="job-so6"></a>[SO6](m7-plan.md#pkg-so6) | O | B19 | 60.5 | 65 | 4.5 | 5 | 11 | Lead |
 | <a id="job-r4"></a>[R4](m7-plan.md#pkg-r4) | B1 | B30 | 60.5 | 63.5 | 3 | 3 | 37 | Lead |
@@ -363,14 +363,14 @@ Sum **job** effort once across this table. **Family** includes the parent, its s
 | <a id="job-l18"></a>[L18](m7-plan.md#pkg-l18) | B1 | B03 | 69 | 72 | 3 | 3 | 32.5 | Lead |
 | <a id="job-l17"></a>[L17](m7-plan.md#pkg-l17) | B1 | B05 | 69 | 73 | 4 | 4.5 | 34 | Lead |
 | <a id="job-o18"></a>[O18](m7-plan.md#pkg-o18) | B1 | B06 | 69.5 | 72.5 | 3 | 3 | 34 | Lead |
-| <a id="job-sc2"></a>[SC2](m7-plan.md#pkg-sc2) | Q | B18 | 69.5 | 80 | 10.5 | 10.5 | 17 | Lead |
+| <a id="job-sc2"></a>[SC2](m7-plan.md#pkg-sc2) | Q | B18 | 69.5 | 80 | 10.5 | 10.5 | 12.5 | Lead |
 | <a id="job-gp0"></a>[GP0](m7-plan.md#pkg-gp0) | Q | B19 | 70 | 75 | 5 | 5 | 22 | Lead |
 | <a id="job-sl2.tenure_schema"></a>[SL2.tenure_schema](m7-plan.md#pkg-sl2) | Q | B21 | 70 | 70.5 | 0.5 | [SL2](#job-sl2) | 24.5 | Interface |
 | <a id="job-im2"></a>[IM2](m7-plan.md#pkg-im2) | Q | B13 | 70.5 | 83 | 12.5 | 13 | 7 | Lead |
 | <a id="job-sl5.manifest_schema"></a>[SL5.manifest_schema](m7-plan.md#pkg-sl5) | R | B21 | 70.5 | 71 | 0.5 | [SL5](#job-sl5) | 25.5 | Interface |
 | <a id="job-vx2"></a>[VX2](m7-plan.md#pkg-vx2) | I | B12 | 71 | 75.5 | 4.5 | 4.5 | 19.5 | Lead |
 | <a id="job-is0"></a>[IS0](m7-plan.md#pkg-is0) | Q | B21 | 71 | 73.5 | 2.5 | 2.5 | 32.5 | Lead |
-| <a id="job-r6"></a>[R6](m7-plan.md#pkg-r6) | B1 | B03 | 72 | 72.5 | 0.5 | 0.5 | 133 | Lead |
+| <a id="job-r6"></a>[R6](m7-plan.md#pkg-r6) | B1 | B03 | 72 | 72.5 | 0.5 | 0.5 | 110.5 | Lead |
 | <a id="job-l19"></a>[L19](m7-plan.md#pkg-l19) | B1 | B06 | 72.5 | 74.5 | 2 | 2 | 32.5 | Lead |
 | <a id="job-sl6.companion_schema"></a>[SL6.companion_schema](m7-plan.md#pkg-sl6) | R | B09 | 72.5 | 73 | 0.5 | [SL6](#job-sl6) | 58.5 | Interface |
 | <a id="job-r12.cloth_schema"></a>[R12.cloth_schema](m7-plan.md#pkg-r12) | B2 | B03 | 73 | 73.5 | 0.5 | [R12](#job-r12) | 13.5 | Interface |
@@ -385,7 +385,7 @@ Sum **job** effort once across this table. **Family** includes the parent, its s
 | <a id="job-d10"></a>[D10](m7-plan.md#pkg-d10) | C | B06 | 74.5 | 77.5 | 3 | 3 | 51 | Lead |
 | <a id="job-cc2"></a>[CC2](m7-plan.md#pkg-cc2) | N | B21 | 74.5 | 85.5 | 11 | 11.5 | 31.5 | Lead |
 | <a id="job-q21"></a>[Q21](m7-plan.md#pkg-q21) | B1 | B28 | 74.5 | 83 | 8.5 | 9 | 36 | Lead |
-| <a id="job-cr0"></a>[CR0](m7-plan.md#pkg-cr0) | R | B04 | 75 | 81 | 6 | 6 | 28 | Lead |
+| <a id="job-cr0"></a>[CR0](m7-plan.md#pkg-cr0) | R | B04 | 75 | 81 | 6 | 6 | 20.5 | Lead |
 | <a id="job-gk0.schema"></a>[GK0.schema](m7-plan.md#pkg-gk0) | Q | B11 | 75 | 75.5 | 0.5 | [GK0](#job-gk0) | 22 | Interface |
 | <a id="job-fd3"></a>[FD3](m7-plan.md#pkg-fd3) | Q | B19 | 75 | 81 | 6 | 6 | 28 | Lead |
 | <a id="job-i20"></a>[I20](m7-plan.md#pkg-i20) | B1 | B01 | 75.5 | 82.5 | 7 | 9 | 7 | Lead |
@@ -433,7 +433,7 @@ Sum **job** effort once across this table. **Family** includes the parent, its s
 | <a id="job-wl11"></a>[WL11](m7-plan.md#pkg-wl11) | E | B16 | 87 | 95.5 | 8.5 | 8.5 | 51.5 | Lead |
 | <a id="job-m4"></a>[M4](m7-plan.md#pkg-m4) | C | B29 | 87 | 90 | 3 | 3 | 66.5 | Lead |
 | <a id="job-ak7"></a>[AK7](m7-plan.md#pkg-ak7) | G | B02 | 87.5 | 96 | 8.5 | 8.5 | 10.5 | Lead |
-| <a id="job-bs5"></a>[BS5](m7-plan.md#pkg-bs5) | R | B08 | 87.5 | 94.5 | 7 | 7 | 30.5 | Lead |
+| <a id="job-bs5"></a>[BS5](m7-plan.md#pkg-bs5) | R | B08 | 87.5 | 94.5 | 7 | 7 | 23 | Lead |
 | <a id="job-sl1"></a>[SL1](m7-plan.md#pkg-sl1) | Q | B15 | 88 | 99.5 | 11.5 | 11.5 | 17 | Lead |
 | <a id="job-ux12"></a>[UX12](m7-plan.md#pkg-ux12) | Q | B27 | 88.5 | 99.5 | 11 | 11 | 5.5 | Lead |
 | <a id="job-bi6"></a>[BI6](m7-plan.md#pkg-bi6) | F | B03 | 89 | 99.5 | 10.5 | 11 | 32 | Lead |
@@ -489,7 +489,7 @@ Sum **job** effort once across this table. **Family** includes the parent, its s
 | <a id="job-ux7"></a>[UX7](m7-plan.md#pkg-ux7) | K | B28 | 101.5 | 108.5 | 7 | 7 | 85 | Lead |
 | <a id="job-st5"></a>[ST5](m7-plan.md#pkg-st5) | R | B29 | 102 | 107.5 | 5.5 | 5.5 | 48.5 | Lead |
 | <a id="job-ak15"></a>[AK15](m7-plan.md#pkg-ak15) | Q | B01 | 102.5 | 126 | 23.5 | 23.5 | 10.5 | Lead |
-| <a id="job-cr1"></a>[CR1](m7-plan.md#pkg-cr1) | R | B05 | 102.5 | 115 | 12.5 | 12.5 | 50.5 | Lead |
+| <a id="job-cr1"></a>[CR1](m7-plan.md#pkg-cr1) | R | B05 | 102.5 | 115 | 12.5 | 12.5 | 43 | Lead |
 | <a id="job-so7"></a>[SO7](m7-plan.md#pkg-so7) | O | B10 | 102.5 | 109.5 | 7 | 7 | 19.5 | Lead |
 | <a id="job-nv2"></a>[NV2](m7-plan.md#pkg-nv2) | R | B17 | 102.5 | 110.5 | 8 | 8 | **0** | Lead |
 | <a id="job-cg7"></a>[CG7](m7-plan.md#pkg-cg7) | M | B23 | 102.5 | 108 | 5.5 | 5.5 | 76 | Lead |

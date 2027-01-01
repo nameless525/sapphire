@@ -60,7 +60,7 @@ The base columns group work by parent phase. The transfer column moves paid inte
 | Phase | Repriced / total | Prior | Build | Verify | Base | Transfer | Coordination | Planned | Receipt day | Five-owner day |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | M7-A | 21 / 33 | 79.0 | 39.5 | 36.0 | 154.5 | 5.0 | 5.5 | 165.0 | 38 | 46.5 |
-| M7-B1 | 32 / 53 | 155.5 | 61.0 | 51.5 | 268.0 | -4.5 | 0.5 | 264.0 | 101.5 | 101.5 |
+| M7-B1 | 32 / 53 | 155.5 | 61.0 | 51.5 | 268.0 | -4.5 | 0.5 | 264.0 | 101.5 | 101 |
 | M7-B2 | 5 / 23 | 43.0 | 10.5 | 9.5 | 63.0 | 0.0 | 0.0 | 63.0 | 104.5 | 115.5 |
 | M7-C | 9 / 14 | 55.0 | 18.5 | 15.5 | 89.0 | 0.0 | 1.0 | 90.0 | 104.5 | 139.5 |
 | M7-D | 13 / 18 | 61.0 | 27.0 | 23.5 | 111.5 | 0.0 | 0.5 | 112.0 | 104.5 | 173.5 |
@@ -152,10 +152,10 @@ Open the ID for the plan, the base price for added checks and the planned price 
 | <a id="estimate-r0"></a>[R0](m7-plan.md#pkg-r0) | A | 0.5 | 0.5 | 0.5 | [1.5](m7-integration.md#work-r0) | 0.0 | [1.5](m7-delivery.md#job-r0) | A02 | 14.5 | Document substep and repair ownership, reconcile what a group's pushes take and repeat fast rotation and oscillation checks against the feedback rules. |
 | <a id="estimate-r1"></a>[R1](m7-plan.md#pkg-r1) | A | 3.0 | 2.5 | 1.5 | [7.0](m7-integration.md#work-r1) | 0.0 | [7.0](m7-delivery.md#job-r1) | A01 | 0.0 | Integrate persistent Morton gathering with exhaustive fallback and measure retained storage after confirming swept crossings and off-mask props survive. |
 | <a id="estimate-r2"></a>[R2](m7-plan.md#pkg-r2) | A | 0.5 | 0.0 | 0.0 | 0.5 | 0.0 | [0.5](m7-delivery.md#job-r2) | A05 | 2.0 | — |
-| <a id="estimate-r3"></a>[R3](m7-plan.md#pkg-r3) | B1 | 3.0 | 4.5 | 3.0 | [10.5](m7-integration.md#work-r3) | 0.0 | [10.5](m7-delivery.md#job-r3) | B06 | 35.0 | Combine bounded spring kicks with ordered ferry screening and turning-deck load transfer, verifying damping limits, mirrored plants, continuous friction and pin drift. |
+| <a id="estimate-r3"></a>[R3](m7-plan.md#pkg-r3) | B1 | 3.0 | 4.5 | 3.0 | [10.5](m7-integration.md#work-r3) | 0.0 | [10.5](m7-delivery.md#job-r3) | B06 | 12.5 | Combine bounded spring kicks with ordered ferry screening and turning-deck load transfer, verifying damping limits, mirrored plants, continuous friction and pin drift. |
 | <a id="estimate-r4"></a>[R4](m7-plan.md#pkg-r4) | B1 | 3.0 | 0.0 | 0.0 | 3.0 | 0.0 | [3.0](m7-delivery.md#job-r4) | B30 | 37.0 | — |
 | <a id="estimate-r5"></a>[R5](m7-plan.md#pkg-r5) | B1 | 3.0 | 0.0 | 0.0 | 3.0 | 0.0 | [3.0](m7-delivery.md#job-r5) | B27 | 43.0 | — |
-| <a id="estimate-r6"></a>[R6](m7-plan.md#pkg-r6) | B1 | 0.5 | 0.0 | 0.0 | 0.5 | 0.0 | [0.5](m7-delivery.md#job-r6) | B03 | 133.0 | — |
+| <a id="estimate-r6"></a>[R6](m7-plan.md#pkg-r6) | B1 | 0.5 | 0.0 | 0.0 | 0.5 | 0.0 | [0.5](m7-delivery.md#job-r6) | B03 | 110.5 | — |
 | <a id="estimate-r11"></a>[R11](m7-plan.md#pkg-r11) | B1 | 0.5 | 2.0 | 2.0 | [4.5](m7-integration.md#work-r11) | 0.0 | [4.5](m7-delivery.md#job-r11) | B27 | 9.5 | Adapt mask and grouped-sheet prototypes for timed comparisons, then verify span edits and three restored replays against scalar cloth outputs. |
 | <a id="estimate-r12"></a>[R12](m7-plan.md#pkg-r12) | B2 | 3.0 | 1.5 | 1.0 | [5.5](m7-integration.md#work-r12) | 0.0 | [5.5](m7-delivery.md#job-r12) | B07 | 94.5 | Compile regular sheet descriptors and inner triangle bindings, checking exclusions against adjacency and reverting to scalar ordering after pin changes. |
 | <a id="estimate-r13"></a>[R13](m7-plan.md#pkg-r13) | B2 | 3.0 | 3.5 | 2.5 | [9.0](m7-integration.md#work-r13) | 0.0 | [9.0](m7-delivery.md#job-r13) | B05 | 13.5 | Integrate guarded extrapolation, multiplier resets and inflated sweeps, then check edited garments against exhaustive collision and scalar replay over staggered rebuilds. |
@@ -502,7 +502,7 @@ Open the ID for the plan, the base price for added checks and the planned price 
 | <a id="estimate-bs2"></a>[BS2](m7-plan.md#pkg-bs2) | R | 11.5 | 4.0 | 3.0 | [18.5](m7-integration.md#work-bs2) | 0.0 | [18.5](m7-delivery.md#job-bs2) | B22 | 17.5 | Compare two sparse meshing paths against dense geometry and reconstruct neighboring quads for exhaustive boundary contact and halo checks. |
 | <a id="estimate-bs3"></a>[BS3](m7-plan.md#pkg-bs3) | S | 11.5 | 0.0 | 0.0 | 11.5 | 0.0 | [11.5](m7-delivery.md#job-bs3) | B24 | 40.5 | — |
 | <a id="estimate-bs4"></a>[BS4](m7-plan.md#pkg-bs4) | R | 8.0 | 0.0 | 0.0 | 8.0 | 0.0 | [8.0](m7-delivery.md#job-bs4) | B24 | 13.5 | — |
-| <a id="estimate-bs5"></a>[BS5](m7-plan.md#pkg-bs5) | R | 7.0 | 0.0 | 0.0 | 7.0 | 0.0 | [7.0](m7-delivery.md#job-bs5) | B08 | 30.5 | — |
+| <a id="estimate-bs5"></a>[BS5](m7-plan.md#pkg-bs5) | R | 7.0 | 0.0 | 0.0 | 7.0 | 0.0 | [7.0](m7-delivery.md#job-bs5) | B08 | 23.0 | — |
 | <a id="estimate-bs6"></a>[BS6](m7-plan.md#pkg-bs6) | R | 4.0 | 1.5 | 2.5 | [8.0](m7-integration.md#work-bs6) | 0.0 | [8.0](m7-delivery.md#job-bs6) | B21 | 34.5 | Connect phased census publication to restore and flock updates, then test torn generations, migration ties and orchard order across scheduled builds. |
 | **Track BS** | — | 52.5 | 11.5 | 9.0 | 73.0 | 0.0 | 73.0 | — | — | — |
 
@@ -594,7 +594,7 @@ Open the ID for the plan, the base price for added checks and the planned price 
 |---|---|---:|---:|---:|---:|---:|---:|---|---:|---|
 | <a id="estimate-sc0"></a>[SC0](m7-plan.md#pkg-sc0) | Q | 2.5 | 1.0 | 1.5 | [5.0](m7-integration.md#work-sc0) | 0.0 | [5.0](m7-delivery.md#job-sc0) | B22 | 21.5 | Separate example writes from host authority, reject incompatible guests before grants and compare callback behavior across retained SDK versions. |
 | <a id="estimate-sc1"></a>[SC1](m7-plan.md#pkg-sc1) | Q | 5.5 | 3.0 | 2.5 | [11.0](m7-integration.md#work-sc1) | 0.0 | [11.0](m7-delivery.md#job-sc1) | B19 | 49.5 | Filter hidden targets before indexing and bind both Luau readers to host clocks, then replay loss masks and overlapping relay retries. |
-| <a id="estimate-sc2"></a>[SC2](m7-plan.md#pkg-sc2) | Q | 6.0 | 2.5 | 2.0 | [10.5](m7-integration.md#work-sc2) | 0.0 | [10.5](m7-delivery.md#job-sc2) | B18 | 17.0 | Validate merged focus, input origin and caption leases, then test protected dialogue and combined script effects through the shared compositor. |
+| <a id="estimate-sc2"></a>[SC2](m7-plan.md#pkg-sc2) | Q | 6.0 | 2.5 | 2.0 | [10.5](m7-integration.md#work-sc2) | 0.0 | [10.5](m7-delivery.md#job-sc2) | B18 | 12.5 | Validate merged focus, input origin and caption leases, then test protected dialogue and combined script effects through the shared compositor. |
 | <a id="estimate-sc3"></a>[SC3](m7-plan.md#pkg-sc3) | R | 6.5 | 2.5 | 2.0 | [11.0](m7-integration.md#work-sc3) | 0.0 | [11.0](m7-delivery.md#job-sc3) | B23 | 16.5 | Validate all district subjects before hunger writes and test stale batches, oversized co-op epochs and speech disclosure under muffled reception. |
 | <a id="estimate-sc4"></a>[SC4](m7-plan.md#pkg-sc4) | S | 5.0 | 1.5 | 1.0 | [7.5](m7-integration.md#work-sc4) | 0.0 | [7.5](m7-delivery.md#job-sc4) | B26 | 30.5 | Resolve selections within viewer snapshots and test fresh handle checks after reordering, revocation and actor replacement in both hosts. |
 | <a id="estimate-sc5"></a>[SC5](m7-plan.md#pkg-sc5) | S | 4.5 | 1.0 | 2.5 | [8.0](m7-integration.md#work-sc5) | 0.0 | [8.0](m7-delivery.md#job-sc5) | B17 | 0.0 | Split public and synthetic Gate 12 reporting and rerun live sandbox benchmarks with allocation tracking, refusal cases and mutation comparisons. |
@@ -644,8 +644,8 @@ Open the ID for the plan, the base price for added checks and the planned price 
 
 | ID | Phase | Prior | Build | Verify | Base | Coordination | Planned | Slots | Float | Reason for added work |
 |---|---|---:|---:|---:|---:|---:|---:|---|---:|---|
-| <a id="estimate-cr0"></a>[CR0](m7-plan.md#pkg-cr0) | R | 3.5 | 1.0 | 1.5 | [6.0](m7-integration.md#work-cr0) | 0.0 | [6.0](m7-delivery.md#job-cr0) | B04 | 28.0 | Coordinate reader retirement with the release layout and verify pass bindings, pipeline counts and mobile bank limits across tiers. |
-| <a id="estimate-cr1"></a>[CR1](m7-plan.md#pkg-cr1) | R | 7.5 | 3.0 | 2.0 | [12.5](m7-integration.md#work-cr1) | 0.0 | [12.5](m7-delivery.md#job-cr1) | B05 | 50.5 | Extend packed pose search to every required foot, audit source vectors and test wing resets, empty masks and species index costs. |
+| <a id="estimate-cr0"></a>[CR0](m7-plan.md#pkg-cr0) | R | 3.5 | 1.0 | 1.5 | [6.0](m7-integration.md#work-cr0) | 0.0 | [6.0](m7-delivery.md#job-cr0) | B04 | 20.5 | Coordinate reader retirement with the release layout and verify pass bindings, pipeline counts and mobile bank limits across tiers. |
+| <a id="estimate-cr1"></a>[CR1](m7-plan.md#pkg-cr1) | R | 7.5 | 3.0 | 2.0 | [12.5](m7-integration.md#work-cr1) | 0.0 | [12.5](m7-delivery.md#job-cr1) | B05 | 43.0 | Extend packed pose search to every required foot, audit source vectors and test wing resets, empty masks and species index costs. |
 | <a id="estimate-cr2"></a>[CR2](m7-plan.md#pkg-cr2) | S | 7.5 | 4.0 | 2.5 | [14.0](m7-integration.md#work-cr2) | 0.0 | [14.0](m7-delivery.md#job-cr2) | B04 | 40.5 | Refine the inclined rein solver and ribbon subdivision, then verify dense chord accuracy, portal rotations and restored flight under drag. |
 | <a id="estimate-cr3"></a>[CR3](m7-plan.md#pkg-cr3) | R | 5.0 | 5.5 | 3.0 | [13.5](m7-integration.md#work-cr3) | 0.0 | [13.5](m7-delivery.md#job-cr3) | B05 | 62.5 | Preflight swarm separation, restore proxy ownership and add the optional VAT cook and reader, checking clustered overload, exact anchors and legacy fallback. |
 | <a id="estimate-cr4"></a>[CR4](m7-plan.md#pkg-cr4) | R | 5.0 | 1.5 | 1.5 | [8.0](m7-integration.md#work-cr4) | 0.0 | [8.0](m7-delivery.md#job-cr4) | B07 | 74.5 | Bind shared transparent and shadow layouts, retain scalar deformation and compare all sixty edge lengths and moving shadow coverage. |

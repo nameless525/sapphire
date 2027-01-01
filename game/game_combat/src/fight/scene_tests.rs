@@ -256,7 +256,7 @@ fn skeleton_pose_rest() -> CharacterPose {
 }
 
 /// A graph with `clip()` for its only clip, playing it standing and for the show's moves.
-fn graph() -> sapphire_anim::GraphProgram {
+pub(super) fn graph() -> sapphire_anim::GraphProgram {
     let mut graph = sapphire_anim::AnimGraph::from_document(
         r#"(type: "sapphire::assets::AnimGraph", version: 1, data: (
             clips: [(name: "turn", source: "15af86bb-67b3-4208-bc54-1618aabf450b")],
@@ -1216,7 +1216,7 @@ fn the_hand_for_a_greeting_holds_no_blade() {
     stage.spawn_blade(MeshHandle::from_raw(9), Mat4::IDENTITY);
     let entity = stage.show.blade.expect("held").entity;
     let in_a_frame = |stage: &mut Staged| {
-        stage.show.shake_hands(&mut stage.scene);
+        stage.show.follow_hands(&mut stage.scene);
         stage.scene.world().get::<RenderMesh>(entity).is_some()
     };
     let mut is_drawn = |stage: &mut Staged| {

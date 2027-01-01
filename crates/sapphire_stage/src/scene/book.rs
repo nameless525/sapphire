@@ -8,7 +8,7 @@
 //! greeting of two seconds to a passer-by and lasts as long as a scene wants elsewhere.
 
 use bevy_reflect::TypePath;
-use sapphire_body::AnchorId;
+use sapphire_body::{AnchorId, EffectorId};
 use sapphire_contact::ContactKind;
 use sapphire_core::Name;
 use sapphire_interaction::{Hold, HoldContact, HoldFault};
@@ -94,6 +94,16 @@ impl HoldBook {
     #[must_use]
     pub fn apart(&self, name: Name) -> Option<(f32, f32)> {
         self.entry(name)?.apart
+    }
+
+    /// Whether the hold of this name needs the right hand of its `person`, by their place among its people: it takes somebody
+    /// or is taken.
+    #[must_use]
+    pub fn has_right_hand(&self, name: Name, person: usize) -> bool {
+        let right = AnchorId::named("palm_r").and_then(EffectorId::standard);
+        let contacts = self.find(name).into_iter().flat_map(Hold::contacts);
+        let mut ends = contacts.flat_map(|contact| [contact.from, contact.to]);
+        ends.any(|(whose, anchor)| whose == person && EffectorId::standard(anchor) == right)
     }
 }
 
@@ -238,6 +248,19 @@ mod tests {
         assert_eq!(book.find(name), Some(&Hold::new(2, vec![hand]).expect("a hold")));
         assert_eq!(book.apart(name), Some((0.5, 0.65)));
         assert_eq!(book.find(Name::new("a dance")), None);
+    }
+
+    /// Whoever lays a hand on a shoulder needs it, and the one with the shoulder doesn't.
+    #[test]
+    fn a_hold_says_whose_right_hand_it_needs() {
+        let book = HoldBook::shipped();
+        let needs = |name| [0, 1, 2].map(|person| book.has_right_hand(name, person));
+        assert_eq!(needs(HANDSHAKE), [true, true, false]);
+        assert_eq!(needs(Name::new("hand_on_shoulder")), [true, false, false]);
+        assert_eq!(needs(Name::new("a dance")), [false; 3]);
+        let left =
+            self::book(&written(r#"("a", "palm_r")"#, r#"("a", "fingertips_l")"#)).expect("a good book");
+        assert_eq!([0, 1].map(|person| left.has_right_hand(Name::new("wave"), person)), [false, true]);
     }
 
     /// Its kinds, and how far off its place it may lie.

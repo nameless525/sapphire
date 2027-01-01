@@ -98,6 +98,12 @@ impl Scene {
         self.warn_of_greetings();
     }
 
+    /// The holds there are.
+    #[must_use]
+    pub fn hold_book(&self) -> &HoldBook {
+        &self.book
+    }
+
     /// Ends a hold: the hands go home at the pace it says. False if it's over already.
     ///
     /// **Between frames,** which a debug build holds: while others are posed the frame has the groups, and the hold would

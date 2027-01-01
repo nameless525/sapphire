@@ -11,7 +11,7 @@ use sapphire_anim::CombatInput;
 use sapphire_camera::{CameraDirector, CameraPose, ShotEye, TakeoverTerms};
 use sapphire_core::Name;
 use sapphire_gameplay::{Simulation, TimelineProgress};
-use sapphire_sequencer::{CharacterCue, Origin, Shot, StepClock, TimelinePlayer};
+use sapphire_sequencer::{CharacterCue, HoldCue, Origin, Shot, StepClock, TimelinePlayer};
 use sapphire_timeline::{EyeRule, Timeline};
 
 use crate::arena::{ArenaActors, FighterKind};
@@ -110,6 +110,11 @@ impl TimelineShow {
     pub(crate) fn cue_of_fighter(&self, fighter: usize, arena: &ArenaActors) -> Option<CharacterCue> {
         let role = self.player.roles().find(|&role| fighter_of_role(role, arena) == Some(fighter))?;
         self.player.character(role)
+    }
+
+    /// The holds wanted at the last frame's playhead. None before the first, as nobody stands where it has them yet.
+    pub(crate) fn holds(&self) -> impl Iterator<Item = HoldCue<'_>> {
+        self.player.holds().filter(|_| self.player.stats().advances > 0)
     }
 
     /// This much real time for the next frame.

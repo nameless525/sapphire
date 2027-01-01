@@ -494,6 +494,7 @@ impl Fight {
             };
             // Nobody holds anybody there yet.
             self.show.greeting.forget_hold();
+            self.show.holding.forget();
             trip.left = arrived.left.and_then(|left| match left {
                 Ok(report) => Some(report),
                 Err(error) => {

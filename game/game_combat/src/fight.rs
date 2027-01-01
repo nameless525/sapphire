@@ -10,6 +10,7 @@
 
 mod falls;
 mod greeting;
+mod holding;
 mod listing;
 #[cfg(feature = "dev")]
 mod live_terrain;
@@ -552,6 +553,8 @@ struct Warrior {
     body: Entity,
     blade: Option<Entity>,
     kind: usize,
+    /// Whether its blade was put away, as its hand is somebody else's to take.
+    is_unarmed: bool,
 }
 
 /// What a fight has on the scene. Empty, it plays nothing and costs a few branches a frame.
@@ -625,6 +628,8 @@ pub struct FightShow {
     fighter_jobs: Vec<posing::FighterJob<'static>>,
     /// The hand that one of a zone's people offers the player.
     greeting: greeting::Greeting,
+    /// Whom the timeline playing has hold each other.
+    holding: holding::Holding,
     /// The run last followed.
     followed_run: Option<RunKey>,
     /// The run whose props were placed last, and how many runs have had some placed: see [`Self::number_run`].
@@ -639,7 +644,7 @@ pub struct FightShow {
     shake: Option<f32>,
     /// Real seconds since the fighters' faces last moved, held by a pause and nothing else (M5 C5).
     face_dt: f32,
-    /// How many timelines the stage has shown: what tells one run's face keys from another's (M5 C5).
+    /// How many timelines the stage has shown: what tells one run's face keys, rows and holds from another's (M5 C5).
     timeline_generation: u32,
     /// The faces the open conversation's lines have set (M5 C5).
     dialogue_faces: DialogueFaces,
@@ -1170,6 +1175,7 @@ impl FightShow {
             // the same zone (M6 V7, after M6 Z3's review).
             scene.start_run_over();
             self.greeting = greeting::Greeting::default();
+            self.holding.forget();
         }
         self.follow_slow_motion(scene, simulation);
         if let Some(cues) = &mut self.cues {
@@ -1219,12 +1225,6 @@ impl FightShow {
         let Some(player) = player else { return };
         let guest = greeting::Guest::of(&player, self.timeline.is_some());
         self.greeting.follow(&guest, scene);
-    }
-
-    /// Has the hands and the blade follow the greeting, once a frame.
-    fn shake_hands(&mut self, scene: &mut Scene) {
-        self.greeting.carry_out(scene.character(), scene);
-        self.put_blade_away(scene, self.greeting.is_unarmed());
     }
 
     /// Stands a warrior for each actor `simulation` has that needs one, and takes off those whose actors
@@ -2750,7 +2750,7 @@ fn spawn_warrior(world: &mut World, meshes: EnemyMeshes, held: &enemy::Held, kin
             ))
             .id()
     });
-    Warrior { body, blade, kind }
+    Warrior { body, blade, kind, is_unarmed: false }
 }
 
 /// A warrior of the kind at `kind` and its blade, ready to come on: what [`FightShow::follow_volumes`] does
@@ -2825,7 +2825,7 @@ impl SceneShow for FightShow {
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
-        self.shake_hands(scene);
+        self.follow_hands(scene);
         // A recooked terrain's layers, for the arena's footsteps.
         #[cfg(feature = "dev")]
         if let Some(arena) = self.arena.as_mut().filter(|_| changes.ground) {

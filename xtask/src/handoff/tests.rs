@@ -106,7 +106,16 @@ fn the_contract_agrees_with_the_plans_tools() {
     assert_eq!(reserved("Zone document"), [(3, "D3")]);
 
     let source = read(&format!("{M7}/test_m7_registry.py"));
-    assert_eq!(contract.kinds.new, words(&source, "\nNEW_NAMES = (", ")"));
+    let mut names: Vec<String> =
+        words(&source, "\nNEW_NAMES = (", ")").into_iter().map(str::to_owned).collect();
+    // A number that was given out and is free again has no name there, and holds its place in the contract. From the
+    // lowest up, each goes where it belongs.
+    let free: BTreeSet<u32> =
+        words(&source, "\nFREE = {", "}").into_iter().map(|number| number.parse().unwrap()).collect();
+    for number in free {
+        names.insert((number - contract.kinds.first_new) as usize, format!("Free{number}"));
+    }
+    assert_eq!(contract.kinds.new, names);
 }
 
 /// A small release and its contract: two formats, one input, every gate.

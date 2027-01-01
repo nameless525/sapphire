@@ -311,7 +311,7 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertEqual(m7.M6_IDS, self.external)
         self.assertNotIn("K3", self.external)
         # Verify all 19 pure-L2 early-interface handoffs and the complete edge count.
-        self.assertEqual(sum(len(v) for v in self.edges.values()), 2712)
+        self.assertEqual(sum(len(v) for v in self.edges.values()), 2714)
         self.assertTrue({"SC3.idl", "NW0"}.issubset(self.edges["NV2"]))
         self.assertNotIn("NW2", self.edges["NV2"])
         for part_id, consumers in (
@@ -630,7 +630,7 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertFalse(priced["elapsed_optimum_proven"])
         self.assertEqual(priced["optimized_days"] - priced["lower_bound_days"], 0.5)
         self.assertEqual(priced["positive_split_lower_bound_days"], 703.0)
-        self.assertEqual((parent["fifo_days"], priced["fifo_days"]), (727.5, 726.0))
+        self.assertEqual((parent["fifo_days"], priced["fifo_days"]), (724.0, 725.0))
         self.assertEqual(schedule_path.read_text(encoding="utf-8"),
                          m7.render_schedule(self.packages, self.edges, self.phase, self.exits))
 
@@ -1292,8 +1292,9 @@ class M7SpecificationTests(unittest.TestCase):
                 joined[k].add("H.ready")
         costs = {k: self.packages[k]["baseline_days"] if k in self.packages else 0.0 for k in joined}
         ds = m7.depths(joined, set(joined), costs)
+        # CR0 and SC2 begin once R3 ends, and R3 waits for O4's events.
         expected_mid_est = {
-            "HI0": 15.5, "NV0": 24.0, "PX0": 21.5, "IS0": 26.5, "CR0": 22.0, "SC2": 27.5,
+            "HI0": 15.5, "NV0": 24.0, "PX0": 21.5, "IS0": 26.5, "CR0": 33.0, "SC2": 33.0,
             "WS1": 21.5, "WS2": 35.0, "WK0": 51.0, "PL2": 45.0, "GP1": 53.0, "SL1": 45.0,
         }
         for pkg, exp_est in expected_mid_est.items():

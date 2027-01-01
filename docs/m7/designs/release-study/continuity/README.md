@@ -89,7 +89,7 @@ Spacing was associated with performance in [observational game data](https://jou
 
 ## Five weeks from production and engineering
 
-The [production replay](production.py) reconstructs all 411 packages, 75 interfaces and 2,712 dependency edges. It checks the active assignments against the manifest, then runs the independent staffing auditor for each alternative. All 20 ordered receipts and each integration finish are no later than in the previous 59-day production schedule. The model keeps eight opening and four final engineers. Production has its own staff.
+The [production replay](production.py) reconstructs all 411 packages, 75 interfaces and 2,714 dependency edges. It checks the active assignments against the manifest, then runs the independent staffing auditor for each alternative. All 20 ordered receipts and each integration finish are no later than in the previous 59-day production schedule. The model keeps eight opening and four final engineers. Production has its own staff.
 
 | Content days | Middle skill counts¹ | Writers / art / translators | Peak production staff² | Engineering days | Owner-days | Finish at 20 h with weekly review |
 |---:|---|---|---:|---:|---:|---:|

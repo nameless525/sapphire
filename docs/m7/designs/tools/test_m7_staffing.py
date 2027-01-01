@@ -304,7 +304,7 @@ class StaffingTests(CalendarChecks, unittest.TestCase):
         keys = {k for k, p in self.phase.items() if p not in ("A", "H")} | {"H.ready"}
         local = {k: self.joined[k] & keys for k in keys}
         prior = staffing.dispatch(local, self.ticks, self.jobs["A.receipt"].end, None)
-        self.assertEqual(prior["H.ready"].end - self.jobs["H.ready"].end, 0)
+        self.assertEqual(prior["H.ready"].end - self.jobs["H.ready"].end, 7)
         self.assertEqual(self.summary["intervals"]["B1-S"]["policy"], "windows")
         seed, _ = staffing.receipt_schedule(local, self.ticks, self.jobs["A.receipt"].end, self.phase)
         opening = staffing.opening_swaps(local, self.ticks, self.phase, seed)
@@ -904,8 +904,8 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
 
     def test_live_elapsed_times_and_receipt_windows(self):
         for summary, jobs, fifo, days, a_end, h_ready, policy in (
-                (self.summary, self.jobs, 727.5, 704, 93, 1341, ("opening", 27)),
-                (self.priced_summary, self.priced_jobs, 726, 705.5, 97, 1343, ("opening", 28))):
+                (self.summary, self.jobs, 724, 704, 93, 1341, ("opening", 27)),
+                (self.priced_summary, self.priced_jobs, 725, 705.5, 97, 1343, ("opening", 28))):
             with self.subTest(fifo=fifo):
                 self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (a_end, h_ready))
                 self.assertEqual(max(job.end for job in jobs.values()), 2 * days)

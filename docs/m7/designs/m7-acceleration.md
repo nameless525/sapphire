@@ -10,7 +10,7 @@
 
 | Quantity | Five-owner comparison | Previous 8/24/4 | Active 8/30/4 |
 |---|---:|---:|---:|
-| Packages / interfaces / graph edges | 411 / 75 / 2,712 | 411 / 75 / 2,712 | 411 / 75 / 2,712 |
+| Packages / interfaces / graph edges | 411 / 75 / 2,714 | 411 / 75 / 2,714 | 411 / 75 / 2,714 |
 | Engineering effort, owner-days | 3,314 | 3,334.5 | 3,334.5 |
 | Full-stage engineering capacity, person-days | 3,520 | 4,426 | 4,681 |
 | First to last assignment, person-days | 3,335.5 | 3,570.5 | 3,669.5 |

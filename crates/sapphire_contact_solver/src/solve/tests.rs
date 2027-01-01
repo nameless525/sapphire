@@ -412,13 +412,13 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
 }
 
 /// The final step goes past its own length as far as any other where nobody is near, and elsewhere only as far as leaves
-/// every limit and pair it nears within what it may pass.
+/// every limit and pair it nears within what it may pass, in force or not.
 #[test]
 fn a_final_step_stops_at_what_it_would_pass() {
-    let (mut whole, mut stopped) = (0, 0);
+    let (mut whole, mut stopped, mut by_idle) = (0, 0, 0);
     let scenes = (0..40).map(|seed| heap(&mut Dice(seed), 3, 0.9, 0.1)).chain([handshake(0.75, 1.0)]);
-    for scene in scenes {
-        let mut work = after(&scene, 1);
+    for (scene, steps) in scenes.flat_map(|scene| [1, 2, 3].map(|steps| (scene.clone(), steps))) {
+        let mut work = after(&scene, steps);
         work.list();
         work.set_out();
         if work.press() != 0 {
@@ -432,7 +432,8 @@ fn a_final_step_stops_at_what_it_would_pass() {
         for (m, figure) in work.figures.iter().enumerate() {
             motion[m] = motions(figure, &work.step[m], work.rows.carrying[m]);
         }
-        for row in work.rows.list.iter().filter(|row| row.only_pushes) {
+        let limits = || work.rows.list.iter().filter(|row| row.only_pushes);
+        for row in limits() {
             let share = shares[row.members().trailing_zeros() as usize];
             let change = row.push.change(&motion, &work.step);
             // What the whole step passes already isn't made worse, and what it leaves isn't asked to stop.
@@ -440,11 +441,26 @@ fn a_final_step_stops_at_what_it_would_pass() {
             assert!((1.0..=most).contains(&share), "{share}");
             assert!(row.error + change * share > least - 1e-9, "{} by {change} at {share}", row.error);
         }
-        for &share in &shares[..work.figures.len()] {
+        for (m, &share) in shares[..work.figures.len()].iter().enumerate() {
+            // All of a part go as far, and one that's stopped has a row that any farther would pass.
+            assert_eq!(share, shares[parts.part(m)]);
+            let mut stops = limits().filter(|row| {
+                let change = row.push.change(&motion, &work.step);
+                parts.with(row.members()) >> m & 1 != 0
+                    && change < 0.0
+                    && row.error + change * (share + 1e-6) < -f64::from(MAY_PASS)
+            });
+            if share < most {
+                let first = stops.next().expect("something stops it");
+                by_idle += usize::from(!first.on && stops.all(|row| !row.on));
+            }
             *if share == most { &mut whole } else { &mut stopped } += 1;
         }
     }
-    assert!(whole > 0 && stopped > 0, "{whole} went on and {stopped} were stopped");
+    assert!(
+        whole > 0 && stopped > 0 && by_idle > 0,
+        "{whole} went on and {stopped} were stopped, {by_idle} by what wasn't in force"
+    );
 }
 
 /// `scene` as `after` has it, with room for so many rows and for any matrix.

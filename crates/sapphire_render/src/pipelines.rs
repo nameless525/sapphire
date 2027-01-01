@@ -2764,6 +2764,8 @@ pub(crate) struct MeshFingerprint {
     pub field_generation: u32,
     /// A declaration can change the weather kept for future meshes without adding a pipeline.
     kept: SurfaceWeather,
+    /// So can one that solid things fade near the eye ([`Pipelines::prepare_solid_fades`]).
+    solid_fades: bool,
     pub count: u32,
     pub scene_prepass: bool,
 }
@@ -3862,8 +3864,9 @@ impl Pipelines {
             }
         }
         // A fading character's, for every opaque anime character surface built or planned ([`Self::prepare_fades`]).
-        // And those of what nears the eye, for every opaque environment surface ([`Self::prepare_solid_fades`]).
-        if warm.fades || warm.solid_fades {
+        // And those of what nears the eye, for every opaque environment surface ([`Self::prepare_solid_fades`]), whichever
+        // load declared it: a zone's own names only what its meshes draw through.
+        if warm.fades || self.solid_fades {
             for format in PositionFormat::ALL {
                 let slot = format_index(format);
                 let mesh = self.mesh[slot].as_ref();
@@ -3873,7 +3876,7 @@ impl Pipelines {
                 let so_far = planned[slot].clone();
                 let has = |piece| mesh.is_some_and(|mesh| mesh.has(piece)) || so_far.contains(&piece);
                 let fades = if warm.fades { fade_draws(&has) } else { Vec::new() };
-                let near = near_draw(&has).filter(|_| warm.solid_fades);
+                let near = near_draw(&has).filter(|_| self.solid_fades);
                 for draw in fades.into_iter().chain(near) {
                     missing_pieces(&has, draw, settings, &mut planned[slot]);
                 }
@@ -3981,6 +3984,7 @@ impl Pipelines {
             generation: self.generation,
             field_generation: self.field_generation,
             kept: self.other_weather.kept,
+            solid_fades: self.solid_fades,
             count: self.count(),
             scene_prepass: self.scene_prepass,
         }
@@ -4071,7 +4075,7 @@ impl Pipelines {
     }
 
     /// Builds what the opaque environment surfaces built so far draw through near the eye (the `near` module), as the
-    /// first frame with one near would.
+    /// first frame with one near would, and from here on with every one built.
     pub(crate) fn prepare_solid_fades(&mut self, device: &wgpu::Device, on: BuildOn) {
         self.solid_fades = true;
         for format in PositionFormat::ALL {
@@ -4410,12 +4414,15 @@ impl Pipelines {
         let mesh = self.mesh[slot].as_ref().expect("prepare_format built the format's pipelines");
         let mut pieces = Vec::new();
         let casters = self.target.foliage_caster_layout.is_some();
+        let settings = (casters, self.scene_prepass, self.target.equal_depth, self.target.shares_characters);
         for draw in draws {
-            mesh.missing(
-                *draw,
-                (casters, self.scene_prepass, self.target.equal_depth, self.target.shares_characters),
-                &mut pieces,
-            );
+            mesh.missing(*draw, settings, &mut pieces);
+        }
+        // An opaque environment surface built after the fade was declared draws near the eye too.
+        if self.solid_fades
+            && let Some(near) = near_draw(&|piece| mesh.has(piece) || pieces.contains(&piece))
+        {
+            mesh.missing(near, settings, &mut pieces);
         }
         let (target, modules) = (&self.target, &self.modules);
         let builds =

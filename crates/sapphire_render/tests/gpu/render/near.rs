@@ -4,7 +4,10 @@
 //! draws every byte that one cutting them itself does. Run with
 //! `cargo test -p sapphire_render --test gpu render::near:: -- --ignored`.
 
-use sapphire_assets::material::{AlphaMode, EnvironmentMaterial, MaterialDocument};
+use sapphire_assets::PipelineKey;
+use sapphire_assets::material::{
+    AlphaMode, EnvironmentMaterial, MaterialDocument, MaterialFamily, MaterialFlags,
+};
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{DepthFade, MainDepth, PipelineInventory, RenderStats};
 
@@ -309,6 +312,42 @@ fn a_declared_fade_lasts_through_a_tier_without_the_prepass() {
         let near = stage.stats().pipelines;
         assert_eq!(near.hitches(), far.hitches(), "{name}: nothing's built on the frame the post came near");
         let _ = stage.frame(&at(5.0));
+    }
+}
+
+/// A zone's trip warms what its pack draws through and doesn't say again that solids fade, which the stage said as it
+/// loaded: surfaces that are the first of their kind fade all the same, with nothing built on a frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_declared_fade_takes_in_what_a_later_load_brings() {
+    let gpu = gpu();
+    let high = TierTable::shipped().get(TierId::MobileHigh).render_settings();
+    for (name, settings) in arms().into_iter().chain([("mobile-high", high)]) {
+        for warmed in [true, false] {
+            let mut stage = Stage::new(&gpu, settings);
+            let declared = PipelineInventory { solid_fades: true, ..PipelineInventory::default() };
+            stage.frames.renderer.prewarm(&declared);
+            let _ = stage.frame(&[]);
+            if warmed {
+                let key = PipelineKey {
+                    family: MaterialFamily::Environment,
+                    flags: MaterialFlags::empty(),
+                    format: PositionFormat::Unorm16,
+                    reflection: false,
+                };
+                let zone = PipelineInventory { meshes: [key].into(), ..PipelineInventory::default() };
+                stage.frames.renderer.prewarm(&zone);
+            }
+            let before = stage.stats().pipelines.first_use_builds;
+            let post = stage.upload(Vec3::new(0.1, 3.0, 0.1), AlphaMode::Opaque);
+            let at = |depth: f32| [instance(1, post, Mat4::from_translation(Vec3::new(0.0, EYE, -depth)))];
+            let _ = stage.frame(&at(5.0));
+            let far = stage.stats().pipelines.first_use_builds;
+            let _ = stage.frame(&at(1.0));
+            let near = stage.stats().pipelines.first_use_builds;
+            assert_eq!(near, far, "{name}, warmed {warmed}: nothing's built on the frame the post came near");
+            assert_eq!(far == before, warmed, "{name}: a warmed zone's upload builds nothing");
+        }
     }
 }
 

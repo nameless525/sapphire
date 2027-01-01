@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use sapphire_body::{Blow, Body, Frame, Offset, SegmentId, Segments};
+use sapphire_body::{Blow, Body, Frame, Offset, SegmentId};
 use sapphire_contact::{
     ContactEnd, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS, Draft, GroupClock,
     GroupKey, GroupTick, MemberKey, Row,
@@ -21,7 +21,7 @@ use crate::groups::GroupSize;
 use crate::holds::{Asks, Holds, Present};
 use crate::judge::{Answer, Finding, Notes, Patience, Tries};
 use crate::leave::{Pose, Torn};
-use crate::push::{self, Pushes};
+use crate::push::Pushes;
 use crate::walk::Drawn;
 
 /// How far most members may be from the group's origin, in metres, before that moves. Up to here `f32` counts in a thousandth
@@ -62,16 +62,6 @@ pub struct Work {
     /// What a frame's ticks ask for, and what one of them makes of it.
     asks: Asks,
     draft: Draft,
-    /// What nobody lets go of in this frame, if anybody was struck: as it begins, and from each tick on.
-    pub(crate) leads: Vec<Lead>,
-}
-
-/// What everybody has in place from a moment on, by their place in the group.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Lead {
-    /// In subticks from the frame's beginning.
-    pub(crate) at: u64,
-    pub(crate) led: [Segments; MemberKey::SLOTS],
 }
 
 impl Work {
@@ -92,7 +82,6 @@ impl Work {
             asked: Vec::with_capacity(ContactSet::MAX_ROWS * 2),
             asks: Asks::new(),
             draft: Draft::new(),
-            leads: Vec::with_capacity(1 + GroupClock::MAX_OWED),
         }
     }
 }
@@ -295,24 +284,24 @@ impl Group {
     /// clock if no member's moves. A second call in a frame has no time left to go by, and changes nothing.
     pub fn solve(&mut self, work: &mut Work) {
         let has_news = std::mem::take(&mut self.has_news);
-        if self.pushes.is_none() {
+        let Some(pushes) = &mut self.pushes else {
             if has_news {
                 self.answer(work);
             }
             return;
-        }
+        };
+        pushes.leads.clear();
+        pushes.leads.push(0, &self.seats, self.contacts.rows());
         // Both are taken, the group's own by `run`.
         let world = std::mem::take(&mut self.world);
         let span = if self.span > 0 { self.span } else { world }.min(MOST_SPAN);
         let (mut was, origin) = (self.answers(), self.origin.unwrap_or_default());
-        work.leads.clear();
-        work.leads.push(Lead { at: 0, led: push::led(&self.seats, self.contacts.rows()) });
         if has_news {
             self.answer(work);
         }
         let moved = origin - self.origin.unwrap_or_default();
         was.iter_mut().flatten().for_each(|pose| pose[0].translation += moved);
-        self.respond(work, &was, span);
+        self.respond(&was, span);
     }
 
     /// Steps 1 to 5: how everybody would be drawn if nobody were struck.
@@ -450,9 +439,8 @@ impl Group {
         }
         for tick in interval.ticks() {
             self.tick(work, tick);
-            if self.pushes.is_some() {
-                let at = u64::from(tick.crossing().numerator);
-                work.leads.push(Lead { at, led: push::led(&self.seats, self.contacts.rows()) });
+            if let Some(pushes) = &mut self.pushes {
+                pushes.leads.push(tick.crossing().numerator.into(), &self.seats, self.contacts.rows());
             }
             let Self { seats, contacts, before, approaches, .. } = &mut *self;
             let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());

@@ -3,6 +3,8 @@
 #[path = "common/people.rs"]
 mod people;
 
+use std::iter::{empty, once};
+
 use glam::{Quat, Vec3};
 use people::{Crowd, FLOOR, JOINTS, PERSON, step};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_rotate};
@@ -18,7 +20,8 @@ const CHEST: usize = 3;
 const HAND: usize = 8;
 const FOOT: usize = 14;
 
-const WIDE: FigureRoom = FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, pairs: 2048, contacts: 1024 };
+const WIDE: FigureRoom =
+    FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, limbs: 0, pairs: 2048, contacts: 1024 };
 
 /// People in `seats`, thrown together from all sides, to fall in a heap.
 fn heap(places: usize, seats: &[usize]) -> Crowd {
@@ -100,7 +103,7 @@ fn an_empty_place_changes_nothing() {
 
 #[test]
 fn parts_past_its_room_are_refused_and_nothing_moves() {
-    let ball = Part { shape: Shape::Sphere { radius: 0.1 }, mass: 1.0, inertia: Vec3::splat(0.004) };
+    let ball = Part { shape: Shape::Sphere { radius: 0.1 }.into(), mass: 1.0, inertia: Vec3::splat(0.004) };
     let parts = vec![Some(ball); MAX_PARTS + 1];
     let at = |number: usize| PartState { position: Vec3::X * number as f32, ..PartState::default() };
     let states: Vec<PartState> = (0..=MAX_PARTS).map(at).collect();
@@ -220,8 +223,11 @@ fn groups_step_the_same_alone_and_side_by_side() {
 /// Two boxes 0.2 m wide with nothing to hold them, their middles `apart` along X, the first in the way of the second, which
 /// comes at `speed`.
 fn boxes(apart: f32, speed: f32) -> Crowd {
-    let ball =
-        Part { shape: Shape::Box { half_extents: Vec3::splat(0.1) }, mass: 1.0, inertia: Vec3::splat(0.007) };
+    let ball = Part {
+        shape: Shape::Box { half_extents: Vec3::splat(0.1) }.into(),
+        mass: 1.0,
+        inertia: Vec3::splat(0.007),
+    };
     let mut crowd = Crowd::new(0, 0);
     crowd.parts = vec![Some(ball); 2];
     let at = |x: f32, speed: f32| PartState {
@@ -333,7 +339,7 @@ fn changed_in_every_place_it_moves_as_a_new_one() {
     for steps in [1, 90, 200] {
         figure.change(&first.desc(), &first.rest, &everybody(&first)).unwrap();
         played(&mut figure, &first, steps);
-        figure.set_apart(&[[CHEST, PERSON + CHEST], [HAND, PERSON + HAND]]).unwrap();
+        figure.set_apart([[CHEST, PERSON + CHEST], [HAND, PERSON + HAND]].into_iter()).unwrap();
         figure.change(&then.desc(), &then.rest, &everybody(&then)).unwrap();
         assert!(played(&mut figure, &then, 200) == expected, "after {steps} steps of others");
     }
@@ -430,13 +436,13 @@ fn a_pair_that_may_meet_again_waits_until_its_clear() {
         let mut figure = made(if by_a_joint { &held } else { &deep });
         let mut states = deep.states.clone();
         if !by_a_joint {
-            figure.set_apart(&[[1, 0]]).unwrap();
+            figure.set_apart(once([1, 0])).unwrap();
         }
         assert!(!pushed(&mut figure, &mut states));
         if by_a_joint {
             figure.change(&loose.desc(), &loose.rest, &[None; 2]).unwrap();
         } else {
-            figure.set_apart(&[]).unwrap();
+            figure.set_apart(empty()).unwrap();
         }
         for _ in 0..30 {
             assert!(!pushed(&mut figure, &mut states), "thrown apart, by a joint: {by_a_joint}");
@@ -452,11 +458,11 @@ fn a_pair_that_may_meet_again_waits_until_its_clear() {
 
     let against = boxes(0.196, 1.0);
     let mut figure = made(&against);
-    figure.set_apart(&[[0, 1]]).unwrap();
+    figure.set_apart(once([0, 1])).unwrap();
     let mut states = against.states.clone();
     states[1].velocity = Vec3::ZERO;
     assert!(!pushed(&mut figure, &mut states));
-    figure.set_apart(&[]).unwrap();
+    figure.set_apart(empty()).unwrap();
     states[1].velocity = Vec3::NEG_X;
     assert!(pushed(&mut figure, &mut states), "4 mm deep, which the solver leaves be, isn't clear");
 }
@@ -538,7 +544,7 @@ fn ground_that_changes_elsewhere_is_forgotten_by_nobody() {
     for number in 0..4 {
         let mass = 1.0 + 2.0 * number as f32;
         let shape = Shape::Box { half_extents: Vec3::splat(0.1) };
-        stack.parts.push(Some(Part { shape, mass, inertia: Vec3::splat(mass * 0.0067) }));
+        stack.parts.push(Some(Part { shape: shape.into(), mass, inertia: Vec3::splat(mass * 0.0067) }));
         let position = Vec3::Y * (0.099 + 0.199 * number as f32);
         stack.states.push(PartState { position, ..PartState::default() });
         stack.rest.push(PartState { position: Vec3::X * number as f32, ..PartState::default() });
@@ -650,7 +656,8 @@ fn a_change_that_makes_no_sense_changes_nothing() {
         refused(&crowd, &new, "nowhere");
         refused(&crowd, &nobody[1..], "a place too few");
         for apart in [[HAND, HAND], [HAND, 2 * PERSON], [usize::MAX, HAND]] {
-            assert_eq!(figure.set_apart(&[[PELVIS, HAND], apart]), Err(FigureError::Invalid), "{apart:?}");
+            let pairs = [[PELVIS, HAND], apart].into_iter();
+            assert_eq!(figure.set_apart(pairs), Err(FigureError::Invalid), "{apart:?}");
         }
         for by in [Vec3::NAN, Vec3::X * 9.9999e3, Vec3::Y * f32::INFINITY] {
             assert_eq!(figure.shift(by), Err(FigureError::Invalid), "{by}");
@@ -669,7 +676,11 @@ fn loose(count: usize, at: impl Fn(usize) -> Vec3) -> Crowd {
         } else {
             Shape::Box { half_extents: Vec3::splat(0.09) }
         };
-        crowd.parts.push(Some(Part { shape, mass: 1.0 + index as f32, inertia: Vec3::splat(0.01) }));
+        crowd.parts.push(Some(Part {
+            shape: shape.into(),
+            mass: 1.0 + index as f32,
+            inertia: Vec3::splat(0.01),
+        }));
         crowd.states.push(PartState { position: at(index), ..PartState::default() });
         crowd.rest.push(PartState { position: Vec3::X * index as f32, ..PartState::default() });
     }
@@ -752,9 +763,9 @@ fn a_part_wedged_between_two_has_an_impulse_and_no_push() {
     let mut crowd = loose(3, |index| Vec3::new(0.196 * (index as f32 - 1.0), 0.0, 0.0));
     let jaw = Shape::Box { half_extents: Vec3::splat(0.1) };
     for part in [0, 2] {
-        crowd.parts[part].as_mut().unwrap().shape = jaw;
+        crowd.parts[part].as_mut().unwrap().shape = jaw.into();
     }
-    crowd.parts[1].as_mut().unwrap().shape = Shape::Sphere { radius: 0.1 };
+    crowd.parts[1].as_mut().unwrap().shape = Shape::Sphere { radius: 0.1 }.into();
     let mut figure = slippery(WIDE, &crowd, &[]);
     let (mut states, mut pushes) = (crowd.states.clone(), Vec::new());
     let led = [(0, 1.0), (2, -1.0)].map(|(part, way)| Led {
@@ -786,7 +797,7 @@ fn a_part_wedged_between_two_has_an_impulse_and_no_push() {
 #[test]
 fn as_many_contacts_as_there_is_room_for_and_one_more() {
     const ROOM: usize = 64;
-    let room = FigureRoom { parts: ROOM + 1, joints: 0, pairs: 512, contacts: ROOM };
+    let room = FigureRoom { parts: ROOM + 1, joints: 0, limbs: 0, pairs: 512, contacts: ROOM };
     for (count, fits) in [(ROOM, true), (ROOM + 1, false)] {
         let crowd = loose(2 * count, |index| Vec3::new(0.25 * index as f32, 0.098, 0.0));
         let mut balls = Crowd::new(0, 0);

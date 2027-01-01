@@ -1,4 +1,5 @@
-//! One person who was pushed: how their parts are carried along, struck and pulled home, and what that adds to their pose.
+//! One person whose bodies are there: how their parts are carried along, struck and pulled home, and what that adds to their
+//! pose.
 
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use sapphire_math::{Quat, Vec3};
 use sapphire_physics::dynamics::MOST_SLACK;
 use sapphire_physics::dynamics::{Joint, Led, Near, Part, PartState, Pull, damp_joints, is_back, pull};
 
+use crate::press::Skin;
 use crate::rig::{self, NO_PART, PARTS, PELVIS, Pieces, SEGMENTS};
 use crate::{MAX_SPEED, Member, Pose, STEP, TICK};
 
@@ -21,6 +23,9 @@ const HOME: f32 = 2.5;
 const RECOIL: u32 = 2;
 /// How near its pose every part has to be, and stay for a tick, for somebody's bodies to go.
 const HOME_AGAIN: Near = Near { metres: 0.005, radians: 3.0 * std::f32::consts::PI / 180.0 };
+/// The same for a hand that holds somebody. It turns with what both arms are off, so it's the last to come home, and what's left
+/// of all the others would wait for it.
+const HOLDING: Near = Near { radians: 5.0 * std::f32::consts::PI / 180.0, ..HOME_AGAIN };
 /// And after so many ticks from the last blow they go wherever they are: a clip that swings twice a second is never near.
 const LONGEST: u32 = 60;
 /// Over how many ticks what's left then fades.
@@ -30,25 +35,34 @@ const FADE: u32 = 12;
 const JUMP: f32 = 0.2;
 const JUMP_TURN: f32 = 0.25 * std::f32::consts::PI / TICK;
 /// What's left after a tick of how far a part was off as the pose took hold of it, such as a foot that comes down in a recoil.
-const LEFT: f32 = 0.7;
+/// And of how far a hand was as it took hold of somebody.
+pub(crate) const LEFT: f32 = 0.7;
 /// Less than this is none, in metres and in shares of a turn.
-const NONE_LEFT: f32 = 1e-5;
+pub(crate) const NONE_LEFT: f32 = 1e-5;
+/// By how much more than before the pose has to have somebody in another for a capsule to get thinner, in metres. The solver
+/// leaves as much be.
+const THINNER_BY: f32 = 5e-4;
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     /// They have bodies.
     Pushed {
-        /// Ticks that went by for them since the last blow.
+        /// Ticks that went by for them since the last blow that they felt.
         since: u32,
     },
     /// They have none any more, and what was left of the push fades, for `gone` ticks by now.
     Fading { gone: u32 },
 }
 
-/// Somebody who was pushed, until nothing of it is left.
+/// Somebody who was pushed, or who stands by whoever was, until nothing of it is left.
 #[derive(Clone, Debug)]
 pub(crate) struct Person {
     pub key: MemberKey,
+    /// Whether a push may move them: they were struck, or somebody who was has them or is had by them. All of anybody else goes
+    /// where the pose has it, though nobody goes through them.
+    pub is_free: bool,
+    /// By how much each part's capsules are thinner than the skin.
+    lost: [[f32; 2]; PARTS],
     body: Arc<Body>,
     pieces: Pieces,
     /// The pose without the push as the last tick ended, and the joints' limits opened as far as it goes.
@@ -63,7 +77,7 @@ pub(crate) struct Person {
     /// What the push had added as their bodies went.
     left: Offset,
     /// Whether they're held as they are, since their time stands still.
-    is_stopped: bool,
+    pub is_stopped: bool,
     /// How each part that's held is against the pose: places, turns and speeds as differences. It dies away in one that the
     /// pose has, and stays while their time stands still. None for a part that's free.
     held: [Option<PartState>; PARTS],
@@ -106,13 +120,15 @@ fn lessened(off: &PartState) -> PartState {
 }
 
 impl Person {
-    /// Whom a blow reaches as this tick begins, `share` of the frame before it ends. For them the pose stands where it is as the
-    /// tick ends, and the next one gives their parts its speed.
+    /// Who gets bodies as this tick begins, whose end is `share` of the way through the frame. For them the pose stands where it
+    /// is as the tick ends, and the next one gives their parts its speed.
     pub fn new(member: &Member<'_>, share: f32) -> Self {
         let pieces = rig::pieces(member.body);
         let pose = member.pose(share);
         let mut person = Self {
             key: member.key,
+            is_free: false,
+            lost: [[0.0; 2]; PARTS],
             body: Arc::clone(member.body),
             limits: member.body.limits_widened_to(&pose),
             pose,
@@ -154,7 +170,7 @@ impl Person {
     }
 
     /// The parts somebody has, by their place.
-    fn parts(&self) -> impl Iterator<Item = usize> + '_ {
+    pub fn parts(&self) -> impl Iterator<Item = usize> + '_ {
         (0..PARTS).filter(|&place| self.pieces[place].is_some())
     }
 
@@ -163,8 +179,8 @@ impl Person {
     }
 
     /// Goes along with the pose to where it is as this tick ends. If that jumps, or the tick doesn't go on from the last one,
-    /// the bodies go, and what they had added fades.
-    pub fn follow(&mut self, member: &Member<'_>, share: f32, goes_on: bool) {
+    /// the bodies go, and what they had added fades. False then.
+    pub fn follow(&mut self, member: &Member<'_>, share: f32, goes_on: bool) -> bool {
         self.pose = member.pose(share);
         self.led = member.led;
         let ends = self.places(&self.pose);
@@ -173,7 +189,8 @@ impl Person {
             to.velocity = (to.position - from.position) / TICK;
             to.spin = spin(from.rotation, to.rotation, TICK);
         }
-        if !goes_on || self.jumps() {
+        let goes_on = goes_on && !self.jumps();
+        if !goes_on {
             // It stands where it ends, as for somebody new.
             for to in &mut self.to {
                 (to.velocity, to.spin) = (Vec3::ZERO, Vec3::ZERO);
@@ -181,6 +198,7 @@ impl Person {
             self.from = self.to;
             self.let_go();
         }
+        goes_on
     }
 
     /// The space of all poses begins elsewhere, `by` from where it did as seen from there.
@@ -205,7 +223,7 @@ impl Person {
         let drawn = self.places(&self.offsets[1].on(&self.pose));
         let bare = self.places(&self.pose);
         self.phase = Phase::Pushed { since: 0 };
-        self.limits = self.body.limits_widened_to(&self.pose);
+        (self.is_free, self.lost) = (false, [[0.0; 2]; PARTS]);
         std::array::from_fn(|place| {
             let off = against(&drawn[place], &bare[place]);
             let still = PartState { velocity: Vec3::ZERO, spin: Vec3::ZERO, ..off };
@@ -213,14 +231,63 @@ impl Person {
         })
     }
 
+    /// A push may move them from here on.
+    pub fn free(&mut self) {
+        if !std::mem::replace(&mut self.is_free, true) {
+            self.limits = self.body.limits_widened_to(&self.pose);
+        }
+    }
+
     pub fn part(&self, place: usize) -> Option<Part> {
-        self.pieces[place].map(|piece| piece.part)
+        self.pieces[place].map(|piece| piece.part(self.lost[place]))
+    }
+
+    /// Each capsule of theirs, as thick as the skin, where the pose has it as this tick ends. `first` is as in [`Self::joints`].
+    pub fn skins(&self, first: usize) -> impl Iterator<Item = Skin> + '_ {
+        self.parts().flat_map(move |place| {
+            let skin = self.pieces[place].map_or([None; 2], |piece| piece.skin);
+            skin.into_iter().enumerate().filter_map(move |(which, limb)| {
+                let lost = self.lost[place][which];
+                Some(Skin::new([first + place, which], &limb?, &self.to[place], lost, self.is_free))
+            })
+        })
+    }
+
+    /// Has a capsule of theirs thinner than the skin by `over`, if that's more than it is.
+    pub fn lose(&mut self, [place, which]: [usize; 2], over: f32) {
+        let lost = &mut self.lost[place][which];
+        if over > *lost + THINNER_BY {
+            *lost = over;
+        }
+    }
+
+    /// Where the pose had a part as the tick began, and where it has it as that ends.
+    pub fn way(&self, place: usize) -> [&PartState; 2] {
+        [&self.from[place], &self.to[place]]
+    }
+
+    /// The part that a segment moves with, and where a point of the segment is on it, both in their own spaces.
+    pub fn on_part(&self, segment: SegmentId, point: Vec3) -> Option<(usize, Vec3)> {
+        let place = rig::place_of(&self.body, Some(segment))?;
+        let own = self.pieces[place]?.own;
+        // One that has no part of its own lies in another's, a little otherwise in each pose.
+        let on = if SEGMENTS[place] == segment {
+            own
+        } else {
+            let model = Body::in_model(&self.pose);
+            model[segment.index()].inverse().then(model[SEGMENTS[place].index()]).then(own)
+        };
+        Some((place, on.inverse().point(point)))
     }
 
     /// Their joints as this tick has them, by the part that each hangs. `first` is where the figure has their first part. None
     /// is ever between a part and where it's pulled: it goes as far as the pose does as the tick begins and as it ends. But an
-    /// elbow or a knee that a pose holds over [`MOST_SLACK`] off its plane is drawn back to that.
+    /// elbow or a knee that a pose holds over [`MOST_SLACK`] off its plane is drawn back to that. Whoever no push moves needs
+    /// none.
     pub fn joints(&mut self, first: usize) -> [Option<Joint>; PARTS] {
+        if !self.is_free {
+            return [None; PARTS];
+        }
         let limits = self.body.limits_widened_to(&self.pose);
         let before = std::mem::replace(&mut self.limits, limits);
         std::array::from_fn(|place| {
@@ -233,19 +300,22 @@ impl Person {
         self.held[place].is_some()
     }
 
+    /// Their time goes on by a tick, or stands still. A blow that they feel begins with it, if `is_struck`.
+    pub fn go_on(&mut self, is_struck: bool, is_frozen: bool) {
+        if let Phase::Pushed { since } = &mut self.phase {
+            *since = if is_struck { 0 } else { *since };
+            self.is_stopped = is_frozen && *since >= RECOIL;
+            *since += u32::from(!self.is_stopped);
+        }
+    }
+
     /// What a tick does once, before its steps: takes hold of what the pose has and of whose time stands still, carries all
     /// other parts along with the pose, and strikes them.
-    pub fn begin(&mut self, states: &mut [PartState; PARTS], is_frozen: bool, blow: Option<Blow>) {
-        let Phase::Pushed { since } = &mut self.phase else { return };
-        if blow.is_some() {
-            *since = 0;
-        }
-        self.is_stopped = is_frozen && *since >= RECOIL;
-        *since += u32::from(!self.is_stopped);
+    pub fn begin(&mut self, states: &mut [PartState; PARTS], blow: Option<Blow>) {
         let pelvis = states[PELVIS].position;
         for (place, held) in self.held.iter_mut().enumerate() {
             let (state, from, to) = (&mut states[place], &self.from[place], &self.to[place]);
-            if self.is_stopped || self.led.has(SEGMENTS[place]) {
+            if self.is_stopped || !self.is_free || self.led.has(SEGMENTS[place]) {
                 let off = held.get_or_insert_with(|| against(state, from));
                 if !self.is_stopped {
                     *off = lessened(off);
@@ -281,7 +351,7 @@ impl Person {
     /// What pulls them over one step, at whose end the tick is `share` over.
     pub fn pull(&self, states: &mut [PartState; PARTS], share: f32) {
         let targets: [PartState; PARTS] = std::array::from_fn(|place| self.target(place, share));
-        let parts = self.pieces.map(|piece| piece.map_or(NO_PART, |piece| piece.part));
+        let parts: [Part; PARTS] = std::array::from_fn(|place| self.part(place).unwrap_or(NO_PART));
         // What the pose has two parts turn against each other isn't damped, so it's taken out meanwhile.
         for (state, target) in states.iter_mut().zip(&targets) {
             state.spin -= target.spin;
@@ -296,7 +366,7 @@ impl Person {
             let Some(piece) = &self.pieces[place] else { continue };
             let strength = piece.strength;
             let drive = Pull::damped(strength.frequency_hz, strength.damping_ratio, piece.carried, STEP);
-            pull(&piece.part, &mut states[place], &targets[place], &drive, STEP);
+            pull(&parts[place], &mut states[place], &targets[place], &drive, STEP);
         }
         if self.is_held(PELVIS) {
             return;
@@ -329,8 +399,30 @@ impl Person {
         })
     }
 
-    /// Takes how the parts stand as the tick ends, and lets go of them once they're home. False if that's no pose.
+    /// Whether they're as near the pose as they need to be, or had their time. `states` are their parts' as a tick ended, and
+    /// `holds` says of a part whether it's a hand that holds somebody.
+    pub fn is_home(&self, states: &[PartState; PARTS], holds: impl Fn(usize) -> bool) -> bool {
+        let Phase::Pushed { since } = self.phase else { return true };
+        let is_near = |place: usize| {
+            let near = if holds(place) { HOLDING } else { HOME_AGAIN };
+            is_back(std::iter::once((&states[place], self.to[place])), near, TICK)
+        };
+        let are_near = || self.parts().filter(|&place| !self.is_held(place)).all(is_near);
+        !self.is_free || !self.is_stopped && (since >= LONGEST || are_near())
+    }
+
+    /// Whether they stand where the pose has them, to the bit.
+    fn is_as_told(&self) -> bool {
+        self.parts().all(|place| self.held[place] == Some(PartState::default()))
+    }
+
+    /// Takes how the parts stand as the tick ends. False if that's no pose.
     pub fn end(&mut self, states: &[PartState; PARTS]) -> bool {
+        if self.is_as_told() {
+            self.offsets.swap(0, 1);
+            self.offsets[1] = Offset::NOTHING;
+            return true;
+        }
         let mut turns = [Quat::IDENTITY; SegmentId::COUNT];
         let mut drawn = self.pose;
         for &id in SegmentId::ALL {
@@ -354,12 +446,6 @@ impl Person {
         }
         self.offsets.swap(0, 1);
         self.offsets[1] = Offset::between(&self.pose, &drawn);
-        let Phase::Pushed { since } = self.phase else { return true };
-        let loose = self.parts().filter(|&place| !self.is_held(place));
-        let is_home = is_back(loose.map(|place| (&states[place], self.to[place])), HOME_AGAIN, TICK);
-        if !self.is_stopped && (is_home || since >= LONGEST) {
-            self.let_go();
-        }
         true
     }
 
@@ -371,10 +457,52 @@ impl Person {
             self.offsets[0].clone()
         } else {
             *gone += 1;
-            let share = *gone as f32 / FADE as f32;
-            let to = if share < 1.0 { self.left.blend(&Offset::NOTHING, share) } else { Offset::NOTHING };
+            // It begins as fast as they were coming home, a twelfth of the way a tick, is quickest in the third and ends slowly:
+            // so nothing jolts, and what's near is soon home.
+            let ahead = 1.0 - *gone as f32 / FADE as f32;
+            let square = ahead * ahead;
+            let share = 1.0 - square * square * (4.0 - 3.0 * ahead);
+            let to = if ahead > 0.0 { self.left.blend(&Offset::NOTHING, share) } else { Offset::NOTHING };
             self.offsets[0].toward(&to, 1.0, &self.body, &self.pose)
         };
         self.offsets != [Offset::NOTHING, Offset::NOTHING]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_physics::dynamics::PartShape;
+
+    use super::*;
+
+    /// By as much as the pose has ever had somebody in them, whatever it has now, and by nothing that the solver would leave be.
+    #[test]
+    fn a_part_gets_thinner_and_never_thicker() {
+        let body = crate::tests::somebody();
+        let pose = [sapphire_body::Frame::IDENTITY; SegmentId::COUNT];
+        let mut person = Person::new(
+            &Member {
+                key: MemberKey::new(0, 1).expect("a slot"),
+                body: &body,
+                was: &pose,
+                is: &pose,
+                led: Segments::NONE,
+                is_frozen: false,
+                blow: None,
+            },
+            1.0,
+        );
+        let radius = |person: &Person| match person.part(PELVIS).expect("a pelvis").shape {
+            PartShape::Limbs([a, _], _) => a.radius,
+            PartShape::Middle(_) => panic!("a limb"),
+        };
+        let whole = radius(&person);
+        for (over, lost) in [(0.0004, 0.0), (0.004, 0.004), (0.0043, 0.004), (0.002, 0.004), (0.006, 0.006)] {
+            person.lose([PELVIS, 0], over);
+            assert!((whole - radius(&person) - lost).abs() < 1e-6, "{over}: {} m", whole - radius(&person));
+        }
+        // With new bodies it's all there again.
+        person.wake();
+        assert_eq!(radius(&person), whole);
     }
 }

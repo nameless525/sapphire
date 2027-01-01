@@ -8,12 +8,14 @@
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/TaperedCapsuleShape.h>
 
 #include "figure.h"
 
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <utility>
 
 // Room for one of Jolt's shapes, made in place.
 class Placed
@@ -25,11 +27,11 @@ public:
     ~Placed() { Clear(); }
 
     template <class T, class... Args>
-    const JPH::Shape *Make(Args... args)
+    const JPH::Shape *Make(Args &&...args)
     {
         static_assert(sizeof(T) <= cSize && alignof(T) <= 16);
         Clear();
-        T *made = ::new (static_cast<void *>(mStorage)) T(args...);
+        T *made = ::new (static_cast<void *>(mStorage)) T(std::forward<Args>(args)...);
         made->SetEmbedded();
         return mShape = made;
     }
@@ -42,7 +44,7 @@ public:
     const JPH::Shape *Get() const { return mShape; }
 
 private:
-    static constexpr size_t cSize = std::max({ sizeof(JPH::BoxShape), sizeof(JPH::SphereShape), sizeof(JPH::CapsuleShape), sizeof(JPH::CylinderShape), sizeof(JPH::PlaneShape) });
+    static constexpr size_t cSize = std::max({ sizeof(JPH::BoxShape), sizeof(JPH::SphereShape), sizeof(JPH::CapsuleShape), sizeof(JPH::CylinderShape), sizeof(JPH::PlaneShape), sizeof(JPH::TaperedCapsuleShape) });
     alignas(16) JPH::uint8 mStorage[cSize];
     const JPH::Shape *mShape = nullptr;
 };

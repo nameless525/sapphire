@@ -1,5 +1,6 @@
-//! Somebody is hit while another holds their hand: they give way and come back, and the hands stay together.
+//! Somebody is hit while another holds their hand: both give way and come back, and the hands stay together.
 
+use sapphire_interaction::Caps;
 use sapphire_ragdoll::RagdollReactions;
 
 use super::*;
@@ -24,72 +25,100 @@ fn off(stage: &Stage, other: &Stage, who: usize) -> f32 {
     far(SegmentId::Chest).max(far(SegmentId::Head))
 }
 
+/// How far the hand that holds is drawn from where another stage has it: what somebody feels of the other's push begins there.
+fn hand_off(stage: &Stage, other: &Stage, who: usize) -> f32 {
+    let [one, other] = [stage, other].map(|stage| stage.joint(who, SegmentId::RightHand.index()).w_axis);
+    one.distance(other)
+}
+
 /// Whether two stages draw somebody's body alike, to the bit. Their hair swings on after they're home.
 fn is_home(stage: &Stage, other: &Stage, who: usize) -> bool {
     let [one, other] = [stage, other].map(|stage| stage.drawn(who));
     one[..SegmentId::COUNT] == other[..SegmentId::COUNT]
 }
 
-/// Light, medium and heavy, while both sway. The other's bytes are those of a hold in which nobody's hit, and so are
-/// theirs once it's over.
+/// Light, medium and heavy, while both sway. The other goes along by the hand, by less, and once it's over the bytes of both
+/// are those of a hold in which nobody's hit.
 #[test]
 fn whoever_is_hit_in_a_hold_gives_way_and_comes_back() {
     for (weight, (least, most)) in [(0.01, 0.03), (0.018, 0.045), (0.03, 0.065)].into_iter().enumerate() {
         let [mut stage, mut quiet] = [(); 2].map(|()| Stage::shaking(SWAYS));
         assert!(strike(&mut stage, 0, weight));
-        let mut far = 0.0_f32;
+        let (mut far, mut other) = (0.0_f32, 0.0_f32);
         for frame in 0..60 {
             stage.frame(1.0);
             quiet.frame(1.0);
             far = far.max(off(&stage, &quiet, 0));
+            other = other.max(hand_off(&stage, &quiet, 1));
             assert!(stage.hands(0, 1) < 0.005, "frame {frame}: {} m", stage.hands(0, 1));
-            assert!(stage.drawn(1) == quiet.drawn(1), "frame {frame}: nobody feels what their partner takes");
         }
         assert!((least..most).contains(&far), "weight {weight}: {far} m");
-        assert!(is_home(&stage, &quiet, 0));
+        assert!((0.0005..0.5 * far).contains(&other), "weight {weight}: the other by {other} m");
+        assert!(is_home(&stage, &quiet, 0) && is_home(&stage, &quiet, 1));
         assert!(stage.is_in(0) && stage.is_in(1));
     }
 }
 
-/// Four pairs in jobs, with somebody struck again, and the two of a pair at once: everybody is drawn as without jobs, to the
-/// bit. The bodies are one group's at a time, so for others there are none until it's done.
+/// Four pairs, with somebody struck again, the two of a pair at once and two groups at once: everybody is drawn as in one job,
+/// to the bit, in however many jobs and with however many groups solved at once.
 #[test]
 fn groups_struck_in_jobs_draw_the_same() {
-    // When, who, how hard, and whether there are bodies for it.
+    // When, who, how hard, and whether there are bodies for it: there are for two groups at a time.
     let blows = [
         (0, 2, 2, true),
-        (3, 5, 1, false),
+        (3, 5, 1, true),
+        (3, 6, 1, false),
         (4, 2, 0, true),
-        (60, 0, 2, true),
-        (61, 7, 2, false),
-        (62, 1, 1, true),
-        (110, 6, 1, true),
+        (70, 0, 2, true),
+        (71, 7, 2, true),
+        (72, 1, 1, true),
+        (72, 3, 1, false),
     ];
-    let [mut one, mut many, mut quiet] = [false, true, false].map(|jobs| {
+    let play = |works: usize, jobs: bool, is_struck: bool| {
         let mut stage = Stage::pairs(SWAYS, 4);
         stage.scene.set_anim_jobs(jobs);
         stage.frame(1.0);
+        stage.shake(0, 1);
+        // A tier has bodies for one group.
+        let joins = stage.scene.joins().expect("somebody has held somebody");
+        joins.groups = Groups::new(joins.run + 1, Caps { responses: 2, ..joins.caps.groups });
+        stage.frame(1.0);
         (0..4).for_each(|pair| _ = stage.shake(2 * pair, 2 * pair + 1));
+        stage.scene.joins().expect("still there").caps.works = works;
         stage.frames(40, 1.0);
-        stage
-    });
-    let mut far = [0.0_f32; 8];
-    for frame in 0..160 {
-        for (_, who, weight, is_taken) in blows.into_iter().filter(|&(at, ..)| at == frame) {
-            let taken = [&mut one, &mut many].map(|stage| strike(stage, who, weight));
-            assert_eq!(taken, [is_taken; 2], "frame {frame}, {who}");
-        }
-        for stage in [&mut one, &mut many, &mut quiet] {
+        let drawn = (0..140).map(|frame| {
+            for (_, who, weight, is_taken) in blows.into_iter().filter(|&(at, ..)| is_struck && at == frame) {
+                assert_eq!(strike(&mut stage, who, weight), is_taken, "frame {frame}, {who}");
+            }
             stage.frame(1.0);
-        }
-        for (who, far) in far.iter_mut().enumerate() {
-            assert!(one.drawn(who) == many.drawn(who), "frame {frame}, {who}");
-            *far = far.max(off(&many, &quiet, who));
+            std::array::from_fn::<_, 8, _>(|who| stage.drawn(who)[..SegmentId::COUNT].to_vec())
+        });
+        drawn.collect::<Vec<_>>()
+    };
+    let (one, quiet) = (play(1, false, true), play(1, false, false));
+    for works in [1, 2, 4] {
+        for jobs in [false, true] {
+            assert!(play(works, jobs, true) == one, "{works} at once, jobs {jobs}");
         }
     }
-    for (who, far) in far.into_iter().enumerate() {
-        assert_eq!(far > 0.01, [0, 1, 2, 6].contains(&who), "{who}: {far} m");
-        assert!(is_home(&many, &quiet, who));
+    // Everybody who was struck or held by whoever was is moved in the frames after it, and nobody else ever.
+    let is_moved =
+        |frames: std::ops::Range<usize>, who: usize| frames.clone().any(|at| one[at][who] != quiet[at][who]);
+    for (who, (first, second)) in [
+        (false, true),
+        (false, true),
+        (true, false),
+        (true, false),
+        (true, false),
+        (true, false),
+        (false, true),
+        (false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!((is_moved(0..70, who), is_moved(70..140, who)), (first, second), "{who}");
+        assert!(one[139][who] == quiet[139][who], "{who} isn't home");
     }
 }
 
@@ -113,19 +142,21 @@ fn the_look_dev_character_is_hit_three_times() {
         poses.sort_by_key(|&(who, _)| who != character);
         poses.into_iter().map(|(_, pose)| pose).collect::<Vec<_>>()
     };
-    let mut off = Vec::new();
+    let (mut off, mut partners) = (Vec::new(), Vec::new());
     for _ in 0..200 {
         for scene in [&mut struck, &mut quiet] {
             scene.step();
             scene.animate_graph(&table, 1.0);
         }
         let [now, without] = [&mut struck, &mut quiet].map(drawn);
-        assert!(now[1] == without[1], "the partner feels nothing yet");
-        let head = SegmentId::Head.index();
-        off.push(Vec3::from(now[0][head].translation - without[0][head].translation));
+        let of = |who: usize, id: SegmentId| {
+            Vec3::from(now[who][id.index()].translation - without[who][id.index()].translation)
+        };
+        off.push(of(0, SegmentId::Head));
+        partners.push(of(1, SegmentId::RightHand).length());
     }
     let [(a, ..), (b, ..), (c, ..)] = HANDSHAKE_HITS.map(|(at, from, weight)| (at as usize, from, weight));
-    assert!(off[..a].iter().all(|&off| off == Vec3::ZERO));
+    assert!(off[..a].iter().all(|&off| off == Vec3::ZERO) && partners[..a].iter().all(|&off| off == 0.0));
     // Away from where each came from: it stands at the origin and faces +Z, with its left at +X.
     let hits =
         [(a, b, Vec3::NEG_Z, 0.01), (b, c, Vec3::NEG_X, 0.018), (c, SHAKES_TO as usize, Vec3::Z, 0.03)];
@@ -136,32 +167,37 @@ fn the_look_dev_character_is_hit_three_times() {
         assert!(widest.dot(way) > 0.9 * widest.length(), "at {from}: {widest}");
         assert!((least..0.07).contains(&widest.length()), "at {from}: {widest}");
         assert!(off[to - 1].length() < 0.003, "at {from}: {} is left at {to}", off[to - 1]);
+        // Whoever has it goes along, by less.
+        let partner = partners[from..to].iter().copied().fold(0.0, f32::max);
+        assert!((0.0005..0.5 * widest.length()).contains(&partner), "at {from}: the partner by {partner}");
     }
 }
 
-/// Somebody hits whom they hold, and the hit stops both. The world goes on, so they're bent by it and held there.
+/// Somebody hits whom they hold, and the hit stops both. The world goes on, so both are bent by it and held there.
 #[test]
 fn a_hit_that_stops_both_bends_them_meanwhile() {
     let mut stage = Stage::shaking(SWAYS);
-    let still = [stage.joint(0, SegmentId::Head.index()), stage.joint(1, SegmentId::Head.index())];
+    // The head of whoever is hit, and the hand by which the other feels it.
+    let felt = [SegmentId::Head, SegmentId::RightHand];
+    let still = [0, 1].map(|who| stage.joint(who, felt[who].index()));
     assert!(strike(&mut stage, 0, 2));
     stage.people.iter_mut().for_each(|person| person.runs = false);
-    let head = |stage: &Stage, who: usize| {
-        stage.joint(who, SegmentId::Head.index()).w_axis.distance(still[who].w_axis)
+    let off = |stage: &Stage| {
+        [0, 1].map(|who| stage.joint(who, felt[who].index()).w_axis.distance(still[who].w_axis))
     };
     stage.frames(4, 1.0);
-    let bent = head(&stage, 0);
-    assert!(bent > 0.025, "{bent} m");
+    let bent = off(&stage);
+    assert!(bent[0] > 0.025 && (0.001..0.5 * bent[0]).contains(&bent[1]), "{bent:?} m");
     stage.frames(6, 1.0);
-    assert_eq!((head(&stage, 0), head(&stage, 1)), (bent, 0.0));
+    assert_eq!(off(&stage), bent);
     // Their clocks go on, and so do they. Meanwhile their clip has gone nowhere.
     stage.people.iter_mut().for_each(|person| person.runs = true);
     stage.frames(2, 1.0);
-    assert!((head(&stage, 0) - bent).abs() < 0.01, "{} m of {bent}", head(&stage, 0));
+    assert!((off(&stage)[0] - bent[0]).abs() < 0.01, "{:?} m of {bent:?}", off(&stage));
     stage.frames(50, 1.0);
     let mut quiet = Stage::shaking(SWAYS);
     quiet.frames(52, 1.0);
-    assert!(is_home(&stage, &quiet, 0));
+    assert!(is_home(&stage, &quiet, 0) && is_home(&stage, &quiet, 1));
 }
 
 /// A fall that comes while they're bent begins there.

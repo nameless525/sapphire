@@ -63,7 +63,7 @@ fn parts_meet_but_not_what_they_overlap_as_they_are_made() {
     chain.joints.clear();
     let ball = Shape::Sphere { radius: 0.1 };
     chain.parts.truncate(2);
-    chain.parts.iter_mut().flatten().for_each(|part| part.shape = ball);
+    chain.parts.iter_mut().flatten().for_each(|part| part.shape = ball.into());
     chain.states.truncate(2);
     for (apart, meets) in [(1.0, true), (0.15, false)] {
         let at = |x: f32, speed: f32| PartState {
@@ -88,7 +88,7 @@ fn a_figure_of_one_part_has_room_for_what_it_runs_into() {
     let mut chain = Chain::new(1.0);
     chain.joints.clear();
     chain.parts.truncate(1);
-    chain.parts[0].as_mut().unwrap().shape = Shape::Sphere { radius: 0.05 };
+    chain.parts[0].as_mut().unwrap().shape = Shape::Sphere { radius: 0.05 }.into();
     let mut states =
         [PartState { position: Vec3::Y, velocity: Vec3::new(1.0, -60.0, 0.0), ..PartState::default() }];
     let desc = sapphire_physics::dynamics::FigureDesc { max_speed: 100.0, ..chain.desc() };
@@ -121,7 +121,7 @@ fn new_ground_starts_with_no_friction_from_the_old() {
     let mut chain = Chain::new(1.0);
     chain.joints.clear();
     chain.parts.truncate(1);
-    chain.parts[0].as_mut().unwrap().shape = Shape::Box { half_extents: Vec3::splat(0.1) };
+    chain.parts[0].as_mut().unwrap().shape = Shape::Box { half_extents: Vec3::splat(0.1) }.into();
     let resting = PartState { position: Vec3::Y * 0.1, ..PartState::default() };
     let mut figure = Figure::new(&chain.desc(), &[resting]).unwrap();
     let mut slid = |shoves: u32| {

@@ -80,7 +80,7 @@ struct Arm {
 impl Arm {
     fn new(limits: &Limits) -> Self {
         let part = Part {
-            shape: Shape::Capsule { half_height: 0.08, radius: 0.04 },
+            shape: Shape::Capsule { half_height: 0.08, radius: 0.04 }.into(),
             mass: 1.5,
             inertia: Vec3::new(0.01, 0.007, 0.01),
         };

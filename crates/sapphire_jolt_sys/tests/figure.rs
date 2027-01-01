@@ -845,7 +845,7 @@ fn a_null_pointer_is_refused() {
     let mut report = FigureReport::default();
     // SAFETY: every pointer is null, which is allowed and refused, or to its type.
     unsafe {
-        let room = FigureRoom { parts: LINKS as u32, joints: LINKS as u32 };
+        let room = FigureRoom { parts: LINKS as u32, joints: LINKS as u32, limbs: 0 };
         assert_eq!(sj_figure_create(world.0, null(), &desc, states.as_ptr()), Status::NULL_POINTER);
         assert_eq!(sj_figure_create(world.0, &room, null(), states.as_ptr()), Status::NULL_POINTER);
         assert_eq!(sj_figure_start(world.0, &desc, null()), Status::NULL_POINTER);
@@ -853,6 +853,10 @@ fn a_null_pointer_is_refused() {
         assert_eq!(sj_figure_start(world.0, &no_parts, states.as_ptr()), Status::NULL_POINTER);
         let no_joints = Figure { joints: null(), ..desc };
         assert_eq!(sj_figure_start(world.0, &no_joints, states.as_ptr()), Status::NULL_POINTER);
+        let limb = Part { size: [0.0; 3], shape: SHAPE_LIMB, ..parts[0] };
+        let no_limbs = Figure { parts: &limb, part_count: 1, joint_count: 0, ..desc };
+        assert_eq!(sj_figure_start(world.0, &no_limbs, states.as_ptr()), Status::NULL_POINTER);
+        assert_eq!(sj_figure_limb(world.0, 0, null()), Status::NULL_POINTER);
         assert_eq!(sj_figure_joint(world.0, 0, null()), Status::NULL_POINTER);
         assert_eq!(sj_figure_ground(world.0, null(), 1), Status::NULL_POINTER);
         assert_eq!(

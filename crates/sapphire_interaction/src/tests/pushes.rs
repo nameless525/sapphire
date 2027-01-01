@@ -1,13 +1,19 @@
-//! Somebody is hit in a handshake: they give way and come back, their hand stays in the other's, and nothing else is
-//! otherwise than if nobody had hit them.
+//! Somebody is hit in a handshake: they give way and come back, their hand stays in the other's, who gives way with them, and
+//! nothing else is otherwise than if nobody had hit them.
 
 use std::f32::consts::PI;
 
-use sapphire_body::Blow;
+use sapphire_body::{AnchorId, Blow, Segments};
+use sapphire_contact::{
+    Batch, Contact, ContactFlags, ContactId, ContactLoad, ContactSet, ContactSpec, Draft, Endpoint,
+    GroupClock, Motion, ProbeDir, Request, SupportMode,
+};
 use sapphire_math::Vec3;
+use sapphire_response::MAX_TIES;
 
 use super::common::people::{apart, sway};
 use super::*;
+use crate::push::Leads;
 
 /// What a light, a medium and a heavy blow of the game give, in metres a second.
 const WEIGHTS: [f32; 3] = [2.1, 3.35, 5.0];
@@ -92,7 +98,8 @@ fn talk(stage: &mut Stage, seconds: f32) {
     }
 }
 
-/// From three sides, light to heavy: how far they go, how long it takes, and that the other's bits and the hands stay.
+/// From three sides, light to heavy: how far they go and how long it takes, that the other goes along by less, and that the hands
+/// stay together.
 #[test]
 fn whoever_is_struck_in_a_handshake_gives_way_and_comes_back() {
     for weight in 0..3 {
@@ -112,8 +119,13 @@ fn whoever_is_struck_in_a_handshake_gives_way_and_comes_back() {
             let back = 1 + off.iter().rposition(|off| off[0] > 0.005).expect("they went somewhere") - 10;
             let (least, most, ticks) = [(0.012, 0.03, 26), (0.022, 0.045, 32), (0.035, 0.065, 38)][weight];
             assert!((least..most).contains(&far) && back <= ticks, "{weight} {way}: {far} m, {back} ticks");
-            assert!(off[..10].iter().chain(&off[58..]).all(|off| off[0] == 0.0), "the bits of the answer");
-            assert!(off.iter().all(|off| off[1] == 0.0), "nobody feels what their partner takes");
+            let theirs = off.iter().map(|off| off[1]).fold(0.0, f32::max);
+            let home = 1 + off.iter().rposition(|off| off[1] > 0.005).unwrap_or(10) - 10;
+            assert!(
+                (0.001..0.5 * far).contains(&theirs) && home <= ticks,
+                "{theirs} of {far} m, {home} ticks"
+            );
+            assert!(off[..10].iter().chain(&off[58..]).all(|off| *off == [0.0; 2]), "the bits of the answer");
         }
     }
 }
@@ -178,7 +190,8 @@ fn a_hit_that_stops_everybody_still_bends_them() {
     });
     let held = off[12][0];
     assert!(held > 0.02, "bent by {held} m");
-    assert!(off[12..18].iter().all(|off| off[0] == held), "and held there");
+    assert!(off[12][1] > 0.005, "and the other by {} m", off[12][1]);
+    assert!(off[12..18].iter().all(|it| *it == off[12]), "and held there");
     assert!(off[45..].iter().all(|off| off[0] < 0.005) && off[69] == [0.0; 2]);
 
     // Only the one who's struck stands still, and the other goes on.
@@ -188,7 +201,9 @@ fn a_hit_that_stops_everybody_still_bends_them() {
             assert!(stage.groups.strike(who(0), blow(1, 0)));
         }
     });
-    assert!(alone.iter().zip(&off).all(|(one, other)| (one[0] - other[0]).abs() < 1e-5));
+    // The other's own time brings them back meanwhile, and all that tells whoever stands still is their hand.
+    assert!(alone.iter().zip(&off).all(|(one, other)| (one[0] - other[0]).abs() < 3e-5));
+    assert!(alone[13..18].iter().all(|[_, other]| *other < off[13][1] - 5e-4));
 }
 
 /// Nor does anybody go on twice in a frame, whether the group's clock moves them or the world's.
@@ -413,29 +428,179 @@ fn whoever_leaves_before_the_tick_takes_no_blow_along() {
     assert!(apart(&drawn(&stage)[0], &before) > 0.03);
 }
 
-/// A trunk goes with a blow, whoever's hand is on it, and the hand stays where it was.
+/// A trunk goes with a blow, whoever's hand is on it, and the hand goes with the trunk: one that grips and one that only lies there.
 #[test]
-fn a_hand_on_a_chest_holds_nobody_up() {
-    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.55, PI)]);
+fn a_hand_on_a_chest_goes_with_it() {
+    for kind in [ContactKind::Grip, ContactKind::Touch] {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.55, PI)]);
+        stage.together(&[0, 1]);
+        stage.frame(TICK);
+        stage.hold(&[HoldContact { kind, ..grip((1, "palm_r"), (0, "sternum"), 0) }]);
+        stage.frames(60);
+        let (chest, hand) = (stage.at(0, "sternum").point, stage.at(1, "palm_r").point);
+        let apart = chest.distance(hand);
+        assert!(apart < HELD);
+        assert!(stage.groups.strike(who(0), blow(2, 0)));
+        let (mut far, mut open) = (0.0_f32, 0.0_f32);
+        for _ in 0..60 {
+            stage.frame(TICK);
+            far = far.max(stage.at(0, "sternum").point.distance(chest));
+            open = open.max(stage.at(0, "sternum").point.distance(stage.at(1, "palm_r").point));
+        }
+        assert!(far > 0.03, "{kind:?}: {far} m");
+        assert!(open < apart + 0.008, "{kind:?}: {open} m apart, and {apart} before");
+        let back =
+            stage.at(0, "sternum").point.distance(chest).max(stage.at(1, "palm_r").point.distance(hand));
+        assert!(back < 1e-4, "{kind:?}: {back} m");
+        assert!(
+            !stage.events.iter().any(|event| matches!(event.what, What::Ended(..))),
+            "nor does it end the hold"
+        );
+    }
+}
+
+/// Whoever stands by holds nobody and feels nothing, to the bit, and whoever is out of the group but for letting go stops nobody.
+#[test]
+fn who_holds_nobody_feels_nothing_and_a_ghost_stops_nobody() {
+    // The third stands right behind the first.
+    let run = |third: Option<bool>, is_struck: bool| {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (0.0, -0.21, 0.0)]);
+        let everybody: &[usize] = if third.is_some() { &[0, 1, 2] } else { &[0, 1] };
+        stage.together(everybody);
+        stage.frame(TICK);
+        stage.hold(&[handshake()]);
+        if third == Some(true) {
+            stage.hold(&[grip((2, "palm_r"), (0, "shoulder_top_r"), 0)]);
+        }
+        stage.frames(40);
+        if third == Some(true) {
+            stage.groups.tear(who(2), Torn::Forced);
+        }
+        assert!(!is_struck || stage.groups.strike(who(0), blow(2, 0)));
+        let theirs = (0..12).map(|_| {
+            stage.frame(TICK);
+            (stage.at(0, "sternum").point, stage.actors[2].drawn)
+        });
+        theirs.collect::<Vec<_>>()
+    };
+    let [alone, stopped, gone] = [None, Some(false), Some(true)].map(|third| {
+        let (struck, quiet) = (run(third, true), run(third, false));
+        let is_alike = struck.iter().zip(&quiet).all(|(now, without)| is_same(&now.1, &without.1));
+        assert!(is_alike, "{third:?}: who holds nobody is moved");
+        struck.iter().zip(&quiet).map(|(now, without)| now.0.distance(without.0)).fold(0.0, f32::max)
+    });
+    assert!(stopped < 0.9 * alone, "{stopped} of {alone} m");
+    assert!((gone - alone).abs() < 0.1 * alone, "{gone} m past a ghost, and {alone}");
+}
+
+/// Two holds of which one lets go in the middle of it, and a hand that's on its way to another: only what's firm holds.
+#[test]
+fn a_hold_that_ends_in_a_recoil_throws_nobody() {
+    let run = |lets_go: Option<usize>| {
+        let (mut stage, hold) = shaking(1);
+        assert!(stage.groups.strike(who(0), blow(2, 0)));
+        let mut most = 0.0_f32;
+        for frame in 0..60 {
+            if lets_go == Some(frame) {
+                stage.let_go(hold);
+            }
+            let before = drawn(&stage);
+            stage.frame(TICK);
+            let now = drawn(&stage);
+            most = most.max(apart(&now[0], &before[0])).max(apart(&now[1], &before[1]));
+        }
+        most
+    };
+    let held = run(None);
+    for at in [0, 1, 3, 8] {
+        let most = run(Some(at));
+        assert!(most < held + 0.003, "let go at {at}: {most} m in a tick, and {held} held on to");
+    }
+}
+
+/// If there are more contacts than a response minds, those that grip come first. The others here are within one hand or foot, and
+/// older.
+#[test]
+fn what_grips_goes_before_what_lies_there() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
     stage.together(&[0, 1]);
     stage.frame(TICK);
-    stage.hold(&[grip((1, "palm_r"), (0, "sternum"), 0)]);
-    stage.frames(60);
-    let (chest, hand) = (stage.at(0, "sternum").point, stage.at(1, "palm_r").point);
-    assert!(chest.distance(hand) < HELD);
-    assert!(stage.groups.strike(who(0), blow(1, 0)));
-    let mut far = 0.0_f32;
-    for _ in 0..50 {
-        stage.frame(TICK);
-        far = far.max(stage.at(0, "sternum").point.distance(chest));
-        assert!(stage.at(1, "palm_r").point.distance(hand) < 1e-4);
+    for one in 0..2 {
+        // Turned as they like, more of them have room.
+        let feathers = feathers(one).into_iter();
+        stage.hold(&feathers.map(|touch| HoldContact { facing: false, ..touch }).collect::<Vec<_>>());
     }
-    assert!(far > 0.012, "{far} m");
-    assert!(stage.at(0, "sternum").point.distance(chest) < 1e-4);
-    assert!(
-        !stage.events.iter().any(|event| matches!(event.what, What::Ended(..))),
-        "nor does it end the hold"
-    );
+    stage.hold(&[handshake()]);
+    stage.frames(60);
+    assert!(stage.groups.strike(who(0), blow(1, 0)));
+    stage.frame(TICK);
+    let pushes = stage.groups.groups()[0].pushes.as_ref().expect("somebody was struck");
+    let (_, ties) = pushes.leads.at(TICK);
+    assert_eq!(ties.len(), MAX_TIES);
+    assert_eq!(ties[0].ends.map(|(_, segment, _)| segment), [SegmentId::RightHand; 2]);
+    assert!(ties[1..].iter().all(|tie| tie.ends[0].0 == tie.ends[1].0));
+}
+
+/// What the rows of a tick come to: a hand on the world is led, and a trunk that leans on it goes along. What's between two people
+/// is said once, what's held first, as far out of its skin as asked and as far off as it may slide.
+#[test]
+fn a_part_has_one_owner_in_a_tick() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.55, PI)]);
+    let (_, members) = stage.together(&[0, 1]);
+    let [a, b] = members[..] else { panic!("two") };
+    stage.frame(TICK);
+    let mut clock = GroupClock::start(GroupKey { run: 9, slot: 0, generation: 1 });
+    let (mut set, mut draft) = (ContactSet::new(clock), Draft::new());
+    for key in [a, b] {
+        set.bind_member(key, stage.body.effectors().clone()).expect("a new one");
+    }
+    let on = |member, anchor: &str| ContactEnd::Anchor { member, anchor: AnchorId::named(anchor).unwrap() };
+    let world = ContactEnd::World { dir: ProbeDir::AlongNormal, reach: 0.1 };
+    let lies = |id, [one, other]: [ContactEnd; 2], effector_end| {
+        let spec = ContactSpec {
+            id: ContactId::new(id).expect("a number"),
+            generation: 0,
+            a: one,
+            b: other,
+            kind: ContactKind::Touch,
+            effector_end,
+            support_modes: [SupportMode::Free; 2],
+            gap: 0.01,
+            tolerance: 0.0,
+            slide: 0.03,
+            weight: ContactLoad::FULL,
+            priority: 0,
+            flags: ContactFlags::NONE,
+            breaks: None,
+        };
+        let contact = Contact::new(spec).expect("a contact");
+        Request { contact, motion: Motion::Follow, let_go_ticks: 9, make_way_ticks: 9 }
+    };
+    let requests = [
+        lies(0, [on(b, "palm_l"), world], Some(Endpoint::A)),
+        lies(1, [on(b, "upper_back"), world], None),
+        lies(2, [on(a, "palm_r"), on(b, "sternum")], Some(Endpoint::A)),
+    ];
+    for _ in 0..9 {
+        let interval = clock.advance(&[TICK]).expect("a tick");
+        for tick in interval.ticks() {
+            let batch = Batch { runtime: &requests, ..Batch::default() };
+            set.propose(tick, &batch, &mut draft).expect("a batch").commit();
+        }
+        clock = interval.end();
+    }
+    let mut leads = Leads::new();
+    leads.push(0, &stage.groups.groups()[0].seats, set.rows());
+    let (led, ties) = leads.at(0);
+    let feet = Segments::NONE.with(SegmentId::LeftFoot).with(SegmentId::RightFoot);
+    assert_eq!(led[a.slot()], feet);
+    assert_eq!(led[b.slot()], feet.with(SegmentId::LeftHand));
+    let [tie] = ties else { panic!("{ties:?}") };
+    let place = |name: &str| stage.body.anchor(AnchorId::named(name).unwrap()).unwrap();
+    let [held, hand] = ["sternum", "palm_r"].map(place);
+    let out = Vec3::from_array(held.point) + Vec3::from_array(held.normal) * 0.01;
+    assert_eq!(tie.ends, [(b, held.segment, out), (a, hand.segment, Vec3::from_array(hand.point))]);
+    assert!((tie.tolerance - 0.05).abs() < 1e-6 && tie.is_firm);
 }
 
 /// A foot that stands stays where it is, on its heel or its toes alone too, and one that's lifted goes along.

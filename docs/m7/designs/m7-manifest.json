@@ -22835,7 +22835,7 @@
         "I9"
       ],
       "record": "m7-plan.md#pkg-d6",
-      "specification": "**Dynamic shells, breakable grips & re-seat.** In `sapphire_response`, apply `SoftContactPairOverride` (`5,778` body-body + `108×76` body↔prop) in `SimShapeFilter` pre-leaf (preserving hard cores, zero restitution) + `GroupFilterTable` + `ContactKey` `SixDOFConstraint` grips (`HeldByPartner`, wall braces); read each step's [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) and the grips' own pulls, send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), run `I8` post-blend, and publish `ResponseStats`. [Active 6.0 owner-days](m7-delivery.md#job-d6). **Integration** Validate unique finite points before sorting joined samples by substep, oriented endpoints with generations, local witnesses and impulse. Attribute only physical samples. Compare ordered reduction with the full scan on the same canonical sequence.",
+      "specification": "**Dynamic shells, breakable grips & re-seat.** In `sapphire_response`, where [two who hold each other](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#held-bodies) have joints and thinner bodies since `D5`, apply `SoftContactPairOverride` (`5,778` body-body + `108×76` body↔prop) in `SimShapeFilter` pre-leaf (preserving hard cores, zero restitution) + `GroupFilterTable` + `ContactKey` `SixDOFConstraint` grips (`HeldByPartner`, wall braces); read each step's [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) and the grips' own pulls, send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), run `I8` post-blend, and publish `ResponseStats`. [Active 6.0 owner-days](m7-delivery.md#job-d6). **Integration** Validate unique finite points before sorting joined samples by substep, oriented endpoints with generations, local witnesses and impulse. Attribute only physical samples. Compare ordered reduction with the full scan on the same canonical sequence.",
       "done_when": "the isolated D6 `G6`–`G8` and `S1`–`S9` fixtures pass (`<=1.5 mm` push-out, `<=2 mm` pierce, `<=5 mm` held error, 10-min soak). Carry the fixture identities into I11 for A and D7 for the B soft-prop rerun. **Regression** Shuffle worker arrivals and collide hash keys. Require identical point attribution and grip decisions with no duplicate publication. Exclude offline pressure sites and deck reactions.",
       "verification_and_fallback": "Toggle resting grip without moving bodies, invalidate cached roles and verify two rigid child contacts with equal normals stay distinct. Check break impulses, `108×76` lookup, and carried support inside `512 KiB` measured scratch. Fallback: force cache invalidation/wake on transition. **Recovery** Keep the full scan on regression and reject invalid samples before publication. [S1](m7-integration.md#work-d6)",
       "original_days": 3.0,
@@ -38775,7 +38775,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L382"
+        "L388"
       ],
       "scenarios": {
         "S1": [
@@ -38848,7 +38848,7 @@
       ],
       "groups": [],
       "passages": [
-        "L382"
+        "L388"
       ],
       "scenarios": {
         "S1": [
@@ -38872,8 +38872,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L382",
-        "L387"
+        "L388",
+        "L393"
       ],
       "scenarios": {
         "S1": [
@@ -38900,8 +38900,8 @@
       ],
       "groups": [],
       "passages": [
-        "L387",
-        "L403"
+        "L393",
+        "L409"
       ],
       "scenarios": {
         "S12": [

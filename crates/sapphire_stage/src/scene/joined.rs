@@ -102,7 +102,7 @@ impl Scene {
     }
 
     /// Somebody in a hold is hit, `blow` in the world's space, and from the next frame on they give way to it and come back,
-    /// still holding whom they hold. False if no body answers for them: they're in no hold, aren't posed with the others
+    /// still holding whom they hold, who gives way with them. False if no body answers for them: they're in no hold, aren't posed with the others
     /// yet, the tier has no bodies to spare ([`Groups::strike`](sapphire_interaction::Groups::strike)), or others are being
     /// posed. Then a hit is what it is for anybody else. So it is after a true one too, for whoever is out before their next
     /// tick.

@@ -11,7 +11,8 @@
 //!   a pose's joints into segments and back.
 //! - **How far a joint may turn, and how a turn is read against that** ([`JointLimit`], [`Body::read_limits`]): the
 //!   cook reads its clips by it and a solver its poses.
-//! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by.
+//! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by, and how deep
+//!   two bodies' capsules are in each other ([`Capsule::nearest`]).
 //! - **How far somebody is drawn from their pose, and how that dies away** ([`Offset`]).
 //!
 //! # Does not own
@@ -41,6 +42,7 @@
 //! | A group's settle (M7 I5) | The body of whoever is drawn larger or smaller than they were made, and where their root has them | [`Body::at_size`], [`Body::placed`] |
 //! | | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
 //! | A group, and what a blow does in one (M7 D5) | What's left on whoever leaves, and what a push adds | [`Offset`] |
+//! | | How deep a pose has two people in each other | [`Capsule::nearest`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
 //! | The cook | The same reading of a limit, a capsule and a joint's segment | [`Turn`], [`Capsule`], [`segments_by_joint`] |
@@ -98,7 +100,7 @@ extern crate self as sapphire_body;
 pub use anchor::{ANCHORS, AnchorId};
 pub use blow::Blow;
 pub use body::{Body, Joints, Ride, segments_by_joint};
-pub use capsule::{Capsule, line_distance, line_share};
+pub use capsule::{Capsule, Nearest, line_distance, line_share};
 pub use effector::{EffectorId, EffectorMap, EffectorMapError};
 pub use frame::Frame;
 pub use id::{ProxyId, SegmentId};

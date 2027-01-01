@@ -10,22 +10,22 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 
 ## What comes next
 
-[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. A timing that only waits for its machine isn't counted. M7-A has at most **53.5 days** left. Three engineers need 22.5.
+[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. A timing that only waits for its machine isn't counted. M7-A has at most **39.5 days** left. Three engineers need 18.
 
 Whoever is free takes what can begin and has the longest chain of days behind it. That's all this order knows: a finding can make something else more urgent.
 
 | | One engineer | From day | Three engineers | From day |
 |---:|---|---:|---|---:|
-| 1 | [`L0`](m7-plan.md#pkg-l0) | 0 | [`L0`](m7-plan.md#pkg-l0) | 0 |
-| 2 | [`L1`](m7-plan.md#pkg-l1) | 0.5 | [`I6`](m7-plan.md#pkg-i6) | 0 |
-| 3 | [`L2`](m7-plan.md#pkg-l2) | 3.5 | [`D3`](m7-plan.md#pkg-d3) | 0 |
-| 4 | [`I6`](m7-plan.md#pkg-i6) | 8.5 | [`L1`](m7-plan.md#pkg-l1) | 0.5 |
-| 5 | [`D3`](m7-plan.md#pkg-d3) | 10.5 | [`D5`](m7-plan.md#pkg-d5) | 2 |
-| 6 | [`D5`](m7-plan.md#pkg-d5) | 14.5 | [`L2`](m7-plan.md#pkg-l2) | 3.5 |
-| 7 | [`I5`](m7-plan.md#pkg-i5) | 18.5 | [`I5`](m7-plan.md#pkg-i5) | 4 |
-| 8 | [`R0`](m7-plan.md#pkg-r0) | 19.5 | [`R0`](m7-plan.md#pkg-r0) | 5 |
-| 9 | [`L3`](m7-plan.md#pkg-l3) | 20 | [`R1`](m7-plan.md#pkg-r1) | 5.5 |
-| 10 | [`R1`](m7-plan.md#pkg-r1) | 23 | [`I9`](m7-plan.md#pkg-i9) | 6 |
+| 1 | [`I6`](m7-plan.md#pkg-i6) | 0 | [`I6`](m7-plan.md#pkg-i6) | 0 |
+| 2 | [`D3`](m7-plan.md#pkg-d3) | 2 | [`D3`](m7-plan.md#pkg-d3) | 0 |
+| 3 | [`D5`](m7-plan.md#pkg-d5) | 6 | [`I5`](m7-plan.md#pkg-i5) | 0 |
+| 4 | [`I5`](m7-plan.md#pkg-i5) | 10 | [`R0`](m7-plan.md#pkg-r0) | 1 |
+| 5 | [`R0`](m7-plan.md#pkg-r0) | 11 | [`R1`](m7-plan.md#pkg-r1) | 1.5 |
+| 6 | [`R1`](m7-plan.md#pkg-r1) | 11.5 | [`D5`](m7-plan.md#pkg-d5) | 2 |
+| 7 | [`I9`](m7-plan.md#pkg-i9) | 14.5 | [`I9`](m7-plan.md#pkg-i9) | 4 |
+| 8 | [`I10`](m7-plan.md#pkg-i10) | 16.5 | [`I10`](m7-plan.md#pkg-i10) | 4.5 |
+| 9 | [`D1`](m7-plan.md#pkg-d1) | 20 | [`D1`](m7-plan.md#pkg-d1) | 6 |
+| 10 | [`D2`](m7-plan.md#pkg-d2) | 20.5 | [`D2`](m7-plan.md#pkg-d2) | 6 |
 
 | Begun | Days left | Takes from what isn't built | Its rest waits for | Why |
 |---|---:|---|---|---|
@@ -36,7 +36,7 @@ Whoever is free takes what can begin and has the longest chain of days behind it
 | [`D4`](m7-plan.md#pkg-d4) | 2.5 | [`D1`](m7-plan.md#pkg-d1): the library and its bridge; [`D2`](m7-plan.md#pkg-d2): the figure that a ragdoll is one of; [`D3`](m7-plan.md#pkg-d3): the props that a ragdoll falls on | — | Open are a start from each body's speed, legs lifted out of the floor before the first step, falls that lie on each other and take the speed of a prop they meet, and limits that are read up to 1.7 times too far. |
 | [`D5`](m7-plan.md#pkg-d5) | 4 | [`D1`](m7-plan.md#pkg-d1): the library and its bridge; [`D2`](m7-plan.md#pkg-d2): the world it steps; [`I5`](m7-plan.md#pkg-i5): the groups it answers for | [`I6`](m7-plan.md#pkg-i6) | Three of its six pull requests are open. The repair takes two days, with a palm that turns back late, an allowance for a thin chest and what was I8's, and the others a day each. Two of them need somebody who is held in a fight. The ground under a group comes from I5's list and isn't in the four days. |
 | [`I6`](m7-plan.md#pkg-i6) | 2 | [`I5`](m7-plan.md#pkg-i5): the groups that its holds are in | — | Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. Both say what they want each frame through Q5's keeper. |
-| [`L0`](m7-plan.md#pkg-l0) | 0.5 | — | — | Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't, and its price is the least that's counted. |
+| [`L0`](m7-plan.md#pkg-l0) | 0.5 | — | [`I11`](m7-plan.md#pkg-i11) | Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't. They come with the clothes, in M7-B1, and half a day is the least that's counted. |
 
 **Built:** [`D0`](m7-plan.md#pkg-d0), [`I0`](m7-plan.md#pkg-i0), [`ED12`](m7-plan.md#pkg-ed12), [`ED13`](m7-plan.md#pkg-ed13), [`ED14`](m7-plan.md#pkg-ed14), [`I1`](m7-plan.md#pkg-i1), [`I2`](m7-plan.md#pkg-i2), [`I3`](m7-plan.md#pkg-i3), [`I4`](m7-plan.md#pkg-i4), [`I8`](m7-plan.md#pkg-i8), [`Q1`](m7-plan.md#pkg-q1), [`Q5`](m7-plan.md#pkg-q5).
 
@@ -45,7 +45,7 @@ Whoever is free takes what can begin and has the longest chain of days behind it
 
 **D0 preflight before M7-A implementation.** The M6 planning pin `bed1a153d` expects 44 As-built markers and two pending inputs (`W10`, `N14`). At line 77 (`08a724504`) `N14` is closed: M6 killed it unbuilt, so `VX0` and `VX3` use the stateless `N8b` + `N9` path. Recheck the [line 78 renderer changes](m7-line78.md#changes-by-package) (`0d3897b42`) at the tag, including the `W16f` reversal and the outstanding [weather retest](m7-line78.md#exit-15). `W10` is as built with its kill line untimed. Its Desktop-High timing on the tag is [deferred](m7-plan.md#m6-handoff), so nothing retires or replaces it first. Require the `v0.3.0` release handoff, `m6_0_3_0_contract.lock` and a passing `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`, before proceeding. The [A5c release failure](tools/graph_v2/README.md#at-the-tag) is resolved: all seven frozen graphs pass on the tag in dev and release. The historical checks alone cannot clear this gate. Charge `D0` once within A.
 
-1. **M7-A · Playable slice.** The 33 packages include [the inherited build checks](m7-plan.md#first-shipping-build) and `D1`/`D2` qualification and the `I11` acceptance binary. Land `R3.mobile`, `I20.capture` and `Q7.first_pair` before `I11`. Collect the A evidence for Exits 1–7 and 28 on desktop and physical iOS and Android devices. Off-branch L2 and spike prototypes may overlap A. Every later merge requires `A.receipt`.
+1. **M7-A · Playable slice.** The 28 packages include [the inherited build checks](m7-plan.md#first-shipping-build) and `D1`/`D2` qualification and the `I11` acceptance binary. Land `R3.mobile`, `I20.capture` and `Q7.first_pair` before `I11`. Collect the A evidence for Exits 1–3, 5–7 and 28 on desktop and physical iOS and Android devices. Off-branch L2 and spike prototypes may overlap A. Every later merge requires `A.receipt`.
 2. **M7-B1 through M7-D · Character, cloth, world physics and film.** Overlap as dependencies clear. B1 freezes `ED3.schema` (`SapphireBlob v1`), finishes `R3` and `I20` and records the first seven spike dispositions for Exit 11. B2 qualifies layered garments and `R12`–`R15`. C lands streamed physics, water and destruction (Exit 14a). D integrates anime and film output via the `O10 → Q8 → FM1` timeline sequence. `FM5` lands the shared DSP kernel after `FM4.delivery_manifest` for `UX5` parity at K.
 3. **M7-E through M7-G and M7-I through M7-P · Core integration.** Combine crowds, biomes and `AK8` animation with `VX1` Uber-PSOs (`45 (51 ext) / 41 / 35 / 30`; reconciled pre-consolidation `89 (92 ext) / 82 / 65 / 49`; ML `4×∪1×` union `36 ≤ 45`), `.snav v5`, kinetic UI, `768.0 KiB` HIIR audio, `.sloc v3.1`, editor and `8.000 MiB SPBP v2.1` boot. Integrate cognition, character creation, social simulation and the 1M+ world. Freeze the ten-section save envelope in `CC1.save_tlv` and the borrowed age view in `SO6.legality_schema` before `WS1`.
 4. **M7-Q · Expansion foundations.** Start `WK0.contracts` as soon as its Core inputs clear. Freeze `WorldSimGovernor v3`, Pool 5 (`688.0 KiB` [`43/244`p] ML / `5,568.0 KiB` [`348/1,536`p] DA / `7,744.0 KiB` [`484`p] UC) and `SRDL`. Land `WK0`, fields, objects, contracts, mastery, presence, `ED7`, `GK0`, `SL0`–`SL2`, `GP0`, `SC0`–`SC2` (`.sscript v5`, `sapphire_pred_vm`), early combat and dialogue work and platform spikes. Freeze `LC0` campaign contracts at `S107.Q`. Before starting any LC1–LC17 work, require the S107.Q receipt from LC0, ED7 and GK0 together. Land AK12, AK13 and AK15 for the Q part of Exit 63. Repeat the Core editor and age-table checks against the integrated runtime.
@@ -62,7 +62,7 @@ Use the [exit register](m7-acceptance.md#exit-register) for the required tests a
 
 | Checkpoint | Evidence due again later | Last required checkpoint |
 |---|---|---|
-| M7-A | 1, 2, 3, 4, 5, 6, 28 | 7 |
+| M7-A | 1, 2, 3, 5, 6, 28 | 7 |
 | M7-B1 | 5, 9, 11 | — |
 | M7-B2 | 5, 6, 10 | 1, 2, 3, 4, 8, 9 |
 | M7-C | 5, 6, 10, 12, 13, 14 | — |
@@ -144,12 +144,12 @@ Duration and critical path are in working days. Direct effort, coordination and 
 
 | Stage | Engineers | Duration | Critical path | Direct | Coordination | Total effort | Capacity |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| A | 8 | 32 | 32 | 135.5 | 4.5 | 140.0 | 256.0 |
-| B1–S | 30 | 142.5 | 142.5 | 3,124.0 | 12.5 | 3,136.5 | 4,275.0 |
+| A | 8 | 32 | 32 | 121.5 | 4.5 | 126.0 | 256.0 |
+| B1–S | 30 | 142.5 | 142.5 | 3,138.0 | 12.5 | 3,150.5 | 4,275.0 |
 | H | 4 | 25.5 | 25.5 | 42.0 | 2.5 | 44.5 | 102.0 |
 | **Total** | 8/30/4 | **200** | 200 | 3,301.5 | 19.5 | **3,321.0** | 4,633.0 |
 
-Booking each engineer from first to last assignment requires **3,651.5 person-days**, including 330.5 days of gaps. With reliable handovers, this frees 981.5 person-days of capacity relative to full-stage bookings.
+Booking each engineer from first to last assignment requires **3,632.5 person-days**, including 311.5 days of gaps. With reliable handovers, this frees 1,000.5 person-days of capacity relative to full-stage bookings.
 
 Reserve six character and physics engineers, one Studio and operations engineer and one qualified in both for A. In B1–S use seven engineers qualified in character physics and rendering, nine in rendering and living world, eight in living world and gameplay, two in gameplay and Studio and four in Studio and character physics. Book four physics engineers for H relative to actual S sign-off. Verify individual skills, equipment and availability against [the roster](m7-acceleration.md).
 
@@ -157,7 +157,7 @@ Reserve six character and physics engineers, one Studio and operations engineer 
 
 **Active budget.** Fund all 75 interfaces from their parents, including 1.5 days for `Q7.first_pair` and half a day for each other interface. Keep a lead through verification on each of the 28 [split packages](m7-delivery.md). The 39 helper assignments add 19.5 owner-days of coordination at 0.5 day each. Engineering therefore needs **3,321.0 owner-days** plus a 20% reserve of 664.2, or **3,985.2 owner-days** in total. Budget production and independent review staff separately. Verify every merge on the same revision before accepting the parent.
 
-**Campaign production.** Prepare the team at D0. Start work only after signed `S107.Q` evidence from LC0, ED7 and GK0 together, earliest day 103.5. This local gate permits production before the ordered Q receipt on day 131. Require pilot evidence, deliveries at +6, +10, +15 and +19 working days, downstream completion by +23 and all eleven days of locale review. Admit LC8 only after the complete approved delivery, earliest day 137.5. Recheck all dependent translations, recordings and tests after changes. See [production assumptions and fallbacks](m7-acceleration.md).
+**Campaign production.** Prepare the team at D0. Start work only after signed `S107.Q` evidence from LC0, ED7 and GK0 together, earliest day 103.5. This local gate permits production before the ordered Q receipt on day 139.5. Require pilot evidence, deliveries at +6, +10, +15 and +19 working days, downstream completion by +23 and all eleven days of locale review. Admit LC8 only after the complete approved delivery, earliest day 137.5. Recheck all dependent translations, recordings and tests after changes. See [production assumptions and fallbacks](m7-acceleration.md).
 
 <a id="phase-readiness"></a>
 ### Active phase receipts
@@ -166,23 +166,23 @@ Integration marks the last finish in each phase. The earliest receipt waits for 
 
 | Phase | Direct owner-days | Coordination | Total effort | Integration day | Earliest receipt day | Rehearsal |
 |---|---:|---:|---:|---:|---:|---|
-| M7-A | 135.5 | 4.5 | 140.0 | 32 | 32 | — |
-| M7-B1 | 274.0 | 0.5 | 274.5 | 99.5 | 99.5 | — |
-| M7-B2 | 63.0 | 0.0 | 63.0 | 105.5 | 105.5 | — |
-| M7-C | 89.0 | 1.0 | 90.0 | 102 | 105.5 | — |
-| M7-D | 111.5 | 0.5 | 112.0 | 93.5 | 105.5 | — |
-| M7-E | 105.5 | 1.5 | 107.0 | 101 | 105.5 | — |
-| M7-F | 98.5 | 1.0 | 99.5 | 104.5 | 105.5 | V1 |
-| M7-G | 90.0 | 1.0 | 91.0 | 100.5 | 105.5 | — |
-| M7-I | 50.0 | 1.0 | 51.0 | 108.5 | 108.5 | — |
-| M7-J | 63.0 | 0.0 | 63.0 | 108 | 108.5 | — |
-| M7-K | 68.0 | 0.0 | 68.0 | 109 | 109 | — |
-| M7-L | 56.5 | 0.5 | 57.0 | 115.5 | 115.5 | V2 |
-| M7-M | 44.5 | 0.0 | 44.5 | 115 | 115.5 | — |
-| M7-N | 41.5 | 0.0 | 41.5 | 115 | 115.5 | — |
-| M7-O | 62.5 | 1.0 | 63.5 | 108 | 115.5 | — |
-| M7-P | 47.5 | 0.5 | 48.0 | 116.5 | 116.5 | V3 |
-| M7-Q | 433.5 | 2.0 | 435.5 | 131 | 131 | — |
+| M7-A | 121.5 | 4.5 | 126.0 | 32 | 32 | — |
+| M7-B1 | 288.0 | 0.5 | 288.5 | 124.5 | 124.5 | — |
+| M7-B2 | 63.0 | 0.0 | 63.0 | 129 | 129 | — |
+| M7-C | 89.0 | 1.0 | 90.0 | 106.5 | 129 | — |
+| M7-D | 111.5 | 0.5 | 112.0 | 126 | 129 | — |
+| M7-E | 105.5 | 1.5 | 107.0 | 132 | 132 | — |
+| M7-F | 98.5 | 1.0 | 99.5 | 134.5 | 134.5 | V1 |
+| M7-G | 90.0 | 1.0 | 91.0 | 100.5 | 134.5 | — |
+| M7-I | 50.0 | 1.0 | 51.0 | 139.5 | 139.5 | — |
+| M7-J | 63.0 | 0.0 | 63.0 | 111.5 | 139.5 | — |
+| M7-K | 68.0 | 0.0 | 68.0 | 131.5 | 139.5 | — |
+| M7-L | 56.5 | 0.5 | 57.0 | 118 | 139.5 | V2 |
+| M7-M | 44.5 | 0.0 | 44.5 | 124 | 139.5 | — |
+| M7-N | 41.5 | 0.0 | 41.5 | 125.5 | 139.5 | — |
+| M7-O | 62.5 | 1.0 | 63.5 | 105 | 139.5 | — |
+| M7-P | 47.5 | 0.5 | 48.0 | 113 | 139.5 | V3 |
+| M7-Q | 433.5 | 2.0 | 435.5 | 129.5 | 139.5 | — |
 | M7-R | 1,147.0 | 1.0 | 1,148.0 | 164 | 164 | — |
 | M7-S | 278.5 | 1.0 | 279.5 | 174.5 | 174.5 | V4 |
 | M7-H | 42.0 | 2.5 | 44.5 | 200 | 200 | — |
@@ -206,13 +206,13 @@ The last column adds 100 hours of continuous reference execution per wave on 24 
 <a id="five-owner-comparison"></a>
 ### Comparison with the five-owner schedules
 
-The following comparisons keep each package with one owner and omit the 19.5 days of helper coordination. The active team saves 500 working days against the revised five-owner parent schedule. Use the [active phase receipts](#phase-readiness) for delivery. The [five-owner solver](tools/m7_staffing.py) and [alternative interface assignment](tools/m7_positive_split.py) reproduce the comparisons below.
+The following comparisons keep each package with one owner and omit the 19.5 days of helper coordination. The active team saves 503 working days against the revised five-owner parent schedule. Use the [active phase receipts](#phase-readiness) for delivery. The [five-owner solver](tools/m7_staffing.py) and [alternative interface assignment](tools/m7_positive_split.py) reproduce the comparisons below.
 
 One owner would need 660.3 five-day weeks. A 20% reserve for rework, integration and device testing adds 660.3 owner-days, bringing the comparison budget to 3,961.8. Dividing by 25 owner-days per week gives **132.06 weeks** baseline or **158.47 weeks** with reserve. These are unlevelled throughput calculations assuming five fully utilized owners.
 
 #### Comparison paths without helper assignments
 
-The graph contains 2,712 unique internal edges before barriers. Each path assumes unlimited owners, enforces `A.receipt` and `H.ready` and includes the campaign receipt. With all work on the parents, the 75 early interfaces and both barriers take zero time. The [priced model](#priced-interfaces) assigns work to each interface from its parent's budget. Each row shows one longest chain. These are lower bounds on engineering time. The [package estimates](m7-estimates.md#critical-and-near-critical-packages) list tied branches and available float.
+The graph contains 2,709 unique internal edges before barriers. Each path assumes unlimited owners, enforces `A.receipt` and `H.ready` and includes the campaign receipt. With all work on the parents, the 75 early interfaces and both barriers take zero time. The [priced model](#priced-interfaces) assigns work to each interface from its parent's budget. Each row shows one longest chain. These are lower bounds on engineering time. The [package estimates](m7-estimates.md#critical-and-near-critical-packages) list tied branches and available float.
 
 | Model | Estimate | Working days | Weeks | Critical chain |
 |---|---|---:|---:|---|
@@ -223,22 +223,22 @@ The graph contains 2,712 unique internal edges before barriers. Each path assume
 
 #### Five-owner schedule comparisons
 
-**Five-owner comparison.** With all effort on parent packages, the previous schedule took 422 working days (84.4 weeks). The revised five-owner schedule takes **700 working days** (140 weeks), adding **278 days**. The A foundation adds 17.5 days, B1–S adds 243 and H adds 17.5. Allow separate time for [player trials and reviews](m7-integrated-review.md#book-the-human-trials) before H and after the release candidate.
+**Five-owner comparison.** With all effort on parent packages, the previous schedule took 422 working days (84.4 weeks). The revised five-owner schedule takes **703 working days** (140.6 weeks), adding **281 days**. The A foundation adds 17.5 days, B1–S adds 246 and H adds 17.5. Allow separate time for [player trials and reviews](m7-integrated-review.md#book-the-human-trials) before H and after the release candidate.
 
 Both schedules use the revised estimates and half-day starts. A zero gap proves the fastest finish for that allocation of interface work. All figures below are working days.
 
 | Model | FIFO | A | B1–S | H | Scheduled finish | Lower bound | Gap |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Parents | 722.0 | 41.0 | 625.5 | 33.5 | **700.0** | 700.0 | 0.0 |
-| Priced interfaces | 720.0 | 42.0 | 625.0 | 34.0 | **701.0** | 701.0 | 0.0 |
+| Parents | 722.5 | 41.0 | 628.5 | 33.5 | **703.0** | 703.0 | 0.0 |
+| Priced interfaces | 723.0 | 42.0 | 628.0 | 34.0 | **704.0** | 704.0 | 0.0 |
 
 **Five-owner lower bound.** Assume each package has one owner at a time, all scheduled work respects the two hard barriers and off-branch prototypes earn no early credit. The three serial intervals are A, the overlapping phases B1 through S, and H. Only three early interfaces move effort across those barriers. `ED3.schema` moves work from L to B1 within the middle interval.
 
-- A has 133 owner-days on its register, including D0 and I11. Only D0 is ready at entry and every A route ends at I11. Those endpoints tie up one owner for 9.5 working days with the other four idle. Immediately after D0, only I0, ED12, ED13 and ED14 can start. Even with fractional starts one owner must wait at least 0.5 working days. This forces at least **38.5 idle owner-days** before the A receipt.
-- `R3.mobile` and `I20.capture` follow each other and can transfer a total of `x` days into A (`0 ≤ x ≤ 19.5`). `Q7.first_pair` lies beside them and can transfer `y` (`0 ≤ y ≤ 2.5`). The two work intervals require at least `(133 + x + y + 38.5) / 5` and `(3126.5 − x − y) / 5` days. Work and forced idle time require **659.6 days** through S regardless of the transfer. The A paths also require at least `max(41, 41 + x)` days before B1. The sum of that path bound and the middle work bound is lowest at `x = 0` and `y = 2.5`. H needs at least 33.5 days on its own path.
-- With no transfer the continuous lower bound is **699.8 days (139.96 weeks)**. Across all splits the bound is **699.3 days (139.86 weeks)**, or **839.16 days (167.832 weeks)** with uniform 20% growth.
+- A has 119 owner-days on its register, including D0 and I11. Only D0 is ready at entry and every A route ends at I11. Those endpoints tie up one owner for 9.5 working days with the other four idle. Immediately after D0, only I0, ED12, ED13 and ED14 can start. Even with fractional starts one owner must wait at least 0.5 working days. This forces at least **38.5 idle owner-days** before the A receipt.
+- `R3.mobile` and `I20.capture` follow each other and can transfer a total of `x` days into A (`0 ≤ x ≤ 19.5`). `Q7.first_pair` lies beside them and can transfer `y` (`0 ≤ y ≤ 2.5`). The two work intervals require at least `(119 + x + y + 38.5) / 5` and `(3140.5 − x − y) / 5` days. Work and forced idle time require **659.6 days** through S regardless of the transfer. The A paths also require at least `max(41, 41 + x)` days before B1. The sum of that path bound and the middle work bound is lowest at `x = 0` and `y = 2.5`. H needs at least 33.5 days on its own path.
+- With no transfer the continuous lower bound is **702.6 days (140.52 weeks)**. Across all splits the bound is **702.1 days (140.42 weeks)**, or **842.52 days (168.504 weeks)** with uniform 20% growth.
 
-**Constructive schedule.** With all effort on parents, half-day starts and five interchangeable owners, the [assignment solver](tools/m7_staffing.py) reduces elapsed work from 722.0 days in ready-queue order to **700.0 days (140.0 weeks)**. The independently checked lower bound in this model is 700.0 days. A takes at least 41.0 days. Its 343 owner half-days including forced idle time require at least 69 half-days across five owners, and its longest path requires 82 half-days. The middle needs at least 625.5 days in whole half-day slots and H needs 33.5. The previous bounds ignore packing or relax interface accounting. Run `python3 -ISB designs/tools/m7_staffing.py --json` for start, end and owner for every package. Times use half-days from M6 handoff.
+**Constructive schedule.** With all effort on parents, half-day starts and five interchangeable owners, the [assignment solver](tools/m7_staffing.py) reduces elapsed work from 722.5 days in ready-queue order to **703.0 days (140.6 weeks)**. The independently checked lower bound in this model is 703.0 days. A takes at least 41.0 days. Its 315 owner half-days including forced idle time require at least 63 half-days across five owners, and its longest path requires 82 half-days. The middle needs at least 628.5 days in whole half-day slots and H needs 33.5. The previous bounds ignore packing or relax interface accounting. Run `python3 -ISB designs/tools/m7_staffing.py --json` for start, end and owner for every package. Times use half-days from M6 handoff.
 
 **Dispatch rules.** Compare FIFO, direct successor effort, longest path after the current package and the prior phase order with a median-duration bonus to R. Between A and H group ready work by phase. Prioritize the longest local path when phase effort exceeds five times its longest internal path. Break ties with the global remaining path. Otherwise use the remaining path, stopping at F through V1 and adding the job’s longest local path in the phase immediately before a rehearsal.
 
@@ -247,11 +247,11 @@ Rank R and S together by global remaining path. Add the current duration for S o
 Starting from the receipt order, try refitting the last 15 starts plus ties in Q, then R and S together, at their receipt bounds. Propagate deadlines backward, then try the earliest deadline first, breaking ties by longest duration and ID. Try owners in order, skipping equivalent free times. Limit each search to 10,000 partial assignments and replay dispatch after each fit. Retain the seed and each replay as candidates. If the middle still exceeds its lower bound, replay the Q allocation with one pair of priorities swapped at a time, within the 30 starts leading to the first owner gap or within the last 30 starts. Minimize elapsed days first, then prefer earlier cumulative receipts in phase order. Try to advance each rehearsal before S by refilling the same owner slots in that phase and its successor with ready jobs of equal duration. Use the earliest deadline first and preserve all other receipt deadlines.
 
 <a id="priced-interfaces"></a>
-**Sensitivity to early work.** Run `python3 -ISB designs/tools/m7_staffing.py --price-interfaces --json` to give all 75 interfaces owners. Deduct 1.5 days for `Q7.first_pair` and half a day for every other interface from their respective parents. The interfaces take 38.5 of the same 3,301.5 owner-days. Each interface and residual package needs at least one uninterrupted half-day. Owners can differ and switching costs zero. The solver takes **701.0 days (140.2 weeks)** versus 720.0 FIFO. For A, try building back from its receipt by longest path from the source, then longest duration and ID. This model adds 5 owner half-days in A. The A lower bound is 42 days. For a priced gap, work backward to find the prerequisites blocking the waiting job, then prioritize the chain together before repacking the tail. Rehearsal readiness in this assignment is V1 on day 205, V2 on day 272, V3 on day 318.5, V4 on day 667.
+**Sensitivity to early work.** Run `python3 -ISB designs/tools/m7_staffing.py --price-interfaces --json` to give all 75 interfaces owners. Deduct 1.5 days for `Q7.first_pair` and half a day for every other interface from their respective parents. The interfaces take 38.5 of the same 3,301.5 owner-days. Each interface and residual package needs at least one uninterrupted half-day. Owners can differ and switching costs zero. The solver takes **704.0 days (140.8 weeks)** versus 723.0 FIFO. For A, try building back from its receipt by longest path from the source, then longest duration and ID. This model adds 5 owner half-days in A. The A lower bound is 42 days. For a priced gap, work backward to find the prerequisites blocking the waiting job, then prioritize the chain together before repacking the tail. Rehearsal readiness in this assignment is V1 on day 205.5, V2 on day 274, V3 on day 324, V4 on day 670.
 
-**Lower bound across positive splits.** Work and forced idle time through S require at least `ceil((266 + 6253 + 77) / 5) = 1320` half-days. If `R3.mobile` and `I20.capture` move `t` owner half-days into A, its paths require at least `max(82, 82 + t)` half-days. `Q7.first_pair` moves `u` more beside them, at most 4, because the rest of `Q7` keeps one. The middle then needs at least `ceil((6253 − t − u) / 5)` half-days. Combining the bounds requires at least 1334 half-days through S. H requires at least 68 half-days including the `L32 → L33.stet_schema → L34 → L35 → L36` chain. The resulting floor is 701.0 days.
+**Lower bound across positive splits.** Work and forced idle time through S require at least `ceil((238 + 6281 + 77) / 5) = 1320` half-days. If `R3.mobile` and `I20.capture` move `t` owner half-days into A, its paths require at least `max(82, 82 + t)` half-days. `Q7.first_pair` moves `u` more beside them, at most 4, because the rest of `Q7` keeps one. The middle then needs at least `ceil((6281 − t − u) / 5)` half-days. Combining the bounds requires at least 1339 half-days through S. H requires at least 68 half-days including the `L32 → L33.stet_schema → L34 → L35 → L36` chain. The resulting floor is 703.5 days.
 
-A [separate checked assignment](tools/m7_positive_split.py) finishes 3 days above the 1334 + 68 half-day bound. Each interface receives half a day from its parent except for these allocations in days (`R3.mobile` 4, `Q7.first_pair` 1.5). The transfers total 42 owner-days. A takes 45.5 days. The middle takes 624.5 days with 2 idle owner-days. H takes 34 days. This gives **704 days** with no change in total effort. V1–V4 are ready on days 208.0, 275.5, 321.5 and 670.0. Verify actual interface costs before using this allocation.
+A [separate checked assignment](tools/m7_positive_split.py) finishes 3 days above the 1339 + 68 half-day bound. Each interface receives half a day from its parent except for these allocations in days (`R3.mobile` 4, `Q7.first_pair` 1.5). The transfers total 42 owner-days. A takes 45.5 days. The middle takes 627 days with 0.5 idle owner-days. H takes 34 days. This gives **706.5 days** with no change in total effort. V1–V4 are ready on days 208.0, 279.0, 324.0 and 672.5. Verify actual interface costs before using this allocation.
 
 A pooled reserve alone implies no specific delay. These models omit external handoff waits, skill-specific availability, device queues and extra sign-off time. Reprice after preflight and prototypes before setting dates. Never sum overlapping durations.
 
@@ -261,30 +261,30 @@ A pooled reserve alone implies no specific delay. These models omit external han
 
 At a hypothetical 200 µs per tick, one uninterrupted [ten-year S47 run](m7-acceptance.md#qualification-protocol) alone needs 43.8 calendar days of raw serial time after its inputs freeze. P, Q and R each run one serial year. The ten years run only from the sealed S build. `SREPLAY v6.1` needs at least `210,240,000 B` (`~210 MB`) for an all-neutral ten years at the 3,600-tick chain cadence, or `~12.6 GB` at 60 ticks, before segment headers. 64 workers can repeat those ten years (Exit 28) in **16.4 hours**, but only from 64 checkpoints that the candidate reproduces bit for bit. Those checkpoints come from one serial run of the same simulation revision. A failed stitch invalidates every later checkpoint and needs a new serial pass of up to 43.8 days.
 
-**Receipt lower bounds.** Reserve the H lower bound from the selected finish. Each prefix must fit its longest path and cumulative effort, including the part of every later job required by its latest possible start. Count shared descendants once. A matching allocation proves a minimum under this deadline. Starting at day 41, divide cumulative work by five and round up to a half day. The parent floors are day 96.5 for B1 (276 owner-days), 109 for B2 (339) and 381.5 for Q (1701). S has 7 jobs with no S successor (AK20, SC10, SC11, CR5, HI9, PX7, LC9). Their lengths constrain the last window before `H.ready`. The R floors are day 613 with parents and day 613.5 with priced interfaces. The assignments reach R on day 659 and 661, so neither R date is proven minimal. They reach S on day 666.5 and 667.
+**Receipt lower bounds.** Reserve the H lower bound from the selected finish. Each prefix must fit its longest path and cumulative effort, including the part of every later job required by its latest possible start. Count shared descendants once. A matching allocation proves a minimum under this deadline. Starting at day 41, divide cumulative work by five and round up to a half day. The parent floors are day 99 for B1 (290 owner-days), 112 for B2 (353) and 384 for Q (1715). S has 7 jobs with no S successor (AK20, SC10, SC11, CR5, HI9, PX7, LC9). Their lengths constrain the last window before `H.ready`. The R floors are day 615.5 with parents and day 616 with priced interfaces. The assignments reach R on day 663.5 and 663.5, so neither R date is proven minimal. They reach S on day 669.5 and 670.
 
 | Phase | Parent integration | Parent receipt | Priced integration | Priced receipt | Rehearsal |
 |---|---:|---:|---:|---:|---|
 | M7-A | 41.0 | 41.0 | 42.0 | 42.0 | — |
-| M7-B1 | 97.5 | 97.5 | 98.0 | 98.0 | — |
-| M7-B2 | 112.0 | 112.0 | 113.0 | 113.0 | — |
-| M7-C | 135.5 | 135.5 | 134.5 | 134.5 | — |
-| M7-D | 169.5 | 169.5 | 170.0 | 170.0 | — |
-| M7-E | 184.5 | 184.5 | 186.5 | 186.5 | — |
-| M7-F | 202.0 | 202.0 | 205.0 | 205.0 | V1 |
-| M7-G | 217.5 | 217.5 | 217.5 | 217.5 | — |
-| M7-I | 230.0 | 230.0 | 230.5 | 230.5 | — |
-| M7-J | 243.5 | 243.5 | 244.5 | 244.5 | — |
-| M7-K | 255.5 | 255.5 | 256.0 | 256.0 | — |
-| M7-L | 275.5 | 275.5 | 272.0 | 272.0 | V2 |
-| M7-M | 266.5 | 275.5 | 267.5 | 272.0 | — |
-| M7-N | 286.0 | 286.0 | 287.0 | 287.0 | — |
-| M7-O | 302.5 | 302.5 | 301.0 | 301.0 | — |
-| M7-P | 320.5 | 320.5 | 318.5 | 318.5 | V3 |
-| M7-Q | 381.5 | 381.5 | 382.0 | 382.0 | — |
-| M7-R | 659.0 | 659.0 | 661.0 | 661.0 | — |
-| M7-S | 666.5 | 666.5 | 667.0 | 667.0 | V4 |
-| M7-H | 700.0 | 700.0 | 701.0 | 701.0 | — |
+| M7-B1 | 100.5 | 100.5 | 100.5 | 100.5 | — |
+| M7-B2 | 114.5 | 114.5 | 116.0 | 116.0 | — |
+| M7-C | 138.5 | 138.5 | 137.5 | 137.5 | — |
+| M7-D | 172.5 | 172.5 | 173.0 | 173.0 | — |
+| M7-E | 187.5 | 187.5 | 186.5 | 186.5 | — |
+| M7-F | 205.0 | 205.0 | 205.5 | 205.5 | V1 |
+| M7-G | 220.0 | 220.0 | 221.5 | 221.5 | — |
+| M7-I | 233.0 | 233.0 | 233.5 | 233.5 | — |
+| M7-J | 246.0 | 246.0 | 248.0 | 248.0 | — |
+| M7-K | 258.0 | 258.0 | 256.5 | 256.5 | — |
+| M7-L | 276.0 | 276.0 | 274.0 | 274.0 | V2 |
+| M7-M | 269.5 | 276.0 | 272.0 | 274.0 | — |
+| M7-N | 290.5 | 290.5 | 290.5 | 290.5 | — |
+| M7-O | 303.5 | 303.5 | 305.5 | 305.5 | — |
+| M7-P | 321.0 | 321.0 | 324.0 | 324.0 | V3 |
+| M7-Q | 385.5 | 385.5 | 384.5 | 384.5 | — |
+| M7-R | 663.5 | 663.5 | 663.5 | 663.5 | — |
+| M7-S | 669.5 | 669.5 | 670.0 | 670.0 | V4 |
+| M7-H | 703.0 | 703.0 | 704.0 | 704.0 | — |
 
 #### Five-owner comparison of phase effort and internal paths
 
@@ -292,8 +292,8 @@ All interface effort stays on parents here. Paths use only dependencies within t
 
 | Phase | Packages | Original owner-days | Revised owner-days | Original path (days) | Revised path (days) | Local 5-owner bound (weeks) | Revised critical chain |
 |---|---:|---:|---:|---:|---:|---:|---|
-| M7-A | 33 | 78.5 | 133.0 | 20.0 | 41.0 | 8.20 | D0 → I0 → D1 → D3 → I9 → R2 → R3.mobile → I20.capture → I11 |
-| M7-B1 | 53 | 155.5 | 276.0 | 22.5 | 48.0 | 11.04 | L5 → L6 → L8 → L12 → D7 → R11 → I20 |
+| M7-A | 28 | 68.5 | 119.0 | 20.0 | 41.0 | 8.20 | D0 → I0 → D1 → D3 → I9 → R2 → R3.mobile → I20.capture → I11 |
+| M7-B1 | 58 | 165.5 | 290.0 | 25.5 | 48.5 | 11.60 | L0 → L5 → L6 → L8 → L12 → D7 → R11 → I20 |
 | M7-B2 | 23 | 43.0 | 63.0 | 7.0 | 16.5 | 3.30 | R12.cloth_schema → R13 → R15 |
 | M7-C | 14 | 55.0 | 89.0 | 13.5 | 25.5 | 5.10 | M0 → M2.spcol_schema → M3 → M5 → M8 |
 | M7-D | 18 | 61.0 | 111.5 | 24.0 | 53.0 | 10.60 | AN0 → AN4.post_contract → AN4 → AN7 → FM4 → FM9 → FM8 |
@@ -410,7 +410,7 @@ Landing a neutral early interface unblocks downstream integration without closin
 | tagged Save | CC1.save_tlv → WS1 → WK0 → NW4 |
 | wardrobe order | L22.base → L22.bands → L22 |
 
-- In `M7-A`, `L1` alone bumps `Mesh::VERSION` from 19 to 20 and reserves optional streams. In `M7-B1`, `L7` populates those streams under the same v20 envelope.
+- In `M7-B1`, `L1` alone bumps `Mesh::VERSION` from 19 to 20 and reserves optional streams, and `L7` populates those streams under the same v20 envelope.
 - `L11.skeleton_v2` reserves skeleton additions, `L11` implements the v2 skeleton and `L13` populates `Stretch`. `D3` writes `Zone` 34 and 35 and `I9` writes 36, in that order, `L3` owns `.svariant` v2 and `AK8` owns `Clip` v3. `Q1 → O10 → Q8 → FM1` serialize `Timeline`.
 - Freeze `Save::VERSION 3+` (`SPSL v2`) ten-section TLV framing at `CC1.save_tlv`. At P, `WS1` binds the Core save to `world_base.swb` and the journal root. At Q, `WK0` integrates Expansion sections, Pool 5 and `SRDL v1` `.srdelta` with the same envelope. At R, `NW4` completes `SymbolRemapTable` and declarative per-section upcasters. Layer 6 coordinates publication at explicit save boundaries.
 - Keep Core-M7 Kinds `83..=98` (`.sphysique`–`.sprefab`) and Expansion Kinds `64..=82` (`.seff`–`.sapphireugc v2`) + `SRDL` `.srdelta` sidecar producers isolated (open M6 gap `43..=63` unassigned); recook `.snav` v2 as v5 (and extend live M6 in-place kinds `.smoves v13`, `.sloc v3.1`, `.sscript v5`, `.sdialogue v5`) under `ED3.schema`.
@@ -425,22 +425,24 @@ Each row lists locally ready items within its phase after predecessors clear. Re
 |---|---:|---|
 | M7-A | 1 | [D0](m7-plan.md#pkg-d0) |
 | M7-A | 2 | [ED12](m7-plan.md#pkg-ed12), [ED13](m7-plan.md#pkg-ed13), [ED14](m7-plan.md#pkg-ed14), [I0](m7-plan.md#pkg-i0) |
-| M7-A | 3 | [D1](m7-plan.md#pkg-d1), [I1](m7-plan.md#pkg-i1), [I2](m7-plan.md#pkg-i2), [I3](m7-plan.md#pkg-i3), [L0](m7-plan.md#pkg-l0), [R0](m7-plan.md#pkg-r0) |
-| M7-A | 4 | [D2](m7-plan.md#pkg-d2), [D3](m7-plan.md#pkg-d3), [I4](m7-plan.md#pkg-i4), [L1](m7-plan.md#pkg-l1) |
-| M7-A | 5 | [D4](m7-plan.md#pkg-d4), [I5](m7-plan.md#pkg-i5), [I8](m7-plan.md#pkg-i8), [I9](m7-plan.md#pkg-i9), [L2](m7-plan.md#pkg-l2) |
-| M7-A | 6 | [D5](m7-plan.md#pkg-d5), [I6](m7-plan.md#pkg-i6), [I7](m7-plan.md#pkg-i7), [L3](m7-plan.md#pkg-l3), [Q1](m7-plan.md#pkg-q1), [R1](m7-plan.md#pkg-r1) |
-| M7-A | 7 | [D6](m7-plan.md#pkg-d6), [I10](m7-plan.md#pkg-i10), [I18](m7-plan.md#pkg-i18), [L4](m7-plan.md#pkg-l4), [Q5](m7-plan.md#pkg-q5), [R2](m7-plan.md#pkg-r2) |
+| M7-A | 3 | [D1](m7-plan.md#pkg-d1), [I1](m7-plan.md#pkg-i1), [I2](m7-plan.md#pkg-i2), [I3](m7-plan.md#pkg-i3), [R0](m7-plan.md#pkg-r0) |
+| M7-A | 4 | [D2](m7-plan.md#pkg-d2), [D3](m7-plan.md#pkg-d3), [I4](m7-plan.md#pkg-i4) |
+| M7-A | 5 | [D4](m7-plan.md#pkg-d4), [I5](m7-plan.md#pkg-i5), [I8](m7-plan.md#pkg-i8), [I9](m7-plan.md#pkg-i9) |
+| M7-A | 6 | [D5](m7-plan.md#pkg-d5), [I6](m7-plan.md#pkg-i6), [I7](m7-plan.md#pkg-i7), [Q1](m7-plan.md#pkg-q1), [R1](m7-plan.md#pkg-r1) |
+| M7-A | 7 | [D6](m7-plan.md#pkg-d6), [I10](m7-plan.md#pkg-i10), [I18](m7-plan.md#pkg-i18), [Q5](m7-plan.md#pkg-q5), [R2](m7-plan.md#pkg-r2) |
 | M7-A | 8 | [Q7.first_pair](m7-plan.md#pkg-q7), [R3.mobile](m7-plan.md#pkg-r3) |
 | M7-A | 9 | [I20.capture](m7-plan.md#pkg-i20) |
 | M7-A | 10 | [I11](m7-plan.md#pkg-i11) |
-| M7-B1 | 1 | [D7.interface](m7-plan.md#pkg-d7), [D8](m7-plan.md#pkg-d8), [D9](m7-plan.md#pkg-d9), [ED3.schema](m7-plan.md#pkg-ed3), [L11.skeleton_v2](m7-plan.md#pkg-l11), [L15](m7-plan.md#pkg-l15), [L22.base](m7-plan.md#pkg-l22), [L5](m7-plan.md#pkg-l5), [O0](m7-plan.md#pkg-o0), [O1](m7-plan.md#pkg-o1), [Q21.audio_profile](m7-plan.md#pkg-q21), [Q4](m7-plan.md#pkg-q4), [R4](m7-plan.md#pkg-r4) |
-| M7-B1 | 2 | [I19](m7-plan.md#pkg-i19), [L16](m7-plan.md#pkg-l16), [L17.axis_schema](m7-plan.md#pkg-l17), [L6](m7-plan.md#pkg-l6), [L7](m7-plan.md#pkg-l7), [O2.face_vocab](m7-plan.md#pkg-o2), [O5](m7-plan.md#pkg-o5), [O8](m7-plan.md#pkg-o8), [Q22](m7-plan.md#pkg-q22), [Q7](m7-plan.md#pkg-q7), [R5](m7-plan.md#pkg-r5) |
-| M7-B1 | 3 | [L11](m7-plan.md#pkg-l11), [L17](m7-plan.md#pkg-l17), [L21](m7-plan.md#pkg-l21), [L22.bands](m7-plan.md#pkg-l22), [L8](m7-plan.md#pkg-l8), [O10](m7-plan.md#pkg-o10), [O2](m7-plan.md#pkg-o2), [O6](m7-plan.md#pkg-o6), [O9](m7-plan.md#pkg-o9), [Q9](m7-plan.md#pkg-q9) |
-| M7-B1 | 4 | [L12](m7-plan.md#pkg-l12), [L13](m7-plan.md#pkg-l13), [L18](m7-plan.md#pkg-l18), [L20](m7-plan.md#pkg-l20), [L22](m7-plan.md#pkg-l22), [L37.packet](m7-plan.md#pkg-l37), [L9](m7-plan.md#pkg-l9), [O15](m7-plan.md#pkg-o15), [O3](m7-plan.md#pkg-o3), [O7](m7-plan.md#pkg-o7) |
-| M7-B1 | 5 | [D7](m7-plan.md#pkg-d7), [L10](m7-plan.md#pkg-l10), [L19](m7-plan.md#pkg-l19), [L31](m7-plan.md#pkg-l31), [L37](m7-plan.md#pkg-l37), [L38.reaction_schema](m7-plan.md#pkg-l38), [O12](m7-plan.md#pkg-o12), [O18](m7-plan.md#pkg-o18), [O4](m7-plan.md#pkg-o4) |
-| M7-B1 | 6 | [L23](m7-plan.md#pkg-l23), [L38](m7-plan.md#pkg-l38), [O11](m7-plan.md#pkg-o11), [O16](m7-plan.md#pkg-o16), [Q21](m7-plan.md#pkg-q21), [R11](m7-plan.md#pkg-r11), [R3](m7-plan.md#pkg-r3) |
-| M7-B1 | 7 | [O17](m7-plan.md#pkg-o17), [R6](m7-plan.md#pkg-r6) |
-| M7-B1 | 8 | [I20](m7-plan.md#pkg-i20) |
+| M7-B1 | 1 | [D7.interface](m7-plan.md#pkg-d7), [D8](m7-plan.md#pkg-d8), [D9](m7-plan.md#pkg-d9), [ED3.schema](m7-plan.md#pkg-ed3), [L0](m7-plan.md#pkg-l0), [O0](m7-plan.md#pkg-o0), [O1](m7-plan.md#pkg-o1), [Q21.audio_profile](m7-plan.md#pkg-q21), [Q4](m7-plan.md#pkg-q4), [R4](m7-plan.md#pkg-r4) |
+| M7-B1 | 2 | [L1](m7-plan.md#pkg-l1), [L11.skeleton_v2](m7-plan.md#pkg-l11), [L5](m7-plan.md#pkg-l5), [O2.face_vocab](m7-plan.md#pkg-o2), [O5](m7-plan.md#pkg-o5), [O8](m7-plan.md#pkg-o8), [Q22](m7-plan.md#pkg-q22), [Q7](m7-plan.md#pkg-q7), [R5](m7-plan.md#pkg-r5) |
+| M7-B1 | 3 | [I19](m7-plan.md#pkg-i19), [L2](m7-plan.md#pkg-l2), [L6](m7-plan.md#pkg-l6), [L7](m7-plan.md#pkg-l7), [O10](m7-plan.md#pkg-o10), [O2](m7-plan.md#pkg-o2), [O6](m7-plan.md#pkg-o6), [O9](m7-plan.md#pkg-o9), [Q9](m7-plan.md#pkg-q9) |
+| M7-B1 | 4 | [L11](m7-plan.md#pkg-l11), [L15](m7-plan.md#pkg-l15), [L3](m7-plan.md#pkg-l3), [L8](m7-plan.md#pkg-l8), [O3](m7-plan.md#pkg-o3), [O7](m7-plan.md#pkg-o7) |
+| M7-B1 | 5 | [L12](m7-plan.md#pkg-l12), [L13](m7-plan.md#pkg-l13), [L16](m7-plan.md#pkg-l16), [L17.axis_schema](m7-plan.md#pkg-l17), [L20](m7-plan.md#pkg-l20), [L37.packet](m7-plan.md#pkg-l37), [L38.reaction_schema](m7-plan.md#pkg-l38), [L4](m7-plan.md#pkg-l4), [L9](m7-plan.md#pkg-l9), [O18](m7-plan.md#pkg-o18), [O4](m7-plan.md#pkg-o4) |
+| M7-B1 | 6 | [D7](m7-plan.md#pkg-d7), [L10](m7-plan.md#pkg-l10), [L17](m7-plan.md#pkg-l17), [L21](m7-plan.md#pkg-l21), [L22.base](m7-plan.md#pkg-l22), [L31](m7-plan.md#pkg-l31), [L37](m7-plan.md#pkg-l37), [O11](m7-plan.md#pkg-o11), [O12](m7-plan.md#pkg-o12), [R3](m7-plan.md#pkg-r3) |
+| M7-B1 | 7 | [L22.bands](m7-plan.md#pkg-l22), [L38](m7-plan.md#pkg-l38), [O16](m7-plan.md#pkg-o16), [Q21](m7-plan.md#pkg-q21), [R11](m7-plan.md#pkg-r11), [R6](m7-plan.md#pkg-r6) |
+| M7-B1 | 8 | [L18](m7-plan.md#pkg-l18), [L22](m7-plan.md#pkg-l22), [O15](m7-plan.md#pkg-o15), [O17](m7-plan.md#pkg-o17) |
+| M7-B1 | 9 | [I20](m7-plan.md#pkg-i20), [L19](m7-plan.md#pkg-l19) |
+| M7-B1 | 10 | [L23](m7-plan.md#pkg-l23) |
 | M7-B2 | 1 | [I12](m7-plan.md#pkg-i12), [I13](m7-plan.md#pkg-i13), [I14](m7-plan.md#pkg-i14), [I15](m7-plan.md#pkg-i15), [I16](m7-plan.md#pkg-i16), [I17](m7-plan.md#pkg-i17), [L14](m7-plan.md#pkg-l14), [L24](m7-plan.md#pkg-l24), [L25](m7-plan.md#pkg-l25), [L26](m7-plan.md#pkg-l26), [L27](m7-plan.md#pkg-l27), [L28](m7-plan.md#pkg-l28), [L29](m7-plan.md#pkg-l29), [L30](m7-plan.md#pkg-l30), [O13](m7-plan.md#pkg-o13), [O14](m7-plan.md#pkg-o14), [Q17](m7-plan.md#pkg-q17), [Q20](m7-plan.md#pkg-q20), [Q8](m7-plan.md#pkg-q8), [R12.cloth_schema](m7-plan.md#pkg-r12) |
 | M7-B2 | 2 | [R12](m7-plan.md#pkg-r12), [R13](m7-plan.md#pkg-r13), [R14](m7-plan.md#pkg-r14) |
 | M7-B2 | 3 | [R15](m7-plan.md#pkg-r15) |
@@ -653,7 +655,7 @@ All effort is in owner-days. Each parent includes its interfaces exactly once, e
 | [I](m7-plan.md#track-i) | 21 | 7 | 44.0 | 12.5 | 14.0 | 70.5 | 2.0 | 72.5 | A, B1, B2 |
 | [Q](m7-plan.md#track-q) | 10 | 2 | 23.0 | 8.0 | 5.5 | 36.5 | 0.0 | 36.5 | A, B1, B2 |
 | [R](m7-plan.md#track-r) | 12 | 7 | 26.5 | 16.0 | 13.0 | 55.5 | 0.0 | 55.5 | A, B1, B2 |
-| [L](m7-plan.md#track-l) | 39 | 24 | 119.0 | 43.0 | 38.0 | 200.0 | 2.5 | 202.5 | A, B1, B2, H |
+| [L](m7-plan.md#track-l) | 39 | 24 | 119.0 | 43.0 | 38.0 | 200.0 | 2.5 | 202.5 | B1, B2, H |
 | [O](m7-plan.md#track-o) | 19 | 8 | 48.5 | 13.5 | 10.5 | 72.5 | 0.5 | 73.0 | B1, B2 |
 | [M](m7-plan.md#track-m) | 13 | 9 | 52.0 | 18.5 | 15.5 | 86.0 | 1.0 | 87.0 | C |
 | [AN](m7-plan.md#track-an) | 8 | 7 | 25.5 | 12.5 | 11.5 | 49.5 | 0.0 | 49.5 | D |

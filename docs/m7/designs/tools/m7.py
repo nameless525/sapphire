@@ -1425,9 +1425,9 @@ def graph(packages, gates, scenarios):
                       {k: p["baseline_days"] for k, p in packages.items()})
 
     a = {k for k in phase if phase[k] == "A"}
-    require(len(a & packages.keys()) == 33 and a & PARTS.keys() == PART_TICKS.keys()
-            and not any(deps[k] - a for k in a), "M7-A must be self-contained (33 pkgs + 3 early parts)")
-    require({"R3.mobile", "I20.capture", "Q7.first_pair", "R2", "L3", "L4", "D4", "ED12", "ED13", "ED14"} <= deps["I11"], "I11 missing Core inputs")
+    require(len(a & packages.keys()) == 28 and a & PARTS.keys() == PART_TICKS.keys()
+            and not any(deps[k] - a for k in a), "M7-A must be self-contained (28 pkgs + 3 early parts)")
+    require({"R3.mobile", "I20.capture", "Q7.first_pair", "R2", "D4", "ED12", "ED13", "ED14"} <= deps["I11"], "I11 missing Core inputs")
     require({"FM6", "AN2", "AN3"} <= deps["FM8"] and "M10" in deps["M11"], "Acceptance producer missing")
     require("K3" not in M6_IDS and M6_PENDING_GATES <= M6_IDS, "M6 gate policy drift")
     require(M6_DEVELOPMENT_HOLDS.keys() <= M6_IDS - M6_PENDING_GATES, "M6 development hold drift")
@@ -1828,7 +1828,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "The historical checks alone cannot clear this gate. Charge `D0` once within A.",
         "",
         f"1. **M7-A · Playable slice.** The {a_pkg_count} packages include [the inherited build checks](m7-plan.md#first-shipping-build) and `D1`/`D2` qualification and the `I11` acceptance binary. Land `R3.mobile`, `I20.capture` and `Q7.first_pair` before `I11`. "
-        "Collect the A evidence for Exits 1–7 and 28 on desktop and physical iOS and Android devices. Off-branch L2 and spike prototypes may overlap A. Every later merge requires `A.receipt`.",
+        "Collect the A evidence for Exits 1–3, 5–7 and 28 on desktop and physical iOS and Android devices. Off-branch L2 and spike prototypes may overlap A. Every later merge requires `A.receipt`.",
         "2. **M7-B1 through M7-D · Character, cloth, world physics and film.** Overlap as dependencies clear. "
         "B1 freezes `ED3.schema` (`SapphireBlob v1`), finishes `R3` and `I20` and records the first seven spike dispositions for Exit 11. "
         "B2 qualifies layered garments and `R12`–`R15`. C lands streamed physics, water and destruction (Exit 14a). "
@@ -2131,7 +2131,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
 
     out.extend([
         "",
-        "- In `M7-A`, `L1` alone bumps `Mesh::VERSION` from 19 to 20 and reserves optional streams. In `M7-B1`, `L7` populates those streams under the same v20 envelope.",
+        "- In `M7-B1`, `L1` alone bumps `Mesh::VERSION` from 19 to 20 and reserves optional streams, and `L7` populates those streams under the same v20 envelope.",
         "- `L11.skeleton_v2` reserves skeleton additions, `L11` implements the v2 skeleton and `L13` populates `Stretch`. `D3` writes `Zone` 34 and 35 and `I9` writes 36, in that order, `L3` owns `.svariant` v2 and `AK8` owns `Clip` v3. `Q1 → O10 → Q8 → FM1` serialize `Timeline`.",
         "- Freeze `Save::VERSION 3+` (`SPSL v2`) ten-section TLV framing at `CC1.save_tlv`. At P, `WS1` binds the Core save to `world_base.swb` and the journal root. At Q, `WK0` integrates Expansion sections, Pool 5 and `SRDL v1` `.srdelta` with the same envelope. At R, `NW4` completes `SymbolRemapTable` and declarative per-section upcasters. Layer 6 coordinates publication at explicit save boundaries.",
         "- Keep Core-M7 Kinds `83..=98` (`.sphysique`–`.sprefab`) and Expansion Kinds `64..=82` (`.seff`–`.sapphireugc v2`) + `SRDL` `.srdelta` sidecar producers isolated (open M6 gap `43..=63` unassigned); recook `.snav` v2 as v5 (and extend live M6 in-place kinds `.smoves v13`, `.sloc v3.1`, `.sscript v5`, `.sdialogue v5`) under `ED3.schema`.",

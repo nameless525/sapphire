@@ -368,7 +368,7 @@ class M7SpecificationTests(unittest.TestCase):
         # Milestone producers must be reachable even if an unrelated edge
         # changes and the overall edge count stays constant.
         for gate, owners in {
-            "I11": {"L0", "R3.mobile", "I20.capture", "Q7.first_pair"},
+            "I11": {"R3.mobile", "I20.capture", "Q7.first_pair"},
             "R15": {"L23"}, "FM8": {"FM9", "AN7"},
             "BT2": {"BS3", "NW2"}, "CB6": {"MD1", "NW2", "NW1", "GP2", "BT1"},
             "NV5": {"MD1", "NW2", "SL5"}, "IS8": {"MD1", "IS6", "NW2", "BS3"},

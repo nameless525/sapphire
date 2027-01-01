@@ -25,9 +25,9 @@ use crate::start::Start;
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
-    FARTHEST, LET_GO, MOST_CROSSINGS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_A_MEMBER, ROUNDS_A_STEP,
-    ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, SPARE_ROUNDS, STEP_ABSURD, STEP_MOVE,
-    STEP_TURN, TAKE_UP, TOUCHING, WORST_FIRST,
+    FARTHEST, LET_GO, MAY_PASS, MOST_CROSSINGS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_A_MEMBER,
+    ROUNDS_A_STEP, ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, SPARE_ROUNDS, STEP_ABSURD,
+    STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING, WORST_FIRST,
 };
 
 /// How a solve ended.
@@ -230,7 +230,10 @@ impl<R: Real> Work<R> {
                 return ended;
             }
             self.deepest = self.pairs.deepest;
-            let Some(still) = self.go(left_out, &began, &mut ended, &mut went) else { return ended };
+            let is_final = ended.iterations + 1 == iterations;
+            let Some(still) = self.go(left_out, is_final, &began, &mut ended, &mut went) else {
+                return ended;
+            };
             stands = still;
             ended.iterations += 1;
         }
@@ -250,10 +253,11 @@ impl<R: Real> Work<R> {
     /// a number that isn't one is none either, and the pose stays the last one that was a pose.
     ///
     /// What the step would take through each other gets a row, and the same step is solved again with those. `lengths` has how
-    /// long each member's last step was, and gets this one's.
+    /// long each member's last step was, and gets this one's. `is_final` says that no step may follow.
     fn go(
         &mut self,
         mut left_out: usize,
+        is_final: bool,
         began: &[Began<R>; MEMBERS],
         ended: &mut Ended,
         lengths: &mut [R; MEMBERS],
@@ -269,7 +273,11 @@ impl<R: Real> Work<R> {
             ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
             let own = self.lengths(R::of(SETTLED_ARM));
             let parts = Parts::of(&self.rows.list);
-            let taken = self.take_step(&parts, self.relaxation(&parts), began);
+            let mut shares = self.relaxation(&parts);
+            if is_final {
+                self.stop_short(&parts, &mut shares);
+            }
+            let taken = self.take_step(&parts, shares, began);
             // The larger of a number and what isn't one may be the number, so no length tells that every part of a step is.
             // The pose does, and nothing has looked at it yet.
             if own.iter().any(|&own| own >= R::of(STEP_ABSURD))
@@ -534,6 +542,31 @@ impl<R: Real> Work<R> {
                 R::ONE
             }
         })
+    }
+
+    /// Keeps the final step of a solve out of what its rows kept it clear of. They hold for the step as it was solved, so a
+    /// part that goes farther can come into somebody. Any other step has one after it to mend that. Here a part goes past
+    /// its own length only as far as leaves each limit and pair it nears within [`MAY_PASS`].
+    fn stop_short(&self, parts: &Parts, shares: &mut [R; MEMBERS]) {
+        let count = self.figures.len();
+        if shares[..count].iter().all(|&share| share <= R::ONE) {
+            return;
+        }
+        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+        for (m, figure) in self.figures.iter().enumerate() {
+            motion[m] = motions(figure, &self.step[m], self.rows.carrying[m]);
+        }
+        let mut most = [R::of(RELAXATION[1]); MEMBERS];
+        for row in self.rows.list.iter().filter(|row| row.only_pushes) {
+            let most = &mut most[parts.part(row.members().trailing_zeros() as usize)];
+            let (room, nears) = (row.error + R::of(MAY_PASS), -row.push.change(&motion, &self.step));
+            if nears > R::ZERO && nears * *most > room {
+                *most = (room / nears).max(R::ONE);
+            }
+        }
+        for (m, share) in shares.iter_mut().enumerate().take(count) {
+            *share = share.min(most[parts.part(m)]);
+        }
     }
 
     /// Takes so much of each member's step, or as much as their part may. Nobody goes farther in a solve than their

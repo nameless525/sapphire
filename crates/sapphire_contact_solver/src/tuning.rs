@@ -146,6 +146,9 @@ pub(crate) const STEP_MOVE: f32 = 0.25;
 pub(crate) const STEP_TURN: f32 = 0.5;
 /// The least and the most a step is scaled by how the last two agreed.
 pub(crate) const RELAXATION: [f32; 2] = [0.2, 1.5];
+/// How far the final step of a solve may go past a limit or into somebody by going farther than it was solved for, in
+/// metres and in radians.
+pub(crate) const MAY_PASS: f32 = 0.001;
 /// A step longer than this isn't one, in metres or radians: the numbers have run away.
 pub(crate) const STEP_ABSURD: f32 = 1e3;
 

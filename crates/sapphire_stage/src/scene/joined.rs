@@ -7,6 +7,9 @@
 //! A hold lasts until somebody ends it. If a hand can't reach, it opens, waits and is tried again by itself, and
 //! [`Scene::hold_events`] says so. It's over, too, once one of its people falls, is stood somewhere else or is gone. As a
 //! run starts over or another zone opens every hold is over and nothing is said: whoever has a [`HoldKey`] forgets it there.
+//!
+//! **Whoever wants holds for a while has a [`HoldKeeper`],** and says with each frame which: it begins, ends and asks again,
+//! and answers how each stands.
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
@@ -18,9 +21,12 @@ use crate::bodies::{Joins, assert_settled};
 pub use sapphire_contact::Source;
 pub use sapphire_interaction::{Ending, HoldEvent, HoldKey, HoldNews};
 
+pub use self::keeper::{HoldKeeper, WantedHold, Wish, Wishes};
 pub use super::book::{BookFault, HANDSHAKE, HoldBook, HoldBookError};
 pub use crate::bodies::{HoldError, Never, NotNow};
 use crate::ragdolls::Blow;
+
+mod keeper;
 
 const ENDED_MIDWAY: &str = "a hold ended while others are listed or posed: end it between frames";
 

@@ -42,6 +42,7 @@ mod met;
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
 mod people;
 mod struck;
+mod wanted;
 
 const DOWN: Name = Name::new("down");
 /// The playing of that move by whoever is struck.

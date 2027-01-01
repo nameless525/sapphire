@@ -93,6 +93,15 @@ impl Default for Greeting {
 }
 
 impl Greeting {
+    /// Nobody has greeted anybody, and nobody holds them ([`HoldKeeper::forget`]). It keeps its keeper, as a fight starts
+    /// over in a step, which may not allocate.
+    pub(super) fn forget(&mut self) {
+        self.by = None;
+        self.hand = Hand::Waits(0);
+        self.is_torn = false;
+        self.keeper.forget();
+    }
+
     /// One that `greeter` has just offered.
     #[cfg(test)]
     pub(super) fn offered(greeter: Greeter) -> Self {

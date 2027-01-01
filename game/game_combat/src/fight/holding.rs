@@ -21,7 +21,6 @@ use sapphire_stage::scene::joined::{HoldKeeper, Source, WantedHold, Wish};
 use sapphire_timeline::{MAX_HOLD_PEOPLE, MAX_HOLDS_ON};
 
 use super::FightShow;
-use super::greeting::Greeting;
 use crate::LOG_TARGET;
 use crate::arena::ArenaActors;
 use crate::timeline::fighter_of_role;
@@ -74,7 +73,7 @@ impl FightShow {
     /// Every hold is over, as a run starts over or the fight is in another zone. Whoever greeted the player isn't there any
     /// more. A timeline that goes on has its people hold each other anew.
     pub(super) fn forget_hands(&mut self) {
-        self.greeting = Greeting::default();
+        self.greeting.forget();
         self.holding.keeper.forget();
     }
 
@@ -146,6 +145,7 @@ mod tests {
     use sapphire_stage::scene::joined::{Ending, HoldNews};
     use sapphire_timeline::{Timeline, TimelineDocument};
 
+    use super::super::greeting::Greeting;
     use super::super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting_on, graph, with_body};
     use super::*;
 
@@ -437,6 +437,21 @@ mod tests {
         two.frames(1.0);
         let Staged { scene, show, .. } = &mut two.stage;
         let ((), heap) = sapphire_core::alloc::count_in_scope(|| show.follow_hands(scene));
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(heap.allocations, 0);
+        }
+    }
+
+    /// A fight starts over within a step, which may not allocate.
+    #[test]
+    fn forgetting_hands_allocates_nothing() {
+        let clip = turning();
+        let mut two = Two::new(&clip);
+        two.stage.show.play_timeline(cooked(MEETING), Origin::default());
+        two.frames(1.0);
+        assert_eq!(two.wishes(), [Wish::On]);
+        let show = &mut two.stage.show;
+        let ((), heap) = sapphire_core::alloc::count_in_scope(|| show.forget_hands());
         if sapphire_core::alloc::PER_THREAD_COUNTS {
             assert_eq!(heap.allocations, 0);
         }

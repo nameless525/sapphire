@@ -1968,9 +1968,14 @@ fn a_fight_fades_its_fighters_near_the_eye() {
     assert_eq!(near(scene.character()), None, "the player fades by the scene's range");
     // Nothing near the eye at the start, so all three are whole.
     let packet = scene.frame_packet(1.0, Some((16, 9)));
-    assert_eq!(packet.main_view().expect("a view").foliage_fade, FOLIAGE_FADE, "and the leaves near it");
+    let view = packet.main_view().expect("a view");
+    assert_eq!(view.foliage_fade, FOLIAGE_FADE, "and the leaves near it");
+    assert_eq!(view.solid_fade, SOLID_FADE, "and what's solid");
+    let feet = view.feet.expect("the follow camera says whom it follows");
     assert_eq!(packet.characters.len(), 3);
     assert!(packet.characters.iter().all(|listed| listed.opacity == 1.0), "{:?}", packet.characters);
+    let player = scene.show.player_feet(1.0).expect("a fight has a player");
+    assert_eq!(feet, player.y, "a floor is measured from the player's feet");
 }
 
 /// The enemy stands beside the character in a shape of its own, and its blade lights as it does

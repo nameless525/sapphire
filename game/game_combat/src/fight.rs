@@ -123,6 +123,12 @@ pub const FIGHTER_FADE: ProximityFade = ProximityFade { start: 2.0, end: 0.5 };
 /// 2.3.1) and hides the fight. From 2 m to 0.5 m stopped the flashes but left the fight behind the leaves.
 pub const FOLIAGE_FADE: DepthFade = DepthFade { whole: 4.0, gone: 1.5 };
 
+/// How it fades the posts, lintels, walls and roofs the camera passes: whole 1.6 metres before the eye, gone 0.4 m
+/// before it. A gate's post half a metre off covers a quarter of a 10° field and more, and a camera that turns by it
+/// while the fight moves flashes (WCAG 2.3.1): the ward's garden and its market in the rain, seven transitions a
+/// second each where the limit is six. From 0.8 m to 0.3 m the market still did.
+pub const SOLID_FADE: DepthFade = DepthFade { whole: 1.6, gone: 0.4 };
+
 /// What the arena (`--arena`) stands on and how it's framed, around what the look-dev stage draws,
 /// and the enemy who fights there.
 pub struct Arena {
@@ -1118,6 +1124,8 @@ impl FightShow {
         scene.set_fade(Fade::Proximity(ProximityFade::default()));
         // And so do the leaves it backs into.
         scene.set_foliage_fade(FOLIAGE_FADE);
+        // And the posts and walls it passes.
+        scene.set_solid_fade(SOLID_FADE);
         let character = scene.character();
         scene.world_mut().entity_mut(character).remove::<Turntable>();
         let stock = WarriorStock { meshes: enemy, held: held.clone(), driver: None };

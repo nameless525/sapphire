@@ -351,6 +351,7 @@ impl Walk {
         let mut frame = Frame {
             changed: packet.instances.changed.len(),
             removed: packet.instances.removed.len(),
+            unfading: packet.instances.unfading.len(),
             lights: packet.lights.len(),
             uploads,
             grew,
@@ -422,6 +423,7 @@ impl Walk {
             let frame = self.frame();
             total.changed += frame.changed;
             total.removed += frame.removed;
+            total.unfading += frame.unfading;
             total.lights = frame.lights;
             let stats = self.scene.stream_stats().expect("a zone is open");
             if stats.pending == 0 && stats.loading == 0 {
@@ -429,6 +431,7 @@ impl Walk {
                 let last = self.frame();
                 total.changed += last.changed;
                 total.removed += last.removed;
+                total.unfading += last.unfading;
                 return total;
             }
             std::thread::sleep(Duration::from_micros(200));
@@ -441,6 +444,8 @@ impl Walk {
 struct Frame {
     changed: usize,
     removed: usize,
+    /// Those said to never fade near the eye.
+    unfading: usize,
     lights: usize,
     uploads: Duration,
     prepare: Duration,
@@ -1584,6 +1589,7 @@ fn a_cell_reaches_the_packet_as_instance_deltas_and_lights_and_leaves_the_same_w
     // The scene's own, the backdrop, and each cell's mesh and instances.
     assert_eq!(first.changed as u32, own as u32 + 1 + cells * (1 + SMALL.instances), "{stats:?}");
     assert_eq!(first.removed, 0);
+    assert_eq!(first.unfading, 1, "the backdrop alone never fades near the eye");
     assert_eq!(first.lights as u32, cells * SMALL.lights);
 
     // Far enough off the zone's other corner that only cells there are left, and those first ones gone.

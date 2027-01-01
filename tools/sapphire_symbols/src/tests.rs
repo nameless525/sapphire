@@ -267,8 +267,9 @@ FUNC 1030 d 0 start
     assert_eq!((sym.as_str(), unread), (expected, None));
 }
 
-/// A PDB doesn't say assembly's names are functions, and they're written all the same, or its code would go under the
-/// name before it. Data's aren't, and where two names are one address, the one that's said to be a function is kept.
+/// A PDB needn't say that assembly's names are functions, and they're written all the same, or its code would go under
+/// the name before it. Those in sections of data aren't, and where two names are one address, the one that's said to be
+/// a function is kept.
 #[test]
 fn a_pdbs_assembly_has_its_own_names() {
     let pdb = fixture("publics.pdb");

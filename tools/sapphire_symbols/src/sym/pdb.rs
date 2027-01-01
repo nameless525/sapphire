@@ -106,8 +106,8 @@ pub(super) fn read(path: &Path, module: &Module, dump: &mut Dump) -> anyhow::Res
         })
         .collect();
     let globals = pdb.global_symbols()?;
-    // Assembly's names aren't said to be functions, so a name is code's if it's where code is. One that is said to be
-    // goes first, since the first name at an address is the one kept.
+    // Assembly's names needn't be said to be functions, and ring's aren't, so a name is code's if it's where code is.
+    // One that is said to be goes first, since the first name at an address is the one kept.
     for function in [true, false] {
         let mut iter = globals.iter();
         while let Some(symbol) = iter.next()? {

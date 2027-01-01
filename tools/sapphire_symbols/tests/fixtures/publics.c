@@ -1,5 +1,5 @@
-/* Assembly's names in a PDB, which doesn't say they're functions, beside one it says is and data's. What `publics.exe`
-   and `publics.pdb` were made from:
+/* Names of assembly in a PDB that doesn't say they're functions, beside one it says is and data's. What `publics.exe`
+   and `publics.pdb` were made from, with Apple's clang 17.0.0 and LLD 23.1.4:
 
      clang --target=x86_64-pc-windows-msvc -O2 -g -gcodeview -gno-codeview-command-line -fno-ident \
        -fdebug-compilation-dir=. -c publics.c -o publics.obj

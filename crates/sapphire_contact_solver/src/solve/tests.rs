@@ -77,7 +77,7 @@ fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
-        work.go(0, &[Began::default(); MEMBERS], &mut ended, &mut went).expect("a step");
+        work.go(0, false, &[Began::default(); MEMBERS], &mut ended, &mut went).expect("a step");
         assert!(ended.gave_up == 0, "{ended:?}");
     }
     longest(work, SETTLED_ARM)
@@ -409,6 +409,42 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     work.step = scaled(-long);
     let back = work.relaxation(&parts)[0];
     assert!((back - 0.25).abs() < 1e-6, "{back}");
+}
+
+/// The final step goes past its own length as far as any other where nobody is near, and elsewhere only as far as leaves
+/// every limit and pair it nears within what it may pass.
+#[test]
+fn a_final_step_stops_at_what_it_would_pass() {
+    let (mut whole, mut stopped) = (0, 0);
+    let scenes = (0..40).map(|seed| heap(&mut Dice(seed), 3, 0.9, 0.1)).chain([handshake(0.75, 1.0)]);
+    for scene in scenes {
+        let mut work = after(&scene, 1);
+        work.list();
+        work.set_out();
+        if work.press() != 0 {
+            continue;
+        }
+        let parts = Parts::of(&work.rows.list);
+        let most = f64::from(RELAXATION[1]);
+        let mut shares = [most; MEMBERS];
+        work.stop_short(&parts, &mut shares);
+        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+        for (m, figure) in work.figures.iter().enumerate() {
+            motion[m] = motions(figure, &work.step[m], work.rows.carrying[m]);
+        }
+        for row in work.rows.list.iter().filter(|row| row.only_pushes) {
+            let share = shares[row.members().trailing_zeros() as usize];
+            let change = row.push.change(&motion, &work.step);
+            // What the whole step passes already isn't made worse, and what it leaves isn't asked to stop.
+            let least = (row.error + change).min(-f64::from(MAY_PASS));
+            assert!((1.0..=most).contains(&share), "{share}");
+            assert!(row.error + change * share > least - 1e-9, "{} by {change} at {share}", row.error);
+        }
+        for &share in &shares[..work.figures.len()] {
+            *if share == most { &mut whole } else { &mut stopped } += 1;
+        }
+    }
+    assert!(whole > 0 && stopped > 0, "{whole} went on and {stopped} were stopped");
 }
 
 /// `scene` as `after` has it, with room for so many rows and for any matrix.

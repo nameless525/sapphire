@@ -252,8 +252,8 @@ fn a_solve_that_has_spent_its_work_takes_fewer_steps() {
 }
 
 /// Five who each hold both neighbours' shoulders, 66 to 88 cm apart, keep out of each other from tick to tick in their
-/// room. Four steps a tick are few for them, so once in some hundred ticks somebody is a few millimetres deep, and over a
-/// centimetre for a single tick at a time. With a matrix of 5,400 numbers they aren't kept apart: 290 ticks are over 10 mm, up to 10 in a row.
+/// room. Four steps a tick are few for them, so once in some hundred ticks somebody is a few millimetres deep, and never a
+/// centimetre. With a matrix of 5,400 numbers they weren't kept apart: 290 ticks were over 10 mm, up to 10 in a row.
 #[test]
 fn five_who_hold_each_other_keep_apart() {
     let mut bench = Bench::with(Room::SIX);
@@ -263,7 +263,7 @@ fn five_who_hold_each_other_keep_apart() {
         for hand in scene.goals.iter_mut().filter(|goal| goal.kind == ContactKind::Touch) {
             (hand.kind, hand.flags, hand.slide) = (ContactKind::Grip, ContactFlags::ALIGN_NORMAL, 0.0);
         }
-        let (mut starts, mut was_deep) = (Vec::new(), false);
+        let mut starts = Vec::new();
         for tick in 0..120 {
             let mut now = Scene { starts, ..playing(&scene, tick) };
             let report = bench.tick(&mut now, 4);
@@ -272,19 +272,12 @@ fn five_who_hold_each_other_keep_apart() {
                 *count += usize::from(report.deepest > most);
             }
             deepest = deepest.max(report.deepest);
-            let is_deep = report.deepest > 0.01;
-            assert!(!(was_deep && is_deep), "{apart}, {tick}: {report:?}");
-            was_deep = is_deep;
             starts = now.starts;
         }
     }
-    // Which tick it is and how deep are chance, so few ticks say little of the most. These 1,440 have 10, 6 and 17 mm, and
-    // had 5, 1 and 10 while an arm gave no more than its pose weights say. But over 9,600 it's 48, 14 and 21 mm, and was 47,
-    // 11 and 21 then.
-    assert!(
-        deep[0] <= 20 && deep[1] <= 8 && deepest < 0.02,
-        "{deep:?} over 5 and 10 mm, {deepest} m at most"
-    );
+    // Which tick it is and how deep are chance. These 1,440 have 3 ticks over 5 mm and 5.5 mm at most, and 9,600 have 12 and
+    // 8.8 mm. While the final step went as far past its own length as any other, these had 10 and 17 mm.
+    assert!(deep[0] <= 6 && deep[1] == 0, "{deep:?} over 5 and 10 mm, {deepest} m at most");
 }
 
 /// With no room for every pair the list goes less far than a cold start's step. What goes farther than it is looked at all

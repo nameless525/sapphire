@@ -179,7 +179,7 @@ Duration and critical path are in working days. Direct effort, coordination and 
 | H | 4 | 25.5 | 25.5 | 42.0 | 2.5 | 44.5 | 102.0 |
 | **Total** | 8/30/4 | **200** | 200 | 3,302.0 | 19.5 | **3,321.5** | 4,633.0 |
 
-Booking each engineer from first to last assignment requires **3,675.0 person-days**, including 353.5 days of gaps. With reliable handovers, this frees 958.0 person-days of capacity relative to full-stage bookings.
+Booking each engineer from first to last assignment requires **3,652.5 person-days**, including 331.0 days of gaps. With reliable handovers, this frees 980.5 person-days of capacity relative to full-stage bookings.
 
 Reserve six character and physics engineers, one Studio and operations engineer and one qualified in both for A. In B1–S use seven engineers qualified in character physics and rendering, nine in rendering and living world, eight in living world and gameplay, two in gameplay and Studio and four in Studio and character physics. Book four physics engineers for H relative to actual S sign-off. Verify individual skills, equipment and availability against [the roster](m7-acceleration.md).
 
@@ -187,7 +187,7 @@ Reserve six character and physics engineers, one Studio and operations engineer 
 
 **Active budget.** Fund all 75 interfaces from their parents, including 1.5 days for `Q7.first_pair` and half a day for each other interface. Keep a lead through verification on each of the 28 [split packages](m7-delivery.md). The 39 helper assignments add 19.5 owner-days of coordination at 0.5 day each. Engineering therefore needs **3,321.5 owner-days** plus a 20% reserve of 664.3, or **3,985.8 owner-days** in total. Budget production and independent review staff separately. Verify every merge on the same revision before accepting the parent.
 
-**Campaign production.** Prepare the team at D0. Start work only after signed `S107.Q` evidence from LC0, ED7 and GK0 together, earliest day 103.5. This local gate permits production before the ordered Q receipt on day 132.5. Require pilot evidence, deliveries at +6, +10, +15 and +19 working days, downstream completion by +23 and all eleven days of locale review. Admit LC8 only after the complete approved delivery, earliest day 137.5. Recheck all dependent translations, recordings and tests after changes. See [production assumptions and fallbacks](m7-acceleration.md).
+**Campaign production.** Prepare the team at D0. Start work only after signed `S107.Q` evidence from LC0, ED7 and GK0 together, earliest day 103.5. This local gate permits production before the ordered Q receipt on day 130. Require pilot evidence, deliveries at +6, +10, +15 and +19 working days, downstream completion by +23 and all eleven days of locale review. Admit LC8 only after the complete approved delivery, earliest day 137.5. Recheck all dependent translations, recordings and tests after changes. See [production assumptions and fallbacks](m7-acceleration.md).
 
 <a id="phase-readiness"></a>
 ### Active phase receipts
@@ -199,20 +199,20 @@ Integration marks the last finish in each phase. The earliest receipt waits for 
 | M7-A | 121.5 | 4.5 | 126.0 | 32 | 32 | — |
 | M7-B1 | 288.5 | 0.5 | 289.0 | 101.5 | 101.5 | — |
 | M7-B2 | 63.0 | 0.0 | 63.0 | 106.5 | 106.5 | — |
-| M7-C | 89.0 | 1.0 | 90.0 | 109 | 109 | — |
-| M7-D | 111.5 | 0.5 | 112.0 | 103 | 109 | — |
-| M7-E | 105.5 | 1.5 | 107.0 | 108 | 109 | — |
-| M7-F | 98.5 | 1.0 | 99.5 | 110 | 110 | V1 |
-| M7-G | 90.0 | 1.0 | 91.0 | 100.5 | 110 | — |
-| M7-I | 50.0 | 1.0 | 51.0 | 112 | 112 | — |
-| M7-J | 63.0 | 0.0 | 63.0 | 114 | 114 | — |
-| M7-K | 68.0 | 0.0 | 68.0 | 117 | 117 | — |
-| M7-L | 56.5 | 0.5 | 57.0 | 120.5 | 120.5 | V2 |
-| M7-M | 44.5 | 0.0 | 44.5 | 123.5 | 123.5 | — |
-| M7-N | 41.5 | 0.0 | 41.5 | 125 | 125 | — |
-| M7-O | 62.5 | 1.0 | 63.5 | 106 | 125 | — |
-| M7-P | 47.5 | 0.5 | 48.0 | 115 | 125 | V3 |
-| M7-Q | 433.5 | 2.0 | 435.5 | 132.5 | 132.5 | — |
+| M7-C | 89.0 | 1.0 | 90.0 | 107 | 107 | — |
+| M7-D | 111.5 | 0.5 | 112.0 | 100.5 | 107 | — |
+| M7-E | 105.5 | 1.5 | 107.0 | 108 | 108 | — |
+| M7-F | 98.5 | 1.0 | 99.5 | 108 | 108 | V1 |
+| M7-G | 90.0 | 1.0 | 91.0 | 100.5 | 108 | — |
+| M7-I | 50.0 | 1.0 | 51.0 | 106.5 | 108 | — |
+| M7-J | 63.0 | 0.0 | 63.0 | 107 | 108 | — |
+| M7-K | 68.0 | 0.0 | 68.0 | 110.5 | 110.5 | — |
+| M7-L | 56.5 | 0.5 | 57.0 | 114 | 114 | V2 |
+| M7-M | 44.5 | 0.0 | 44.5 | 112.5 | 114 | — |
+| M7-N | 41.5 | 0.0 | 41.5 | 114.5 | 114.5 | — |
+| M7-O | 62.5 | 1.0 | 63.5 | 106.5 | 114.5 | — |
+| M7-P | 47.5 | 0.5 | 48.0 | 115 | 115 | V3 |
+| M7-Q | 433.5 | 2.0 | 435.5 | 130 | 130 | — |
 | M7-R | 1,147.0 | 1.0 | 1,148.0 | 164 | 164 | — |
 | M7-S | 278.5 | 1.0 | 279.5 | 174.5 | 174.5 | V4 |
 | M7-H | 42.0 | 2.5 | 44.5 | 200 | 200 | — |

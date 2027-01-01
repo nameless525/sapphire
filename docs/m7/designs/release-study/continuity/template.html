@@ -30,7 +30,7 @@ summary{cursor:pointer;font-weight:620}details{margin-top:12px}details p{margin:
 </style></head><body><main>
 <header><div class="cap">Sapphire &nbsp; / &nbsp; M7 release research &nbsp; / &nbsp; No approvals</div>
 <h1>The Continuity studies</h1>
-<p>Explore release timing with all three 300-hour histories intact. Ten hours a week remains the default. The historical 83.4–85.4-week comparison assumes approval for twenty. The current 8/30/4 plan uses 34 days of production and 12 / 28 daily readers.</p>
+<p>Explore release timing with all three 300-hour histories intact. Ten hours a week remains the default. The historical 82–84-week comparison assumes approval for twenty. The current 8/30/4 plan uses 34 days of production and 12 / 28 daily readers.</p>
 <nav aria-label="Examples" id="presets"></nav></header>
 <div class="grid"><aside><section><h2>Assumptions</h2>
 <label>Content delivery<select id="prod"></select></label>
@@ -44,7 +44,7 @@ summary{cursor:pointer;font-weight:620}details{margin-top:12px}details p{margin:
 </section></aside>
 <div><section aria-live="polite">
 <div class="banner"><div><span class="cap">Comparison · weeks from M6</span><div class="num" id="result"></div></div>
-<div><span class="cap">vs 83.4–85.4</span><div class="num" id="delta"></div></div>
+<div><span class="cap">vs 82.0–84.0</span><div class="num" id="delta"></div></div>
 <div class="wide" id="context"></div></div></section>
 <section><h2>Where the weeks go</h2><div id="bars"></div>
 <small>Bars use seven-day recall and the same scale. Fourteen days adds a week per wave. No uncovered waits enter these bars.</small></section>
@@ -85,7 +85,7 @@ function update(){
  const {engineering:e,production:c}=data.cases.find(t=>t.production.days===p);
  samples.forEach((a,i)=>el('presets').children[i].setAttribute('aria-pressed',!m&&a[1]===p&&a[2]===r&&a[3]===h));
  const range=(v,n=1)=>v.map(t=>t.toFixed(n)).join('–');
- put('result',range(z.release));const diff=+(83.4-z.release[0]).toFixed(1);
+ put('result',range(z.release));const diff=+(82-z.release[0]).toFixed(1);
  put('delta',!diff?'Even':Math.abs(diff).toFixed(1)+' '+(diff>0?'saved':'longer'));
  put('context',h+' h/week  ·  '+z.play_weeks+' play weeks per wave  ·  '+p+' production days  ·  '+el('roster').selectedOptions[0].text+'  ·  '+(m?'Revised phase order':'Current phase order'));
  put('notice',[(h===10?'Keep the registered ten-hour cap.':h<=25?'Requires independent approval of this exact pace before lock.':'Outside the plan. A separate protocol and full-duration evidence are required.'),m?'The current order rejects early L32. Full H recertification still applies.':'',r!=='expanded'?'This roster is a comparison.':'' ,p!==34?'Alternative engineering plan. Rebook all affected work.':'Require pilot evidence before relying on 34 days.',p===27?'Two batches ship together. Art exceeds the current batch limit.':''].filter(Boolean).join(' '));
@@ -94,7 +94,7 @@ function update(){
  put('bench','Review days in order are '+d.join(' / ')+'. Keep two full reads of every human history after joint admission.');
  const bars=el('bars');bars.replaceChildren();
  const colors=['#284e68','#0d8076','#c88c33','#855780'];
- for(const [label,parts] of [['20 h reference',[46.4,30,5,2]],['Selection',[z.pre_S+(m?1:5.1),2*z.play_weeks,d.reduce((a,b)=>a+b)/5,2]]]){
+ for(const [label,parts] of [['20 h reference',[45,30,5,2]],['Selection',[z.pre_S+(m?1:5.1),2*z.play_weeks,d.reduce((a,b)=>a+b)/5,2]]]){
  let top=document.createElement('div');top.className='head';let b=document.createElement('b'),v=document.createElement('span');b.textContent=label;v.textContent=parts.reduce((x,y)=>x+y).toFixed(1)+' weeks';top.append(b,v);bars.appendChild(top);
  let bar=document.createElement('div'),key=document.createElement('div');bar.className='track';bar.setAttribute('aria-hidden','true');key.className='key';
  parts.forEach((val,j)=>{let block=document.createElement('div'),k=document.createElement('span');block.style.width=(100*val/114)+'%';block.style.background=colors[j];bar.appendChild(block);k.style.setProperty('--c',colors[j]);k.textContent=['Engineering','Play','Review','Recall'][j]+' '+(+val.toFixed(1));key.appendChild(k)});bars.append(bar,key)}

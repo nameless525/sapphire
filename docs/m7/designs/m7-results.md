@@ -8,7 +8,7 @@
 
 **Inspect a consequence.** Begin with [the interrupted delivery](m7-afternoon.html). Use [the study guide](m7-valley.md) to compare 8,192 winters, an altered street law, a late warning and a forty-year transport continuation. Compare [current native measurements](m7-kernel-evidence.md) separately from the older fixed-cost ledger. The examples test what a visitor can observe, what another person can decide and what an author can prove.
 
-The [implementation register](m7-integration.md) connects the research to the actual package and acceptance rows. Start with [one visit](m7-campaign.md#research-visits) for a worked route across the five pillars. The [revised estimates](m7-estimates.md) add 720 owner-days of implementation and 586 of verification across 294 packages. The other 117 retain their previous estimates. Direct effort rises from 2,008 to **3,314 owner-days**. In the [8/30/4 delivery plan](m7-delivery.md), 41 helper assignments in 30 packages add 20.5 days for coordination. Engineering totals **3,334.5 owner-days**, or **4,001.4** with the 20% reserve.
+The [implementation register](m7-integration.md) connects the research to the actual package and acceptance rows. Start with [one visit](m7-campaign.md#research-visits) for a worked route across the five pillars. The [revised estimates](m7-estimates.md) add 712.5 owner-days of implementation and 581.5 of verification across 289 packages. The other 122 retain their previous estimates. Direct effort rises from 2,007.5 to **3,301.5 owner-days**. In the [8/30/4 delivery plan](m7-delivery.md), 39 helper assignments in 28 packages add 19.5 days for coordination. Engineering totals **3,321 owner-days**, or **3,985.2** with the 20% reserve.
 
 ## What changed
 
@@ -78,31 +78,31 @@ Prove source rights, initialization, traffic, retirement and physical allocation
 
 ## Schedule and evidence
 
-The [active schedule](m7-delivery.md) takes **206 working days (41.2 weeks)** from verified M6 handoff, excluding qualification waits. Full-stage bookings reserve 4,681 engineering person-days. The separate [34-day production schedule](m7-acceleration.md#deliver-content-in-parallel) starts after the joint LC0, ED7 and GK0 signature at S107.Q, earliest day 109.5. With signed content at day 143.5, LC8 and LC9 can finish just as AK20 completes. A delay here moves S. Verify actual specialists, devices and handoff times.
+The [active schedule](m7-delivery.md) takes **200 working days (40 weeks)** from verified M6 handoff, excluding qualification waits. Full-stage bookings reserve 4,633 engineering person-days. The separate [34-day production schedule](m7-acceleration.md#deliver-content-in-parallel) starts after the joint LC0, ED7 and GK0 signature at S107.Q, earliest day 103.5. With signed content at day 137.5, LC8 and LC9 can finish just as AK20 completes. A delay here moves S. Verify actual specialists, devices and handoff times.
 
 | Stage | Engineers | Working days | Next gate |
 |---|---:|---:|---|
-| A | 8 | 38 | Obtain `A.receipt` on desktop and physical phones. |
-| B1–S | 30 | 142.5 | Reach V1–V4 on days 107, 114.5, 114.5 and 180.5 before evidence waits. |
+| A | 8 | 32 | Obtain `A.receipt` on desktop and physical phones. |
+| B1–S | 30 | 142.5 | Reach V1–V4 on days 111, 112, 112 and 174.5 before evidence waits. |
 | H | 4 | 25.5 | Start after S sign-off. Seal the final candidate after L36. |
 
-The graph retains 2,714 unique scheduling edges and 75 early interfaces. Separately, 122 declared links from 46 M6 inputs reach 75 packages or interfaces directly. Another 194 links cover 75 additional source rows.
+The graph retains 2,709 unique scheduling edges and 75 early interfaces. Separately, 122 declared links from 46 M6 inputs reach 75 packages or interfaces directly. Another 194 links cover 75 additional source rows.
 
-**Five-owner comparison.** On the [unsplit package graph](m7-schedule.md#workload-and-timing), the unlimited-staff path takes 238 days when parents carry interface work and 239.5 days with fixed interface prices.
+**Five-owner comparison.** On the [unsplit package graph](m7-schedule.md#workload-and-timing), the unlimited-staff path takes 232.5 days when parents carry interface work and 233 days with fixed interface prices.
 
 | Five interchangeable owners, half-day starts | Engineering duration |
 |---|---|
-| Parent estimates | 704 days (140.8 weeks), half a day above the 703.5-day lower bound. R receipt on day 663.5. |
-| [Priced interfaces](m7-schedule.md#priced-interfaces) move 41 days from parents | 705.5 days (141.1 weeks), half a day above the 705-day lower bound. R receipt on day 664. |
-| [Alternative allocation](tools/test_m7_positive_split.py) moves 42 days from parents | 703.5 days (140.7 weeks) with every interface priced, half a day above the lower bound. R receipt on day 663.5. |
+| Parent estimates | 703 days (140.6 weeks), on the 703-day lower bound. R receipt on day 663.5. |
+| [Priced interfaces](m7-schedule.md#priced-interfaces) move 38.5 days from parents | 704 days (140.8 weeks), on the 704-day lower bound. R receipt on day 663.5. |
+| [Alternative allocation](tools/test_m7_positive_split.py) moves 39 days from parents | 703.5 days (140.7 weeks) with every interface priced, which is the lower bound across such splits. R receipt on day 663.5. |
 
 **Before L32**, complete all non-H work and obtain signed S108 rehearsals for both arms and signed S125. At each stage sign S125 after both S108 decisions and independent animation review. Use a fresh final cohort on the release candidate after L36. [Recheck affected evidence](m7-campaign.md#qualification) when the build, signatures or campaign lock change.
 
 **Reserve the [S108 review team](m7-qualification.md) separately.** At four hours per working day, script review takes 12 readers for two days in S and 24 for one day in H. After each wave’s last recall and joint admission, reserve 12 readers for four days in S and 28 for six days in H. Keep 1,056 hours for 1,012 hours of work plus 224 hours of separate cover. Choosing the [weekly fallback](m7-integrated-review.md#assign-the-readers) before dispatch adds 0.8 week for S and 1.6 for H.
 
-At **ten active hours per player per week**, 13 working days of review plus 62–64 weeks of play and recall bring the projection to **105.8–107.8 weeks from handoff**. The [comparison](release-study/continuity/README.md) saves five weeks in engineering and 2.4 in review while retaining 58 participants and 4,237 active play hours. The range varies only the 7–14 day recall delay. Add script execution, validation, enrollment, animation review, signatures, repeats and any other work that delays a gate.
+At **ten active hours per player per week**, 13 working days of review plus 62–64 weeks of play and recall bring the projection to **104.6–106.6 weeks from handoff**. The [comparison](release-study/continuity/README.md) saves five weeks in engineering and 2.4 in review while retaining 58 participants and 4,237 active play hours. The range varies only the 7–14 day recall delay. Add script execution, validation, enrollment, animation review, signatures, repeats and any other work that delays a gate.
 
-**Validate 15 hours first** for the one S and two H Continuity players (85.8–87.8 weeks). At 20 hours the projection is 75.8–77.8 weeks. Compare four starts Monday–Saturday at 24 hours (71.8–73.8 weeks) with five Monday–Friday at 25 (69.8–71.8 weeks). Keep the other 55 at ten or fewer. Each faster [calendar](m7-integrated-review.md#book-the-human-trials) requires independent evidence and approval before recruitment and the common lock. Otherwise keep ten. No staffing or study result is implied by these dates.
+**Validate 15 hours first** for the one S and two H Continuity players (84.6–86.6 weeks). At 20 hours the projection is 74.6–76.6 weeks. Compare four starts Monday–Saturday at 24 hours (70.6–72.6 weeks) with five Monday–Friday at 25 (68.6–70.6 weeks). Keep the other 55 at ten or fewer. Each faster [calendar](m7-integrated-review.md#book-the-human-trials) requires independent evidence and approval before recruitment and the common lock. Otherwise keep ten. No staffing or study result is implied by these dates.
 
 ## Optimization evidence
 

@@ -723,11 +723,23 @@ fn warrior_subject(sizes: enemy::Sizes, position: Vec3) -> Subject {
 /// How high the character's eyes stand over its feet, in metres: what the warrior looks at.
 pub(crate) const PLAYER_EYES: f32 = 1.5;
 
+/// Farther than this from one frame to the next, in metres, nobody has walked: a run at 7 m/s comes to half of it at 30 fps.
+const ELSEWHERE: f32 = 0.5;
+
+/// The cosine of how far somebody turns at most between two frames: 60°.
+const TURNED: f32 = 0.5;
+
+/// Whether whoever was drawn at `before` and is at `after` in the next frame has been put there, and didn't go.
+fn is_elsewhere(before: &Mat4, after: &Mat4) -> bool {
+    let [from, to] = [before, after].map(|root| root.z_axis.truncate().normalize_or_zero());
+    before.w_axis.distance_squared(after.w_axis) > ELSEWHERE * ELSEWHERE || from.dot(to) < TURNED
+}
+
 /// What a fighter's graph hears from the steps between one frame and the next.
 #[derive(Clone, Copy, Debug, Default)]
 struct FighterSignals {
     locomotion: LocomotionSamples,
-    /// A new fight stood it where it stands since the last frame.
+    /// A new fight or a timeline stood it where it stands since the last frame.
     cut: bool,
     /// The latest hits it took, latest first, on its graph's clock as each was heard (M6 A8): what side each
     /// came from, for the move it started, and its push, for the graph's impact. Presentation's alone: its
@@ -1621,8 +1633,23 @@ impl ArenaActors {
         };
     }
 
-    pub(crate) fn stage_at(&mut self, fighter: usize, placed: Option<sapphire_sequencer::Placed>) {
+    /// Has `fighter` stand where a timeline places it in this frame, drawn `alpha` of the way between its last two steps, or
+    /// with none where the simulation has it. If that's somewhere else at once, as a timeline may begin, end or cut from one
+    /// place to another, its graph cuts there too, and whoever holds it lets go.
+    pub(crate) fn stage_at(
+        &mut self,
+        fighter: usize,
+        placed: Option<sapphire_sequencer::Placed>,
+        alpha: f32,
+    ) {
+        if self.fighters[fighter].staged == placed {
+            return;
+        }
+        let before = self.drawn(fighter, alpha);
         self.fighters[fighter].staged = placed;
+        if is_elsewhere(&before, &self.drawn(fighter, alpha)) {
+            self.fighters[fighter].signals.cut = true;
+        }
     }
 
     /// The place of `actor`, if it's on the stage.
@@ -2370,10 +2397,32 @@ mod tests {
         let pond = Vec3::new(40.0, -0.4, 0.0);
         let surface_over = |feet: Vec3| (feet.distance(pond) < 5.0).then_some(0.0);
         assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(None), stands)));
-        actors.stage_at(0, Some(sapphire_sequencer::Placed { position: pond, yaw: 0.0 }));
+        actors.stage_at(0, Some(sapphire_sequencer::Placed { position: pond, yaw: 0.0 }), 1.0);
         assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(Some(0.0)), pond)));
-        actors.stage_at(0, None);
+        actors.stage_at(0, None, 1.0);
         assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(None), stands)));
+    }
+
+    /// Where a timeline puts a fighter as it begins, ends or cuts is a cut of its graph if it's elsewhere, and none if it's
+    /// where they stand, or as far as they'd walk in a frame.
+    #[test]
+    fn a_fighter_who_is_staged_elsewhere_cuts() {
+        let (mut actors, _, mut sim, cast) = fight();
+        step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        let cuts = |actors: &mut ArenaActors, staged: Option<(Vec3, f32)>| {
+            actors.graph_input(0, 1.0).expect("a fight");
+            let placed = staged.map(|(position, yaw)| sapphire_sequencer::Placed { position, yaw });
+            actors.stage_at(0, placed, 1.0);
+            actors.graph_input(0, 1.0).expect("a fight").cut
+        };
+        let (_, turn, at) = actors.drawn(0, 1.0).to_scale_rotation_translation();
+        let yaw = turn.to_euler(sapphire_math::EulerRot::YXZ).0;
+        assert!(!cuts(&mut actors, Some((at, yaw))), "it begins where they stand");
+        assert!(!cuts(&mut actors, Some((at + Vec3::X * 0.24, yaw + 0.3))), "they walk");
+        assert!(cuts(&mut actors, Some((at + Vec3::X * 3.0, yaw))), "it jumps");
+        assert!(!cuts(&mut actors, Some((at + Vec3::X * 3.0, yaw))), "once");
+        assert!(cuts(&mut actors, Some((at + Vec3::X * 3.0, yaw + 2.0))), "they face elsewhere at once");
+        assert!(cuts(&mut actors, None), "it ends, and they're where the fight has them");
     }
 
     #[test]

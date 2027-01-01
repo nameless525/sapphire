@@ -1674,7 +1674,7 @@ impl FightShow {
                     .as_ref()
                     .and_then(|show| show.cue_of_fighter(fighter, arena))
                     .and_then(|cue| cue.placed);
-                arena.stage_at(fighter, mark);
+                arena.stage_at(fighter, mark, alpha);
                 if let Some(Some(fixed)) = self.fixed_fighters.get_mut(fighter) {
                     fixed.renderer.stage_at(mark.map(|_| arena.drawn(fighter, alpha)));
                 }

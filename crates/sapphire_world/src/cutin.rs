@@ -614,6 +614,28 @@ mod tests {
         assert_eq!(CutInLibrary::from_ron(&written).expect("reads back"), library);
     }
 
+    /// A shipped panel goes where it stands: its picture never slides over the frame, so each point goes from the panel
+    /// to the world once, and the flash limiter's one flash for a panel is what it makes. Slid off, a pale figure and
+    /// then a dark ground passed over one field in turn.
+    #[test]
+    fn a_shipped_panel_leaves_without_sliding_its_picture_over_the_frame() {
+        let viewport = [1000.0, 500.0];
+        for cutin in CutInLibrary::default_cutins().cutins() {
+            let panel = &cutin.panel;
+            let held = panel.quad(panel.enter.seconds + 0.5 * panel.hold, false, viewport).expect("held");
+            for part in 1..20 {
+                let seconds = panel.enter.seconds + panel.hold + panel.exit.seconds * part as f32 / 20.0;
+                let Some(going) = panel.quad(seconds, false, viewport) else { continue };
+                assert_eq!(
+                    (going.origin, going.uv, going.clip),
+                    (held.origin, held.uv, held.clip),
+                    "{}",
+                    cutin.name
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_kind_s_own_wins_over_anyone_s() {
         let library = CutInLibrary::default_cutins();

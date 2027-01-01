@@ -9,14 +9,16 @@
 //! - **The bodies of a group,** in one [`Figure`] of the physics crate, from a blow until everybody's home.
 //! - **Who feels a blow:** whoever is struck, whoever holds them or is held by them, and so on. Nobody goes through anybody
 //!   else either, and that's all: they stay with their pose to the bit.
+//! - **What holds them up on the way:** the walls and furniture that the tick names ([`Tick::ground`]). A part that the pose
+//!   has in place goes through them, as the pose does.
 //! - **How they come back.** A part is turned to its pose by its segment's own strength, and the whole person goes home at
 //!   2.5 Hz.
 //! - **What that adds** to each one's pose, as of the last two ticks ([`Response::pushed`]).
 //!
 //! # Does not own
 //!
-//! - **The pose without a push,** which contacts there are, and what's drawn: the group's. It hands both of its last poses
-//!   over tick by tick, and what's drawn never comes back as a pose to follow.
+//! - **The pose without a push,** which contacts there are, what stands around, and what's drawn: the group's. It hands both
+//!   of its last poses over tick by tick, and what's drawn never comes back as a pose to follow.
 //! - **What a segment weighs, how strong it is and how far it bends:** the [`Body`]'s. What a hit is worth as a [`Blow`]: the
 //!   game's.
 //!
@@ -27,7 +29,8 @@
 //! 1. *The pose moves on,* to where it is as the tick ends. Bodies that can't follow a jump go, and what they had added fades.
 //! 2. *What the pose has in each other the bodies don't have.* An answer lets flesh give, and bodies as thick as the skin would
 //!    push each other out of an embrace. So the thicker of two people's capsules is thinner by what they overlap, and two parts
-//!    of one's own don't meet once they did. Neither changes back until everybody's home (`press`).
+//!    of one's own don't meet once they did. Neither changes back until everybody's home (`press`). Nor do they have what the
+//!    pose has in a wall (`walls`).
 //! 3. *Who holds whom* has a joint for it ([`Tie`]), where the pose has the hand and turned as it has it, give or take 10°. So
 //!    nothing tugs at what the pose has open. A hand doesn't meet what it's on, and one that grips an arm none of that arm, nor
 //!    does its forearm. The arms of two hands that hold each other do meet.
@@ -52,8 +55,7 @@
 //!
 //! # Not built yet
 //!
-//! Nothing that stands around is in anybody's way: a group has none of it to hand over. No grip says how hard it's pulled, and
-//! nobody goes limp.
+//! No grip says how hard it's pulled, and nobody goes limp.
 
 #![forbid(unsafe_code)]
 
@@ -63,6 +65,7 @@ mod grip;
 mod person;
 mod press;
 mod rig;
+mod walls;
 
 /// A plain body with no neck and no clavicles of its own.
 #[cfg(test)]
@@ -75,6 +78,8 @@ use sapphire_body::{Blow, Body, Frame, Offset, SegmentId, Segments};
 use sapphire_contact::MemberKey;
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_nlerp;
+/// Something that stands around, in the space that the tick is in.
+pub use sapphire_physics::dynamics::GroundPiece;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureError, FigureRoom, FigureStep, Joint, Led, Part, PartShape, PartState,
     reach_for,
@@ -85,6 +90,7 @@ pub use grip::{MAX_TIES, Tie};
 use person::Person;
 use press::{Pairs, Skin};
 use rig::{PARTS, PELVIS};
+use walls::Walls;
 
 /// A pose: a frame a segment under its parent's, and the pelvis's in the space that the tick is in.
 pub(crate) type Pose = [Frame; SegmentId::COUNT];
@@ -101,6 +107,9 @@ const MAX_SPIN: f32 = 47.0;
 const MEETS: usize = 64;
 /// How many capsules somebody has at most: the chest's two and one for each other part.
 const SKINS: usize = PARTS + 1;
+
+/// The most of what stands around that a tick takes.
+pub const MAX_GROUND: usize = 16;
 
 /// Somebody in the tick.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +159,10 @@ pub struct Tick<'a> {
     pub members: &'a [Option<Member<'a>>; MemberKey::SLOTS],
     /// Who has whom, at most [`MAX_TIES`]. What's past them isn't held.
     pub ties: &'a [Tie],
+    /// What stands around: walls, furniture and heavy props, in the tick's space, at most [`MAX_GROUND`]. Give each the place
+    /// that it had in the last tick. Nobody is in a box, a ball, a capsule or a plane for what the pose has in it, and they
+    /// don't go in deeper.
+    pub ground: &'a [GroundPiece],
 }
 
 impl Tick<'_> {
@@ -180,6 +193,7 @@ pub struct Response {
     /// Those who come in a tick.
     new: Vec<[Option<PartState>; PARTS]>,
     led: Vec<Led>,
+    walls: Walls,
     /// Where all of them lie for the figure to tell who overlaps: nobody, as [`Self::apart`] says who doesn't meet.
     rest: Vec<[PartState; PARTS]>,
     origin: Vec3,
@@ -217,6 +231,7 @@ impl Response {
             states: rest.clone(),
             new: vec![[None; PARTS]; members],
             led: Vec::with_capacity(count),
+            walls: Walls::new(),
             rest,
             origin: Vec3::ZERO,
             epoch: 0,
@@ -266,7 +281,7 @@ impl Response {
         }
         self.gather(tick);
         self.grips.settle(tick.ties(), &self.people, self.states.as_flattened(), &mut self.apart);
-        self.make_room();
+        self.make_room(tick.ground);
         let is_good = self.seat() && self.solve(tick);
         self.end(tick, is_good);
     }
@@ -341,14 +356,25 @@ impl Response {
         }
     }
 
-    /// Takes away what the pose has in each other as the tick ends.
-    fn make_room(&mut self) {
+    /// Takes away what the pose has in each other as the tick ends, and in what stands around.
+    fn make_room(&mut self, ground: &[GroundPiece]) {
         self.skins.clear();
         for (place, person) in self.people.iter().enumerate() {
             let Some(person) = person.as_ref().filter(|person| person.has_bodies()) else { continue };
             self.skins.extend(person.skins(place * PARTS));
         }
         press::find(&mut self.skins, &mut self.apart);
+        if self.skins.is_empty() {
+            self.walls.forget();
+            return;
+        }
+        self.walls.hear(ground);
+        for skin in &mut self.skins {
+            let person = self.people[skin.part / PARTS].as_ref();
+            if person.is_some_and(|person| !person.is_led(skin.part % PARTS)) {
+                skin.over = skin.over.max(self.walls.over(skin));
+            }
+        }
         for skin in &self.skins {
             if let Some(person) = &mut self.people[skin.part / PARTS] {
                 person.lose([skin.part % PARTS, skin.which], skin.over);
@@ -399,7 +425,7 @@ impl Response {
         } else {
             told
         };
-        told.is_ok()
+        told.is_ok() && self.walls.tell(&mut self.figure).is_ok()
     }
 
     /// The tick of all who have bodies. False if it came to nothing that could be drawn.
@@ -545,7 +571,14 @@ mod tests {
                 })
             });
             let mut response = Response::new(6).expect("a solver");
-            response.step(&Tick { share: 1.0, epoch: 0, origin: Vec3::ZERO, members: &members, ties: &ties });
+            response.step(&Tick {
+                share: 1.0,
+                epoch: 0,
+                origin: Vec3::ZERO,
+                members: &members,
+                ties: &ties,
+                ground: &[],
+            });
             let free: Vec<_> = response.people.iter().flatten().map(|person| person.is_free).collect();
             assert_eq!(free, [true, true, true, true, false]);
             ties.reverse();

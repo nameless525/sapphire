@@ -583,7 +583,7 @@ impl Group {
 
     /// What stands around in the group's own frame, and how much of it there is. What a solve couldn't read isn't in it, or one
     /// box would leave everybody without a pose.
-    fn around_origin(&self) -> ([Obstacle; GroupSize::MOST_AROUND], usize) {
+    pub(crate) fn around_origin(&self) -> ([Obstacle; GroupSize::MOST_AROUND], usize) {
         const NOTHING: Obstacle =
             Obstacle { shape: Solid::Capsule { half: 0.0, radius: 0.0 }, at: Frame::IDENTITY, key: 0 };
         let origin = self.origin.unwrap_or_default();

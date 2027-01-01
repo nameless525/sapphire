@@ -1,6 +1,7 @@
 //! Somebody is hit while another holds their hand: both give way and come back, and the hands stay together.
 
 use sapphire_interaction::Caps;
+use sapphire_physics::{ColliderId, Group as Layer, PhysicsWorld, Shape, StaticCollider, StaticShape};
 use sapphire_ragdoll::RagdollReactions;
 
 use super::*;
@@ -57,6 +58,46 @@ fn whoever_is_hit_in_a_hold_gives_way_and_comes_back() {
         assert!(is_home(&stage, &quiet, 0) && is_home(&stage, &quiet, 1));
         assert!(stage.is_in(0) && stage.is_in(1));
     }
+}
+
+/// Somebody is hit toward a wall close behind them. The scene's ground has it, so both their pose and the push keep out of it.
+#[test]
+fn whoever_is_hit_in_a_hold_stays_out_of_the_wall_behind() {
+    let back = |stage: &Stage| {
+        let ends = ProxyId::ALL.iter().map(|&id| *stage.body.proxy(id)).flat_map(|proxy| {
+            let stands = matches!(proxy.segment, SegmentId::LeftFoot | SegmentId::RightFoot);
+            let place = stage.joint(0, proxy.segment.index());
+            let ends = [(proxy.a, proxy.radius_a), (proxy.b, proxy.radius_b)];
+            ends.map(
+                |(end, radius)| {
+                    if stands { f32::MAX } else { place.transform_point3(end.into()).z - radius }
+                },
+            )
+        });
+        ends.fold(f32::INFINITY, f32::min)
+    };
+    let [bare, held] = [false, true].map(|is_there| {
+        let mut stage = Stage::shaking(SWAYS);
+        let face = back(&stage) - 0.005;
+        if is_there {
+            let wall = StaticCollider {
+                id: ColliderId(0),
+                shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(3.0, 1.5, 0.1) }),
+                pose: sapphire_physics::Pose::at(Vec3::new(0.0, 1.5, face - 0.1)),
+                memberships: Layer::World.mask(),
+            };
+            stage.scene.stand_on(&PhysicsWorld::new(vec![wall], 0).expect("a world"));
+        }
+        stage.frame(1.0);
+        assert!(strike(&mut stage, 0, 2));
+        let mut most = f32::MIN;
+        for _ in 0..60 {
+            stage.frame(1.0);
+            most = most.max(face - back(&stage));
+        }
+        most
+    });
+    assert!(bare > 0.02 && held < 0.006, "{held} m in it, and {bare} without a wall");
 }
 
 /// Four pairs, with somebody struck again, the two of a pair at once and two groups at once: everybody is drawn as in one job,

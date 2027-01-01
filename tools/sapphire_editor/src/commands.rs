@@ -273,7 +273,8 @@ pub enum Command {
     /// span's two ends together. Refused onto or past a neighbour in its lane ([`crate::sequence`]).
     MoveKey { key: KeyRef, to: u32 },
     /// Adds a key to a lane of the current timeline at frame `at`, the pane's playhead: the value the lane holds
-    /// there, or for a lane of named things (a face's preset, a cue, a play's row, a subtitle's Fluent key), `name`.
+    /// there, or for a lane of named things (a face's preset, a cue, a play's row, a hold and its people, a
+    /// subtitle's Fluent key), `name`.
     AddKey { lane: Lane, name: Option<String>, at: u32 },
     /// Removes a key of the current timeline: from the focus lane, its camera key's focus.
     RemoveKey(KeyRef),

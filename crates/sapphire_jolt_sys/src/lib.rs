@@ -292,7 +292,9 @@ pub struct Memory {
 pub struct WorldConfig {
     /// 1 to 65,536.
     pub max_bodies: u32,
-    /// 4 to 262,144: pairs with touching bounds.
+    /// 4 to 262,144: pairs near each other that room is made for. A step remembers them, 40 bytes each, in one block
+    /// with their contacts, whose share is for four points each. So it has more pairs than this wherever contacts are
+    /// fewer or smaller, and overflows with them only once the block is full.
     pub max_body_pairs: u32,
     /// 4 to 131,072: touching pairs the solver takes, 504 bytes each.
     pub max_contact_constraints: u32,
@@ -361,9 +363,9 @@ pub struct StepReport {
 pub struct WorldCounts {
     /// Bodies awake now, those that are driven among them.
     pub awake: u32,
-    /// Pairs near enough to touch, of [`WorldConfig::max_body_pairs`].
+    /// Pairs near enough to touch, which may be more than [`WorldConfig::max_body_pairs`].
     pub pairs: u32,
-    /// Pairs of surfaces near enough for a contact, of [`WorldConfig::max_contact_constraints`].
+    /// Pairs of surfaces near enough for a contact, at most [`WorldConfig::max_contact_constraints`].
     pub contacts: u32,
 }
 

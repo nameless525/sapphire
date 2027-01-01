@@ -96,7 +96,7 @@ impl Group {
             figure,
             states,
             targets,
-            pushes: Vec::with_capacity(ROOM.pairs),
+            pushes: Vec::with_capacity(ROOM.contacts),
             carried,
             led: Vec::new(),
             leads: Vec::with_capacity(MAX_PARTS),

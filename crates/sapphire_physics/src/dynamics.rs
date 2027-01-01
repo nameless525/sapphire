@@ -126,9 +126,11 @@ pub struct FigureRoom {
     pub joints: usize,
     /// How many of the places for parts, from the first on, have room for [`PartShape::Limbs`]. Each takes about 0.7 KB.
     pub limbs: usize,
-    /// How many pairs of parts, the ground among them, may come near each other in a step, from 4 on, and how many pairs
-    /// of surfaces may touch. A step that finds more leaves some out, and says so.
+    /// Room for this many pairs of parts that come near each other in a step, the ground among them, from 4 on. It's
+    /// no limit by itself: pairs share their room with contacts, so a step has more of them wherever contacts are
+    /// fewer than [`Self::contacts`] or have under four points each.
     pub pairs: usize,
+    /// How many pairs of surfaces may touch. A step that has no room for a pair or a contact leaves it out, and says so.
     pub contacts: usize,
 }
 
@@ -425,7 +427,7 @@ impl Figure {
     ///
     /// `pushes` is emptied and filled with what pushed in this step, by part and then by what it met. It's empty after a step
     /// that overflowed: Jolt may have kept an old push for a contact it had no room to solve. It grows to one for each pair
-    /// that touches, so one with room for [`FigureRoom::pairs`] never allocates.
+    /// that touches, so one with room for [`FigureRoom::contacts`] never allocates.
     pub fn step(
         &mut self,
         step: &FigureStep<'_>,

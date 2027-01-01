@@ -17,12 +17,14 @@
 //! this file hold them, and CI runs those. **The times** say what this machine took, and nothing here judges them. A
 //! row is one part of a tick, over the steps of every round, with the least and the most of the rounds' own 95th
 //! percentiles, since one busy round raises the rest. A yard's step is the whole simulation's, its characters and
-//! hits with its props, so it's more than its line is for. A checksum is taken right after the recording's own, so
-//! what it reads is in the cache.
+//! hits with its props, so it's more than its line is for. A world's checksum goes over the physics world alone, and
+//! a run's over the whole simulation. A yard's are taken right after the recording's own, so what they read is in the
+//! cache.
 //!
 //! `ticks` is how long the pile and the six go on in a round. 36,000 is ten minutes of each, for a soak: a step that
 //! drops a contact or allocates, a body of the pile that sleeps or leaves the pit, or people who no longer touch end
-//! the run.
+//! the run. Stirring packs the pile closer all the while, so a longer run works on a denser pile, with a third more
+//! contacts in ten minutes: compare two runs only if they had the same `ticks`.
 
 #![allow(clippy::print_stdout, reason = "a bench's output is what it's for")]
 
@@ -56,13 +58,14 @@ const COOPERS_YARD: &[u8] = include_bytes!("../../../tests/replays/coopers-yard.
 const ROUNDS: usize = 7;
 /// Ten seconds.
 const TICKS: u32 = 600;
-/// How long the pile falls before it's counted and timed.
-const FALL: u32 = 180;
+/// How long the pile falls before it's counted and timed. It has landed after some 480 ticks: its mean height then
+/// holds to 2 mm for four seconds, and about 50 bodies a tick move by over 1 mm, as in all the time after.
+const FALL: u32 = 600;
 
 /// µs on Desktop-High, Desktop-Low, Mobile-High and Mobile-Low: `docs/m7/designs/m7-acceptance.md#bodies-bench`.
 const FIXED_ZONE: &str = "340/340/380/550";
-/// As D2's row there has them, which names none for a phone.
-const GROUP: &str = "240/170/-/- (cap 180/130/-/-)";
+/// As D2's row there has them, which names none for a phone. They're for people of 19 parts, and these have 18.
+const GROUP: &str = "240/170/-/- (cap 180/130/-/-), written for 19 parts each";
 
 /// What came of something that each step has some of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,20 +160,20 @@ struct Round {
 fn pile(ticks: u32) -> Round {
     let mut pile = pile::Pile::new();
     let mut counts = Counts::default();
-    let [mut step, mut checksum] =
-        [("step", FIXED_ZONE), ("its checksum", "-")].map(|(name, line)| Part::new(name, line, ticks));
+    let [mut step, mut checksum] = [("step", FIXED_ZONE), ("the world's checksum", "-")]
+        .map(|(name, line)| Part::new(name, line, ticks));
     for tick in 0..FALL + ticks {
         pile.stir();
         let awake = pile.world.take_stats().rigid_awake;
         let ((), time) = counts.timed(|| pile.step());
+        let stats = pile.world.take_stats();
+        assert_eq!(stats.rigid_steps_overflowed, 0, "in tick {tick}");
         assert!(pile.is_whole(), "a body left the pit in tick {tick}");
         if tick < FALL {
             continue;
         }
         step.times.push(time);
         checksum.times.push(counts.checksum(&pile.world));
-        let stats = pile.world.take_stats();
-        assert_eq!(stats.rigid_steps_overflowed, 0, "in tick {tick}");
         assert_eq!(awake, stats.rigid_bodies, "a body of the pile sleeps through tick {tick}");
         counts.add(stats.rigid_bodies, awake, pile.world.solver_counts());
     }
@@ -180,8 +183,8 @@ fn pile(ticks: u32) -> Round {
 fn six(ticks: u32) -> Round {
     let mut group = held::stress();
     let mut counts = Counts::default();
-    let [mut step, mut solver] =
-        [("two steps", GROUP), ("of them, the solver", "-")].map(|(name, line)| Part::new(name, line, ticks));
+    let [mut step, mut solver] = [("two steps, 18 parts each", GROUP), ("of them, the solver", "-")]
+        .map(|(name, line)| Part::new(name, line, ticks));
     for tick in 0..ticks {
         if tick % 60 == 0 {
             held::blow(&mut group, tick as usize / 60);
@@ -214,7 +217,7 @@ fn yard(recording: &[u8]) -> Round {
     let mut player = Player::new(replay, &SCENARIOS).expect("it was recorded on these tables");
     let mut counts = Counts::default();
     let [mut step, mut checksum, mut share] =
-        [("the whole step", FIXED_ZONE), ("its checksum", "-"), ("of it, the physics", "-")]
+        [("the whole step", FIXED_ZONE), ("the run's checksum", "-"), ("of it, the world's", "-")]
             .map(|(name, line)| Part::new(name, line, ticks));
     loop {
         // Going from one zone to another is no part of a step.
@@ -317,14 +320,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("counts of one round, the same in every round\n{}", counts_table(&counted));
     println!("times of {rounds} alternating rounds on {}, in µs", std::env::consts::ARCH);
     println!(
-        "scene        | part                | ticks  | median  | p95     | p99     | most     | p95 by round       | line, DH/DL/MH/ML"
+        "scene        | part                      | ticks  | median  | p95     | p99     | most     | p95 by round       | line, DH/DL/MH/ML"
     );
     let micros = |time: Duration| time.as_secs_f64() * 1e6;
     for Row { scene, name, line, mut p95, mut p99 } in rows {
         let (by_95, by_99) = (p95.summary(), p99.summary());
         let spread = format!("{:.2} to {:.2}", micros(by_95.highs.0), micros(by_95.highs.1));
         println!(
-            "{scene:12} | {name:19} | {:6} | {:7.2} | {:7.2} | {:7.2} | {:8.2} | {spread:18} | {line}",
+            "{scene:12} | {name:25} | {:6} | {:7.2} | {:7.2} | {:7.2} | {:8.2} | {spread:18} | {line}",
             by_95.steps,
             micros(by_95.all.median),
             micros(by_95.all.high),
@@ -341,7 +344,7 @@ mod tests {
 
     const EXPECTED: &str = "\
 scene        | steps | bodies    | awake     | pairs, all |  most | contacts, all |  most | hashed, B     | allocated
-pile         |   600 | 256-256   | 256-256   |     644506 |  1133 |        369629 |   667 | 28944-28944   | 0+0
+pile         |   600 | 256-256   | 256-256   |     677764 |  1160 |        392893 |   678 | 28944-28944   | 0+0
 six          |  1200 | 109-109   | 109-109   |     476664 |   503 |        235108 |   244 | -             | 0+0
 prop-yard    |   840 | 1-14      | 1-14      |       4351 |    19 |          4086 |    18 | 236-1732      | 0+0
 coopers-yard |   540 | 9-9       | 0-9       |       1853 |    10 |          1740 |    10 | 1156-1156     | 0+0

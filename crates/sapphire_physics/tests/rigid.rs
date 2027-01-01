@@ -1732,7 +1732,39 @@ fn the_solvers_counts_tell_who_is_near_from_who_touches() {
     });
     assert_eq!(bytes(&world), before);
     settle(&mut world);
-    assert_eq!(world.solver_counts().awake, 0);
+    let asleep = world.solver_counts();
+    assert_eq!(asleep.awake, 0);
+    (0..3).for_each(|id| assert!(world.remove_rigid(RigidId(id))));
+    run(&mut world, 1);
+    assert_eq!(world.solver_counts(), asleep);
+}
+
+/// A ball in a valley of a mesh is one pair with it, and touches both sides.
+#[test]
+fn a_pair_that_touches_with_two_surfaces_counts_two_contacts() {
+    let mut world = world(vec![ridges(1.0)]);
+    // Off the middle of the squares, where their two triangles meet.
+    let ball = prop(Shape::Sphere { radius: 0.3 }, Vec3::new(0.0, 0.3 * 2.0_f32.sqrt(), 0.3), light(), 10.0);
+    world.add_rigid(RigidId(0), &ball).unwrap();
+    run(&mut world, 1);
+    assert_eq!(world.solver_counts(), SolverCounts { awake: 1, pairs: 1, contacts: 2 });
+}
+
+/// [`RigidLimits::pairs`] isn't where pairs end: contacts' room is theirs too, until both have filled it.
+#[test]
+fn pairs_go_on_in_the_room_that_contacts_leave() {
+    for (contacts, fits) in [(128, true), (64, false)] {
+        let limits = RigidLimits { bodies: 64, pairs: 4, contacts, characters: 0 };
+        let mut world = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&limits).unwrap();
+        for id in 0..64_u8 {
+            let place = Vec3::new(f32::from(id % 8) * 1.5, 0.49, f32::from(id / 8) * 1.5);
+            world.add_rigid(RigidId(id.into()), &a_crate(place)).unwrap();
+        }
+        run(&mut world, 1);
+        let counts = world.solver_counts();
+        assert_eq!((counts.pairs == 64, counts.contacts == 64), (fits, fits), "{contacts}: {counts:?}");
+        assert_eq!(world.take_stats().rigid_steps_overflowed == 0, fits, "{contacts}: {counts:?}");
+    }
 }
 
 /// Room for rigid bodies alone changes no byte, and each thing one is made of does.

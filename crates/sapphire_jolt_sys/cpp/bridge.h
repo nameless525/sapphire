@@ -105,10 +105,13 @@ typedef struct SjMemory
 typedef struct SjWorldConfig
 {
     uint32_t max_bodies;              // 1 to 65,536
-    uint32_t max_body_pairs;          // 4 to 262,144: pairs with touching bounds
+    uint32_t max_body_pairs;          // 4 to 262,144: pairs near each other that room is made for
     uint32_t max_contact_constraints; // 4 to 131,072: touching pairs the solver takes, 504 bytes each
     float gravity[3];                 // m/s², each at most 1,000 either way
 } SjWorldConfig;
+// A step remembers its pairs, 40 bytes each, in one block with their contacts, whose share is for four points each. So
+// it has more pairs than max_body_pairs wherever contacts are fewer or smaller, and overflows with them only once the
+// block is full. max_contact_constraints is exact.
 
 typedef struct SjPose
 {
@@ -149,8 +152,8 @@ typedef struct SjStepReport
 typedef struct SjWorldCounts
 {
     uint32_t awake;    // bodies awake now, those that are driven among them
-    uint32_t pairs;    // pairs near enough to touch, of SjWorldConfig::max_body_pairs
-    uint32_t contacts; // pairs of surfaces near enough for a contact, of max_contact_constraints
+    uint32_t pairs;    // pairs near enough to touch, which may be more than SjWorldConfig::max_body_pairs
+    uint32_t contacts; // pairs of surfaces near enough for a contact, at most max_contact_constraints
 } SjWorldCounts;
 
 // ---- Static sets: what stands still, to cast shapes against

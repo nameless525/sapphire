@@ -148,7 +148,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 
 **Hitstop.** A frozen member's target stands still, and its joined arm goes along with whoever holds it: held stiff, its partner's hand jumped by up to 174 mm in one tick of a ramp. The group goes on by the others' clocks. If all of them stand still, a blow alone goes on, by the world's: whoever took it is bent by it in its first two ticks and held there.
 
-**One way in.** `Scene::hold` begins a hold and `Scene::let_go` ends it, for the game and for scenes. Whoever wants holds says so each frame, and one keeper makes the calls of it (Q5). Nobody outside `bodies` sees a group, a member, a contact's number or a generation: who is posed with whom follows from the holds. `HoldEvent` says what became of each, and `GroupEvent` what became of single contacts, for the crate's tests and the report (I7). Saving and restoring a `ContactSet` stays I5's.
+**One way in.** `Scene::hold` begins a hold and `Scene::let_go` ends it, for the game and for scenes. Whoever wants holds says so each frame, and one keeper, `HoldKeeper`, makes the calls of it and answers (Q5, built). Nobody outside `bodies` sees a group, a member, a contact's number or a generation: who is posed with whom follows from the holds. `HoldEvent` says what became of each, and `GroupEvent` what became of single contacts, for the crate's tests and the report (I7). Saving and restoring a `ContactSet` stays I5's.
 
 **Between joints and segments** there is one conversion, in `sapphire_body`, on plain slices. `bodies` calls it, so `sapphire_interaction` never sees a skeleton. Springs get their partners' capsules as they are this frame and were the last, and know nothing of groups.
 
@@ -259,7 +259,7 @@ The [plan](../m7/designs/m7-plan.md)'s rows say the same.
 - **Its frame** ran 13 of 17 steps on every tick a group owed. Now only contacts, what they rest on and the response do, and the pose is solved once a frame ([the table](../m7/designs/m7-architecture.md#presentation)). A stepped body (AN3) is a member whose clip stands still between two cels.
 - **D4** is step 6. One world a ragdoll, on its owner's clock, driven body by body, stays. Falling on props comes with `Ground`, and so do two ragdolls that meet: each falls on the others as they lay last frame, so the order of the jobs doesn't matter and no two share a world or a clock. The plan's higher caps (16/8/4/2) wait for a measurement.
 - **I5** is `sapphire_interaction`, not a module of the stage. What reads co-op's confirmed receipts leaves M7-A, and belongs to the first package that needs it for co-op.
-- **I6** makes groups, and Q5's keeper calls it.
+- **I6** makes groups, and Q5's keeper, which is built, calls it.
 - **D3b's part C** writes zone document 3 and Zone 34. Zone 35 is `D3`'s too, for props of several parts, and I9 moves to Zone 36. The simulation half stays 5.
 - **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. The simulation reads none of it.
 - **D8 and M11** hand a body to its owner's ragdoll, since there is no shared presentation world. Step 6 gives the ragdoll a start from each body's velocity, which D8 needs.

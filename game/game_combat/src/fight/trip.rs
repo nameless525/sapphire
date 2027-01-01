@@ -499,6 +499,8 @@ impl Fight {
                     None
                 }
             });
+            // Nobody holds anybody there yet.
+            self.show.forget_hands();
         }
         scene.stand_on(&ground);
         // The layers its footsteps read, built on a job before the zone was ready to arrive in (M6 W13c): the swap

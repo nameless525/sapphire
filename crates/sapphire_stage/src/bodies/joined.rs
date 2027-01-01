@@ -70,8 +70,11 @@ const fn caps(tier: TierId) -> TierCaps {
     TierCaps { groups: Caps { groups, size, all_members, responses }, works }
 }
 
+/// How many a hold has at most.
+pub(crate) const MOST_PEOPLE: usize = GroupSize::Six.members();
+
 /// A timeline's check of its holds goes by the largest group, and can't link this crate's to ask.
-const _: () = assert!(sapphire_timeline::MAX_HOLD_PEOPLE == GroupSize::Six.members());
+const _: () = assert!(sapphire_timeline::MAX_HOLD_PEOPLE == MOST_PEOPLE);
 
 /// Why there's no hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -244,18 +247,29 @@ impl Joins {
         by: Source,
     ) -> Result<HoldKey, HoldError> {
         self.follow_tier(tier);
-        let people = who.iter().map(|&entity| come(world, last, entity)).collect::<Result<Vec<_>, _>>()?;
-        let new: Vec<_> = people.iter().map(|(who, _)| self.groups.seat(*who).is_none()).collect();
+        // No list on the way to an error: whoever waits for a hold asks with every frame.
+        let mut people = [const { None }; MOST_PEOPLE];
+        if who.len() > people.len() {
+            return Err(Never::WrongPeople.into());
+        }
+        for (person, &entity) in people.iter_mut().zip(who) {
+            *person = Some(come(world, last, entity)?);
+        }
+        let Some((first, body)) = &people[0] else { return Err(Never::WrongPeople.into()) };
+        let named: [_; MOST_PEOPLE] =
+            std::array::from_fn(|at| people[at].as_ref().map_or((*first, body), |(who, body)| (*who, body)));
+        let named = &named[..who.len()];
+        let is_new: [_; MOST_PEOPLE] =
+            std::array::from_fn(|at| named.get(at).is_some_and(|(who, _)| self.groups.seat(*who).is_none()));
         // Whoever has just come back as somebody else is still in the old one's group.
-        if who.iter().zip(&new).any(|(&entity, is_new)| !is_new && !is_still(world, entity)) {
+        if who.iter().zip(is_new).any(|(&entity, is_new)| !is_new && !is_still(world, entity)) {
             return Err(NotNow::NotDrawn.into());
         }
-        let named: Vec<_> = people.iter().map(|(who, body)| (*who, body)).collect();
-        let key = self.groups.hold(hold, &named, by)?;
-        for ((&entity, (who, body)), is_new) in who.iter().zip(&people).zip(new) {
+        let key = self.groups.hold(hold, named, by)?;
+        for ((&entity, &(who, body)), is_new) in who.iter().zip(named).zip(is_new) {
             let mesh_since = mesh_since(world, entity);
             if let Some(mut driver) = world.get_mut::<GraphDriver>(entity).filter(|_| is_new) {
-                driver.make_member(*who, body, mesh_since);
+                driver.make_member(who, body, mesh_since);
             }
         }
         Ok(key)
@@ -450,9 +464,9 @@ fn why_not(world: &World, listed: &Listed) -> Option<Torn> {
 }
 
 /// `entity` as a hold takes them: who they are, and their mesh's body at the size that `last` draws them.
-fn come(world: &World, last: &Finished, entity: Entity) -> Result<(Who, Arc<Body>), HoldError> {
-    let there = world.get_entity(entity).map_err(|_| Never::Gone)?;
-    let driver = there.get::<GraphDriver>().ok_or(NotNow::NotDrawn)?;
+fn come(world: &mut World, last: &Finished, entity: Entity) -> Result<(Who, Arc<Body>), HoldError> {
+    let mut there = world.get_entity_mut(entity).map_err(|_| Never::Gone)?;
+    let mut driver = there.get_mut::<GraphDriver>().ok_or(NotNow::NotDrawn)?;
     // Whoever was cut and isn't posed there yet, or falls, would only be torn out as the next frame begins.
     let is_drawn =
         |listed: &&Listed| driver.posed.is_some() && !listed.falls && (!listed.cut || listed.pace.updates());
@@ -460,12 +474,13 @@ fn come(world: &World, last: &Finished, entity: Entity) -> Result<(Who, Arc<Body
     if !driver.may_join() {
         return Err(NotNow::Solved.into());
     }
-    let made = driver.mesh_body.as_ref().ok_or(Never::NoBody)?;
+    let made = driver.mesh_body.clone().ok_or(Never::NoBody)?;
     // The body by its skeleton: a mesh that changes under a character makes them a new driver, which is in no group.
     let rig = made.rig().to_bytes();
     let rig = rig.as_chunks::<4>().0.iter().fold(0, |all, &part| all ^ u32::from_le_bytes(part));
     let who = Who { number: entity.to_bits(), body: rig };
-    Ok((who, driver.body_as_drawn(made, &listed.root).ok_or(NotNow::NoSize)?))
+    let body = driver.bypass_change_detection().body_as_drawn(&made, &listed.root);
+    Ok((who, body.ok_or(NotNow::NoSize)?))
 }
 
 /// Since when `entity` has had a mesh. One that's put away has none, and has one again as it comes back as somebody else,

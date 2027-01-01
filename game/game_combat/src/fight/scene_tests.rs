@@ -256,7 +256,7 @@ fn skeleton_pose_rest() -> CharacterPose {
 }
 
 /// A graph with `clip()` for its only clip, playing it standing and for the show's moves.
-fn graph() -> sapphire_anim::GraphProgram {
+pub(super) fn graph() -> sapphire_anim::GraphProgram {
     let mut graph = sapphire_anim::AnimGraph::from_document(
         r#"(type: "sapphire::assets::AnimGraph", version: 1, data: (
             clips: [(name: "turn", source: "15af86bb-67b3-4208-bc54-1618aabf450b")],
@@ -1216,7 +1216,7 @@ fn the_hand_for_a_greeting_holds_no_blade() {
     stage.spawn_blade(MeshHandle::from_raw(9), Mat4::IDENTITY);
     let entity = stage.show.blade.expect("held").entity;
     let in_a_frame = |stage: &mut Staged| {
-        stage.show.shake_hands(&mut stage.scene);
+        stage.show.follow_hands(&mut stage.scene);
         stage.scene.world().get::<RenderMesh>(entity).is_some()
     };
     let mut is_drawn = |stage: &mut Staged| {
@@ -1475,6 +1475,28 @@ fn restarting_mid_shot_returns_the_view_and_focus_immediately() {
         timeline_frame(&mut scene, FRAME);
     }
     assert!(scene.camera().eye().distance(home) > 0.01);
+}
+
+/// A timeline that holds the fight from before its first step has its people all the same, and they can be posed.
+#[cfg(feature = "dev")]
+#[test]
+fn a_timeline_before_the_first_step_has_its_people() {
+    use crate::combat::{Combat, CombatOption};
+
+    let mut content = content_tests::mounted();
+    let (mut staged, _) = arena_stage(ArenaShot::Director);
+    let option = CombatOption::Fight { script: None, party: false };
+    let mut fight = Fight {
+        show: std::mem::take(&mut staged.show),
+        combat: Some(Combat::new(&option).expect("fight")),
+        ..Fight::default()
+    };
+    let has_people = |fight: &Fight| fight.show.arena.as_ref().expect("arena").clock_ticks(0).is_some();
+    fight.follow_content(&mut staged.scene, &mut content, ContentChanges::default());
+    assert!(!has_people(&fight), "it begins with its first step");
+    fight.show.play_timeline(square_look(), Origin::default());
+    fight.follow_content(&mut staged.scene, &mut content, ContentChanges::default());
+    assert!(has_people(&fight));
 }
 
 #[test]
@@ -2648,7 +2670,9 @@ fn the_gates_tracks_stage_each_fighter_in_turn() {
         show.present(1.0, None);
         ["hero", "foe"].map(|role| {
             let cue = show.player().character(sapphire_core::Name::new(role))?;
-            timeline::staged_row(&cue)
+            let [one, next] = [1, 2].map(|timeline| timeline::staged_row(&cue, timeline));
+            assert!(one.is_none() || one != next, "the next timeline's is another");
+            one
         })
     };
     assert_eq!(at(1.0), [None, None]);

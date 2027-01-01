@@ -11,7 +11,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_math::{Mat4, Vec3};
 
 use super::Scene;
-use super::joined::{HANDSHAKE, HoldError, HoldKey, Source};
+use super::joined::{HANDSHAKE, HoldKeeper, Source, WantedHold};
 use crate::Content;
 use crate::bodies::GraphDriver;
 use crate::extract::{RenderMesh, RenderTransform};
@@ -25,9 +25,7 @@ const AHEAD: f64 = 70.0;
 #[derive(Debug)]
 pub(super) struct Partner {
     pub(super) entity: Entity,
-    /// Whether the two were told to shake hands, and the hold if they have one.
-    is_told: bool,
-    hold: Option<HoldKey>,
+    hands: HoldKeeper,
 }
 
 impl Partner {
@@ -66,7 +64,7 @@ impl Scene {
         let place = character.get::<RenderTransform>().map_or(Mat4::IDENTITY, |transform| transform.0);
         let (pose, figure) = (driver.render_pose(), driver.render_figure());
         let entity = world.spawn((mesh, RenderTransform(place), driver, pose, figure, rig)).id();
-        self.own.partner = Some(Partner { entity, is_told: false, hold: None });
+        self.own.partner = Some(Partner { entity, hands: HoldKeeper::new(Source::Authored) });
         self.extract_poses();
         Ok(())
     }
@@ -81,34 +79,17 @@ impl Scene {
     /// Every hold is over, theirs as well: they take hands again if the script still says so.
     pub(super) fn forget_handshake(&mut self) {
         if let Some(partner) = &mut self.own.partner {
-            (partner.is_told, partner.hold) = (false, None);
+            partner.hands.forget();
         }
     }
 
     /// Has the two shake hands while the script says so.
     pub(super) fn tell_partner(&mut self) {
         let shakes = self.graph_show.as_ref().is_some_and(|show| show.shakes_hands());
-        let Some(&Partner { entity, is_told, hold }) = self.own.partner.as_ref() else { return };
-        if is_told == shakes {
-            return;
-        }
-        let held = if shakes {
-            match self.hold(HANDSHAKE, &[self.character, entity], Source::Authored) {
-                // It's asked for again with the next frame.
-                Err(HoldError::NotNow(_)) => return,
-                Err(error) => {
-                    tracing::info!(target: super::LOG_TARGET, %error, "nobody shakes hands");
-                    None
-                }
-                Ok(hold) => Some(hold),
-            }
-        } else {
-            // It's over already if either has left, as whoever falls has.
-            hold.map(|hold| self.let_go(hold));
-            None
-        };
-        if let Some(partner) = &mut self.own.partner {
-            (partner.is_told, partner.hold) = (shakes, held);
-        }
+        let Some(mut partner) = self.own.partner.take() else { return };
+        let who = [self.character, partner.entity];
+        let handshake = [WantedHold { hold: HANDSHAKE, who: &who, number: 0 }];
+        partner.hands.follow(if shakes { &handshake } else { &[] }, self);
+        self.own.partner = Some(partner);
     }
 }

@@ -76,6 +76,8 @@ pub struct GraphDriver {
     pub(super) before: PoseBefore,
     /// Its mesh's body, as it was made ([`Self::with_mesh_body`]).
     pub(super) mesh_body: Option<Arc<Body>>,
+    /// That body at the size somebody last asked to hold this character at, if they aren't drawn as it was made.
+    pub(super) sized_body: Option<Arc<Body>>,
     /// The playable kind it poses, when it was made for one ([`Self::for_kind`]).
     kind: Option<AssetId>,
     /// Its animation level and what it remembers of it (M5 C1): full unless a crowd's frame thins it.
@@ -119,6 +121,7 @@ impl GraphDriver {
             posed: None,
             before: PoseBefore { locals, at: None },
             mesh_body: None,
+            sized_body: None,
             kind: None,
             level: LevelState::default(),
             grounded: true,
@@ -162,7 +165,7 @@ impl GraphDriver {
     /// for a mesh that has none, as one that isn't a humanoid's.
     #[must_use]
     pub fn with_mesh_body(self, mesh_body: Option<Arc<Body>>) -> Self {
-        Self { mesh_body, ..self }
+        Self { mesh_body, sized_body: None, ..self }
     }
 
     /// Whether it has its mesh's body.

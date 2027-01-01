@@ -152,10 +152,12 @@ pub struct FaceCue {
 }
 
 /// A hold that's wanted at the playhead (M7 Q1): which of the book's, and who takes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoldCue<'a> {
     /// Its name in the book of holds.
     pub hold: Name,
+    /// When it began, in the timeline's seconds: what tells it from the same hold begun anew as this one ends.
+    pub from: f32,
     who: &'a [u64],
 }
 
@@ -495,7 +497,7 @@ impl TimelinePlayer {
         };
         let begun = holds.partition_point(|span| span.from <= self.playhead);
         let on = holds[..begun].iter().filter(|span| self.playhead < span.to);
-        on.map(|span| HoldCue { hold: Name::from_u64(span.hold), who: &span.who })
+        on.map(|span| HoldCue { hold: Name::from_u64(span.hold), from: span.from, who: &span.who })
     }
 
     /// The cues the last advance reached. Each frame's are gone at the next, and a skip fires none.

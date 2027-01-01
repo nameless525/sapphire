@@ -523,7 +523,6 @@ Require [AK19](m7-animation.md#ak19) in both Metropolis and Indoor group runs. K
 | AK net CPU p99 per nominal display frame including arbitration | 60 / 80 / 70 / 40 µs |
 | Resident clip bank including D2 and authored alternatives | 128 / 128 / 32 / 32 MiB, of which all live motion and creature indexes together use `≤ 1.5 MiB` on mobile |
 | D2 canonical scene clips inside that bank | 96 / 96 / 24 / 24 MiB |
-| Full scenes plus additional clip-only scenes | 4 + 6 / 2 + 3 / 2 + 2 / 1 + 1 |
 | Persistent marker rings including retirement | 12 / 8 / 4 / 2 |
 | Solved members including singletons | 12 / 6 / 4 / 4 |
 

@@ -72,7 +72,7 @@ Strings = { kind = 14, file = "crates/sapphire_strings/src/table.rs", constant =
 Font = { kind = 15, file = "crates/sapphire_assets/src/font.rs", constant = "Font::VERSION", pin = 2, tag = 2 }
 FontChains = { kind = 16, file = "crates/sapphire_assets/src/font.rs", constant = "FontChains::VERSION", pin = 2, tag = 2 }
 NavMesh = { kind = 17, file = "crates/sapphire_navmesh/src/lib.rs", constant = "NavMesh::VERSION", pin = 2, tag = 2, next = [{ version = 5, package = "AI1" }] }
-Timeline = { kind = 18, file = "crates/sapphire_timeline/src/cooked.rs", constant = "Timeline::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "Q1" }, { version = 6, package = "O10" }, { version = 7, package = "Q8" }] }
+Timeline = { kind = 18, file = "crates/sapphire_timeline/src/cooked.rs", constant = "Timeline::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "Q1", written = true }, { version = 6, package = "O10" }, { version = 7, package = "Q8" }] }
 Ui = { kind = 19, file = "crates/sapphire_assets/src/ui.rs", constant = "UiDocument::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "UX1" }] }
 Encounter = { kind = 20, file = "crates/sapphire_zone/src/encounter.rs", constant = "Encounter::VERSION", pin = 1, tag = 1 }
 Script = { kind = 21, file = "crates/sapphire_bytecode/src/lib.rs", constant = "ScriptChunk::VERSION", pin = 1, tag = 1, next = [{ version = 5, package = "SC1" }] }
@@ -103,7 +103,7 @@ Ambience = { kind = 42, file = "crates/sapphire_zone/src/ambience.rs", constant 
 "Foliage document" = { file = "crates/sapphire_zone/src/foliage.rs", constant = "FoliageDocument::VERSION", pin = 2, tag = 5 }
 "Terrain tile file" = { file = "crates/sapphire_zone/src/terrain/tile.rs", constant = "FILE_VERSION", pin = 1, tag = 1 }
 "Animation graph document" = { file = "crates/sapphire_pose_formats/src/graph/v2.rs", constant = "AnimGraph::VERSION", pin = 2, pin_file = "crates/sapphire_assets/src/graph/v2.rs", tag = 2 }
-"Timeline document" = { file = "crates/sapphire_timeline/src/document.rs", constant = "TimelineDocument::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "Q1" }, { version = 6, package = "O10" }, { version = 7, package = "Q8" }] }
+"Timeline document" = { file = "crates/sapphire_timeline/src/document.rs", constant = "TimelineDocument::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "Q1", written = true }, { version = 6, package = "O10" }, { version = 7, package = "Q8" }] }
 "Dialogue document" = { file = "crates/sapphire_dialogue/src/document.rs", constant = "DialogueDocument::VERSION", pin = 2, tag = 2 }
 "Effect library" = { file = "crates/sapphire_vfx/src/document.rs", constant = "EffectLibrary::VERSION", pin = 5, tag = 5 }
 Pack = { file = "crates/sapphire_assets/src/pack/mod.rs", constant = "PACK_VERSION", pin = 6, tag = 6, next = [{ version = 7, package = "ED3" }] }

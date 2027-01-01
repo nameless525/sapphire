@@ -1,0 +1,28 @@
+// A synthetic cutscene of the lane of holds (M7 Q1): a porter and a guest shake hands, the guest lays a hand on the
+// child's shoulder before they've let go, and the porter shakes the guest's hand again as they part. Version 5.
+(
+    type: "sapphire::timeline::TimelineDocument",
+    version: 5,
+    data: (
+        length: 6.0,
+        clock: Real,
+        characters: [
+            (
+                role: "porter",
+                plays: [(row: "stand", from: 0.0, to: 6.0)],
+                places: [(at: 0.0, position: (0.0, 0.0, 0.0))],
+            ),
+            (
+                role: "guest",
+                plays: [(row: "stand", from: 0.0, to: 6.0)],
+                places: [(at: 0.0, position: (0.0, 0.0, 0.7), yaw_degrees: 180.0)],
+            ),
+            (role: "child"),
+        ],
+        holds: [
+            (hold: "handshake", who: ["porter", "guest"], from: 1.0, to: 3.0),
+            (hold: "hand_on_shoulder", who: ["guest", "child"], from: 2.0, to: 5.0),
+            (hold: "handshake", who: ["porter", "guest"], from: 4.0, to: 5.0),
+        ],
+    ),
+)

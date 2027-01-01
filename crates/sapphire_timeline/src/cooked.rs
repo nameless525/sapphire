@@ -20,9 +20,9 @@ use sapphire_serialize::cooked::AlignedVec;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::document::{
-    CameraTrack, LookKey, MAX_LENGTH, MAX_PER_MILLE, PlaceKey, PostTrack, ScalarKey, SubtitleKey,
-    TimelineClock, TimelineError, check_camera, check_count, check_face, check_face_lane, check_looks,
-    check_places, check_position, check_post, check_subtitles, check_times, tick_of,
+    CameraTrack, HoldRow, LookKey, MAX_LENGTH, MAX_PER_MILLE, PlaceKey, PostTrack, ScalarKey, SubtitleKey,
+    TimelineClock, TimelineError, check_camera, check_count, check_face, check_face_lane, check_holds,
+    check_looks, check_places, check_position, check_post, check_subtitles, check_times, tick_of,
 };
 
 /// Conventional file extension for cooked timelines.
@@ -43,8 +43,8 @@ pub struct Timeline {
 
 impl Versioned for Timeline {
     /// 1: M3 Q1. 2: M5 C5's faces and looks, in the presentation half. 3: M5 L8's focus, on the camera's
-    /// keys. 4: M6 A23's face lane, a character's curves and face clips.
-    const VERSION: u32 = 4;
+    /// keys. 4: M6 A23's face lane, a character's curves and face clips. 5: M7 Q1's holds.
+    const VERSION: u32 = 5;
 }
 
 /// All the simulation reads of a timeline. Everything here is in a replay's digest.
@@ -86,6 +86,8 @@ pub struct TimelinePresentation {
     pub clock: TimelineClock,
     pub camera: Option<CameraTrack>,
     pub characters: Vec<CookedCharacter>,
+    /// M7 Q1: who holds whom, in the order they begin.
+    pub holds: Vec<CookedHold>,
     pub cues: Vec<CookedCue>,
     pub post: Vec<PostTrack>,
     pub subtitles: Vec<SubtitleKey>,
@@ -120,6 +122,17 @@ pub struct CookedCurve {
 #[rkyv(derive(Debug))]
 pub struct CookedFaceClip {
     pub clip: u64,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// A hold of some of the characters (M7 Q1), by its name's hash in the book of holds.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedHold {
+    pub hold: u64,
+    /// The roles that take it, by their names' hashes, in the order the book lists its people.
+    pub who: Vec<u64>,
     pub from: f32,
     pub to: f32,
 }
@@ -238,6 +251,12 @@ impl Timeline {
                 length,
             )?;
         }
+        let holds: Vec<_> = presentation
+            .holds
+            .iter()
+            .map(|span| HoldRow { hold: &span.hold, who: &span.who, from: span.from, to: span.to })
+            .collect();
+        check_holds(presentation.characters.iter().map(|character| &character.role), &holds, length)?;
         check_count("cues", presentation.cues.len())?;
         check_times("cues", presentation.cues.iter().map(|cue| cue.at), length, true)?;
         for (index, cue) in presentation.cues.iter().enumerate() {
@@ -312,6 +331,7 @@ mod tests {
     const CINEMATIC: &str = include_str!("../test_content/cinematic.timeline.ron");
     const CUTSCENE: &str = include_str!("../test_content/cutscene.timeline.ron");
     const FACE_LANE: &str = include_str!("../test_content/face_lane.timeline.ron");
+    const HOLDS: &str = include_str!("../test_content/holds.timeline.ron");
 
     fn cook(text: &str) -> Timeline {
         TimelineDocument::from_ron(text).expect("the document reads").cook().expect("it cooks")
@@ -374,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_cook_is_repeatable_and_reads_back() {
-        for text in [CINEMATIC, CUTSCENE, FACE_LANE] {
+        for text in [CINEMATIC, CUTSCENE, FACE_LANE, HOLDS] {
             let (one, two) = (cook(text).to_cooked().unwrap(), cook(text).to_cooked().unwrap());
             assert_eq!(*one, *two);
             assert_eq!(Timeline::read(&one).expect("what a cook writes reads"), cook(text));
@@ -462,29 +482,30 @@ mod tests {
         assert_eq!(plain.cook().unwrap().simulation.digest(), digest);
     }
 
-    /// M5 C5, L8 and M6 A23: a version 1 document loads as a version 4 one with no faces, looks, focus or face
-    /// lane, a version 2 one with no focus or face lane, and a version 3 one with no face lane; a version past
-    /// this build's, or before the first, doesn't.
+    /// M5 C5, L8, M6 A23 and M7 Q1: a version 1 document loads as a version 5 one with no faces, looks, focus, face
+    /// lane or holds, and versions 2 to 4 as ones without what came after them; a version past this build's, or
+    /// before the first, doesn't.
     #[test]
     fn a_version_1_document_loads_and_others_are_refused() {
         assert!(CINEMATIC.contains("version: 1,"), "the cinematic is the version 1 document the tests keep");
         let old = TimelineDocument::from_ron(CINEMATIC).expect("version 1 loads");
         assert!(old.characters.iter().all(|track| track.faces.is_empty() && track.looks.is_empty()));
-        for version in ["version: 2,", "version: 3,", "version: 4,"] {
+        for version in ["version: 2,", "version: 3,", "version: 4,", "version: 5,"] {
             let current =
-                with(CINEMATIC, "version: 1,", version).expect("and is a version 2, 3 and 4 document");
+                with(CINEMATIC, "version: 1,", version).expect("and is a version 2, 3, 4 and 5 document");
             assert_eq!(current, old, "{version}");
         }
-        for version in ["version: 0,", "version: 5,"] {
+        for version in ["version: 0,", "version: 6,"] {
             let error = with(CINEMATIC, "version: 1,", version).unwrap_err();
             assert!(matches!(error, TimelineError::Document(_)), "{version}: {error}");
         }
-        // Writing it out says version 4, and leaves out the empty tracks, focus and face lane an older reader
-        // wouldn't know.
+        // Writing it out says version 5, and leaves out the empty tracks, focus, face lane and holds an older
+        // reader wouldn't know.
         let text = sapphire_serialize::to_ron(&old).unwrap();
-        let unknown =
-            ["faces", "looks", "focus", "curves", "face_clips"].iter().any(|field| text.contains(field));
-        assert!(text.contains("version: 4") && !unknown, "{text}");
+        let unknown = ["faces", "looks", "focus", "curves", "face_clips", "holds"]
+            .iter()
+            .any(|field| text.contains(field));
+        assert!(text.contains("version: 5") && !unknown, "{text}");
         assert_eq!(TimelineDocument::from_ron(&text).unwrap(), old);
     }
 
@@ -732,6 +753,157 @@ mod tests {
             let bytes = tampered.to_cooked().unwrap();
             assert_eq!(field_of(Timeline::read(&bytes).unwrap_err()), field);
         }
+    }
+
+    /// M7 Q1: holds cook into the presentation half alone, their names and roles hashed, in the document's order.
+    #[test]
+    fn the_simulation_half_keeps_its_digest() {
+        let timeline = cook(HOLDS);
+        let name = |text: &str| sapphire_core::Name::new(text).as_u64();
+        let holds = &timeline.presentation.holds;
+        assert_eq!(holds.len(), 3);
+        let shoulder = CookedHold {
+            hold: name("hand_on_shoulder"),
+            who: vec![name("guest"), name("child")],
+            from: 2.0,
+            to: 5.0,
+        };
+        assert_eq!(holds[1], shoulder);
+        let mut plain = TimelineDocument::from_ron(HOLDS).unwrap();
+        plain.holds.clear();
+        let plain = plain.cook().unwrap();
+        assert_eq!(plain.simulation.digest(), timeline.simulation.digest(), "holds are presentation alone");
+        assert_eq!(plain.simulation, timeline.simulation);
+        assert_ne!(plain.presentation, timeline.presentation);
+    }
+
+    /// Eight who each have a track, and these holds, a line each as `handshake: a b, 1 to 3`.
+    fn holding(holds: &[impl AsRef<str>]) -> TimelineDocument {
+        let mut document = TimelineDocument::from_ron(HOLDS).unwrap();
+        document.characters = ["a", "b", "c", "d", "e", "f", "g", "h"]
+            .map(|role| crate::CharacterTrack { role: role.to_owned(), ..document.characters[2].clone() })
+            .into();
+        let span = |line: &_| {
+            let line: &str = AsRef::as_ref(line);
+            let (hold, rest) = line.split_once(": ").expect("a name");
+            let (who, times) = rest.split_once(", ").expect("people");
+            let (from, to) = times.split_once(" to ").expect("times");
+            crate::HoldSpan {
+                hold: hold.to_owned(),
+                who: who.split(' ').map(str::to_owned).collect(),
+                from: from.parse().expect("a time"),
+                to: to.parse().expect("a time"),
+            }
+        };
+        document.holds = holds.iter().map(span).collect();
+        document
+    }
+
+    /// That `holds` are refused at `field` with a message that has each of `says`, and as bytes a pack might hold too.
+    #[track_caller]
+    fn refuses(holds: &[impl AsRef<str>], field: &str, says: &[&str]) {
+        let document = holding(holds);
+        let message = match document.check().expect_err("refused") {
+            TimelineError::Invalid { field: found, problem } => {
+                assert_eq!(found, field, "{problem}");
+                problem
+            }
+            other => panic!("expected a named field, got {other}"),
+        };
+        for part in says {
+            assert!(message.contains(part), "{message:?} doesn't say {part:?}");
+        }
+        let mut timeline = holding(&[""; 0]).cook().unwrap();
+        timeline.presentation.holds = document.holds.iter().map(crate::HoldSpan::cooked).collect();
+        let bytes = timeline.to_cooked().unwrap();
+        assert_eq!(field_of(Timeline::read(&bytes).unwrap_err()), field);
+    }
+
+    /// M7 Q1: what one hold can't say, by its field, with what to write.
+    #[test]
+    fn a_hold_has_two_to_six_people_with_tracks_and_ends_after_it_begins() {
+        let of_six = "ring: a b c d e f, 0 to 6";
+        holding(&[of_six]).cook().expect("six, for the whole timeline");
+        refuses(&["ring: a, 1 to 2"], "holds[0].who", &["2 to 6 people", "has 1"]);
+        refuses(&["ring: a b c d e f g, 1 to 2"], "holds[0].who", &["2 to 6 people", "has 7"]);
+        refuses(&["ring: a b a, 1 to 2"], "holds[0].who[2]", &["in it already"]);
+        refuses(&[of_six, "ring: a z, 1 to 2"], "holds[1].who[1]", &["has no track", "add `(role: "]);
+        refuses(&["ring: a b, 2 to 2"], "holds[0].to", &["isn't later than its `from`, 2"]);
+        refuses(&["ring: a b, 2 to 6.5"], "holds[0].to", &["outside 0 to 6"]);
+        refuses(&["ring: a b, -1 to 2"], "holds[0].from", &["outside 0 to 6"]);
+        refuses(&["ring: a b, NaN to 2"], "holds[0].from", &["not a number"]);
+        refuses(&["ring: a b, 1 to NaN"], "holds[0].to", &["not a number"]);
+
+        let document = holding(&["ring: a z, 1 to 2"]);
+        let message = document.check().unwrap_err().to_string();
+        assert!(message.contains(r#""z" has no track: add `(role: "z")` to `characters`"#), "{message}");
+        let unnamed = holding(&[": a b, 1 to 2"]).check().unwrap_err();
+        assert_eq!(field_of(unnamed), "holds[0].hold");
+        let unknown = with(HOLDS, "from: 1.0, to: 3.0", "from: 1.0, to: 3.0, tight: true").unwrap_err();
+        assert!(matches!(unknown, TimelineError::Document(_)), "{unknown}");
+    }
+
+    /// M7 Q1: holds are in the order they begin; one hold of the same people is on once at a time, though it may
+    /// begin again as it ends, and the other way round it's another.
+    #[test]
+    fn a_hold_isnt_on_twice_and_comes_in_its_order() {
+        let both_ways = ["shoulder: a b, 1 to 3", "shoulder: b a, 1 to 3", "shoulder: a b, 3 to 4"];
+        holding(&both_ways).cook().expect("each has a hand on the other, and then one again");
+        refuses(
+            &["shake: a b, 1 to 4", "hug: a b, 1 to 2", "shake: a b, 3 to 5"],
+            "holds[2].from",
+            &["holds[0] is the same hold of the same people until 4", "begin this one then"],
+        );
+        refuses(
+            &["shake: a b, 2 to 3", "shake: c d, 1 to 3"],
+            "holds[1].from",
+            &["begins at 2", "in the order they begin"],
+        );
+    }
+
+    #[test]
+    fn eight_holds_are_on_at_once_at_most() {
+        let mut names: Vec<String> = (0..8).map(|at| format!("hold{at}: a b, {} to 5", at / 2)).collect();
+        names.push("ninth: a b, 5 to 6".to_owned());
+        holding(&names).cook().expect("the ninth begins as the eight end");
+        names[8] = "ninth: a b, 4.9 to 6".to_owned();
+        refuses(&names, "holds[8].from", &["8 holds are on at 4.9 already", "end one first"]);
+    }
+
+    /// M7 Q1: two pairs who hold each other apart never come to be one group, so a hold that would join them is
+    /// refused, with what to write instead, and each of those is taken. Whoever has come to be in one group stays in
+    /// it, though the hold that joined them has ended.
+    #[test]
+    fn two_pairs_are_not_joined_later() {
+        refuses(
+            &["shake: a b, 0 to 5", "shake: c d, 1 to 5", "shake: b c, 2 to 3"],
+            "holds[2].who",
+            &["holds[0]", "holds[1]", "one hold of them all", "begin this one before holds[1]"],
+        );
+        refuses(&["shake: a b, 1 to 5", "shake: c d, 1 to 5", "ring: a b c d, 1 to 3"], "holds[2].who", &[]);
+        let instead: [&[&str]; 4] = [
+            &["ring: a b c d, 0 to 5"],
+            &["shake: a b, 0 to 5", "shake: b c, 1 to 3", "shake: c d, 1 to 5"],
+            // Once one pair has let go they're free for it.
+            &["shake: a b, 0 to 5", "shake: c d, 1 to 2", "shake: b c, 2 to 3"],
+            // The middle hold has ended, and the four are still one group.
+            &["shake: a b, 0 to 5", "shake: b c, 1 to 2", "shake: c d, 1 to 5", "shake: b c, 3 to 4"],
+        ];
+        for holds in instead {
+            holding(holds).cook().unwrap_or_else(|error| panic!("{holds:?}: {error}"));
+        }
+    }
+
+    #[test]
+    fn holds_link_six_people_at_most() {
+        let chain = ["shake: a b, 0 to 5", "shake: b c, 0 to 5", "shake: c d, 0 to 5", "shake: d e, 0 to 5"];
+        let to = |last: &[&'static str]| [&chain[..], last].concat();
+        holding(&to(&["shake: e f, 0 to 5", "shake: g h, 0 to 5"])).cook().expect("six, and two apart");
+        refuses(
+            &to(&["shake: e f, 0 to 5", "shake: f g, 1 to 5"]),
+            "holds[5].who",
+            &["7 people", "a group has 6 at most"],
+        );
     }
 
     /// A timeline of no steps with a scale in it, which no document makes.

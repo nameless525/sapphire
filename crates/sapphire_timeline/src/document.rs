@@ -3,7 +3,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::timeline::TimelineDocument",
-//!     version: 4,
+//!     version: 5,
 //!     data: (
 //!         // Where the simulation is let go, in seconds. A blend out runs on past it.
 //!         length: 6.0,
@@ -39,7 +39,11 @@
 //!             curves: [(expression: "happy", keys: [(at: 1.0, value: 0.0), (at: 1.5, value: 0.7, ease: Smooth), (at: 4.0, value: 0.0)])],
 //!             // A clip of morph weights alone, from its start at `from` and held to `to`, over the body's row.
 //!             face_clips: [(clip: "wince", from: 2.0, to: 3.0)],
+//!         ), (
+//!             role: "foe",
 //!         )],
+//!         // Who holds whom: a hold of the book, and the roles that take it in the book's order (below).
+//!         holds: [(hold: "handshake", who: ["hero", "foe"], from: 2.5, to: 4.5)],
 //!         // A row of the cue table: its effects, sounds, shake and screen effect, all at once.
 //!         cues: [(at: 1.0, cue: "bell", place: Some((0.0, 2.0, 0.0)))],
 //!         // How far from what the look resolved, ending on 0.
@@ -62,6 +66,7 @@
 //! - **2** (M5 C5): a character's `faces` and `looks`. Its `role` may name any character a game can find.
 //! - **3** (M5 L8): a camera key's `focus` (see "Focus" below).
 //! - **4** (M6 A23): a character's `curves` and `face_clips` (see "The face lane" below).
+//! - **5** (M7 Q1): the timeline's `holds` (see "Who holds whom" below).
 //!
 //! Every addition so far is to the presentation half, as a field that defaults to nothing, so an older
 //! document is a newer one with nothing in it, and [`TimelineDocument`]'s upgrade decodes it as it is.
@@ -107,11 +112,36 @@
 //!
 //! The lane is presentation alone, so no digest moves, and a document before version 4 reads with none.
 //!
+//! # Who holds whom
+//!
+//! A [`HoldSpan`] says that some of the timeline's characters hold each other, from when to when (M7 Q1). It
+//! names a hold of the book (`sapphire_stage`'s `HoldBook`), which says by which hands and places they take each
+//! other and how fast, and it gives the book's people their roles, in the book's order. The book isn't here to
+//! look in, so a hold that it lacks, or has for another number of people, is for whoever plays the timeline to
+//! find. The checks are of what the document alone can say:
+//!
+//! - **A hold has 2 to [`MAX_HOLD_PEOPLE`] people,** each another role with a track here.
+//! - **Holds are listed in the order they begin,** which is the order they're asked for in. They may overlap, and
+//!   begin together.
+//! - **One hold of the same people isn't on twice.** In another order they're other people: each of two may lay a
+//!   hand on the other's shoulder.
+//! - **At most [`MAX_HOLDS_ON`] are on at once.**
+//! - **No hold joins two groups.** Whoever holds somebody is in their group, and stays in it for as long as they
+//!   hold anybody, and two groups never become one (`sapphire_interaction`). So two pairs who hold each other
+//!   apart can't be joined by a third hold. One hold of all four can have them, or the hold in the middle, begun
+//!   before the second pair's. A group has [`MAX_HOLD_PEOPLE`] people at most, however many holds link them.
+//!
+//! A hold is on from `from` until just before `to`, so one may begin as another ends. Hands take their time to
+//! let go, and until then their owners are still in their group.
+//!
+//! The lane is presentation alone, so no digest moves, and a document before version 5 reads with none.
+//!
 //! Everything is plain and reflected, so the editor can edit a document by a
 //! reflection path (`camera.keys[1].eye[1]`) and splice the text. Every position is in the timeline's own
 //! space, which whoever plays it places: a cutscene at the zone's origin, a cinematic on who cast it.
 
 use std::collections::BTreeSet;
+use std::fmt::Debug;
 
 use bevy_reflect::Reflect;
 use sapphire_core::Name;
@@ -121,14 +151,19 @@ use sapphire_time::TICK_HZ;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{
-    Beat, BeatKind, CookedCharacter, CookedCue, CookedCurve, CookedFace, CookedFaceClip, CookedPlay,
-    MAX_BEATS, Timeline, TimelinePresentation, TimelineSimulation,
+    Beat, BeatKind, CookedCharacter, CookedCue, CookedCurve, CookedFace, CookedFaceClip, CookedHold,
+    CookedPlay, MAX_BEATS, Timeline, TimelinePresentation, TimelineSimulation,
 };
 
 /// The most entries any list of a timeline may hold.
 pub const MAX_ENTRIES: usize = 1 << 16;
 /// The most curves a character's face lane holds (M6 A23): one each of VRM 1.0's 18 expression presets.
 pub const MAX_FACE_CURVES: usize = 18;
+/// The most people a hold has, and the most that holds link together (M7 Q1): the largest group's,
+/// `sapphire_interaction`'s `GroupSize::Six`, which this plain-data crate doesn't link.
+pub const MAX_HOLD_PEOPLE: usize = 6;
+/// The most holds on at once (M7 Q1): as many as whoever asks for them keeps count of.
+pub const MAX_HOLDS_ON: usize = 8;
 /// The longest name or key, in bytes.
 pub const MAX_NAME: usize = 256;
 /// The longest timeline, in seconds: an hour is past any cutscene, and keeps a tick well inside a `u32`.
@@ -250,6 +285,9 @@ pub struct TimelineDocument {
     pub camera: Option<CameraTrack>,
     #[serde(default)]
     pub characters: Vec<CharacterTrack>,
+    /// Who holds whom (M7 Q1; the module docs' "Who holds whom"), in the order they begin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<HoldSpan>,
     /// Effects and sound, as rows of the cue table, in time order.
     #[serde(default)]
     pub cues: Vec<CueKey>,
@@ -267,15 +305,16 @@ pub struct TimelineDocument {
 }
 
 impl Versioned for TimelineDocument {
-    /// 1: M3 Q1. 2: M5 C5's faces and looks. 3: M5 L8's focus. 4: M6 A23's face lane. See the
+    /// 1: M3 Q1. 2: M5 C5's faces and looks. 3: M5 L8's focus. 4: M6 A23's face lane. 5: M7 Q1's holds. See the
     /// [module docs](self).
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            // A version 1 document is a version 4 one with no faces, looks, focus or face lane, a version 2
-            // one with no focus or face lane, and a version 3 one with no face lane.
-            1..=3 => data.decode().map_err(VersionError::Decode),
+            // A version 1 document is a version 5 one with no faces, looks, focus, face lane or holds, a version 2
+            // one with no focus, face lane or holds, a version 3 one with no face lane or holds, and a version 4
+            // one with no holds.
+            1..=4 => data.decode().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -452,6 +491,34 @@ pub struct FaceClipSpan {
     pub clip: String,
     pub from: f32,
     pub to: f32,
+}
+
+/// A hold of some of the timeline's characters (M7 Q1; the module docs' "Who holds whom"). How they take each
+/// other is the book's to say, and how they move is their graphs'.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::timeline"]
+#[serde(deny_unknown_fields)]
+pub struct HoldSpan {
+    /// Its name in the book of holds.
+    pub hold: String,
+    /// The roles that take it, in the order the book lists its people.
+    pub who: Vec<String>,
+    /// From when they hold each other: the hands begin to come then.
+    pub from: f32,
+    /// Until when: the hands begin to let go then.
+    pub to: f32,
+}
+
+impl HoldSpan {
+    pub(crate) fn cooked(&self) -> CookedHold {
+        let id = |name: &String| Name::new(name).as_u64();
+        CookedHold {
+            hold: id(&self.hold),
+            who: self.who.iter().map(id).collect(),
+            from: self.from,
+            to: self.to,
+        }
+    }
 }
 
 /// How long a face takes to change when its key doesn't say, in seconds.
@@ -938,6 +1005,100 @@ pub(crate) fn check_face_lane<'a>(
     Ok(())
 }
 
+/// A hold as [`check_holds`] reads it, its names a document's or their hashes.
+pub(crate) struct HoldRow<'a, N> {
+    pub hold: &'a N,
+    pub who: &'a [N],
+    pub from: f32,
+    pub to: f32,
+}
+
+/// The lane of holds (M7 Q1), by the rules in the module docs' "Who holds whom". `roles` are those with a track.
+pub(crate) fn check_holds<'a, N: Ord + Debug + 'a>(
+    roles: impl Iterator<Item = &'a N>,
+    holds: &[HoldRow<'a, N>],
+    length: f32,
+) -> Result<(), TimelineError> {
+    check_count("holds", holds.len())?;
+    let roles: BTreeSet<&N> = roles.collect();
+    // Those on as the next one begins, each with its group, which goes by the hold that began it.
+    let mut on: Vec<(usize, usize)> = Vec::with_capacity(MAX_HOLDS_ON);
+    for (index, hold) in holds.iter().enumerate() {
+        let refuse = |name: &str, problem: String| {
+            Err(TimelineError::invalid(format!("holds[{index}].{name}"), problem))
+        };
+        let (from, people) = (hold.from, hold.who.len());
+        if !(2..=MAX_HOLD_PEOPLE).contains(&people) {
+            return refuse(
+                "who",
+                format!("a hold has 2 to {MAX_HOLD_PEOPLE} people, and this one has {people}"),
+            );
+        }
+        for (place, role) in hold.who.iter().enumerate() {
+            let name = format!("who[{place}]");
+            if hold.who[..place].contains(role) {
+                return refuse(
+                    &name,
+                    format!("{role:?} is in it already: each of its people is another role"),
+                );
+            }
+            if !roles.contains(role) {
+                let problem = format!("{role:?} has no track: add `(role: {role:?})` to `characters`");
+                return refuse(&name, problem);
+            }
+        }
+        check_time(|| format!("holds[{index}].from"), from, length)?;
+        check_time(|| format!("holds[{index}].to"), hold.to, length)?;
+        if hold.to <= from {
+            return refuse("to", format!("{} isn't later than its `from`, {from}", hold.to));
+        }
+        if let Some(before) = index.checked_sub(1).map(|before| holds[before].from).filter(|at| from < *at) {
+            let problem =
+                format!("the hold before it begins at {before}: list holds in the order they begin");
+            return refuse("from", problem);
+        }
+        on.retain(|&(other, _)| from < holds[other].to);
+        let same =
+            |&&(other, _): &&(usize, usize)| (holds[other].hold, holds[other].who) == (hold.hold, hold.who);
+        if let Some(&(other, _)) = on.iter().find(same) {
+            let problem = format!(
+                "holds[{other}] is the same hold of the same people until {}: make the two one, or begin this one then",
+                holds[other].to
+            );
+            return refuse("from", problem);
+        }
+        if on.len() == MAX_HOLDS_ON {
+            let problem = format!(
+                "{MAX_HOLDS_ON} holds are on at {from} already, the most there can be: end one first"
+            );
+            return refuse("from", problem);
+        }
+        let meets = |other: usize| holds[other].who.iter().any(|role| hold.who.contains(role));
+        let mut theirs = on.iter().filter(|(other, _)| meets(*other));
+        let first = theirs.next().copied();
+        let group = first.map_or(index, |(_, group)| group);
+        if let (Some((first, _)), Some((other, _))) = (first, theirs.find(|(_, other)| *other != group)) {
+            let problem = format!(
+                "it would join the people of holds[{first}] and of holds[{other}], who hold each other apart, and two \
+                 groups can't become one: write one hold of them all, or begin this one before holds[{other}], and \
+                 list it there"
+            );
+            return refuse("who", problem);
+        }
+        on.push((index, group));
+        let linked = on.iter().filter(|(_, other)| *other == group).flat_map(|(other, _)| holds[*other].who);
+        let linked = linked.collect::<BTreeSet<_>>().len();
+        if linked > MAX_HOLD_PEOPLE {
+            let problem = format!(
+                "with it {linked} people would be linked by holds, and a group has {MAX_HOLD_PEOPLE} at most: leave \
+                 somebody out, or end another hold first"
+            );
+            return refuse("who", problem);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check_looks(field: &str, looks: &[LookKey], length: f32) -> Result<(), TimelineError> {
     check_count(field, looks.len())?;
     check_times(field, looks.iter().map(|key| key.at), length, false)?;
@@ -1031,6 +1192,7 @@ impl TimelineDocument {
             check_camera(camera, self.length)?;
         }
         self.check_characters()?;
+        self.check_holds()?;
         check_count("cues", self.cues.len())?;
         check_times("cues", self.cues.iter().map(|key| key.at), self.length, true)?;
         for (index, key) in self.cues.iter().enumerate() {
@@ -1105,6 +1267,18 @@ impl TimelineDocument {
             )?;
         }
         Ok(())
+    }
+
+    fn check_holds(&self) -> Result<(), TimelineError> {
+        for (index, span) in self.holds.iter().enumerate() {
+            check_name(|| format!("holds[{index}].hold"), &span.hold)?;
+        }
+        let rows: Vec<_> = self
+            .holds
+            .iter()
+            .map(|span| HoldRow { hold: &span.hold, who: &span.who, from: span.from, to: span.to })
+            .collect();
+        check_holds(self.characters.iter().map(|track| &track.role), &rows, self.length)
     }
 
     fn check_time_scale(&self) -> Result<(), TimelineError> {
@@ -1237,6 +1411,7 @@ impl TimelineDocument {
                             .collect(),
                     })
                     .collect(),
+                holds: self.holds.iter().map(HoldSpan::cooked).collect(),
                 cues: self
                     .cues
                     .iter()

@@ -32,12 +32,18 @@ const PINNED: &[(&str, &str, u64)] = &[
     ("cutscene", include_str!("../test_content/cutscene.timeline.ron"), 14_018_787_872_005_434_949),
 ];
 
-/// M6 A23: every shipped timeline says version 4. That they read as they did is the pinned digests' below, since
-/// version 4 added only the face lane, which none of them keys.
+/// M7 Q1: every shipped timeline says version 5, and is what it was as version 4: that version added only the lane
+/// of holds, which none of them has.
 #[test]
-fn every_shipped_timeline_says_version_4() {
+fn a_version_4_timeline_has_no_holds() {
     for &(name, text, _) in &PINNED[..4] {
-        assert!(text.contains("\n    version: 4,\n"), "{name} is shipped at version 4");
+        let as_it_was = text.replacen("\n    version: 5,\n", "\n    version: 4,\n", 1);
+        assert_ne!(as_it_was, text, "{name} is shipped at version 5");
+        let read =
+            |text: &str| TimelineDocument::from_ron(text).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let old = read(&as_it_was);
+        assert!(old.holds.is_empty(), "{name}");
+        assert_eq!(old, read(text), "{name}");
     }
 }
 

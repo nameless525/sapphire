@@ -20,8 +20,9 @@ pub const IMPORTER: Stage = Stage { name: "timeline document", version: 1 };
 
 /// The `.stimeline` writer. Bump the version whenever it changes output for the same document. 2: M5 C5's
 /// faces and looks (`Timeline` version 2). 3: M5 L8's focus on the camera's keys (`Timeline` version 3). 4: M6
-/// A23's face lane (`Timeline` version 4). 5: a face key or a camera cut at the timeline's very end is refused.
-pub const COOKER: Stage = Stage { name: "stimeline", version: 5 };
+/// A23's face lane (`Timeline` version 4). 5: a face key or a camera cut at the timeline's very end is refused. 6: M7
+/// Q1's holds (`Timeline` version 5).
+pub const COOKER: Stage = Stage { name: "stimeline", version: 6 };
 
 /// What a timeline source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".timeline.ron";
@@ -58,7 +59,8 @@ pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
 
 /// Cooks a document's bytes. A face key's or a face curve's expression must be a preset ([`ExpressionPreset`]),
 /// which the timeline's own checks can't say: that crate is beneath the one that knows them. A face clip's is a
-/// clip of the role's graph, which only whoever casts the role knows, as a play's row is.
+/// clip of the role's graph, which only whoever casts the role knows, as a play's row is, and a hold's name is one of
+/// the book's, which a game may have its own of.
 pub fn cook(bytes: &[u8]) -> Result<Vec<u8>, TimelineCookError> {
     let document = TimelineDocument::from_ron(std::str::from_utf8(bytes)?)?;
     for (index, track) in document.characters.iter().enumerate() {
@@ -126,6 +128,8 @@ mod tests {
     const FACE_LANE: &[u8] =
         include_bytes!("../../../crates/sapphire_timeline/test_content/face_lane.timeline.ron");
 
+    const HOLDS: &[u8] = include_bytes!("../../../crates/sapphire_timeline/test_content/holds.timeline.ron");
+
     #[test]
     fn a_source_is_known_by_its_whole_suffix() {
         assert!(is_source(Path::new("sequences/intro.timeline.ron")));
@@ -156,6 +160,16 @@ mod tests {
         let text = std::str::from_utf8(CUTSCENE).unwrap().replacen("length: 6.0", "length: -1.0", 1);
         let message = cook(text.as_bytes()).unwrap_err().to_string();
         assert!(message.contains("`length`"), "{message}");
+    }
+
+    /// M7 Q1: a hold of somebody who isn't in the timeline is refused, with what to write.
+    #[test]
+    fn a_hold_of_somebody_who_isnt_there_is_refused_with_its_field() {
+        let text = std::str::from_utf8(HOLDS).unwrap();
+        assert!(cook(text.as_bytes()).is_ok());
+        let message = cook(text.replacen("            (role: \"child\"),\n", "", 1).as_bytes()).unwrap_err();
+        let message = message.to_string();
+        assert!(message.contains("`holds[1].who[1]`") && message.contains("(role: \"child\")"), "{message}");
     }
 
     /// M5 C5: a face is a VRM preset, by the name VRM gives it.

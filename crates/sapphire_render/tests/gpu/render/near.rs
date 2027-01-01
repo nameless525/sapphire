@@ -1,7 +1,7 @@
 //! The environment's surfaces near the eye (the `near` module, [`ViewData::solid_fade`]): what a view that fades them
 //! leaves out of a post, what it never does (a floor, a backdrop, and everything for a view that doesn't ask), and
 //! that a main pass testing `Equal` against the scene prepass's depth, which draws them through the opaque pipeline,
-//! draws every byte that one cutting them itself does. Run with
+//! draws what one cutting them itself does. Run with
 //! `cargo test -p sapphire_render --test gpu render::near:: -- --ignored`.
 
 use sapphire_assets::PipelineKey;
@@ -18,13 +18,16 @@ const SIZE: (u32, u32) = (160, 120);
 const FADE: DepthFade = DepthFade { whole: 1.6, gone: 0.4 };
 const EYE: f32 = 1.5;
 
+/// What solids are made of where it doesn't matter.
+const RED: [f32; 3] = [0.9, 0.1, 0.05];
+
 /// A box `half` metres each way about the origin, of an environment material.
 fn solid(half: Vec3, alpha: AlphaMode) -> Mesh {
-    solid_of(half, alpha, 1.0)
+    solid_of(half, alpha, RED, 1.0)
 }
 
-/// The same with its base colour's alpha `base`, which an opaque material ignores.
-fn solid_of(half: Vec3, alpha: AlphaMode, base: f32) -> Mesh {
+/// The same of another base colour, its alpha `base`, which an opaque material ignores.
+fn solid_of(half: Vec3, alpha: AlphaMode, [red, green, blue]: [f32; 3], base: f32) -> Mesh {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     for axis in 0..3 {
         for sign in [-1.0, 1.0] {
@@ -44,7 +47,7 @@ fn solid_of(half: Vec3, alpha: AlphaMode, base: f32) -> Mesh {
             indices.extend(quad.map(|index| first + index));
         }
     }
-    let document = EnvironmentMaterial { base_color: [0.9, 0.1, 0.05, base], alpha, ..Default::default() };
+    let document = EnvironmentMaterial { base_color: [red, green, blue, base], alpha, ..Default::default() };
     let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
     let material = Material::from_document(&document, &swizzles).expect("a valid material");
     let submeshes = vec![Submesh { first_index: 0, index_count: indices.len() as u32, material: 0 }];
@@ -240,8 +243,9 @@ fn floors_stay_and_the_roof_over_a_hero_fades() {
 }
 
 /// Posts in front of one another, a wall behind them and a floor, past an eye that walks and turns through them: the
-/// main pass that tests `Equal` keeps the opaque pipeline and the prepass's depth on every frame, and draws every byte
-/// that the one cutting them itself draws.
+/// main pass that tests `Equal` keeps the opaque pipeline and the prepass's depth on every frame, and draws what the one
+/// cutting them itself draws. They're two shaders, so a few pixels may be one step of 255 apart (on WARP 7 of the 768,000
+/// differed). One that only one of them leaves out is many steps apart: what's behind it has another colour.
 #[test]
 #[ignore = "needs a GPU"]
 fn testing_equal_draws_what_cutting_in_the_main_pass_draws() {
@@ -251,12 +255,18 @@ fn testing_equal_draws_what_cutting_in_the_main_pass_draws() {
     }
     let draw = |main_depth| {
         let mut stage = Stage::new(&gpu, RenderSettings { main_depth, ..temporal() });
-        let post = stage.upload(Vec3::new(0.15, 3.0, 0.15), AlphaMode::Opaque);
+        let posts = [[0.05, 0.1, 0.9], [0.05, 0.8, 0.1]].map(|color| {
+            let post = solid_of(Vec3::new(0.15, 3.0, 0.15), AlphaMode::Opaque, color, 1.0);
+            upload(&mut stage.frames.renderer, &post)
+        });
         let wall = stage.upload(Vec3::new(6.0, 3.0, 0.1), AlphaMode::Opaque);
         let floor = stage.upload(Vec3::new(6.0, 0.1, 6.0), AlphaMode::Opaque);
         let at = |id, mesh, x, y, z| instance(id, mesh, Mat4::from_translation(Vec3::new(x, y, z)));
         let mut world = vec![at(1, wall, 0.0, 2.0, -4.0), at(2, floor, 0.0, -0.1, 0.0)];
-        world.extend((0..6).map(|n| at(3 + n, post, n as f32 * 0.3 - 0.8, 1.0, -0.5 - n as f32 * 0.35)));
+        world.extend((0..6).map(|n| {
+            let post = posts[n as usize % posts.len()];
+            at(3 + n, post, n as f32 * 0.3 - 0.8, 1.0, -0.5 - n as f32 * 0.35)
+        }));
         (0..40)
             .map(|frame| {
                 let eye = Vec3::new(frame as f32 * 0.04 - 0.8, EYE, 0.4 - frame as f32 * 0.03);
@@ -277,16 +287,24 @@ fn testing_equal_draws_what_cutting_in_the_main_pass_draws() {
     let (equal, own) = (draw(MainDepth::FromPrepass), draw(MainDepth::Own));
     let moved = listed(&equal.last().expect("frames").1) - 1;
     assert!(moved > 4, "instances came near and left on {moved} frames");
-    let differing = equal
+    let apart = |(equal, own): (&[u8; 4], &[u8; 4])| {
+        equal.iter().zip(own).map(|(equal, own)| equal.abs_diff(*own)).max().expect("four channels")
+    };
+    // How many of each frame's pixels differ, and by how many steps at most.
+    let differing: Vec<(usize, u8)> = equal
         .iter()
         .zip(&own)
-        .map(|((equal, _), (own, _))| equal.iter().zip(own).filter(|(equal, own)| equal != own).count());
-    let differing: Vec<usize> = differing.collect();
-    eprintln!("near: pixels that differ, by frame: {differing:?}");
+        .map(|((equal, _), (own, _))| {
+            let steps = equal.iter().zip(own).map(apart).filter(|&steps| steps > 0);
+            steps.fold((0, 0), |(count, most), steps| (count + 1, most.max(steps)))
+        })
+        .collect();
+    eprintln!("near: pixels that differ, and by how many steps, by frame: {differing:?}");
     // Where a pixel's derivatives read a neighbour the depth test killed (`render::killed_fragments`), its color depends
     // on which was, so there it's printed alone.
     if derivatives_read_a_killed_fragment_whole(&gpu) {
-        assert!(differing.iter().all(|&count| count == 0), "{differing:?}");
+        let (count, most) = differing.iter().fold((0, 0), |(a, b), &(count, most)| (a + count, b.max(most)));
+        assert!(count <= 20 && most <= 1, "{count} pixels, by {most} steps at most: {differing:?}");
     }
 }
 
@@ -448,7 +466,7 @@ fn an_opaque_materials_alpha_opens_no_holes() {
     for (name, settings) in arms() {
         let draw = |base: f32, depth: f32| {
             let mut stage = Stage::new(&gpu, settings);
-            let mesh = solid_of(Vec3::new(0.05, 3.0, 0.005), AlphaMode::Opaque, base);
+            let mesh = solid_of(Vec3::new(0.05, 3.0, 0.005), AlphaMode::Opaque, RED, base);
             let post = upload(&mut stage.frames.renderer, &mesh);
             stage.frame(&[instance(1, post, Mat4::from_translation(Vec3::new(0.0, EYE, -depth)))])
         };

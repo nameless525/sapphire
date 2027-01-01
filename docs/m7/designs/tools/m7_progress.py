@@ -3,10 +3,11 @@
 
 integration/progress.tsv has a row for every package or interface that has begun:
 
-- days_left: days of building still to do, at most. 0 is built. A timing that only
-  waits for its machine is none of them.
-- takes: what it takes from each prerequisite in its own row that isn't built yet.
-  An edge for which nothing can be named isn't one.
+- days_left: days of building still to do, at most, and never more than its price.
+  0 is built. A timing that only waits for its machine is none of them.
+- takes: what it takes from each prerequisite that isn't built yet, whether its own
+  row in the plan names that one or a spike does. Nothing can be taken from what hasn't
+  begun, and an edge for which nothing can be named isn't one.
 - after: what the rest of it waits for. The graph can't say that: it orders starts.
 - basis: why those days.
 
@@ -68,17 +69,21 @@ def _before(key, deps):
     return seen
 
 
-def check(progress, formats, declared, deps):
-    """`declared` has the prerequisites of each row, `deps` those and what spikes and landings add."""
+def check(progress, formats, deps, prices):
+    """`deps` has every prerequisite, those of the spikes among them, and `prices` the days of each package."""
     built = {key for key, row in progress.items() if not row["days_left"]}
     for key, row in progress.items():
-        unbuilt = declared[key] - built
+        _require(row["days_left"] <= prices.get(key, row["days_left"]),
+                 f"{key} has more days left than its price")
+        unbuilt = deps[key] - built
         silent = unbuilt - row["takes"].keys()
         _require(not silent, f"{key} has begun and {_names(silent)} isn't built. Say in progress.tsv what {key} takes "
                              "from it, or take the edge out of the plan")
         stale = row["takes"].keys() - unbuilt
         _require(not stale, f"progress.tsv has {key} take something from {_names(stale)}, which is built or no "
-                            "prerequisite in its row")
+                            "prerequisite")
+        early = row["takes"].keys() - progress.keys()
+        _require(not early, f"{key} can't have taken anything from {_names(early)}, which hasn't begun")
         _require(not row["after"] or key not in built and built.isdisjoint(row["after"]),
                  f"progress.tsv has {key} wait for {_names(row['after'])}, though one of them is built")
     try:

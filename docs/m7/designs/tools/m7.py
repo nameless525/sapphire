@@ -1362,7 +1362,6 @@ def graph(packages, gates, scenarios):
             require(ref in phase, f"Unknown producer {raw} for {k}")
             require(ref not in deps[k], f"Duplicate producer {ref} for {k} via {raw}")
             deps[k].add(ref)
-    declared = {k: set(refs) for k, refs in deps.items()}
     require(external == M6_IDS, f"Missing inherited M6 inputs: {sorted(M6_IDS - external)}")
 
     landing_nodes = {node for seq in LANDINGS.values() for node in seq}
@@ -1416,7 +1415,8 @@ def graph(packages, gates, scenarios):
     except CycleError as exc:
         raise SystemExit("Dependency cycle: " + " -> ".join(exc.args[1])) from None
 
-    m7_progress.check(load_progress(phase), m7_progress.writers(CONTRACT) if CONTRACT.is_file() else {}, declared, deps)
+    m7_progress.check(load_progress(phase), m7_progress.writers(CONTRACT) if CONTRACT.is_file() else {}, deps,
+                      {k: p["baseline_days"] for k, p in packages.items()})
 
     a = {k for k in phase if phase[k] == "A"}
     require(len(a & packages.keys()) == 40 and a & PARTS.keys() == {"R3.mobile", "I20.capture"}

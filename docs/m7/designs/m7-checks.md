@@ -231,7 +231,8 @@ For a split package, compare the [assignment](m7-delivery.md#parallel-packages) 
 
 Give whatever has begun a row in [progress.tsv](tools/integration/progress.tsv), in the change that builds it: the days it has left at most (0 once it's built), and why. The schedule works out [what comes next](m7-schedule.md#what-comes-next) from it, and [`m7_progress.py`](tools/m7_progress.py) holds the graph to it:
 
-- Whatever has begun names what it takes from each prerequisite in its own row that isn't built. If there's nothing to name, the edge is false, so take it out of the plan. A name can be made up, and only a reader notices that.
+- Whatever has begun names what it takes from each prerequisite that isn't built, a spike's among them. If there's nothing to name, the edge is false, so take it out of the plan. Nothing can be taken from what hasn't begun. A name can be made up, and only a reader notices that.
+- Nobody has more days left than the package's price.
 - What only the rest of a package needs goes under `after`, since an edge of the graph holds up its start. It can't be built yet, and what's left can't wait for itself.
 - The [handoff contract](m7-plan.md#m6-handoff) says which package writes which version of a format. Each writer needs the one before it, and has a row once it has written. It isn't built before it has written all of its own. The kit skips this if the engine isn't around it.
 

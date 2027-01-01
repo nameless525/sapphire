@@ -27,11 +27,13 @@ class Graph(unittest.TestCase):
         cls.begun = {k: row(0) for k in "D0 I0 I1 I2 I3 I4 I5 ED12 ED13 ED14 D1".split()}
         cls.begun.update(D2=row(1), D3=row(1), D5=row(1, {"D2": "the world it steps"}))
 
-    def graph(self, *, requires=None, begun=None, formats=None):
+    def graph(self, *, requires=None, begun=None, formats=None, spike=None):
         packages, gates, scenarios, *_ = self.plan
         packages, gates = dict(packages), deepcopy(gates)
         for key, change in (requires or {}).items():
             packages[key] = dict(packages[key], requires=change(packages[key]["requires"]))
+        for key, more in (spike or {}).items():
+            gates[key]["consumers"] = [*gates[key]["consumers"], more]
         with patch.object(m7, "load_progress", return_value=begun or self.begun), \
                 patch.object(m7.m7_progress, "writers", return_value=formats or {}), \
                 patch.object(m7, "CONTRACT", Path(__file__)):
@@ -43,6 +45,15 @@ class Graph(unittest.TestCase):
         for key, needless in (("D5", "D3"), ("D3", "D2")):
             with self.subTest(key=key), self.assertRaisesRegex(SystemExit, f"{key} has begun and {needless} isn't built"):
                 self.graph(requires={key: lambda refs, needless=needless: [*refs, needless]})
+
+    def test_a_spikes_edge_is_held_too(self):
+        """The plan had D3 wait for D2 twice, in D3's row and among those who wait for D2's spike."""
+        with self.assertRaisesRegex(SystemExit, "D3 has begun and D2 isn't built"):
+            self.graph(spike={"D2": "D3"})
+
+    def test_nobody_has_more_left_than_the_price(self):
+        with self.assertRaisesRegex(SystemExit, "D3 has more days left than its price"):
+            self.graph(begun={**self.begun, "D3": row(85)})
 
     def test_whoever_writes_a_format_next_needs_the_one_before(self):
         """The contract had D3 write Zone 35 and I9 write 36, and the plan let I9 go first."""
@@ -74,7 +85,7 @@ class Rules(unittest.TestCase):
     deps = {"a": set(), "b": {"a"}, "c": {"b"}, "d": {"a"}}
 
     def check(self, begun, formats=None):
-        progress.check(begun, formats or {}, self.deps, self.deps)
+        progress.check(begun, formats or {}, self.deps, {})
 
     def test_what_a_row_may_say(self):
         good = dict(a=row(2), b=row(0, {"a": "its first half"}), d=row(1, {"a": "its first half"}, after=["c"]))
@@ -99,6 +110,8 @@ class Rules(unittest.TestCase):
                 ([("x", False)], "x, which the plan doesn't know")):
             with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
                 self.check(begun, dict(F=rows))
+        with self.assertRaisesRegex(SystemExit, "b can't have taken anything from a, which hasn't begun"):
+            self.check(dict(b=row(1, {"a": "x"})))
         with self.assertRaisesRegex(SystemExit, "a can't be built before it has written F"):
             self.check(dict(a=row(0)), dict(F=[("a", False)]))
 

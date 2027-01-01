@@ -65,11 +65,11 @@ impl EffectKind {
     /// A3): an inversion, a duotone, speed lines (M6 W27: pale ones over a dark street are a flash by every measure,
     /// and a fight with a blow landing on every foe at once would draw a set for each), and the effects pack's (M5
     /// L9) flash, glitch and desaturation. The desaturation keeps the light, but it turns a saturated red grey, which is WCAG 2.3.1's red flash, so
-    /// it counts too (without it the ward's walk read a red flash at default). The halftone and the CRT
-    /// darken the frame as looks that fade in over tenths of a second; post's held swing covers them all. A
+    /// it counts too (without it the ward's walk read a red flash at default). A CRT's dark lines cover
+    /// half the frame. A halftone does by how strong it is ([`ScreenEffect::flashes`]). A
     /// vignette's tint leaves the middle of the frame alone ([`MIN_TINT_START`]); the cue dispatcher counts one over
     /// [`UNDER_FLASH_TINT`] into the flashes' limiter.
-    pub fn flashes(self) -> bool {
+    fn flashes(self) -> bool {
         matches!(
             self,
             Self::Inversion
@@ -78,11 +78,25 @@ impl EffectKind {
                 | Self::Flash
                 | Self::Glitch
                 | Self::Desaturation
+                | Self::Crt
         )
     }
 }
 
 impl ScreenEffect {
+    /// Whether it changes the whole frame at once, which the cue dispatcher counts as a full-screen flash: its kind
+    /// always does ([`EffectKind`]), or it's a halftone over [`UNDER_FLASH_HALFTONE`] or of a light ink.
+    pub fn flashes(&self) -> bool {
+        match self {
+            Self::Halftone(dots) => {
+                let [r, g, b] = dots.ink;
+                let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                dots.amount > UNDER_FLASH_HALFTONE || light > DARK_INK
+            }
+            other => other.kind().flashes(),
+        }
+    }
+
     pub fn kind(&self) -> EffectKind {
         match self {
             Self::RadialBlur(_) => EffectKind::RadialBlur,
@@ -632,6 +646,15 @@ pub const MIN_TINT_START: f32 = 0.75;
 /// can be a flash on a pale frame, so the cue dispatcher counts it into the flashes' limiter, and draws one the limiter
 /// holds at this.
 pub const UNDER_FLASH_TINT: f32 = 0.3;
+
+/// The most a halftone of a dark ink may be and still be no flash anywhere. Its dots cover the square of how dark a
+/// pixel is, so they fill the quarter of a field WCAG 2.3.1 counts only where the display value is a half or less, and
+/// there ink this thin takes less than a tenth of the light (the screen effects' tests go through every grey). It goes
+/// as fast as it came: over that, an ultimate's dots letting go just before the finish made a transition of their own.
+pub const UNDER_FLASH_HALFTONE: f32 = 0.24;
+
+/// The brightest a halftone's ink may be, in linear light, and only darken what [`UNDER_FLASH_HALFTONE`] was measured on.
+const DARK_INK: f32 = 0.05;
 
 /// A tint at the frame's corners over the day's vignette ([`VignetteTint`], M6 W27): the color is linear RGB.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

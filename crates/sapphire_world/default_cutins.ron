@@ -23,11 +23,11 @@
     data: (
         cutins: [
             (
-                // The player's ultimate, as its cinematic opens: a band slanting up across the frame from the
-                // left, the character's face close and a little below it from her right as her arms rise to
-                // the swing, lit warm from the side before a night-blue to ember backdrop with focus lines, gone
-                // before the chop. It closes on its middle. Slid off to the right, its pale figure and then its dark
-                // ground passed over one place in turn, up to four of a second's six transitions (WCAG 2.3.1).
+                // The player's ultimate, as its cinematic opens: a band slanting up across the frame, the
+                // character's face close and a little below it from her right as her arms rise to the swing, lit
+                // warm from the side before a night-blue to ember backdrop with focus lines, gone before the chop.
+                // It opens from its middle and closes on it. Slid across, its dark ground and its pale figure pass
+                // over one place in turn, two or three of a second's six transitions each way (WCAG 2.3.1).
                 name: "ultimate",
                 clip: (name: "ultimate", start: 0.45, rate: 0.35),
                 camera: (joint: Head, offset: (-0.3, -0.05, 0.6), look: (0.0, 0.02, 0.0), roll: 6.0, fov: 30.0),
@@ -57,7 +57,7 @@
                 ),
                 panel: (
                     shape: Band(height: 0.36, center: 0.44, top_angle: 6.0, bottom_angle: 3.0),
-                    enter: (seconds: 0.16, curve: EaseOut, side: Left),
+                    enter: (seconds: 0.16, curve: EaseOut, side: Centre),
                     hold: 0.5,
                     exit: (seconds: 0.18, curve: EaseIn, side: Centre),
                     border: Some((width: 3.0, color: (255, 236, 210, 255))),

@@ -144,6 +144,11 @@ fn stand(assets: &StockArenaAssets) -> Result<Simulation, String> {
 fn both_cooks_of_the_heroine_bind_by_name_and_only_her_meshs_identity_refuses_the_phones() {
     let [desktop, phones] = [Cook::Desktop, Cook::Mobile].map(Cooked::on);
     let mesh = desktop.mesh(BODY_MESH);
+    assert_eq!(
+        BODY.floor.to_bits(),
+        mesh.streams.bounds.min[1].max(0.0).to_bits(),
+        "the floor her body stands on is her desktop mesh's lowest vertex"
+    );
     let fight = stand(&desktop.arena(&mesh)).expect("the desktop's fight stands");
     assert!(fight.overhead_presentation_pair().is_some());
 

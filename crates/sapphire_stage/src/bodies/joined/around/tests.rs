@@ -360,6 +360,29 @@ fn shipped_people_keep_out_of_walls() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Whether two shake hands over a counter or a rail is up to how their clips hold their arms. Hanging ones get over what's 0.7 m
+/// high, and two of the three pairs over nothing that's higher. Level ones get over what's lower than the elbows, which three
+/// of the six have at 0.95 m, and a rail higher than that wants them raised.
+#[test]
+fn raised_forearms_reach_over_a_counter() {
+    let (counter, rail) = (|high: f32| between(high, 0.4), between(1.0, 0.05));
+    for (slab, held) in
+        [(counter(0.7), [3, 3, 3]), (counter(0.8), [1, 3, 3]), (counter(0.9), [1, 3, 3]), (rail, [1, 2, 3])]
+    {
+        let ways = [None, Some(Vec3::Z), Some((Vec3::Z + Vec3::Y).normalize())];
+        let holding = ways.map(|way| {
+            let holds = |pair: &usize| {
+                let mut scene = Scene::two(*pair, 0.75, &handshake(), &[slab]);
+                scene.who.iter_mut().for_each(|one| way.iter().for_each(|&way| one.hold_out(way)));
+                scene.frames(TICKS);
+                scene.lost == 0 && scene.open(&handshake()) < 0.005
+            };
+            (0..3).filter(holds).count()
+        });
+        assert_eq!(holding, held, "{} m high", 2.0 * slab.1.y);
+    }
+}
+
 /// What people stand on and step onto isn't told: IK has their soles on it, and told of it a knee goes 10 cm for a foot that
 /// its clip has 7 mm in the floor. On a stair the next step would push a foot out by up to 37 cm.
 #[test]

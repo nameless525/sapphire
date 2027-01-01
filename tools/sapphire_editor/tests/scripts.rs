@@ -41,6 +41,7 @@ const PROVING_GROUND: &str = include_str!("../../../content/zones/proving_ground
 const SQUARE_LOOK: &str = include_str!("../../../content/sequences/square_look.timeline.ron");
 const COURT_GATE: &str = include_str!("../../../content/zones/lantern_ward/court_gate.timeline.ron");
 const FACE_LANE: &str = include_str!("../../../crates/sapphire_timeline/test_content/face_lane.timeline.ron");
+const HOLDS: &str = include_str!("../../../crates/sapphire_timeline/test_content/holds.timeline.ron");
 const CHARACTER_SCREEN: &str = include_str!("../../../content/ui/character.ui.ron");
 const CHARACTER_SCREEN_META: &str = include_str!("../../../content/ui/character.ui.ron.meta");
 const CHARACTER_MODEL: &str = include_str!("../../../content/ui/character.model.ron");
@@ -2206,6 +2207,33 @@ mod panes {
         assert_same(&text_of(&editor), &placed, "up to the wince at 1.5 s");
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), FACE_LANE, "one undo");
+    }
+
+    /// M7 Q1: a hold is started by its name and its people, dragged whole and removed, each one undo and each
+    /// written where it is in the text alone.
+    #[test]
+    fn a_hold_is_started_dragged_and_removed() {
+        let dir = TestDir::new("holds");
+        let path = dir.write("s/holds.timeline.ron", HOLDS);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"AddKey(lane: Holds, name: Some("hug: child, guest"), at: 150)"#);
+        let document = sapphire_timeline::TimelineDocument::from_ron(&text_of(&editor)).expect("it reads on");
+        let hug = &document.holds[2];
+        assert_eq!((hug.hold.as_str(), &hug.who[..]), ("hug", &["child".to_owned(), "guest".to_owned()][..]));
+        assert_eq!((hug.from, hug.to), (2.5, 4.5), "among the others by when it begins");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), HOLDS, "one undo");
+
+        let shoulder = r#"(lane: Hold("hand_on_shoulder", ["guest", "child"]), index: 1)"#;
+        run(&mut editor, &dir, &format!("MoveKey(key: {shoulder}, to: 90)"));
+        let dragged = HOLDS.replacen("from: 2.0, to: 5.0", "from: 1.5, to: 4.5", 1);
+        assert_same(&text_of(&editor), &dragged, "both its ends, and nothing else");
+        run(&mut editor, &dir, &format!("Undo, RemoveKey({shoulder})"));
+        let line =
+            "            (hold: \"hand_on_shoulder\", who: [\"guest\", \"child\"], from: 2.0, to: 5.0),\n";
+        assert_same(&text_of(&editor), &HOLDS.replacen(line, "", 1), "gone with its line");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), HOLDS, "one undo");
     }
 
     #[test]

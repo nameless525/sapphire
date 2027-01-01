@@ -3,11 +3,14 @@
 //! its text moves.
 //!
 //! A lane is one list of the document's keys: the camera's, its focus, a post parameter's, a character's places,
-//! plays, faces, face curves (one lane a preset's curve), face clips and looks, the cues and the subtitles. A key is
+//! plays, faces, face curves (one lane a preset's curve), face clips and looks, the holds (one lane for each hold of
+//! the same people), the cues and the subtitles. A key is
 //! dragged to whole frames of [`RATE`], as the playhead goes, and the drag writes its time alone (a span's two ends,
 //! moved together). A key keeps its place in its lane: a drag onto or past a neighbour is refused, so the list stays in
 //! the order the document reads it in, and the key stays where it last could go. Cues may share a time, so one may
-//! land on its neighbour's, but not past it; a span may touch its neighbour, never overlap it.
+//! land on its neighbour's, but not past it; a span may touch its neighbour, never overlap it. Holds share one list, in
+//! the order they begin, and other people's may overlap, so a hold is dragged no further than where its neighbour in
+//! that list begins, whoever's that is.
 //!
 //! **Adding at the playhead.** A lane that interpolates (the camera, focus, post, places and looks) adds the value
 //! it holds at that time, as [`sapphire_sequencer::TimelinePlayer`] samples it, so the shot at the playhead doesn't
@@ -21,7 +24,9 @@
 //! the same way. A face curve's lane adds the weight it holds, as a post track's does; a character's "face curves"
 //! lane takes a preset, and adds to that preset's curve as its lane does, or starts the curve with two keys at
 //! full weight, at the playhead and up to [`DEFAULT_SPAN`] on, since a curve drives its preset only from its first
-//! key to its last (M6 A23). Removing one of a curve's last two keys removes the curve. A key that says how it's arrived at (the
+//! key to its last (M6 A23). Removing one of a curve's last two keys removes the curve. The holds' own lane takes a
+//! hold of the book and its people, as `handshake: hero, foe` ([`Lane::label`] has them so too), and adds that hold as
+//! its lane does: for up to [`DEFAULT_SPAN`], no further than where the same people take it next (M7 Q1). A key that says how it's arrived at (the
 //! camera's, post's, places', looks' and face curves') changes its ease by [`ease_path`], a property's set. Focus
 //! where the shot has none is the lane's default ([`default_focus`]), since sharp everywhere is no focus to hold, and a place where a character has none is the
 //! timeline's origin.
@@ -37,13 +42,14 @@ use sapphire_sequencer::sample_look;
 use sapphire_timeline::document::MAX_COORDINATE;
 use sapphire_timeline::{
     CameraKey, CueKey, DEFAULT_FACE_BLEND, Ease, FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn,
-    LookKey, MAX_FOCUS_RANGE, PlaceKey, PlayRange, PostParameter, ScalarKey, SubtitleKey, TimelineDocument,
+    HoldSpan, LookKey, MAX_FOCUS_RANGE, PlaceKey, PlayRange, PostParameter, ScalarKey, SubtitleKey,
+    TimelineDocument,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::app::RATE;
 
-/// How long a play or a subtitle added at the playhead lasts, at most, in seconds.
+/// How long a play, a hold or a subtitle added at the playhead lasts, at most, in seconds.
 pub const DEFAULT_SPAN: f32 = 2.0;
 
 /// One list of a timeline's keys, as the sequencer shows it in a row.
@@ -70,12 +76,17 @@ pub enum Lane {
     FaceClips(String),
     /// Where it looks.
     Looks(String),
+    /// Where to start a hold (M7 Q1): no keys of its own, and a hold's name with its people adds to that hold's.
+    Holds,
+    /// One hold of the same people, by its name in the book and their roles in the book's order, as spans (M7 Q1).
+    Hold(String, Vec<String>),
     Cues,
     /// As spans.
     Subtitles,
 }
 
-/// A key, by its lane and its place in the lane's list: for [`Lane::Focus`], its place among the camera's keys.
+/// A key, by its lane and its place in the lane's list: for [`Lane::Focus`], its place among the camera's keys, and for
+/// [`Lane::Hold`], among all the timeline's holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyRef {
     pub lane: Lane,
@@ -114,8 +125,8 @@ pub fn frame_of(seconds: f32) -> u32 {
 
 impl Lane {
     /// Every lane `document` has, in the order the sequencer shows them: the camera's and its focus if it has a
-    /// camera, each post track, each character's places, plays, faces, face curves and clips and looks, then the cues and the subtitles, which are there to add to
-    /// even while they're empty.
+    /// camera, each post track, each character's places, plays, faces, face curves and clips and looks, then the holds,
+    /// the cues and the subtitles, which are there to add to even while they're empty.
     #[must_use]
     pub fn of(document: &TimelineDocument) -> Vec<Self> {
         let mut lanes = Vec::new();
@@ -130,6 +141,13 @@ impl Lane {
             lanes
                 .extend(track.curves.iter().map(|curve| Self::Curve(role.clone(), curve.expression.clone())));
             lanes.extend([Self::FaceClips(role.clone()), Self::Looks(role.clone())]);
+        }
+        lanes.push(Self::Holds);
+        for span in &document.holds {
+            let lane = Self::Hold(span.hold.clone(), span.who.clone());
+            if !lanes.contains(&lane) {
+                lanes.push(lane);
+            }
         }
         lanes.extend([Self::Cues, Self::Subtitles]);
         lanes
@@ -149,13 +167,15 @@ impl Lane {
             Self::Curve(role, expression) => format!("{role}: {expression}"),
             Self::FaceClips(role) => format!("{role}: face clips"),
             Self::Looks(role) => format!("{role}: looks"),
+            Self::Holds => "Holds".to_owned(),
+            Self::Hold(hold, who) => format!("{hold}: {}", who.join(", ")),
             Self::Cues => "Cues".to_owned(),
             Self::Subtitles => "Subtitles".to_owned(),
         }
     }
 
-    /// What a key added to it is named by, if it takes a name: a face's preset, a cue's row, a play's row or a
-    /// subtitle's Fluent key.
+    /// What a key added to it is named by, if it takes a name: a face's preset, a cue's row, a play's row, a hold and
+    /// its people or a subtitle's Fluent key.
     #[must_use]
     pub const fn takes(&self) -> Option<&'static str> {
         match self {
@@ -163,6 +183,7 @@ impl Lane {
             Self::FaceClips(_) => Some("a face clip of the character's graph"),
             Self::Cues => Some("a row of the cue table"),
             Self::Plays(_) => Some("a row of the character's graph"),
+            Self::Holds => Some("a hold of the book and who takes it, as `handshake: hero, foe`"),
             Self::Subtitles => Some("a Fluent key"),
             _ => None,
         }
@@ -170,12 +191,21 @@ impl Lane {
 
     /// Whether its keys are spans.
     const fn spans(&self) -> bool {
-        matches!(self, Self::Plays(_) | Self::FaceClips(_) | Self::Subtitles)
+        matches!(self, Self::Plays(_) | Self::FaceClips(_) | Self::Hold(..) | Self::Subtitles)
     }
 
-    /// Whether two of its keys may share a time.
+    /// Whether two entries of its list may share a time. Only where they begin is in order then, so other people's
+    /// holds may overlap.
     const fn ties(&self) -> bool {
-        matches!(self, Self::Cues)
+        matches!(self, Self::Cues | Self::Hold(..))
+    }
+
+    /// Why entry `index` of its list is no key of its own, if it isn't.
+    fn not_its_own(&self, index: usize) -> String {
+        match self {
+            Self::Hold(..) => format!("holds[{index}] is no {}", self.label()),
+            _ => format!("camera key {index} has no focus"),
+        }
     }
 
     /// The character track of `role`'s place.
@@ -220,13 +250,14 @@ impl Lane {
             }
             Self::FaceClips(role) => format!("characters[{}].face_clips", Self::character(document, role)?),
             Self::Looks(role) => format!("characters[{}].looks", Self::character(document, role)?),
+            Self::Holds | Self::Hold(..) => "holds".to_owned(),
             Self::Cues => "cues".to_owned(),
             Self::Subtitles => "subtitles".to_owned(),
         })
     }
 
-    /// Every key of its list, in the list's order, with where it is: for [`Self::Focus`], every camera key, and
-    /// whether it has focus.
+    /// Every key of its list, in the list's order, with where it is, and whether it's one the lane shows: for
+    /// [`Self::Focus`], a camera key with focus, and for [`Self::Hold`], that hold of those people.
     fn all(&self, document: &TimelineDocument) -> Vec<(When, bool)> {
         let at = |at: f32| (When::At(at), true);
         let role = |role: &str| document.characters.iter().find(|track| track.role == role);
@@ -258,7 +289,7 @@ impl Lane {
             Self::Faces(name) => {
                 role(name).iter().flat_map(|track| &track.faces).map(|key| at(key.at)).collect()
             }
-            Self::Curves(_) => Vec::new(),
+            Self::Curves(_) | Self::Holds => Vec::new(),
             Self::Curve(name, expression) => role(name)
                 .iter()
                 .flat_map(|track| &track.curves)
@@ -274,6 +305,11 @@ impl Lane {
             Self::Looks(name) => {
                 role(name).iter().flat_map(|track| &track.looks).map(|key| at(key.at)).collect()
             }
+            Self::Hold(hold, who) => document
+                .holds
+                .iter()
+                .map(|span| (When::Span(span.from, span.to), span.hold == *hold && span.who == *who))
+                .collect(),
             Self::Cues => document.cues.iter().map(|key| at(key.at)).collect(),
             Self::Subtitles => {
                 document.subtitles.iter().map(|line| (When::Span(line.from, line.to), true)).collect()
@@ -366,7 +402,7 @@ pub fn moved(document: &TimelineDocument, key: &KeyRef, frame: u32) -> Result<Pl
         return Err(format!("{} has no key {}", key.lane.label(), key.index));
     };
     if !shown {
-        return Err(format!("camera key {} has no focus", key.index));
+        return Err(key.lane.not_its_own(key.index));
     }
     let before = key.index.checked_sub(1).and_then(|index| all.get(index)).map(|(when, _)| *when);
     let after = all.get(key.index + 1).map(|(when, _)| *when);
@@ -394,7 +430,8 @@ pub fn moved(document: &TimelineDocument, key: &KeyRef, frame: u32) -> Result<Pl
             frame_of(at)
         )
     };
-    match (moved, before, after) {
+    let ordered = |when: When| if key.lane.ties() { When::At(when.start()) } else { when };
+    match (ordered(moved), before.map(ordered), after.map(ordered)) {
         (When::At(at), Some(When::At(before)), _) if at < before || (at == before && !key.lane.ties()) => {
             return Err(neighbour("before", before));
         }
@@ -449,7 +486,7 @@ fn set_time(document: &mut TimelineDocument, lane: &Lane, index: usize, when: Wh
             let track = role_at(document, role);
             document.characters[track].faces[index].at = at;
         }
-        Lane::Curves(_) => unreachable!("it has no keys to move"),
+        Lane::Curves(_) | Lane::Holds => unreachable!("it has no keys to move"),
         Lane::Curve(role, expression) => curve_at(document, role, expression).keys[index].at = at,
         Lane::FaceClips(role) => {
             let track = role_at(document, role);
@@ -459,6 +496,10 @@ fn set_time(document: &mut TimelineDocument, lane: &Lane, index: usize, when: Wh
         Lane::Looks(role) => {
             let track = role_at(document, role);
             document.characters[track].looks[index].at = at;
+        }
+        Lane::Hold(..) => {
+            let span = &mut document.holds[index];
+            (span.from, span.to) = (at, end);
         }
         Lane::Cues => document.cues[index].at = at,
         Lane::Subtitles => {
@@ -474,7 +515,7 @@ pub fn removed(document: &TimelineDocument, key: &KeyRef) -> Result<Planned, Str
     let list = key.lane.list(document)?;
     match key.lane.all(document).get(key.index) {
         Some((_, true)) => {}
-        Some((_, false)) => return Err(format!("camera key {} has no focus", key.index)),
+        Some((_, false)) => return Err(key.lane.not_its_own(key.index)),
         None => return Err(format!("{} has no key {}", key.lane.label(), key.index)),
     }
     let mut value = document.clone();
@@ -523,7 +564,7 @@ fn remove_key(document: &mut TimelineDocument, lane: &Lane, index: usize) {
             let track = role_at(document, role);
             document.characters[track].faces.remove(index);
         }
-        Lane::Curves(_) => unreachable!("it has no keys to remove"),
+        Lane::Curves(_) | Lane::Holds => unreachable!("it has no keys to remove"),
         Lane::Curve(role, expression) => {
             curve_at(document, role, expression).keys.remove(index);
         }
@@ -534,6 +575,9 @@ fn remove_key(document: &mut TimelineDocument, lane: &Lane, index: usize) {
         Lane::Looks(role) => {
             let track = role_at(document, role);
             document.characters[track].looks.remove(index);
+        }
+        Lane::Hold(..) => {
+            document.holds.remove(index);
         }
         Lane::Cues => {
             document.cues.remove(index);
@@ -564,6 +608,9 @@ pub fn added(
     if let (Lane::Curves(role), Some(expression)) = (lane, name) {
         return add_to_curve(document, role, expression, frame);
     }
+    if let (Lane::Holds, Some(name)) = (lane, name) {
+        return added(document, &held_by(name)?, frame, None);
+    }
     let name = match (lane.takes(), name) {
         (Some(what), None) => return Err(format!("{} takes {what}", lane.label())),
         (None, Some(_)) => return Err(format!("{} takes no name: it adds the value it holds", lane.label())),
@@ -586,7 +633,6 @@ pub fn added(
         }
         return Err(format!("{} has a key at frame {frame} already", lane.label()));
     }
-    let next = all.get(place).map(|(when, _)| when.start());
     let mut value = document.clone();
     let entry: Box<dyn PartialReflect> = match lane {
         Lane::Camera | Lane::Focus => {
@@ -650,7 +696,7 @@ pub fn added(
             curve.keys.insert(place, key);
             Box::new(key)
         }
-        Lane::Curves(_) => unreachable!("a preset's name adds to its curve, above"),
+        Lane::Curves(_) | Lane::Holds => unreachable!("a name adds to its own lane, above"),
         Lane::Faces(role) => {
             let expression = name.expect("named above");
             preset(&expression)?;
@@ -664,12 +710,14 @@ pub fn added(
             value.cues.insert(place, key.clone());
             Box::new(key)
         }
-        Lane::Plays(_) | Lane::FaceClips(_) | Lane::Subtitles => {
-            let before_ends =
-                place.checked_sub(1).and_then(|index| all.get(index)).map(|(when, _)| match when {
-                    When::Span(_, end) => *end,
-                    When::At(at) => *at,
-                });
+        Lane::Plays(_) | Lane::FaceClips(_) | Lane::Hold(..) | Lane::Subtitles => {
+            // Its neighbours are the lane's own: another hold's spans may overlap it.
+            let own = |(when, shown): &(When, bool)| shown.then_some(*when);
+            let next = all[place..].iter().find_map(own).map(When::start);
+            let before_ends = all[..place].iter().rev().find_map(own).map(|when| match when {
+                When::Span(_, end) => end,
+                When::At(at) => at,
+            });
             if before_ends.is_some_and(|end| at < end) {
                 return Err(format!("frame {frame} is inside the one before it: spans don't overlap"));
             }
@@ -683,19 +731,28 @@ pub fn added(
             if end <= at {
                 return Err(format!("no room at frame {frame}: the next one starts there"));
             }
-            let name = name.expect("named above");
-            if let Lane::Plays(role) = lane {
-                let play = PlayRange { row: name, from: at, to: end };
-                value.characters[role_at(document, role)].plays.insert(place, play.clone());
-                Box::new(play)
-            } else if let Lane::FaceClips(role) = lane {
-                let span = FaceClipSpan { clip: name, from: at, to: end };
-                value.characters[role_at(document, role)].face_clips.insert(place, span.clone());
-                Box::new(span)
-            } else {
-                let line = SubtitleKey { from: at, to: end, key: name, speaker: None };
-                value.subtitles.insert(place, line.clone());
-                Box::new(line)
+            let named = || name.expect("named above");
+            match lane {
+                Lane::Plays(role) => {
+                    let play = PlayRange { row: named(), from: at, to: end };
+                    value.characters[role_at(document, role)].plays.insert(place, play.clone());
+                    Box::new(play)
+                }
+                Lane::FaceClips(role) => {
+                    let span = FaceClipSpan { clip: named(), from: at, to: end };
+                    value.characters[role_at(document, role)].face_clips.insert(place, span.clone());
+                    Box::new(span)
+                }
+                Lane::Hold(hold, who) => {
+                    let span = HoldSpan { hold: hold.clone(), who: who.clone(), from: at, to: end };
+                    value.holds.insert(place, span.clone());
+                    Box::new(span)
+                }
+                _ => {
+                    let line = SubtitleKey { from: at, to: end, key: named(), speaker: None };
+                    value.subtitles.insert(place, line.clone());
+                    Box::new(line)
+                }
             }
         }
     };
@@ -704,6 +761,15 @@ pub fn added(
         value,
         Some(KeyRef { lane: lane.clone(), index: place }),
     )
+}
+
+/// The lane of the hold and the people that `name` says, as [`Lane::label`] writes them: `handshake: hero, foe`. Who
+/// can take it is the document's to check.
+fn held_by(name: &str) -> Result<Lane, String> {
+    let Some((hold, who)) = name.split_once(':') else {
+        return Err(format!("{name:?} says nobody who takes it: write `{name}: hero, foe`"));
+    };
+    Ok(Lane::Hold(hold.trim().to_owned(), who.split(',').map(|role| role.trim().to_owned()).collect()))
 }
 
 /// That `expression` is a VRM 1.0 preset's name, or why not.
@@ -1701,6 +1767,65 @@ mod tests {
         assert_eq!((span.clip.as_str(), span.from, span.to), ("wince", 1.5, 3.5));
         let spanned = moved(&placed.after, &KeyRef { lane: clips, index: 0 }, 96).expect("both ends");
         assert_eq!(spanned.after.characters[0].face_clips[0].from, 1.6);
+    }
+
+    /// M7 Q1: a hold of the same people has one lane, however often they take it. The holds' lane starts one by its name and its
+    /// people, for a span or up to where they take it again; a drag goes no further than where its neighbour begins,
+    /// whoever's that is, and may go over it; and a hold the document refuses is refused with what it says.
+    #[test]
+    fn a_hold_is_started_by_its_people_dragged_and_removed() {
+        let document = TimelineDocument::from_ron(include_str!(
+            "../../../crates/sapphire_timeline/test_content/holds.timeline.ron"
+        ))
+        .expect("it reads");
+        let hold = |hold: &str, who: [&str; 2]| Lane::Hold(hold.to_owned(), who.map(str::to_owned).into());
+        let shake = hold("handshake", ["porter", "guest"]);
+        let shoulder = hold("hand_on_shoulder", ["guest", "child"]);
+        let lanes = Lane::of(&document);
+        let holds = [Lane::Holds, shake.clone(), shoulder.clone(), Lane::Cues, Lane::Subtitles];
+        assert_eq!(lanes[lanes.len() - 5..], holds, "a lane a hold, however often it's taken");
+        assert_eq!(shake.label(), "handshake: porter, guest");
+        assert_eq!(shake.keys(&document), [(0, When::Span(1.0, 3.0)), (2, When::Span(4.0, 5.0))]);
+
+        let writes = |planned: &Planned| format!("{:?}", planned.writes);
+        let named = added(&document, &Lane::Holds, 195, Some("handshake: porter,guest")).expect("a hold");
+        assert!(matches!(&named.writes[..], [Write::Insert { list, at: 2, .. }] if list == "holds"));
+        let span = &named.after.holds[2];
+        assert_eq!((span.from, span.to), (3.25, 4.0), "up to where they take it again");
+        assert_eq!(named.selected, Some(KeyRef { lane: shake.clone(), index: 2 }));
+        let on_its_lane = added(&document, &shake, 195, None).expect("the same");
+        assert_eq!(writes(&on_its_lane), writes(&named));
+        let over = added(&document, &Lane::Holds, 60, Some("hug: child, guest")).expect("over the handshake");
+        assert_eq!(
+            (over.after.holds[1].from, over.after.holds[1].to),
+            (1.0, 3.0),
+            "after the one at its time"
+        );
+
+        for (frame, name, why) in [
+            (60, "handshake", "write `handshake: hero, foe`"),
+            (90, "handshake: porter, guest", "inside the one before it"),
+            (60, "handshake: porter, cook", "`holds[1].who[1]`"),
+        ] {
+            let refused = added(&document, &Lane::Holds, frame, Some(name)).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        assert!(added(&document, &Lane::Holds, 60, None).unwrap_err().contains("a hold of the book and who"));
+
+        let key = |lane: &Lane, index| KeyRef { lane: lane.clone(), index };
+        let dragged = moved(&document, &key(&shoulder, 1), 60).expect("to where the handshake begins");
+        assert_eq!((dragged.after.holds[1].from, dragged.after.holds[1].to), (1.0, 4.0));
+        assert!(moved(&document, &key(&shoulder, 1), 59).unwrap_err().contains("past the key before it"));
+        let twice = moved(&document, &key(&shake, 0), 121).unwrap_err();
+        assert!(twice.contains("past the key after it"), "{twice}");
+        let other = moved(&document, &key(&shake, 1), 130).unwrap_err();
+        assert_eq!(other, "holds[1] is no handshake: porter, guest");
+        assert_eq!(removed(&document, &key(&shake, 1)).unwrap_err(), other);
+
+        let gone = removed(&document, &key(&shoulder, 1)).expect("removed");
+        assert!(matches!(&gone.writes[..], [Write::Remove { path }] if path == "holds[1]"));
+        assert!(!Lane::of(&gone.after).contains(&shoulder), "and its lane with it");
+        assert!(ease_path(&document, &key(&shake, 0)).is_err());
     }
 
     /// Removing a key is refused where the document's own check would be (a post track's last key, which must end

@@ -389,6 +389,13 @@ fn every_property_of_a_timeline_undoes_to_the_same_bytes() {
         kinds::timeline(),
         false,
     );
+    // M7 Q1's lane of holds.
+    run(
+        "holds.timeline.ron",
+        "crates/sapphire_timeline/test_content/holds.timeline.ron",
+        kinds::timeline(),
+        false,
+    );
 }
 
 #[test]

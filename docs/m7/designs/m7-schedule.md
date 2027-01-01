@@ -10,22 +10,22 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 
 ## What comes next
 
-[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. A timing that only waits for its machine isn't counted. M7-A has at most **90 days** left. Three engineers need 35.
+[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. A timing that only waits for its machine isn't counted. M7-A has at most **89 days** left. Three engineers need 34.5.
 
 Whoever is free takes what can begin and has the longest chain of days behind it. That's all this order knows: a finding can make something else more urgent.
 
 | | One engineer | From day | Three engineers | From day |
 |---:|---|---:|---|---:|
 | 1 | [`D3`](m7-plan.md#pkg-d3) | 0 | [`D3`](m7-plan.md#pkg-d3) | 0 |
-| 2 | [`I5`](m7-plan.md#pkg-i5) | 8.5 | [`I5`](m7-plan.md#pkg-i5) | 0 |
-| 3 | [`I8`](m7-plan.md#pkg-i8) | 9.5 | [`I8`](m7-plan.md#pkg-i8) | 0 |
-| 4 | [`R0`](m7-plan.md#pkg-r0) | 18 | [`R0`](m7-plan.md#pkg-r0) | 1 |
-| 5 | [`Q1`](m7-plan.md#pkg-q1) | 19.5 | [`Q1`](m7-plan.md#pkg-q1) | 2.5 |
-| 6 | [`Q5`](m7-plan.md#pkg-q5) | 20.5 | [`Q5`](m7-plan.md#pkg-q5) | 3.5 |
-| 7 | [`R1`](m7-plan.md#pkg-r1) | 22.5 | [`R1`](m7-plan.md#pkg-r1) | 5.5 |
-| 8 | [`L0`](m7-plan.md#pkg-l0) | 29.5 | [`L0`](m7-plan.md#pkg-l0) | 8.5 |
-| 9 | [`I6`](m7-plan.md#pkg-i6) | 30 | [`I6`](m7-plan.md#pkg-i6) | 8.5 |
-| 10 | [`L1`](m7-plan.md#pkg-l1) | 32 | [`L1`](m7-plan.md#pkg-l1) | 9 |
+| 2 | [`I8`](m7-plan.md#pkg-i8) | 8.5 | [`I8`](m7-plan.md#pkg-i8) | 0 |
+| 3 | [`R0`](m7-plan.md#pkg-r0) | 17 | [`R0`](m7-plan.md#pkg-r0) | 0 |
+| 4 | [`I5`](m7-plan.md#pkg-i5) | 18.5 | [`I5`](m7-plan.md#pkg-i5) | 1.5 |
+| 5 | [`Q5`](m7-plan.md#pkg-q5) | 19.5 | [`Q5`](m7-plan.md#pkg-q5) | 2.5 |
+| 6 | [`R1`](m7-plan.md#pkg-r1) | 21.5 | [`R1`](m7-plan.md#pkg-r1) | 4.5 |
+| 7 | [`L0`](m7-plan.md#pkg-l0) | 28.5 | [`L0`](m7-plan.md#pkg-l0) | 8.5 |
+| 8 | [`I6`](m7-plan.md#pkg-i6) | 29 | [`I6`](m7-plan.md#pkg-i6) | 8.5 |
+| 9 | [`L1`](m7-plan.md#pkg-l1) | 31 | [`L1`](m7-plan.md#pkg-l1) | 9 |
+| 10 | [`D5`](m7-plan.md#pkg-d5) | 34 | [`D5`](m7-plan.md#pkg-d5) | 10.5 |
 
 | Begun | Days left | Takes from what isn't built | Its rest waits for | Why |
 |---|---:|---|---|---|
@@ -38,7 +38,7 @@ Whoever is free takes what can begin and has the longest chain of days behind it
 | [`I6`](m7-plan.md#pkg-i6) | 2 | [`I5`](m7-plan.md#pkg-i5): the groups that its holds are in | [`Q5`](m7-plan.md#pkg-q5), which takes `Scene::hold`, `Scene::let_go` and `Scene::hold_events`, which are in | Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. Both say what they want each frame through Q5's keeper. |
 | [`L0`](m7-plan.md#pkg-l0) | 0.5 | — | — | Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't, and its price is the least that's counted. |
 
-**Built:** [`D0`](m7-plan.md#pkg-d0), [`I0`](m7-plan.md#pkg-i0), [`ED12`](m7-plan.md#pkg-ed12), [`ED13`](m7-plan.md#pkg-ed13), [`ED14`](m7-plan.md#pkg-ed14), [`I1`](m7-plan.md#pkg-i1), [`I2`](m7-plan.md#pkg-i2), [`I3`](m7-plan.md#pkg-i3), [`I4`](m7-plan.md#pkg-i4).
+**Built:** [`D0`](m7-plan.md#pkg-d0), [`I0`](m7-plan.md#pkg-i0), [`ED12`](m7-plan.md#pkg-ed12), [`ED13`](m7-plan.md#pkg-ed13), [`ED14`](m7-plan.md#pkg-ed14), [`I1`](m7-plan.md#pkg-i1), [`I2`](m7-plan.md#pkg-i2), [`I3`](m7-plan.md#pkg-i3), [`I4`](m7-plan.md#pkg-i4), [`Q1`](m7-plan.md#pkg-q1).
 
 <a id="release-sequence"></a>
 ## 1. Release sequence

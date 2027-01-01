@@ -6,9 +6,10 @@
 //! - **The playhead** ([`TimelinePlayer`]): one, on the clock its timeline names, which every track reads,
 //!   so a subtitle can't drift from the sound it goes with. It only goes forward.
 //! - **What each track says at the playhead:** the [`Shot`] and its focus ([`ShotFocus`], M5 L8), the post offsets
-//!   ([`TimelinePlayer::apply_post`]), the [`Subtitle`]'s keys, each [`CharacterCue`], and the
-//!   [`FiredCue`]s since the last advance. Each but the last is a pure function of the playhead, so it
-//!   costs a binary search, and there's nothing to get out of step.
+//!   ([`TimelinePlayer::apply_post`]), the [`Subtitle`]'s keys, each [`CharacterCue`], the holds that are
+//!   wanted ([`HoldCue`], M7 Q1), and the [`FiredCue`]s since the last advance. Each but the last is a pure
+//!   function of the playhead, so there's nothing to get out of step. It costs a binary search, and for the holds
+//!   a look at each that has begun.
 //! - **Following a shot's focus** ([`FocusFollow`], M5 L8): its target found each frame (a role's head
 //!   as it moves), held while lost, eased over a jump, and scaled by the camera's blend, into the plain
 //!   [`Focus`](sapphire_look::Focus) post draws.
@@ -50,6 +51,6 @@ mod player;
 
 pub use focus::{FOCUS_FOLLOW_HALF_LIFE, FocusAim, FocusFollow, ShotFocus};
 pub use player::{
-    CameraTerms, CharacterCue, CurveCue, FaceClipCue, FaceCue, FiredCue, Origin, Placed, Playing,
+    CameraTerms, CharacterCue, CurveCue, FaceClipCue, FaceCue, FiredCue, HoldCue, Origin, Placed, Playing,
     SequencerStats, Shot, StepClock, Subtitle, TimelinePlayer, looking, sample_look, shake_roll,
 };

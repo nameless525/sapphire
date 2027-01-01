@@ -23,7 +23,7 @@
 //!
 //! # Timelines are presentation, and two things more
 //!
-//! A timeline's camera, characters, cues, post and subtitles never reach the simulation, so a replay
+//! A timeline's camera, characters, holds, cues, post and subtitles never reach the simulation, so a replay
 //! plays the same with them gone. Only its **time scale** and **gameplay events** do, and they're the
 //! [`TimelineSimulation`]: a length in whole steps and a sorted list of [`Beat`]s. That half is all the
 //! simulation holds of a timeline, so a skip has nothing else to get right.
@@ -52,11 +52,12 @@ pub mod document;
 
 pub use cooked::{
     ArchivedTimeline, Beat, BeatKind, CookedCharacter, CookedCue, CookedCurve, CookedFace, CookedFaceClip,
-    CookedPlay, MAX_BEATS, TIMELINE_EXTENSION, Timeline, TimelinePresentation, TimelineSimulation,
+    CookedHold, CookedPlay, MAX_BEATS, TIMELINE_EXTENSION, Timeline, TimelinePresentation,
+    TimelineSimulation,
 };
 pub use document::{
     CameraKey, CameraTrack, CharacterTrack, CueKey, DEFAULT_FACE_BLEND, Ease, EventKey, EyeRule,
-    FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn, LookKey, MAX_FACE_CURVES, MAX_FOCUS_BLUR,
-    MAX_FOCUS_RANGE, PlaceKey, PlayRange, PostParameter, PostTrack, ScalarKey, ScaleKey, SubtitleKey,
-    TimelineClock, TimelineDocument, TimelineError,
+    FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn, HoldSpan, LookKey, MAX_FACE_CURVES, MAX_FOCUS_BLUR,
+    MAX_FOCUS_RANGE, MAX_HOLD_PEOPLE, MAX_HOLDS_ON, PlaceKey, PlayRange, PostParameter, PostTrack, ScalarKey,
+    ScaleKey, SubtitleKey, TimelineClock, TimelineDocument, TimelineError,
 };

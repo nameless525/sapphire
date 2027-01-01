@@ -70,6 +70,9 @@ const fn caps(tier: TierId) -> TierCaps {
     TierCaps { groups: Caps { groups, size, all_members, responses }, works }
 }
 
+/// A timeline's check of its holds goes by the largest group, and can't link this crate's to ask.
+const _: () = assert!(sapphire_timeline::MAX_HOLD_PEOPLE == GroupSize::Six.members());
+
 /// Why there's no hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum HoldError {

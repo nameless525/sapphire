@@ -492,6 +492,8 @@ impl Fight {
                 trip.error.get_or_insert_with(|| format!("the stage could not enter zone {}", target.zone));
                 return;
             };
+            // Nobody holds anybody there yet.
+            self.show.greeting.forget_hold();
             trip.left = arrived.left.and_then(|left| match left {
                 Ok(report) => Some(report),
                 Err(error) => {

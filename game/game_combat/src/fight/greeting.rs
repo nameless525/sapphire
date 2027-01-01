@@ -9,16 +9,14 @@
 //! for here to say, as only a greeting has either.
 //!
 //! It reads the simulation and tells it nothing: a run is the same with it or without. **Each step decides**
-//! ([`Greeting::follow`]), and the next frame does it ([`Greeting::carry_out`]): a hold is begun and ended between frames,
-//! and beginning one allocates, which no step may.
+//! ([`Greeting::follow`]), and the next frame has it done by a [`HoldKeeper`] ([`Greeting::carry_out`]): a hold is begun and
+//! ended between frames, and beginning one allocates, which no step may.
 
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::{ActorView, GroundMode};
 use sapphire_math::Vec3;
-use sapphire_stage::scene::joined::{HoldError, HoldKey, Source};
+use sapphire_stage::scene::joined::{HoldKeeper, Source, WantedHold, Wish};
 use sapphire_stage::scene::{Greeter, Scene};
-
-use crate::LOG_TARGET;
 
 /// From how far off the player has gone away: past where anybody is greeted from, so that whoever sways on that edge isn't
 /// greeted twice.
@@ -83,13 +81,14 @@ enum Hand {
 pub(super) struct Greeting {
     by: Option<Entity>,
     hand: Hand,
-    /// What the last frame made of the offer.
-    hold: Option<HoldKey>,
+    keeper: HoldKeeper,
+    /// Whether the hand that's offered now was taken and torn away. They aren't given a second one for it.
+    is_torn: bool,
 }
 
 impl Default for Greeting {
     fn default() -> Self {
-        Self { by: None, hand: Hand::Waits(0), hold: None }
+        Self { by: None, hand: Hand::Waits(0), keeper: HoldKeeper::new(Source::Runtime), is_torn: false }
     }
 }
 
@@ -97,7 +96,7 @@ impl Greeting {
     /// One that `greeter` has just offered.
     #[cfg(test)]
     pub(super) fn offered(greeter: Greeter) -> Self {
-        Self { by: Some(greeter.who), hand: Hand::Offered(greeter, 0), hold: None }
+        Self { by: Some(greeter.who), hand: Hand::Offered(greeter, 0), ..Self::default() }
     }
 
     /// One that's over, with the player still there.
@@ -116,25 +115,28 @@ impl Greeting {
         self.step(guest, scene.greeter_near(guest.at, GONE));
     }
 
-    /// Has the scene's `player` in a hold while a hand is offered, and in none otherwise. Between frames.
+    /// Has the scene's `player` in a hold while a hand is offered, and in none otherwise. Once a frame, between frames.
     pub(super) fn carry_out(&mut self, player: Entity, scene: &mut Scene) {
         let Hand::Offered(greeter, _) = self.hand else {
-            // One that's over already, as after a trip, isn't there to let go of.
-            self.hold.take().map(|hold| scene.let_go(hold));
+            self.is_torn = false;
+            self.keeper.follow(&[], scene);
             return;
         };
-        if self.hold.is_some() {
-            return;
-        }
-        match scene.hold(greeter.hold, &[greeter.who, player], Source::Runtime) {
-            Ok(hold) => self.hold = Some(hold),
+        let who = [greeter.who, player];
+        let offered = [WantedHold { hold: greeter.hold, who: &who, number: 0 }];
+        let wishes = self.keeper.follow(if self.is_torn { &[] } else { &offered }, scene);
+        match wishes.first() {
             // The next step offers it again, if they still stand there.
-            Err(HoldError::NotNow(_)) => self.hand = Hand::Waits(STANDS),
-            Err(HoldError::Never(error)) => {
-                tracing::warn!(target: LOG_TARGET, hold = %greeter.hold, %error, "nobody's greeted");
-                self.hand = Hand::Over { unarmed: false };
-            }
+            Some(Wish::Waits(_)) => self.hand = Hand::Waits(STANDS),
+            Some(Wish::Never(_)) => self.hand = Hand::Over { unarmed: false },
+            Some(Wish::Ended(_)) => self.is_torn = true,
+            Some(Wish::On) | None => {}
         }
+    }
+
+    /// Every hold is over, as the player is in another zone.
+    pub(super) fn forget_hold(&mut self) {
+        self.keeper.forget();
     }
 
     fn step(&mut self, guest: &Guest, near: Option<Greeter>) {

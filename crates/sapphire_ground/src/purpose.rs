@@ -23,6 +23,8 @@ pub enum Purpose {
     Sound,
     /// What a floating thing runs aground on.
     Raft,
+    /// What people who hold each other keep their bodies out of.
+    Body,
 }
 
 // A foot that's drawn stands on what one that the simulation poses does, and is heard on it.
@@ -59,6 +61,8 @@ impl Purpose {
             Self::Sound => Takes { scenery, but, props: Weights::Heavy },
             // Ice lies at its water's own height, where a raft floats: it would be aground everywhere.
             Self::Raft => Takes { scenery, but: Group::Ice.mask(), props: Weights::None },
+            // Whoever brushes a can knocks it over. They don't step round it.
+            Self::Body => Takes { scenery, but, props: Weights::Heavy },
         }
     }
 }

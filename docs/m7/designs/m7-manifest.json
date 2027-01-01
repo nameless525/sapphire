@@ -22493,9 +22493,9 @@
         "ED14"
       ],
       "record": "m7-plan.md#pkg-d5",
-      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and needs nothing of `D3`. A blow in the game on somebody who is held, and bodies that the simulation has solved, come once [`I6`](#pkg-i6) has holds in a fight. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, [what holds led and every other segment pulled by its own strength](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#segment-drives), once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. After a push, mend what it left open with `I4`'s own solve, from the pose that was pushed, and turn the late palm back with it. Give each pair an allowance, so that a hand on a back doesn't thin the chest for everybody. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
+      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and needs nothing of `D3`. A blow in the game on somebody who is held, and bodies that the simulation has solved, come once [`I6`](#pkg-i6) has holds in a fight. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, [what holds led and every other segment pulled by its own strength](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#segment-drives), once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until [`R3`](#pkg-r3) brings live springs in M7-B1. After a push, mend what it left open with `I4`'s own solve, from the pose that was pushed, and turn the late palm back with it. Give each pair an allowance, so that a hand on a back doesn't thin the chest for everybody. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
       "done_when": "a response that's taken away ends within `G6`'s bound, whoever is hit while their clip plays is under 5 mm and 1° off it after 24, 30 and 36 ticks (light, medium, heavy), supine recoil avoids bed slide, and sim digests match. `1/N` joins them with the solver's [second thread](#physics-now). **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives. Strike one of a pair who stand on a stair, and see that no sole leaves its step by the mend. Repeat 720°/s rotation and 25 mm oscillation without feeding recoil back.",
-      "verification_and_fallback": "Test pose order, masked drives, limp, hitstop, and 0–4 tick catch-up against single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else (`<=30 mm` pelvis). Its ticks go between the last two quiet poses. Fallback: serial step or `R3.mobile` Springs. **Recovery** Refuse the group before stepping if any bound exceeds its reservation. [S1](m7-integration.md#work-d5)",
+      "verification_and_fallback": "Test pose order, masked drives, limp, hitstop, and 0–4 tick catch-up against single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else (`<=30 mm` pelvis). Its ticks go between the last two quiet poses. Fallback: serial step, or no response: the hit as it is now, and the hands stay on. **Recovery** Refuse the group before stepping if any bound exceeds its reservation. [S1](m7-integration.md#work-d5)",
       "original_days": 3.0,
       "build_days": 1.0,
       "verification_days": 1.0,
@@ -22621,6 +22621,7 @@
         "1",
         "2",
         "3",
+        "7",
         "8",
         "9",
         "10",
@@ -22912,6 +22913,7 @@
         "2",
         "3",
         "6",
+        "7",
         "8",
         "9",
         "13",
@@ -22922,6 +22924,7 @@
         "2",
         "3",
         "6",
+        "7",
         "8",
         "9",
         "13",
@@ -23879,11 +23882,13 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9"
       ],
       "applicable_exits": [
         "3",
+        "7",
         "8",
         "9"
       ]
@@ -23914,12 +23919,14 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9",
         "63"
       ],
       "applicable_exits": [
         "3",
+        "7",
         "8",
         "9",
         "63"
@@ -23945,11 +23952,13 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9"
       ],
       "applicable_exits": [
         "3",
+        "7",
         "8",
         "9"
       ]
@@ -23975,11 +23984,13 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9"
       ],
       "applicable_exits": [
         "3",
+        "7",
         "8",
         "9"
       ]
@@ -24008,11 +24019,13 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9"
       ],
       "applicable_exits": [
         "3",
+        "7",
         "8",
         "9"
       ]
@@ -24038,11 +24051,13 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9"
       ],
       "applicable_exits": [
         "3",
+        "7",
         "8",
         "9"
       ]
@@ -24069,6 +24084,7 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9"
       ],
@@ -24153,6 +24169,7 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9",
         "10",
@@ -24460,6 +24477,7 @@
         "2",
         "3",
         "4",
+        "7",
         "8",
         "9",
         "22",
@@ -24670,6 +24688,7 @@
         "1",
         "2",
         "3",
+        "7",
         "8",
         "9"
       ]
@@ -24697,11 +24716,13 @@
       ],
       "exits": [
         "3",
+        "7",
         "8",
         "9"
       ],
       "applicable_exits": [
         "3",
+        "7",
         "8",
         "9"
       ]
@@ -38178,6 +38199,7 @@
       "scenarios": {
         "S12": [
           "B2 · 3",
+          "B1 · 7",
           "B2 · 8",
           "B1 · 9",
           "B2 · 9"
@@ -38533,6 +38555,7 @@
       "scenarios": {
         "S12": [
           "B2 · 3",
+          "B1 · 7",
           "B2 · 8",
           "B1 · 9",
           "B2 · 9"
@@ -38562,6 +38585,7 @@
       "scenarios": {
         "S12": [
           "B2 · 3",
+          "B1 · 7",
           "B2 · 8",
           "B1 · 9",
           "B2 · 9"
@@ -38590,6 +38614,7 @@
       "scenarios": {
         "S12": [
           "B2 · 3",
+          "B1 · 7",
           "B2 · 8",
           "B1 · 9",
           "B2 · 9"
@@ -38777,6 +38802,7 @@
       "scenarios": {
         "S12": [
           "B2 · 3",
+          "B1 · 7",
           "B2 · 8",
           "B1 · 9",
           "B2 · 9"
@@ -38908,6 +38934,7 @@
       "scenarios": {
         "S12": [
           "B2 · 3",
+          "B1 · 7",
           "B2 · 8",
           "B1 · 9",
           "B2 · 9"
@@ -38936,6 +38963,7 @@
       "scenarios": {
         "S12": [
           "B2 · 3",
+          "B1 · 7",
           "B2 · 8",
           "B1 · 9",
           "B2 · 9"
@@ -56035,7 +56063,7 @@
       "owner_delays": {},
       "due": "A, B",
       "fixture": "Two lean on one ledge side by side, hands braced on it, and one has a hand on the other's shoulder",
-      "checks": "The hand stays within 5 mm of its target for the whole timeline. Braced hands `LOAD_BEARING` with support float ≤3 mm."
+      "checks": "The hand stays within 5 mm of its target for the whole timeline. Braced hands with support float ≤3 mm, and from B `LOAD_BEARING`."
     },
     "S3": {
       "packages": [
@@ -56124,7 +56152,7 @@
       "owner_delays": {},
       "due": "A, B",
       "fixture": "Supine with kneeling or straddling on a raised soft top",
-      "checks": "Sink beyond softness ≤2 mm; support float ≤3 mm; knees within hinge range +2°. Mesh soft patch (desktop) within −2.0 to +1.5 mm; repeat on `ML` Pool 1 (`SkinSourceMl16` + `VertexDeformMl32` + `RomFacialMorphSlab` + `SoftPatchSource`, `≤ 8.000 MiB` usable) and tier-split `L6 v4.1` compute outputs (ML `SkinnedPlanar6` + demand-paged `PackedVel16`, strictly `1` ML/MH compute `L6_SKINNING`) across both `ML` `MSAA`/inline FXAA (`JOB_FLAG_EMIT_VELOCITY` off) and optional TAA output tests. Verify continuous motion after swap births and fail any required over-cap case before committing the change. The ML shipping composite remains spatial. Use a rigid patch at A and a soft patch in B. Test [moving transfers](subsystems/01-character-and-physics/m7-d4-deformation.md#support-transfer) through Step 8 and the next Step 4. Require zero load on a new support until qualified and on the departing one before demotion. Conserve body and carried mass through shared paths. Include planned interruptions, abrupt loss, four-tick catch-up and restore. <a id=\"checks-s5\"></a>**Package checks** [D7](m7-integration.md#work-d7) · [L12](m7-integration.md#work-l12)"
+      "checks": "Sink beyond softness ≤2 mm; support float ≤3 mm; knees within hinge range +2°. Mesh soft patch (desktop) within −2.0 to +1.5 mm; repeat on `ML` Pool 1 (`SkinSourceMl16` + `VertexDeformMl32` + `RomFacialMorphSlab` + `SoftPatchSource`, `≤ 8.000 MiB` usable) and tier-split `L6 v4.1` compute outputs (ML `SkinnedPlanar6` + demand-paged `PackedVel16`, strictly `1` ML/MH compute `L6_SKINNING`) across both `ML` `MSAA`/inline FXAA (`JOB_FLAG_EMIT_VELOCITY` off) and optional TAA output tests. Verify continuous motion after swap births and fail any required over-cap case before committing the change. The ML shipping composite remains spatial. Use a rigid patch at A and a soft patch in B. From B, when [`L12`](m7-plan.md#pkg-l12) follows who rests on whom, test [moving transfers](subsystems/01-character-and-physics/m7-d4-deformation.md#support-transfer) through Step 8 and the next Step 4. Require zero load on a new support until qualified and on the departing one before demotion. Conserve body and carried mass through shared paths. Include planned interruptions, abrupt loss, four-tick catch-up and restore. <a id=\"checks-s5\"></a>**Package checks** [D7](m7-integration.md#work-d7) · [L12](m7-integration.md#work-l12)"
     },
     "S6": {
       "packages": [
@@ -56259,7 +56287,7 @@
       "owner_delays": {},
       "due": "A, B1, B2",
       "fixture": "Secondary motion on",
-      "checks": "Across a gust and a volume change, with each tick's poses pinned, require identical selected fields, samples and secondary histories for four single ticks, a four-tick frame, extra redraws and exchanged cameras. Live groups give the same contacts and weights either way, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. The simulation reads no `GroupEvent`. Repeat at 2×, where a frame that owes more than four ticks drops the rest, and replay after restore at `R1` and `R13`. Use S28 to repeat with live `BI6`. Tail inside masked collider ≤1 mm (3 mm `edge`); lattice ≤3 mm p99 / 6 mm worst, zero side flip up to 3 m/s (1.5 m/s mobile). A 0.5 m sweep leaves no tail on the far side; appearing collider moves tail ≤5 mm/tick; rest `<1 mm/s` within 60 ticks. `D7` blanket–bed enforces passive compliant XPBD (`ΔE ≤ 0`) in `DH`/`DL` runtime. On `MH` verify the two-body kernel in isolation and one live soft prop with `L12` analytic support. `M7-B2` mesh cloth (`R13` Chebyshev-XPBD Cloth v2, `DH`/`DL` only, `0 B` Mobile, `ColorBinSoA8` [`200/300` live, `0` pad], `8×2` Chebyshev-XPBD `γ_ws = 0.0`, `16³` whole-body distance grid, `4 B/vtx` `C_layer`, `ClothBind8V2` Phong proxy in `L6`, `12.18/7.97 KiB` typical `DH`/`DL` store): ≤4 mm p99 / 8 mm worst, `<0.9%` p99 stretch (R11 spike stop `>10%`), `0.000 mm` curved-flank penetration, zero missed crossings, `≤240/120 µs` `DH`/`DL` (unmeasured estimate `28.1/18.7 µs` for structure and bend only, `G2` bitwise). Retain fixed-pin through-sweep and immersed ~160 mm failure controls. Test springs at A, lattice at B1 and mesh at B2. <a id=\"checks-s12\"></a>**Package checks** [D7](m7-integration.md#work-d7) · [R3](m7-integration.md#work-r3) · [R4](m7-integration.md#work-r4) · [R11](m7-integration.md#work-r11) · [R12](m7-integration.md#work-r12) · [R13](m7-integration.md#work-r13) · [R14](m7-integration.md#work-r14) · [L6](m7-integration.md#work-l6) · [L12](m7-integration.md#work-l12) · [L13](m7-integration.md#work-l13)"
+      "checks": "Across a gust and a volume change, with each tick's poses pinned, require identical selected fields, samples and secondary histories for four single ticks, a four-tick frame, extra redraws and exchanged cameras. Live groups give the same contacts and weights either way, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. The simulation reads no `GroupEvent`. Repeat at 2×, where a frame that owes more than four ticks drops the rest, and replay after restore at `R1` and `R13`. Use S28 to repeat with live `BI6`. Tail inside masked collider ≤1 mm (3 mm `edge`); lattice ≤3 mm p99 / 6 mm worst, zero side flip up to 3 m/s (1.5 m/s mobile). A 0.5 m sweep leaves no tail on the far side; appearing collider moves tail ≤5 mm/tick; rest `<1 mm/s` within 60 ticks. `D7` blanket–bed enforces passive compliant XPBD (`ΔE ≤ 0`) in `DH`/`DL` runtime. On `MH` verify the two-body kernel in isolation and one live soft prop with `L12` analytic support. `M7-B2` mesh cloth (`R13` Chebyshev-XPBD Cloth v2, `DH`/`DL` only, `0 B` Mobile, `ColorBinSoA8` [`200/300` live, `0` pad], `8×2` Chebyshev-XPBD `γ_ws = 0.0`, `16³` whole-body distance grid, `4 B/vtx` `C_layer`, `ClothBind8V2` Phong proxy in `L6`, `12.18/7.97 KiB` typical `DH`/`DL` store): ≤4 mm p99 / 8 mm worst, `<0.9%` p99 stretch (R11 spike stop `>10%`), `0.000 mm` curved-flank penetration, zero missed crossings, `≤240/120 µs` `DH`/`DL` (unmeasured estimate `28.1/18.7 µs` for structure and bend only, `G2` bitwise). Retain fixed-pin through-sweep and immersed ~160 mm failure controls. Test springs at A, lattice at B1 and mesh at B2. At B1 [`R3`](m7-plan.md#pkg-r3)'s springs also take a blow on a held pair, on physical ML and ungated MH phones, and hold `G6` and `G7`. <a id=\"checks-s12\"></a>**Package checks** [D7](m7-integration.md#work-d7) · [R3](m7-integration.md#work-r3) · [R4](m7-integration.md#work-r4) · [R11](m7-integration.md#work-r11) · [R12](m7-integration.md#work-r12) · [R13](m7-integration.md#work-r13) · [R14](m7-integration.md#work-r14) · [L6](m7-integration.md#work-l6) · [L12](m7-integration.md#work-l12) · [L13](m7-integration.md#work-l13)"
     },
     "S13": {
       "packages": [
@@ -61618,7 +61646,7 @@
         "G9"
       ],
       "focus": "At `M7-A` qualify all 5 target builds, movers, and replay migration: pinned Jolt `5.7.0` on the step's own thread (`0` extra `patches.lock` edits, `TLS_JPH_ARENA_SCOPE` `0` `SIM_STEP_ALLOC_GUARD` trips), `LargeIslandSplitter` off, a pile of 256 all awake, `DefaultFloats` held by whoever computes for the simulation, nothing fused that `xtask check-fused` refuses, and, [when it's taken](#timed-later), measured full-step timing against applicable tier gates (model [E] in µs, 2L `DL` `190.30/203.50` stress / 4L `ML` `226.50/244.50` Nom, `290.70/308.00` Cons). [What waits](m7-plan.md#physics-now) is qualified here when it comes: `sapphire_jobs v2` (`X = 0.90/1.40 µs`), `SapphireL2TempAllocator`, `W→SF1→SF2` with joined span publication, `BP_SLEEPING`, `QbvhWindow128 + QbvhWindowTag24`, and with `NW2` the restore and format 6. Repeat with `D9`/`I13` at `M7-B`, `M5` and `M9` `10`-tick debris auto-demotion at `M7-C`. Require S17 on live city, navigation, district and ambient field changes at E, J, P and Q respectively, then on `BS2` carves at R.",
-      "manual": "Physical iOS/Android phone timing checks including power and allocator high-water on admitted profiles.",
+      "manual": "On physical iOS and Android phones, on admitted profiles: the allocator's high-water, due at `M7-A` too, and the times and the power, which [wait](#timed-later) there.",
       "checkpoints": {
         "A": [
           "S17"
@@ -61647,7 +61675,7 @@
       }
     },
     "7": {
-      "due": "A",
+      "due": "A, B1",
       "tests": [
         "S1",
         "S2",
@@ -61657,13 +61685,14 @@
         "S6",
         "S7",
         "S9",
+        "S12",
         "S14",
         "G6",
         "G7",
         "G8",
         "G9"
       ],
-      "focus": "Stress body, spring, finger, and grip paths at the playable gate on desktop and physical Android/iOS devices, including ML and ungated MH `R3.mobile`. Their times [wait](#timed-later).",
+      "focus": "At `A` stress body, finger, and grip paths at the playable gate on desktop and physical Android/iOS devices. On phones, ML and ungated MH, a blow on a held pair is still the hit that it is now, and the hands stay on. `R3.mobile` tries one response on MH behind its flag. Of `G6` only the last sentence can be tried: a response taken by force. The times [wait](#timed-later). At `B1` stress [`R3`](m7-plan.md#pkg-r3)'s springs on physical ML and ungated MH phones: S12's blows with all of `G6` and `G7`, in the same scenes.",
       "manual": "Enable MH `Bodies` only after physical-device CPU and correctness gates pass.",
       "subsets": {
         "S14": [
@@ -61680,7 +61709,11 @@
           "S6",
           "S7",
           "S9",
+          "S12",
           "S14"
+        ],
+        "B1": [
+          "S12"
         ]
       }
     },

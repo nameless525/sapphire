@@ -945,9 +945,12 @@ class DeliveryGraphTests(unittest.TestCase):
         self.assertEqual(set(checks["B1"]), {"S12", "S15", "S16"})
         self.assertTrue(set(checks["B1"]) <= set(checks["B2"]))
         modified = {key: dict(row) for key, row in self.exits.items()}
-        modified["9"]["due"] = "B2"
-        with self.assertRaisesRegex(SystemExit, "No linked exit covers S12 at B1"):
-            m7.index_exit_checkpoints(self.scenarios, modified)
+        # Exit 7 has S12 at B1 too: R3's springs on phones.
+        self.assertEqual(self.exits["7"]["checkpoints"]["B1"], ["S12"])
+        for key, due, lost in (("9", "B2", "S15"), ("7", "A", "S12")):
+            modified[key]["due"] = due
+            with self.assertRaisesRegex(SystemExit, f"No linked exit covers {lost} at B1"):
+                m7.index_exit_checkpoints(self.scenarios, modified)
 
     def test_unavailable_or_cyclic_rerun_fails_closed(self):
         for reruns, error in [({"S13": {"B2": ["S21"]}}, "Unavailable S21"),

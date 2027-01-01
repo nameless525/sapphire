@@ -70,7 +70,7 @@ python3 -ISB designs/tools/m7_work.py AK16 R3.mobile --json
 Each brief gives source locations relative to `designs/`, prerequisites, direct consumers and required evidence. For a split package, try `python3 -ISB designs/tools/m7_work.py D1`. The [D1 assignment](designs/m7-delivery.md#job-d1) spans 7.5 working days. Its lead and two helpers use 10.5 direct owner-days plus one day of coordination. Check the [merge requirements](designs/m7-delivery.md#split-d1) before integrating their work. For AI or script use, `--json` returns one object for one ID or an ordered array for several. The second example pairs two kinds of work.
 
 - `AK16` is the [weight and recovery package](designs/m7-animation.md#ak16). Use its scenarios and exits to plan the tests.
-- `R3.mobile` is an [early interface](designs/m7-schedule.md#early-interfaces) for mobile recoil. It can unblock integration in phase A. Its parent package `R3` still needs acceptance in B1.
+- `R3.mobile` is an [early interface](designs/m7-schedule.md#early-interfaces): one response tried on a phone, behind a flag. It can unblock integration in phase A. Its parent package `R3` still needs acceptance in B1.
 
 ### Trace a change
 

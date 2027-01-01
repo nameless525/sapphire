@@ -312,6 +312,8 @@ class WorkLookupTests(unittest.TestCase):
         self.assertEqual(lookup("I11")["receipts"]["S16"]["phases"], ["B1", "B2"])
         self.assertIn("S14", lookup("I18")["exits"]["7"]["checkpoints"]["A"])
         self.assertNotIn("7", lookup("I19")["exits"])
+        # Phones have no springs before R3 brings them, so Exit 7 comes again with it.
+        self.assertEqual(lookup("R3")["exits"]["7"]["checkpoints"], {"B1": ["S12"]})
         self.assertNotIn("59", lookup("CR2")["exits"])
         self.assertEqual(lookup("R15")["receipts"]["S16"]["phases"], ["B2"])
         self.assertEqual(lookup("D10")["receipts"]["S20"]["phases"], ["C", "F"])

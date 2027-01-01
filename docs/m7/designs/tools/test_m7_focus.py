@@ -32,11 +32,11 @@ class Selection(unittest.TestCase):
         self.assertEqual(set(self.all["modules"]), check.CORE_TEST_MODULES)
         self.assertEqual(len(self.all["modules"]), len(check.CORE_TEST_MODULES))
         from_designs = focus.select(designs=[f"D{i}" for i in range(1, 45)], tools=True)
-        self.assertEqual(len(from_designs["work"]), 424)
+        self.assertEqual(len(from_designs["work"]), 411)
         self.assertEqual(from_designs["modules"], self.all["modules"])
         for entry in self.all["designs"].values():
             self.assertTrue(entry["direct"])
-        self.assertEqual(len(self.all["work"]), 424 + 74 + 34)
+        self.assertEqual(len(self.all["work"]), 411 + 75 + 34)
 
     def test_design_is_never_inferred_from_work_prefix(self):
         result = focus.select(["D3", "R3.mobile", "D3"])

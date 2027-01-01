@@ -1,4 +1,4 @@
-"""Q3 / AK3 transition ownership with a moving pin and one Q12 oscillator.
+"""AK3 transition ownership with a moving pin and one Q12 oscillator.
 
 Exact two-tick cubic fixture for the ownership test. This does not approximate
 or qualify either production decay curve.

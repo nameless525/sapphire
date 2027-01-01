@@ -85,17 +85,14 @@ class CapacityIntegrationTests(unittest.TestCase):
             self.check_bytes(size)
         tail = left[-1]
         one_batch = 512 * 32
-        host = 2 * 2048
-        controls = [instances * (128 + 64 * 8) for instances in (10, 5, 4, 2)]
-        leases = [one_batch + host + control for control in controls]
-        rest = [free - lease for free, lease in zip(left, leases)]
-        # Rings, creature IK and the like have no sizes yet.
+        # Scenes keep nothing here: a timeline is the stage's.
+        lease = one_batch + 2 * 2048
+        rest = [free - lease for free in left]
+        # Creature IK and the like have no sizes yet.
         self.assertGreater(min(rest), 10_000)
-        for sizes in (controls, leases, rest):
-            self.assertIn("`" + " / ".join(f"{size:,}" for size in sizes) + " B`", CAPACITY)
-        hot = controls[-1]
-        for size in (tail, tail - one_batch - host, tail - one_batch - host - hot):
-            self.assertGreater(size, 0)
+        self.check_bytes(lease)
+        self.assertIn("`" + " / ".join(f"{size:,}" for size in rest) + " B`", CAPACITY)
+        for size in (tail, tail - lease):
             self.check_bytes(size)
         self.assertGreater(4 * one_batch, tail)
         self.check_bytes(4 * one_batch - tail)
@@ -194,9 +191,12 @@ class CapacityIntegrationTests(unittest.TestCase):
         ceilings = sum(sum(numbers(row[1])) for row in tail)
         self.assertEqual(ceilings, 92)
         cold = numbers(solve[2].split("cold", 1)[1].split("µs", 1)[0])
+        # A scene's own work isn't measured. The walls still hold what a separate scene document would have cost.
+        self.assertIn("not measured yet", pose[1])
+        document = numbers(re.search(r"(\S+ µs) inside the walls above", pose[2]).group(1))
         for solver in (numbers(solve[1]), cold):
             self.assertEqual(len(solver), 2)
-            serial = [ceilings + a + b for a, b in zip(numbers(pose[1]), solver)]
+            serial = [ceilings + a + b for a, b in zip(document, solver)]
             self.assertIn("–".join(f"{v:.2f}" for v in serial), CAPACITY)
             self.assertLess(max(serial), 320)
 

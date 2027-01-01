@@ -107,7 +107,9 @@ class WorkloadTests(unittest.TestCase):
         linked = {d: bench._linked_trials(DESIGNS / d)
                   for d in {s["design"] for s in sources}}
         self.assertEqual(len(linked), 44)
-        self.assertTrue(all(modules and checks for modules, checks in linked.values()))
+        self.assertTrue(all(checks for _, checks in linked.values()))
+        # No model compares two ways to play a scene. What one costs is counted, and timed once it's built.
+        self.assertEqual([d.partition("/m7-")[2][:3] for d, (modules, _) in linked.items() if not modules], ["d2-"])
         modules = set().union(*(set(m) for m, _ in linked.values()))
         self.assertEqual(modules, set(bench.SUITES) |
                          {"test_m7_" + name for name in bench.FOLLOW_SUITES + bench.OPTION_SUITES + bench.SYSTEM_SUITES})

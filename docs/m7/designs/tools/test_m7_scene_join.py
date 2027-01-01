@@ -1,4 +1,4 @@
-"""Q9 late joins and AK19 coupled windows. Synthetic, prequalified alternatives.
+"""AK19 late joins and coupled windows. Synthetic, prequalified alternatives.
 
 A decision spans a common ordered partition of resource lifetimes. A physical
 range ID identifies immutable backing and an exclusive bit names one resolved
@@ -363,7 +363,7 @@ class Join:
                 or (self.queue.epoch, self.queue.interval) != (epoch, interval)):
             return False
         self.member = binding.actor, binding.generation, rank
-        self.queue.cut()  # publish cast and advance the private Q20 epoch together
+        self.queue.cut()  # publish cast and advance the private epoch together
         return True
 
     def stop(self, ticket, crossing):

@@ -74,7 +74,7 @@ class AccelerationAuditTests(unittest.TestCase):
                 m7_delivery.validate(self.index.packages, dict(live, production=incomplete))
 
     def test_five_owner_models_and_interface_accounting(self):
-        self.assertEqual((len(self.jobs), len(self.jobs.keys() - self.index.packages.keys())), (498, 74))
+        self.assertEqual((len(self.jobs), len(self.jobs.keys() - self.index.packages.keys())), (486, 75))
         audit(self.index, self.jobs, {}, self.five, 1)
         audit(self.index, self.free, {}, self.five, 1, priced=False)
         for key in ("I20", "I20.capture", "R3.mobile", "D7.interface"):
@@ -107,7 +107,10 @@ class AccelerationAuditTests(unittest.TestCase):
 
     def test_split_work_and_worker_intervals(self):
         split = {"D3": (1, 14, 7, 5, 8)}
-        jobs = dict(self.jobs, D3=(1, 28, 53, 6, 7))
+        # Any of the five can do any job, so the one who has D3 becomes slot 1, which every row below names.
+        swap = {1: self.jobs["D3"][0], self.jobs["D3"][0]: 1}
+        jobs = {k: (swap.get(slot, slot), *row) for k, (slot, *row) in self.jobs.items()}
+        jobs = dict(jobs, D3=(1, 28, 53, 6, 7))
         audit(self.index, jobs, split, self.helpers, 1)
         # Slot 6 is free at the end of the side work, before D3 finishes.
         audit(self.index, dict(jobs, ED13=(6, 36, 47, 0, 0)), split, self.helpers, 1)

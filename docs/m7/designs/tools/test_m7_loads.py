@@ -92,7 +92,7 @@ class ContactLoads(unittest.TestCase):
         for invalid in (-0.01, 1.01, float("inf"), float("nan")):
             with self.assertRaises(ValueError):
                 quantize(invalid)
-        # Two exact half-integer ties, a subnormal (flushed to 0 per D1:100/D2:92) and the float before one.
+        # Two exact half-integer ties, a subnormal (flushed to 0) and the float before one.
         self.assertEqual([quantize(x) for x in (0, 2**-149, 0.49 / FULL, 1 / FULL, 1/8, 3/8, 1-2**-24, 1)],
                          [0, 0, 0, 1, 8192, 24574, FULL - 1, FULL])
         for units in range(FULL + 1):

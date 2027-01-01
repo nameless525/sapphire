@@ -501,7 +501,7 @@ class DeliveryGraphTests(unittest.TestCase):
         self.assertTrue(terrain["protected_foundation"])
         self.assertIn("S17", terrain["scenario_phases"])
         self.assertIn("A", terrain["scenario_phases"]["S17"])
-        for pane in ("Q18", "FM6", "AK1", "VX5", "AI3", "UX2", "UX5"):
+        for pane in ("FM6", "AK1", "VX5", "AI3", "UX2", "UX5"):
             self.assertIn("ED3.schema", self.edges[pane])
             self.assertIn(pane, self.edges["ED3"])
 
@@ -843,7 +843,7 @@ class DeliveryGraphTests(unittest.TestCase):
         for producer in ("ED5", "NV3", "ST8", "PX2"):
             self.assertLessEqual({"S36", "S37"}, set(impact(producer)["Scenarios"]))
             self.assertIn("26", impact(producer)["Scenario exits"])
-        self.assertIn("S11", impact("Q12")["Scenarios"])
+        self.assertIn("S11", impact("Q5")["Scenarios"])
         self.assertIn("S68", impact("BT1")["Scenarios"])
         self.assertIn("43", impact("BT1")["Scenario exits"])
         self.assertIn("S73", impact("IS4")["Scenarios"])
@@ -995,7 +995,7 @@ class DeliveryGraphTests(unittest.TestCase):
 
         for key, case, source, edition, checkpoints, exit_id in (
             ("R11", "S28", "S12", "B2", ["F", "R"], "20"),
-            ("Q20", "S70", "S10", "B2", ["S"], "45"),
+            ("Q4", "S70", "S10", "B2", ["S"], "45"),
             ("WS4", "S85", "S46", "P", ["S"], "53"),
             ("GP6", "S88", "S67", "R", ["R"], "55"),
         ):
@@ -1087,7 +1087,7 @@ class DeliveryGraphTests(unittest.TestCase):
             check(provider, "S108", ["S", "final"], {"62": ["S", "final"]})
 
     def test_joint_live_preview_receipt_includes_every_typed_pilot(self):
-        for key in ("Q18", "FM6", "AK1", "VX5", "AI3b", "UX2", "UX5a"):
+        for key in ("FM6", "AK1", "VX5", "AI3b", "UX2", "UX5a"):
             result = m7.impact_report([key], dict.fromkeys(self.edges, set()),
                                       self.packages, self.scenarios, self.exits)
             self.assertEqual(result["scenario_phases"]["S38"], ["L", "Q", "R", "S"], key)
@@ -1116,7 +1116,7 @@ class DeliveryGraphTests(unittest.TestCase):
         for doc, header, error in (
             (m7.design_path("m7-d1-contact-posing.md"), "| ID | Scope", "No linked packages"),
             (m7.D / "m7-acceptance.md", "| ID | Obligation", "Invariant set"),
-            (m7.D / "m7-plan.md", "| ID | Phase", "Bad spike row|Unknown owner|Expected 424"),
+            (m7.D / "m7-plan.md", "| ID | Phase", "Bad spike row|Unknown owner|Expected 411"),
         ):
             source = doc.read_text(encoding="utf-8")
             start = source.index(header)

@@ -28,7 +28,7 @@ def project(eng, rate, booking, advanced=False):
     s = [round((pre + scripts + read_s)/5 + play + lag, 2) for lag in (1, 2)]
     h = [round(t + ((5 if advanced else post) + script_h + read_h)/5 + play + lag, 2)
          for t, lag in zip(s, (1, 2))]
-    return dict(production_days=eng['days']-173, pace=rate, pre_S=pre/5, advanced=advanced,
+    return dict(production_days=eng['days']-172, pace=rate, pre_S=pre/5, advanced=advanced,
                 play_weeks=play, signed_S=s, release=h, with_main=[round(t+200/168,2) for t in h])
 
 

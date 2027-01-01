@@ -144,7 +144,7 @@ def engineering(index, days, active, previous, checks, full=False):
     # solve() runs the independent m7_acceleration_audit on every assignment.
     plan = study.solve(model.paired(counts), "pilot", charge=1, custom=splits)
     jobs, receipts = plan["jobs"], plan["receipts"]
-    require(len(jobs)==498 and len(index.packages)==424 and sum(map(len,index._edges.values()))==2744,
+    require(len(jobs)==486 and len(index.packages)==411 and sum(map(len,index._edges.values()))==2712,
             "Rebase the graph")
     require(receipts.keys()==active["receipts"].keys() and len(receipts)==20, "Rebase receipts")
     for p,r in receipts.items():
@@ -156,8 +156,8 @@ def engineering(index, days, active, previous, checks, full=False):
             require((lead,a/2,b/2)==(prev["lead"],prev["start"],prev["end"]) and
                     [s for s in (side,third) if s]==[x["slot"] for x in prev["helpers"]],
                     "Rebase active jobs")
-    require(plan["production_start"]==110.5 and plan["production_ready"]==jobs["LC8"][1]/2 and
-            plan["floor"]==plan["path"]==plan["days"]==173+days,
+    require(plan["production_start"]==109.5 and plan["production_ready"]==jobs["LC8"][1]/2 and
+            plan["floor"]==plan["path"]==plan["days"]==172+days,
             "Schedule no longer hits the precedence bound")
     dates = {p:r["receipt_ready_day"] for p,r in receipts.items()}
     later_integrations = [p for p,r in receipts.items() if
@@ -216,7 +216,7 @@ def build(full=False):
     for mode,splits in [("active",model.approved(study)), ("all",study.candidates)]:
         work = model.tasks(study.index, True, splits, 1)
         floors[mode] = sum(max(n.timing(work)[0].values()) for n in study.net.values())/2
-    require(floors==dict(active=207,all=186), "Rebase engineering paths")
+    require(floors==dict(active=206,all=185), "Rebase engineering paths")
     ref = model.Study(model.LEGACY_CONTENT_DAYS,study.index)
     previous = ref.solve(model.paired(model.LEGACY_PAIRS), custom=model.approved(ref))
     return dict(no_content_paths=floors, cases=[dict(production=production(d,full),

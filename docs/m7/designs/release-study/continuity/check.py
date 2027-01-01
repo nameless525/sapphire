@@ -75,7 +75,7 @@ class Study(unittest.TestCase):
         self.assertEqual(len(self.cases),288)
         for (days,rate,name,moved),row in self.cases.items():
             d=sum(self.data['rosters'][name]['read_days'])
-            early=(days+173+d-(20.5 if moved else 0))/5+2*(1+ceil(300/rate))
+            early=(days+172+d-(20.5 if moved else 0))/5+2*(1+ceil(300/rate))
             self.assertEqual(row['release'],[round(early,1),round(early+2,1)])
             self.assertEqual(row['with_main'],[round(early+200/168+i,2) for i in (0,2)])
             if rate<20:
@@ -92,23 +92,24 @@ class Study(unittest.TestCase):
                         self.assertGreaterEqual(last,max(w[k] for k in ('motion','soak','route')))
 
     def test_specific_paths(self):
-        self.assertEqual(self.cases[59,20,'current',False]['release'],[83.4,85.4])
-        for rate,goal in [(10,106),(15,86),(20,76),(24,72),(25,70),(30,66)]:
-            self.assertEqual(self.cases[34,rate,'expanded',False]['release'],[goal,goal+2])
+        self.assertEqual(self.cases[59,20,'current',False]['release'],[83.2,85.2])
+        for rate,goal in [(10,105.8),(15,85.8),(20,75.8),(24,71.8),(25,69.8),(30,65.8)]:
+            self.assertEqual(self.cases[34,rate,'expanded',False]['release'],[goal,round(goal+2,1)])
         p=self.cases[34,24,'expanded',False]
         self.assertEqual([r['weeks'] for r in p['flex']],[75.33,75.48])
         self.assertEqual([r['weeks'] for r in p['allowance']],[74.05,76.05])
         self.assertEqual(p['single'][0]['stages']['H']['controls'],'motion')
-        self.assertEqual(self.cases[34,20,'expanded',True]['release'],[71.9,73.9])
+        self.assertEqual(self.cases[34,20,'expanded',True]['release'],[71.7,73.7])
 
     def test_production_and_phases(self):
         for c in self.data['production']['cases']:
             p,e=c['production'],c['engineering']
             self.assertEqual(sum(p['effort'].values())-p['effort']['studio'],1129)
             self.assertEqual(e['later_integrations'],[])
-            self.assertEqual(e['days'],p['days']+173)
+            self.assertEqual(e['days'],p['days']+172)
             self.assertEqual(e['days'],e['precedence'])
-            self.assertEqual(e['stress_slip'],0)
+            # Ending on the first possible day leaves V1 to V3 for late in the 59-day case, and the reviews after them slip S.
+            self.assertEqual(e['stress_slip'],8 if p['days']==59 else 0)
         for r in self.data['phase']:
             self.assertFalse(r['accepted_under_current_order'])
             self.assertEqual(r['end']-r['start'],20.5)
@@ -116,10 +117,10 @@ class Study(unittest.TestCase):
 
     def test_shift_bound(self):
         r=self.data['shift_test']
-        self.assertEqual(r['weekdays']['engineering_elapsed_days'],324)
-        self.assertEqual(r['staggered']['engineering_elapsed_days'],322)
-        self.assertEqual(r['staggered']['weekend_person_days'],663)
-        self.assertEqual(r['fixed_week_lower_bound_days'],321.5)
+        self.assertEqual(r['weekdays']['engineering_elapsed_days'],323)
+        self.assertEqual(r['staggered']['engineering_elapsed_days'],321.5)
+        self.assertEqual(r['staggered']['weekend_person_days'],740.5)
+        self.assertEqual(r['fixed_week_lower_bound_days'],321)
 
     def test_attendance(self):
         for rate,scope in product(risk.CALENDAR,('site','continuity','long')):

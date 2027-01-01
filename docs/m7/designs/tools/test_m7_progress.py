@@ -13,8 +13,8 @@ else:
     import m7_work
 
 
-def row(left, takes=None, after=()):
-    return dict(days_left=left, takes=takes or {}, after=list(after), basis="Because.")
+def row(left, takes=None, after=(), gives=None):
+    return dict(days_left=left, takes=takes or {}, after=list(after), gives=gives or {}, basis="Because.")
 
 
 class Graph(unittest.TestCase):
@@ -100,6 +100,29 @@ class Rules(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
                 self.check({**good, **change})
 
+    def test_two_who_need_each_other(self):
+        """Q5's keeper calls what I6 has, and the last pull requests of I6 call Q5's keeper."""
+        half = {"b": "its first half"}
+        with self.assertRaisesRegex(SystemExit, "waits for itself"):
+            self.check(dict(a=row(0), b=row(2, after=["c"])))
+        self.check(dict(a=row(0), b=row(2, after=["c"], gives={"c": "its first half"})))
+        # It stays so once the other has begun and says what it takes.
+        self.check(dict(a=row(0), b=row(2, after=["c"], gives={"c": "its first half"}), c=row(1, half)))
+        for gives, after, message in (
+                ({"d": "x"}, ["c"], "d takes something from b and doesn't need it"),
+                ({"x": "x"}, ["c"], "x takes something from b and doesn't need it"),
+                # Nothing but a real knot lets somebody begin early.
+                ({"c": "x"}, [], "its rest doesn't wait for c"),
+                ({"c": "x"}, ["d"], "its rest doesn't wait for c")):
+            with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
+                self.check(dict(a=row(0), b=row(2, after=after, gives=gives)))
+        # A package further on can be the one that the rest waits for.
+        deps = {**self.deps, "e": {"c"}}
+        progress.check(dict(a=row(0), b=row(2, after=["e"], gives={"c": "its first half"})), {}, deps, {})
+        begun = dict(a=row(0), b=row(2, after=["c"], gives={"c": "its first half"}))
+        self.assertEqual(progress.order(begun, self.deps, dict(a=1, b=1, c=5, d=2), 2),
+                         [("c", 0, 5), ("d", 0, 2), ("b", 5, 7)])
+
     def test_versions(self):
         begun = dict(a=row(1))
         self.check(begun, dict(F=[("a", True), ("repair", True), ("a", False), ("c", False)]))
@@ -124,14 +147,16 @@ class Rules(unittest.TestCase):
                 path.write_text("\n".join(["\t".join(progress.HEADER.split()), *rows]) + "\n", encoding="utf-8")
                 return progress.load(path, table, self.deps)
 
-            self.assertEqual(load("b\t0.5\ta: its x: y; c: z\td\tWhy.")["b"],
-                             dict(days_left=.5, takes={"a": "its x: y", "c": "z"}, after=["d"], basis="Why."))
-            for bad in ("x\t1\t-\t-\tWhy.", "a\t0.3\t-\t-\tWhy.", "a\t-1\t-\t-\tWhy.", "a\t1\tb\t-\tWhy.",
-                        "a\t1\t-\ta\tWhy.", "a\t1\t-\tx\tWhy.", "a\t1\t-\t-\t-"):
+            self.assertEqual(load("b\t0.5\ta: its x: y; c: z\td\td: w\tWhy.")["b"],
+                             dict(days_left=.5, takes={"a": "its x: y", "c": "z"}, after=["d"], gives={"d": "w"},
+                                  basis="Why."))
+            for bad in ("x\t1\t-\t-\t-\tWhy.", "a\t0.3\t-\t-\t-\tWhy.", "a\t-1\t-\t-\t-\tWhy.",
+                        "a\t1\tb\t-\t-\tWhy.", "a\t1\t-\ta\t-\tWhy.", "a\t1\t-\tx\t-\tWhy.",
+                        "a\t1\t-\t-\tb\tWhy.", "a\t1\t-\t-\tb: x|y\tWhy.", "a\t1\t-\t-\t-\t-"):
                 with self.subTest(bad=bad), self.assertRaises(SystemExit):
                     load(bad)
             with self.assertRaises(SystemExit):
-                load("a\t1\t-\t-\tWhy.", "a\t1\t-\t-\tWhy.")
+                load("a\t1\t-\t-\t-\tWhy.", "a\t1\t-\t-\t-\tWhy.")
             path.write_text('F = { next = [{ version = 2, package = "a", more = 1 }] }\n', encoding="utf-8")
             with self.assertRaisesRegex(SystemExit, "Can't read the next versions of F"):
                 progress.writers(path)

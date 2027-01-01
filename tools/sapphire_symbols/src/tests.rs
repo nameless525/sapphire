@@ -267,6 +267,19 @@ FUNC 1030 d 0 start
     assert_eq!((sym.as_str(), unread), (expected, None));
 }
 
+/// A PDB doesn't say assembly's names are functions, and they're written all the same, or its code would go under the
+/// name before it. Data's aren't, and where two names are one address, the one that's said to be a function is kept.
+#[test]
+fn a_pdbs_assembly_has_its_own_names() {
+    let pdb = fixture("publics.pdb");
+    let module = check(&fixture("publics.exe"), &pdb).unwrap();
+    let mut out = Vec::new();
+    sym::write(&module, &pdb, &mut out).unwrap();
+    let sym = String::from_utf8(out).unwrap();
+    let publics: Vec<&str> = sym.lines().filter(|line| line.starts_with("PUBLIC ")).collect();
+    assert_eq!(publics, ["PUBLIC 1000 0 by_hand", "PUBLIC 1010 0 typed"]);
+}
+
 /// `tests/fixtures/inlined.pdb` in `dir` with `from`, which it holds once, made `to`.
 pub(crate) fn damaged_pdb(dir: &Path, from: &[u8], to: &[u8]) -> PathBuf {
     let mut bytes = fs::read(fixture("inlined.pdb")).unwrap();

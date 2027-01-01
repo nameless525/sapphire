@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::path::Path;
 
 use pdb::{
@@ -94,14 +95,29 @@ pub(super) fn read(path: &Path, module: &Module, dump: &mut Dump) -> anyhow::Res
             dump.add_function(range, &name, &lines, &inlines);
         }
     }
+    let executable: Vec<Range<u64>> = pdb
+        .sections()?
+        .unwrap_or_default()
+        .iter()
+        .filter(|section| section.characteristics.execute())
+        .map(|section| {
+            let start = u64::from(section.virtual_address);
+            start..start + u64::from(section.virtual_size)
+        })
+        .collect();
     let globals = pdb.global_symbols()?;
-    let mut iter = globals.iter();
-    while let Some(symbol) = iter.next()? {
-        if let Ok(SymbolData::Public(public)) = symbol.parse()
-            && public.function
-            && let Some(address) = public.offset.to_rva(&address_map)
-        {
-            dump.add_public(u64::from(address.0), &public.name.to_string());
+    // Assembly's names aren't said to be functions, so a name is code's if it's where code is. One that is said to be
+    // goes first, since the first name at an address is the one kept.
+    for function in [true, false] {
+        let mut iter = globals.iter();
+        while let Some(symbol) = iter.next()? {
+            if let Ok(SymbolData::Public(public)) = symbol.parse()
+                && public.function == function
+                && let Some(address) = public.offset.to_rva(&address_map)
+                && executable.iter().any(|section| section.contains(&u64::from(address.0)))
+            {
+                dump.add_public(u64::from(address.0), &public.name.to_string());
+            }
         }
     }
     Ok(())

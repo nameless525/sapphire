@@ -1968,6 +1968,7 @@ fn a_fight_fades_its_fighters_near_the_eye() {
     assert_eq!(near(scene.character()), None, "the player fades by the scene's range");
     // Nothing near the eye at the start, so all three are whole.
     let packet = scene.frame_packet(1.0, Some((16, 9)));
+    assert_eq!(packet.main_view().expect("a view").foliage_fade, FOLIAGE_FADE, "and the leaves near it");
     assert_eq!(packet.characters.len(), 3);
     assert!(packet.characters.iter().all(|listed| listed.opacity == 1.0), "{:?}", packet.characters);
 }

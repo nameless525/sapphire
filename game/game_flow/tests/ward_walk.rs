@@ -109,8 +109,8 @@ impl Drop for Scratch {
 
 /// Close enough to a point of the tour to go on to the next. Every value tried wins, each by another way through the
 /// fights, and `game_app`'s `flashes_in_the_ward` judges the one recorded, allowing 6 transitions a second. From 1.2 to
-/// 1.8 they make 3 in rain, and from 1.3 to 1.6 dry 3 or 4. Before leaves faded near the eye and a cut-in's panel closed where it stands,
-/// 1.5 made 8. A walk recorded again is judged again, in both weathers.
+/// 1.8 they make 3 in rain, and from 1.3 to 1.6 dry 3 or 4. Before leaves faded near the eye and a cut-in's panel
+/// closed where it stands, 1.5 made 8. A walk recorded again is judged again, in both weathers.
 const REACHED: f32 = 1.4;
 /// Close enough to a foe to fight it where it stands, rather than run at it: the blade's reach and a cut's
 /// warp.

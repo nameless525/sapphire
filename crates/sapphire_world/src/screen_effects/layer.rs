@@ -647,10 +647,12 @@ pub const MIN_TINT_START: f32 = 0.75;
 /// holds at this.
 pub const UNDER_FLASH_TINT: f32 = 0.3;
 
-/// The most a halftone of a dark ink may be and still be no flash anywhere. Its dots cover the square of how dark a
+/// The most a halftone of a dark ink may be and still be no flash over a grey. Its dots cover the square of how dark a
 /// pixel is, so they fill the quarter of a field WCAG 2.3.1 counts only where the display value is a half or less, and
-/// there ink this thin takes less than a tenth of the light (the screen effects' tests go through every grey). It goes
-/// as fast as it came: over that, an ultimate's dots letting go just before the finish made a transition of their own.
+/// there ink this thin takes less than a tenth of the light (the screen effects' tests go through every grey). A bright
+/// saturated colour loses up to 0.15 there (a magenta), so a quarter of a field of one would flash, which no recorded
+/// picture holds. The dots go as fast as they came: over this, an ultimate's letting go just before the finish made a
+/// transition of their own.
 pub const UNDER_FLASH_HALFTONE: f32 = 0.24;
 
 /// The brightest a halftone's ink may be, in linear light, and only darken what [`UNDER_FLASH_HALFTONE`] was measured on.

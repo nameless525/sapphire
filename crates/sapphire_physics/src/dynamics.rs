@@ -27,6 +27,7 @@ pub use drive::{
 
 use crate::native::figure::NativeFigure;
 use crate::shape::Shape;
+use crate::stats::SolverCounts;
 
 /// The most parts a [`Figure`] has.
 pub const MAX_PARTS: usize = 160;
@@ -432,6 +433,12 @@ impl Figure {
         pushes: Option<&mut Vec<Push>>,
     ) -> Result<FigureWork, FigureError> {
         self.native.step(step, states, pushes)
+    }
+
+    /// What its last step worked on, all its parts being awake. For a test or a bench: it goes over every pair.
+    #[must_use]
+    pub fn solver_counts(&mut self) -> SolverCounts {
+        self.native.counts()
     }
 }
 

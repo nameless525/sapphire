@@ -15,6 +15,7 @@ use sapphire_jolt_sys::Status;
 
 use crate::field::HeightField;
 use crate::shape::{Pose, Shape};
+use crate::stats::SolverCounts;
 
 /// Starts Jolt, once a process, or says what this machine or build lacks for it.
 pub(crate) fn start() -> Result<(), &'static str> {
@@ -69,6 +70,20 @@ fn place(pose: &Pose) -> sys::Place {
 
 fn entry((shape, pose, memberships): (&NativeShape, &Pose, GroupMask)) -> sys::Entry {
     sys::Entry { shape: shape.0.0.as_ptr(), place: place(pose), memberships: memberships.bits() }
+}
+
+/// What a solver's last step worked on. One call at a time is in a world, so another reader's is waited for.
+fn counts(world: u64) -> SolverCounts {
+    let mut counts = sys::WorldCounts::default();
+    loop {
+        // SAFETY: the counts are a `WorldCounts`, valid for the call.
+        let status = unsafe { sys::sj_world_counts(world, &mut counts) };
+        if status != Status::BUSY {
+            debug_assert_eq!(status, Status::OK);
+            return SolverCounts { awake: counts.awake, pairs: counts.pairs, contacts: counts.contacts };
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// A static shape as Jolt holds it.

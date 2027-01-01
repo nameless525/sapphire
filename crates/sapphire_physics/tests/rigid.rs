@@ -11,7 +11,7 @@ use sapphire_physics::rigid::MAX_RIGID_BODIES;
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
     PhysicsWorld, Pose, QueryFilter, RigidBody, RigidDesc, RigidId, RigidLimits, RigidState, Shape,
-    StaticCollider, StaticShape, WorldError,
+    SolverCounts, StaticCollider, StaticShape, WorldError,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -1709,6 +1709,30 @@ fn a_step_that_drops_contacts_says_so() {
     settle(&mut roomy);
     let stats = roomy.take_stats();
     assert_eq!((stats.rigid_bodies, stats.rigid_awake, stats.rigid_steps_overflowed), (1, 0, 0));
+}
+
+/// A crate on another, and a ball beside their foot whose box is in the crate's and that touches the ground alone.
+#[test]
+fn the_solvers_counts_tell_who_is_near_from_who_touches() {
+    assert_eq!(PhysicsWorld::new(vec![slab()], 0).unwrap().solver_counts(), SolverCounts::default());
+    let mut world = on_the_slab();
+    assert_eq!(world.solver_counts(), SolverCounts::default());
+    let ball = prop(Shape::Sphere { radius: 0.45 }, Vec3::new(0.87, 0.45, 0.87), light(), 10.0);
+    for (id, desc) in [(0, a_crate(Vec3::Y * 0.5)), (1, a_crate(Vec3::Y * 1.5)), (2, ball)] {
+        world.add_rigid(RigidId(id), &desc).unwrap();
+    }
+    run(&mut world, 2);
+    let before = bytes(&world);
+    let counts = SolverCounts { awake: 3, pairs: 4, contacts: 3 };
+    // Jolt lets one reader in at a time, and the others wait.
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| (0..1000).for_each(|_| assert_eq!(world.solver_counts(), counts)));
+        }
+    });
+    assert_eq!(bytes(&world), before);
+    settle(&mut world);
+    assert_eq!(world.solver_counts().awake, 0);
 }
 
 /// Room for rigid bodies alone changes no byte, and each thing one is made of does.

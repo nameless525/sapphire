@@ -96,7 +96,7 @@ use sapphire_math::float_state::DefaultFloats;
 use crate::bounds::Aabb;
 use crate::native::rigid::{NativeSolids, takes_character, takes_rigid};
 use crate::shape::{Pose, Shape};
-use crate::stats::Counters;
+use crate::stats::{Counters, SolverCounts};
 use crate::world::{BodyEntry, BodyId, PhysicsWorld, WorldError, write_f64s, write_floats, write_shape};
 
 /// m/s², down.
@@ -555,6 +555,12 @@ impl PhysicsWorld {
     pub fn rigid_body(&self, id: RigidId) -> Option<&RigidBody> {
         let rigid = self.rigid.as_deref()?;
         Some(&rigid.bodies[rigid.slot(id).ok()?])
+    }
+
+    /// What the last step of its rigid bodies worked on, all 0 without room for any. For a test or a bench: it goes
+    /// over every pair.
+    pub fn solver_counts(&self) -> SolverCounts {
+        self.rigid.as_deref().map_or_else(SolverCounts::default, |rigid| rigid.solver.counts())
     }
 
     /// Every rigid body, in ID order.

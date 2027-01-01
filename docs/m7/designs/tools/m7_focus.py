@@ -114,7 +114,7 @@ FAMILIES = (
 # Explicit --tools group. Include project-wide checks without implying
 # that a package owns the whole planning and publication workflow.
 TOOLING = """
-    acceleration acceleration_audit focus check dag evidence impact_bulk index integration kernels links native optimizations positive_split staffing work
+    acceleration acceleration_audit focus check dag evidence impact_bulk index integration kernels links native optimizations positive_split progress staffing work
 """
 
 

@@ -32,10 +32,10 @@ async function verify(page, openPage) {
     const read = selector => document.querySelector(selector).textContent;
     expect(b.work.filter(w => w.delivery.split).length === 32, "wrong number of parallel assignments");
     expect(b.work.reduce((n, w) => n + w.delivery.helpers.length, 0) === 43, "wrong number of helpers");
-    expect(b.work.reduce((n, w) => n + w.delivery.effort, 0) === 3381, "job costs do not reconcile");
-    expect(b.work.reduce((n, w) => n + (w.id === w.owner ? w.planned_days : 0), 0) === 3381,
+    expect(b.work.reduce((n, w) => n + w.delivery.effort, 0) === 3385, "job costs do not reconcile");
+    expect(b.work.reduce((n, w) => n + (w.id === w.owner ? w.planned_days : 0), 0) === 3385,
       "package costs must include the interfaces exactly once");
-    expect(b.calendar.days === 207 && b.calendar.effort === 3381 && b.calendar.strategy === "8/30/4",
+    expect(b.calendar.days === 207 && b.calendar.effort === 3385 && b.calendar.strategy === "8/30/4",
       "wrong engineering calendar");
     expect(b.work.filter(w => ["AK20", "LC9"].includes(w.id)).every(w => w.delivery.end === 181.5),
       "S readiness no longer ties");
@@ -126,7 +126,7 @@ async function verify(page, openPage) {
     ["25 conditional", "12", "50.5–51.5", "70–72"]
   ]);
   const schedule = await release.innerText();
-  assert.match(schedule, /3,381 owner-days over 207 engineering days/);
+  assert.match(schedule, /3,385 owner-days over 207 engineering days/);
   assert.match(schedule, /34 working days after signed S107\.Q/);
   assert.match(schedule, /signed S and all non-H approvals.*25\.5 working days/);
   assert.match(schedule, /approval before recruitment and the common lock/);

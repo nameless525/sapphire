@@ -1,4 +1,4 @@
-"""A 710-day witness across positive interface prices. Run with python3 -B designs/tools/test_m7_positive_split.py."""
+"""A 707.5-day witness across positive interface prices. Run with python3 -B designs/tools/test_m7_positive_split.py."""
 from pathlib import Path
 import sys
 import unittest
@@ -37,27 +37,28 @@ class PositiveSplitTests(unittest.TestCase):
         budget = staffing.durations(self.packages, self.joined)
         work = sum(budget[k] for k in prefix)
         idle = 4 * (budget["D0"] + budget["I11"]) + 1
-        self.assertEqual((work, idle), (6635, 77))
-        self.assertEqual((work + idle + 4) // 5, 1343)
+        self.assertEqual((work, idle), (6643, 77))
+        self.assertEqual((work + idle + 4) // 5, 1344)
 
         # The capacity bound alone misses the new A bottleneck. Only
         # R3.mobile and I20.capture move effort from the middle into A.
-        # Their combined cost x occurs on a path parallel to I18.
+        # Their combined cost x occurs on a path parallel to Q6 and Q7.
         transfers = {"R3.mobile", "I20.capture"}
         self.assertEqual(a & m7.PARTS.keys(), transfers)
         middle_work = sum(budget[k] for k in prefix - a)
-        self.assertEqual(middle_work, 6240)
-        common = ["D0", "I0", "D1", "D2", "D3", "D5"]
-        for branch in (["I18"], ["R3.mobile", "I20.capture"]):
+        self.assertEqual(middle_work, 6248)
+        common = ["D0", "I0", "D1", "D3", "I9"]
+        for branch in (["Q6", "Q7"], ["R2", "R3.mobile", "I20.capture"]):
             path = common + branch + ["I11"]
             for prev, key in zip(path, path[1:]):
                 self.assertIn(prev, self.joined[key])
         fixed = sum(budget[k] for k in common + ["I11"])
-        self.assertEqual((fixed, budget["I18"]), (90, 17))
+        quality = budget["Q6"] + budget["Q7"]
+        self.assertEqual((fixed, quality, budget["R2"]), (82, 18, 1))
         # With elapsed ticks T for A and M for the middle, 5(T+M) is
-        # at least 4T + (T-x) + 6240. The two paths above bound T and T-x.
-        prefix_floor = (4 * (fixed + budget["I18"]) + fixed + middle_work + 4) // 5
-        self.assertEqual(prefix_floor, 1352)
+        # at least 4T + (T-x) + 6248. The two paths above bound T and T-x.
+        prefix_floor = (4 * (fixed + quality) + fixed + budget["R2"] + middle_work + 4) // 5
+        self.assertEqual(prefix_floor, 1347)
 
         chain = ["H.ready", "L32", "L33.stet_schema", "L34", "L35", "L36"]
         for prev, key in zip(chain, chain[1:]):
@@ -65,7 +66,7 @@ class PositiveSplitTests(unittest.TestCase):
         # L33.stet_schema needs at least one tick at every positive price.
         h = sum(budget[k] for k in chain) + 1
         self.assertEqual(h, 68)
-        self.assertEqual(prefix_floor + h, 1420)
+        self.assertEqual(prefix_floor + h, 1415)
 
     def test_each_charged_interface_must_leave_a_positive_residual(self):
         for key, days in (("R3", 5.5), ("I20", 2.0), ("L22", 1.0)):
@@ -96,8 +97,8 @@ class PositiveSplitTests(unittest.TestCase):
         a = interval(self.joined["A.receipt"] | {"A.receipt"})
         children = staffing.successors(a)
         paths = m7.depths(children, set(a), ticks)
-        rank = {k: (-sum(ticks[v] for v in children[k]), -paths[k][0], k) for k in a}
-        rank["D4"], rank["R2"] = rank["R2"], rank["D4"]
+        rank = {k: (-paths[k][0], -ticks[k], k) for k in a}
+        rank["Q2"], rank["R2"] = rank["R2"], rank["Q2"]
         jobs = staffing.dispatch(a, ticks, 0, None, priority=rank)
         self.assertEqual(jobs["A.receipt"].end, 47)
         middle = interval((prefix - a.keys()) | {"H.ready"})
@@ -115,7 +116,7 @@ class PositiveSplitTests(unittest.TestCase):
 
     def test_witness_matches_bound_and_preserves_each_parent_budget(self):
         ticks, jobs = witness(self.packages, self.joined, self.phase)
-        self.assertEqual(staffing.verify(jobs, self.joined, ticks), 1420)
+        self.assertEqual(staffing.verify(jobs, self.joined, ticks), 1415)
         billed = dict.fromkeys(self.packages, 0)
         for key in self.phase:
             length = jobs[key].end - jobs[key].start
@@ -123,17 +124,18 @@ class PositiveSplitTests(unittest.TestCase):
             billed[key.split(".")[0]] += length
         self.assertEqual(billed, {k: 2 * v["baseline_days"] for k, v in self.packages.items()})
         self.assertEqual((ticks["R3.mobile"], ticks["I20.capture"]), (11, 4))
-        self.assertEqual((len(m7.PARTS), sum(ticks[k] for k in m7.PARTS), sum(billed.values())), (74, 87, 6719))
-        self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (107, 1352))
-        self.assertEqual(sum(ticks[k] for k, p in self.phase.items() if p not in ("A", "H")), 5 * (1352 - 107))
+        self.assertEqual((len(m7.PARTS), sum(ticks[k] for k in m7.PARTS), sum(billed.values())), (74, 87, 6727))
+        self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (100, 1347))
+        # All but two of the middle's half-days are filled.
+        self.assertEqual(sum(ticks[k] for k, p in self.phase.items() if p not in ("A", "H")), 5 * (1347 - 100) - 2)
         self.assertLessEqual(max(jobs[k].end for k in ("LC0", "ED7", "GK0")),
                              min(jobs[f"LC{i}"].start for i in range(1, 18)))
         self.assertIn("AK15", self.joined["AK14"])
         self.assertLessEqual(jobs["AK15"].end, jobs["AK14"].start)
         rows = staffing.phase_receipts(jobs, self.phase)
         self.assertEqual([rows[p]["receipt_ready_day"] for p in ("F", "L", "P", "Q", "R", "S", "H")],
-                         [215.5, 286.5, 327.0, 392.5, 670.0, 676.0, 710.0])
-        self.assertIn("V1–V4 are ready on days 215.5, 286.5, 327.0 and 676.0.",
+                         [212.0, 278.5, 325.0, 389.5, 667.5, 673.5, 707.5])
+        self.assertIn("V1–V4 are ready on days 212.0, 278.5, 325.0 and 673.5.",
                       (m7.D / "m7-schedule.md").read_text(encoding="utf-8"))
 
 

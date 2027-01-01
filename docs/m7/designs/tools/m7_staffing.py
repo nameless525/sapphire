@@ -1326,12 +1326,13 @@ def compare(packages, edges, phase, *, priced=False):
                 swapped = _close_gaps(local, ticks, phase, q, best_time, best_time + floor)
                 if swapped is not None:
                     candidates["swaps"] = swapped
-        elif priced and label == "A":
+        elif label == "A":
             paths = _path_costs(local, keys, ticks)
             priority = {k: (-paths[k], -ticks[k]) for k in keys}
             candidates["backward"] = backward_schedule(local, ticks, priority)
-            middle = {k for k, p in phase.items() if p not in ("A", "H")}
-            prefix_floor = positive_split_bound(interval, ticks, following=middle)
+            if priced:
+                middle = {k for k, p in phase.items() if p not in ("A", "H")}
+                prefix_floor = positive_split_bound(interval, ticks, following=middle)
         scores = {name: schedule_score(jobs, phase) for name, jobs in candidates.items()}
         selected = min(scores, key=scores.get)
         best_ticks = scores[selected][0] - best_time

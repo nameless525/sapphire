@@ -6,6 +6,7 @@ baseline effort and direct prerequisites.
 designs/m7-acceptance.md owns spikes, scenarios (including owners and delayed
 starts), global invariants and milestone exits. This module owns early-interface
 part edges, shared-file landing sequences and rerun and review links.
+tools/integration/progress.tsv owns what has begun and how much of it is left.
 It publishes the M7 schedule, implementation register and manifest.
 """
 import argparse
@@ -20,17 +21,22 @@ import subprocess
 import sys
 
 if __package__:
-    from . import m7_integration, m7_qualification
+    from . import m7_integration, m7_progress, m7_qualification
     from .check_links import prose_lines, split_table_cells, table_errors, without_code
 else:
     if __name__ == "__main__" and sys.flags.isolated:
         sys.path.append(str(Path(__file__).resolve().parent))
     import m7_integration
+    import m7_progress
     import m7_qualification
     from check_links import prose_lines, split_table_cells, table_errors, without_code
 
 D = Path(__file__).resolve().parents[1]
 SUBSYSTEMS = D / "subsystems"
+# What has begun, and which package writes which version of M6's formats. The second is the engine's: a kit without
+# the engine around it can't compare the two.
+PROGRESS = D / "tools/integration/progress.tsv"
+CONTRACT = D.parents[2] / "xtask/m6_0_3_0_contract.lock"
 M6 = "bed1a153d8de9b81fabaffc868fb7fb60684687b"
 
 
@@ -373,7 +379,7 @@ INTEGRATION_INPUTS = {
     "ST7": "ST1",
     "CC2": "L17 L19 L22",
     "D4": "D3 ED12 ED13 ED14",
-    "D5": "D3 ED12 ED13 ED14",
+    "D5": "ED12 ED13 ED14",
     "UX8": "CG4 BI3",
     "BI9": "ED3.schema",
     "BS4": "CR0 M5",
@@ -827,6 +833,10 @@ def load_estimates(packages, path=None):
     require(seen == packages.keys(), "Missing M7 estimates for " + ", ".join(sorted(packages.keys() - seen)))
 
 
+def load_progress(phase):
+    return m7_progress.load(PROGRESS, m7_integration._table, phase)
+
+
 def parse(*, sources=None, _defer_design_check=None):
     """Optionally collect this audit's active rows as Path -> [(line, cells), ...]."""
     if sources is not None:
@@ -940,7 +950,7 @@ def parse(*, sources=None, _defer_design_check=None):
     total_days = round(sum(x["baseline_days"] for x in packages.values()), 2)
     require(sum(x["original_days"] for x in core_pkgs.values()) == 807.5 and
             sum(x["original_days"] for x in exp_pkgs.values()) == 1225.0, "Pre-integration budget changed")
-    require((core_days, exp_days, total_days) == (1505.0, 1854.5, 3359.5),
+    require((core_days, exp_days, total_days) == (1505.0, 1858.5, 3363.5),
             f"M7 effort drifted to {core_days} Core + {exp_days} Q/R/S = {total_days}")
 
     require(len(gates) == 38, f"Expected 38 spikes, found {len(gates)}")
@@ -1405,6 +1415,9 @@ def graph(packages, gates, scenarios):
     except CycleError as exc:
         raise SystemExit("Dependency cycle: " + " -> ".join(exc.args[1])) from None
 
+    m7_progress.check(load_progress(phase), m7_progress.writers(CONTRACT) if CONTRACT.is_file() else {}, deps,
+                      {k: p["baseline_days"] for k, p in packages.items()})
+
     a = {k for k in phase if phase[k] == "A"}
     require(len(a & packages.keys()) == 40 and a & PARTS.keys() == {"R3.mobile", "I20.capture"}
             and not any(deps[k] - a for k in a), "M7-A must be self-contained (40 pkgs + 2 early parts)")
@@ -1792,6 +1805,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "",
         "Generated from the plan, acceptance register and [package estimates](m7-estimates.md) with the [graph](tools/m7.py) and [delivery solver](tools/m7_delivery.py). Regenerate with `python3 -ISB designs/tools/m7.py --write`.",
         "",
+        *m7_progress.render(load_progress(phase), joined, {k: n / 2 for k, n in priced_ticks.items()}, phase),
         "<a id=\"release-sequence\"></a>",
         "## 1. Release sequence",
         "",

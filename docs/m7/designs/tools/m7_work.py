@@ -89,6 +89,7 @@ class WorkIndex:
         self.integration = m7.m7_integration.build(m7, self.packages, scenarios, exits,
                                                     verify=False, designs=self.designs)
         self._receipt_modules = {}
+        self.progress = m7.load_progress(self.phase)
 
     @cached_property
     def schedule(self):
@@ -243,7 +244,7 @@ class WorkIndex:
             node=node, phase=self.phase[node],
             package=dict(id=parent, line=self.plan_lines[parent],
                          **{k: self.packages[parent][k] for k in PACKAGE_FIELDS}, design=view(self.designs[parent])),
-            integration=view(self.integration.get(node)),
+            integration=view(self.integration.get(node)), progress=view(self.progress.get(node)),
             scope=scope, provides=m7.PARTS[node][2] if part else None,
             requires=requires, consumers=sorted(self.children[node]),
             m6_support=view(self.support.get(node, [])),
@@ -279,6 +280,10 @@ def assignment(report):
     else:
         lines.append(f"Package effort · {report['package']['baseline_days']:g} direct + "
                      f"{job['coordination_days']:g} coordination = {job['planned_days']:g} owner-days")
+        begun = report["progress"]
+        if begun:
+            left = f"at most {days(begun['days_left'])} left" if begun["days_left"] else "built"
+            lines.append(f"Progress · {left} · {begun['basis']}")
         if job["planned_days"] != job["effort"]:
             lines.append(f"  Includes {job['planned_days'] - job['effort']:g} for early interfaces and "
                          f"{job['effort']:g} for this assignment including coordination.")

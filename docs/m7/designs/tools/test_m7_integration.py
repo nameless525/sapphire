@@ -64,7 +64,7 @@ class IntegrationTests(unittest.TestCase):
         rev = manifest["estimate_revision"]
         self.assertEqual([rev[k] for k in ("affected_packages", "original_owner_days", "build_days",
                                           "verification_days", "revised_owner_days")],
-                         [301, 2032.5, 729.5, 597.5, 3359.5])
+                         [301, 2032.5, 733.5, 597.5, 3363.5])
         prices = (m7.D / "m7-estimates.md").read_text()
         self.assertEqual(prices, bridge.render_estimates(manifest))
         self.assertEqual(prices.count('<a id="estimate-'), 424)
@@ -124,15 +124,15 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(rows[0][6:10], ["3.5", "6.5", "207.5", "39"])
         self.assertEqual(rows[-1][6:10], ["0.0", "2.5", "44.5", "207"])
         totals = [sum(float(row[i].replace(",", "")) for row in rows) for i in range(5, 9)]
-        self.assertEqual(totals, [3359.5, 0, 21.5, 3381])
-        self.assertIn("4,057.2 owner-days", prices)
+        self.assertEqual(totals, [3363.5, 0, 21.5, 3385])
+        self.assertIn("4,062.0 owner-days", prices)
 
     def test_float_includes_parallel_ties_and_only_charges_finish_join_tail(self):
         edges, phase = self.index._edges, self.index.phase
         manifest = json.loads((m7.D / "m7-manifest.json").read_text())
         rev = manifest["estimate_revision"]
         self.assertEqual([rev[k]["days"] for k in ("original_critical_path", "original_priced_critical_path",
-                                                  "priced_critical_path")], [137.5, 138.5, 245.5])
+                                                  "priced_critical_path")], [139.5, 139, 242])
         windows = m7.precedence_windows(edges, phase, self.packages)
         self.assertEqual(windows, rev["precedence_windows"])
         zero = {k for k, row in windows.items() if row["total_float"] == 0}
@@ -147,7 +147,7 @@ class IntegrationTests(unittest.TestCase):
         late["ED12"]["baseline_days"] += windows["ED12"]["total_float"] + 1
         after = m7.precedence_windows(edges, phase, late)
         self.assertEqual(after["D3"]["earliest_finish"], after["ED12"]["earliest_finish"] + 0.5)
-        self.assertEqual(after["L36"]["earliest_finish"], 247)
+        self.assertEqual(after["L36"]["earliest_finish"], 243.5)
 
     def test_campaign_has_an_owner_for_each_offline_comparison(self):
         campaign = (m7.D / "m7-campaign.md").read_text().split('id="research-visits"')[1].split('id="qualification"')[0]

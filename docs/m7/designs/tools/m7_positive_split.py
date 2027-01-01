@@ -21,20 +21,15 @@ def witness(packages, joined, phase):
     def interval(keys):
         return {k: joined[k] & keys for k in keys}
 
-    # Longest remaining tail first reaches A's path floor, including
-    # the private start and integration reserve for D3.
+    # Back from A's receipt, whatever lies behind the longest path goes first.
+    # That reaches A's path floor, with D3's private start and integration reserve.
     a = interval({k for k in phase if phase[k] == "A"} | {"A.receipt"})
-    jobs = staffing.dispatch(a, ticks, 0, None, tail=True)
+    paths = staffing._path_costs(a, set(a), ticks)
+    jobs = staffing.backward_schedule(a, ticks, {k: (-paths[k], -ticks[k]) for k in a})
 
-    # Replay the receipt order after each priority exchange. The first
-    # removes a mid-calendar gap, the second aligns the last five finishes.
+    # The receipt order fills the middle without a gap that costs a half-day.
     middle = interval({k for k in phase if phase[k] not in ("A", "H")} | {"H.ready"})
-    start = jobs["A.receipt"].end
-    seed, _ = staffing.receipt_schedule(middle, ticks, start, phase)
-    for left, right in (("VX3", "AI4"), ("LC13", "IS6")):
-        rank = {k: (j.start, j.owner) for k, j in seed.items() if j.owner}
-        rank[left], rank[right] = rank[right], rank[left]
-        seed = staffing.dispatch(middle, ticks, start, None, priority=rank)
+    seed, _ = staffing.receipt_schedule(middle, ticks, jobs["A.receipt"].end, phase)
     jobs.update(seed)
 
     h = interval({k for k in phase if phase[k] == "H"})

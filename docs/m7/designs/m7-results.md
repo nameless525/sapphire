@@ -27,7 +27,7 @@ The [implementation register](m7-integration.md) connects the research to the ac
 - **Jolt queries.** An [early run](m7-optimization.md#jolt-query) of the D1 step on one Apple M5 took 7 to 13% less time at p95 than `parry3d`. It made two allocations a step and gave some different answers. D1 stays open. No x86-64 or phone run exists.
 - **Jolt is the core backend.** The owner [decided](m7-optimization.md#jolt-core) on 27 December 2026 that Jolt replaces `parry3d` for collision and the XPBD solver for ragdolls. The gates stay as they are.
 - **Jolt ragdolls.** An [early run](m7-optimization.md#jolt-ragdolls) on the same machine found about a tie with the engine's own solver on ordinary falls, once Jolt was tuned. Jolt can keep limbs out of each other, which the engine does not do. D2 stays open.
-- **First build.** Reserve D3’s last half-day to rerun D1 on all five [integrated links](m7-plan.md#first-shipping-build). Require G10 before G9 on the combined ED12–ED14 build. Obtain `A.receipt` on desktop and physical iOS and Android devices before later merges.
+- **First build.** I11 reruns D1 on all five [integrated links](m7-plan.md#first-shipping-build), with G10 before G9 on the combined ED12–ED14 build. Obtain `A.receipt` on desktop and physical iOS and Android devices before later merges.
 
 </details>
 

@@ -200,7 +200,7 @@ EXIT_REVIEWS = {"11": {"final": ["S22"]}, "30": {"N": ["S16"]}}
 # and budget intact. The rerun is evidence collected at that merge.
 FINISH_JOINS = {
     "D3": dict(requires=["ED12", "ED13", "ED14"], reserved_half_days=1, rerun="D1",
-               scope="all five integrated game links, including shipping code paths, before accepting replay baselines"),
+               scope="all five integrated game links, including shipping code paths, with I11's checks before A.receipt"),
 }
 
 # This receipt orders starts without creating code dependencies between
@@ -247,6 +247,10 @@ LANDINGS = {
 
 # Half-days that an early interface takes from its parent's price. Every other one takes one.
 PART_TICKS = {"R3.mobile": 1, "I20.capture": 1, "Q7.first_pair": 3}
+
+# Half of a package can wait for what the other half doesn't need. An edge would hold up both, so the
+# schedule says it until the package has begun, and `after` in progress.tsv from then on.
+HALF_WAITS = {"I10": {"I9": "the seats that its sitting half needs"}}
 
 # Validate required handoffs without injecting hidden scheduling edges.
 # Parent integration and shared-file sequences are checked separately.
@@ -1427,7 +1431,7 @@ def graph(packages, gates, scenarios):
         raise SystemExit("Dependency cycle: " + " -> ".join(exc.args[1])) from None
 
     m7_progress.check(load_progress(phase), m7_progress.writers(CONTRACT) if CONTRACT.is_file() else {}, deps,
-                      {k: p["baseline_days"] for k, p in packages.items()})
+                      {k: p["baseline_days"] for k, p in packages.items()}, HALF_WAITS)
 
     a = {k for k in phase if phase[k] == "A"}
     require(len(a & packages.keys()) == 28 and a & PARTS.keys() == PART_TICKS.keys()
@@ -1821,7 +1825,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "Generated from the plan, acceptance register and [package estimates](m7-estimates.md) with the [graph](tools/m7.py) and [delivery solver](tools/m7_delivery.py). Regenerate with `python3 -ISB designs/tools/m7.py --write`.",
         "",
         *m7_progress.render(load_progress(phase), joined, {k: n / 2 for k, n in priced_ticks.items()}, phase,
-                            load_order(phase)),
+                            load_order(phase), receipt="I11", times="m7-acceptance.md#timed-later", halves=HALF_WAITS),
         "<a id=\"release-sequence\"></a>",
         "## 1. Release sequence",
         "",

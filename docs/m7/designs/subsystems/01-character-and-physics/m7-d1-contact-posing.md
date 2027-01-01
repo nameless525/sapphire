@@ -66,7 +66,7 @@ pub struct SoftRegion { pub proxy: ProxyId, pub center: Vec3, pub extent: Vec3, 
 - **Dual shells & tapered capsules:** Default 6 dual proxy IDs (pelvis, abdomen, both chest proxies, both thighs -> 24 leaves/actor; optional dual head = 25 leaves with explicit admission; 12 single proxies use cores in `D` + outer keep-out in `K`). For standard rigid shells only use `r_core = max(0.012 m, r_outer - compression_m)`; reject inverted shells and clamp realized compression to `r_outer - r_core` (a 22 mm outer radius realizes `≤10 mm` despite a 28 mm request). The `12 mm` floor does not apply to `I18`'s `5–8 mm` phalanges or presentation-only detail proxies. Require positive finite detail radii and cap soft intrusion below the local radius. Keep exact tapered capsules by default (constant-radius shortcut for `≤4 mm` taper only if surface + solver error passes all gates; mean-radius costs up to 2 mm/endpoint and 4 mm/pair).
 - **Material & attraction seeds:** Compression (mm): 1 (hand, foot, head, knee, shin), 3 (forearm, neck), 6 (upper arm), 8 (chest), 12 (abdomen, pelvis, thigh), heavy abdomen up to 28 mm (radius `≤0.295 m`); rest depth `0.35 * compression`, falloff 6 mm, bulge 0.5 over 20 mm. `pose_weight`: pelvis 4.0, torso 2.5, clavicle/thigh 1.5, upper arm/neck/head/shin 1.0, forearm 0.7, foot 0.6, hand 0.4. Validate all counts, spans, and generations at bind; absent extensions read empty.
 
-### 2.2 Contacts, Active Set & Prop Sidecars (`sapphire_contact`, `sapphire_assets::interaction`)
+### 2.2 Contacts, Active Set & What a Prop Offers (`sapphire_contact`)
 
 ```rust
 pub struct ContactId(u16); // a checked slot, 0..512
@@ -81,8 +81,7 @@ pub struct ContactSpec { pub id: ContactId, pub generation: u32, pub a: ContactE
     pub effector_end: Option<Endpoint>, // identifies the acting anchor even after endpoint sorting
     pub support_modes: [SupportMode; 2], pub gap: f32, pub tolerance: f32, pub weight: ContactLoad, pub priority: u8, pub flags: ContactFlags, // PIN_TANGENT, ALIGN_NORMAL, ALIGN_FRAME, REQUIRED, LOAD_BEARING
     pub slide: f32, pub breaks: Option<BreakRule> }                    // BreakRule: break_force, break_ticks, break_hint. Present = BREAKABLE
-pub struct PropInteraction { pub bounds: [Vec3; 2], pub proxies: Vec<PropShape>, pub patches: Vec<SupportPatch>,
-    pub blankets: Vec<AssetId>, pub anchors: Vec<PropAnchor> }         // VERSION=1; <=16 shapes/patches (+Y normal), <=32 anchors
+// What a prop offers is in its own document: see "Seats and holds" below. Its blankets come with D7.
 ```
 
 - Use the frozen [posture and per-endpoint support ordinals](../../m7-architecture.md#physique-and-prop-schema). `WallBraced` describes a support on a body that may also be grounded. A required `HeldByPartner` tether needs physical admission of both owners. Optional soft records override per-region defaults only inside the realized shell.

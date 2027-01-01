@@ -10,7 +10,7 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 
 ## What comes next
 
-[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. A timing that only waits for its machine isn't counted. M7-A has at most **41.5 days** left. Three engineers need 18.5.
+[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. What only waits for its machine isn't counted there. M7-A has at most **41.5 days** left: 40 until [`I11`](m7-plan.md#pkg-i11) signs its receipt, and 1.5 after that for [the times that wait for their machine](m7-acceptance.md#timed-later). Three engineers need 18.5.
 
 **One builder on one machine** takes it in this order. It's [written by hand](tools/integration/order.tsv), and the tools hold it to the graph and to the days left. A finding can make something else more urgent.
 
@@ -36,7 +36,7 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 | 9 | [`R2`](m7-plan.md#pkg-r2) | 1 | 26 | Hair and cloth meet props and walls. |
 | 10 | [`D4`](m7-plan.md#pkg-d4) | 2.5 | 27 | Falls that start at the speed a body had, and limits that hold where they should. |
 | 11 | [`Q7.first_pair`](m7-plan.md#pkg-q7) | 1.5 | 29.5 | Two who dance. It may come any time after the first step, and sooner if somebody wants a picture. |
-| 12 | [`I18`](m7-plan.md#pkg-i18) | 3 | 31 | Fingers that close. If anything has to go to M7-B1, this goes first. |
+| 12 | [`I18`](m7-plan.md#pkg-i18) | 3 | 31 | Fingers that close. If anything has to go to M7-B1, this goes first, and the receipt changes with it: [`I11`](m7-plan.md#pkg-i11) needs it, and Exit 7 and S14 ask for fingers at M7-A. |
 | 13 | [`R3.mobile`](m7-plan.md#pkg-r3) | 0.5 | 34 | One response on a phone. |
 | 13 | [`I20.capture`](m7-plan.md#pkg-i20) | 0.5 | 34.5 | The groups of four and of six, whose counts are held from here on. |
 | 13 | [`I11`](m7-plan.md#pkg-i11) | 5 | 35 | The acceptance: what works, on every host and on phones. Its receipt lets M7-B1 in. |
@@ -56,6 +56,8 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 | 8 | [`D1`](m7-plan.md#pkg-d1) | 6 |
 | 9 | [`D2`](m7-plan.md#pkg-d2) | 6 |
 | 10 | [`I9`](m7-plan.md#pkg-i9) | 6.5 |
+
+Half of [`I10`](m7-plan.md#pkg-i10) waits for [`I9`](m7-plan.md#pkg-i9): the seats that its sitting half needs. This order can't say so until [`I10`](m7-plan.md#pkg-i10) has begun. From then on progress.tsv has it under `after`.
 
 | Begun | Days left | Takes from what isn't built | Its rest waits for | Why |
 |---|---:|---|---|---|

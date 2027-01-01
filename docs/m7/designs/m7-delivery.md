@@ -642,7 +642,7 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 - **Lead** · prepare 11–12, implement 12–16.5. Freeze query and body layouts on the D1 bridge. Build the S1 step, character passes, and props of one part and of several.
 - **A02** · 12–16. Port D3a queries onto Jolt with bounded results and exact ties against the frozen M6 suite. Windows and static epochs wait.
 - **A04** · 12–16. Write bodies into the checksum, stamp recordings that play the same, and prepare the one re-recording. The writer, layout 12 and restores are NW2's.
-- **Lead** · integrate 16.5–17.5, verify 17.5–21.5. Join queries, step and replay. Require 66 or more mover cases and equal bytes between hosts. Reserve the last half-day after ED12–ED14 pass together for D1 on all five game links, bootstrap, G10 then G9 before accepting replay baselines.
+- **Lead** · integrate 16.5–17.5, verify 17.5–21.5. Join queries, step and replay. Require 66 or more mover cases and equal bytes between hosts. ED12–ED14 pass together ahead of the last half-day. I11 runs D1 on all five game links, bootstrap, G10 then G9 before it signs A.receipt.
 
 ### <a id="split-i5"></a>I5 · A01
 

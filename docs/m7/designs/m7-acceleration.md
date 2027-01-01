@@ -65,7 +65,7 @@ The lead freezes a small contract **after all normal prerequisites clear**. Help
 | Example | Residual days | Scheduled duration | Division and release check |
 |---|---:|---:|---|
 | [D1](m7-plan.md#pkg-d1) | 10.5 | 7.5 | Freeze the bridge layout. Separate the prepaid contact pools and the exact order of hits. Compare the promise of each patch, the bench with bodies and failure limits, on one thread. |
-| [D3](m7-plan.md#pkg-d3) | 17.5 | 10.5 | Separate the step, query migration and the checksum with its recordings. Keep ED12–14 ahead of the final half-day and rerun the D1 link checks. |
+| [D3](m7-plan.md#pkg-d3) | 17.5 | 10.5 | Separate the step, query migration and the checksum with its recordings. ED12–14 come ahead of the final half-day, and I11 reruns the D1 link checks. |
 | [I11](m7-plan.md#pkg-i11) | 6.5 | 5.5 | Build the mass and map probes and the report of each build apart from the cue, pose and rollback harness. Rejoin at the shipping controls, the rollbacks and the phones. |
 | [WK0](m7-plan.md#pkg-wk0) | 17.5 | 11 | Keep the governor writer, save/delta codecs and dirty tracking separate until the same replay and restoration checks agree. |
 | [LC8](m7-plan.md#pkg-lc8) | 40.5 | 26.5 | Keep a central importer. Prepare winter and afternoon fixtures separately. Reserve ten days to join and rehearse every route. |

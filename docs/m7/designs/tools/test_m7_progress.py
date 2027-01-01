@@ -123,6 +123,21 @@ class Rules(unittest.TestCase):
         self.assertEqual(progress.order(begun, self.deps, dict(a=1, b=1, c=5, d=2), 2),
                          [("c", 0, 5), ("d", 0, 2), ("b", 5, 7)])
 
+    def test_who_waits_with_one_half_only(self):
+        """I10 holds on to a ledge without I9, and nobody sits down without I9's seats."""
+        halves = {"b": {"d": "the seats"}}
+
+        def check(**begun):
+            progress.check(dict(a=row(0), **begun), {}, self.deps, {}, halves)
+
+        check()
+        check(b=row(2, after=["d"]))
+        check(b=row(2), d=row(0))
+        check(b=row(0))
+        with self.assertRaisesRegex(SystemExit, "b has begun, and half of it waits for d"):
+            check(b=row(2))
+        self.assertTrue(m7.HALF_WAITS)
+
     def test_versions(self):
         begun = dict(a=row(1))
         self.check(begun, dict(F=[("a", True), ("repair", True), ("a", False), ("c", False)]))
@@ -234,6 +249,16 @@ class WrittenOrder(unittest.TestCase):
         text = "\n".join(progress.render({}, self.deps, self.days, self.phase, self.parts))
         self.assertIn("| 3 | [`b`](m7-plan.md#pkg-b) | 2 | 4 | Four. |", text)
         self.assertNotIn("| One engineer |", text)
+        # The days until the receipt, and who waits with one half only, as long as no row says so.
+        self.assertIn("**7 days** left. Three engineers need 5.", text)
+        text = "\n".join(progress.render({}, self.deps, self.days, self.phase, self.parts, receipt="b", times="x.md#y",
+                                         halves={"c": {"d": "the seats"}}))
+        self.assertIn("**7 days** left: 2 until [`b`](m7-plan.md#pkg-b) signs its receipt, and 5 after that for "
+                      "[the times that wait for their machine](x.md#y). Three", text)
+        self.assertIn("Half of [`c`](m7-plan.md#pkg-c) waits for [`d`](m7-plan.md#pkg-d): the seats.", text)
+        text = "\n".join(progress.render({"c": row(1, {"b": "x"}, after=["d"])}, self.deps, self.days, self.phase,
+                                         self.parts, halves={"c": {"d": "the seats"}}))
+        self.assertNotIn("Half of", text)
         begun = {key: row(0) for key in "abcd"}
         text = "\n".join(progress.render(begun, self.deps, self.days, self.phase, self.parts))
         self.assertIn("| One engineer | From day | Three engineers |", text)

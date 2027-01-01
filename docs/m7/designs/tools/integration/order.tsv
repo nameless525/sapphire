@@ -19,7 +19,7 @@ step	package	days	what
 9	R2	1	Hair and cloth meet props and walls.
 10	D4	2.5	Falls that start at the speed a body had, and limits that hold where they should.
 11	Q7.first_pair	1.5	Two who dance. It may come any time after the first step, and sooner if somebody wants a picture.
-12	I18	3	Fingers that close. If anything has to go to M7-B1, this goes first.
+12	I18	3	Fingers that close. If anything has to go to M7-B1, this goes first, and the receipt changes with it: [`I11`](m7-plan.md#pkg-i11) needs it, and Exit 7 and S14 ask for fingers at M7-A.
 13	R3.mobile	0.5	One response on a phone.
 13	I20.capture	0.5	The groups of four and of six, whose counts are held from here on.
 13	I11	5	The acceptance: what works, on every host and on phones. Its receipt lets M7-B1 in.

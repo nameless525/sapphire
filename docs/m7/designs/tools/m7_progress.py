@@ -101,8 +101,11 @@ def _met(progress, key, refs):
     return {ref for ref in refs if key not in progress.get(ref, {}).get("gives", ())}
 
 
-def check(progress, formats, deps, prices):
-    """`deps` has every prerequisite, those of the spikes among them, and `prices` the days of each package."""
+def check(progress, formats, deps, prices, halves=()):
+    """`deps` has every prerequisite, those of the spikes among them, and `prices` the days of each package.
+
+    `halves` has who waits with one half only, and for what of whom.
+    """
     built = {key for key, row in progress.items() if not row["days_left"]}
     for key, row in progress.items():
         _require(row["days_left"] <= prices.get(key, row["days_left"]),
@@ -123,6 +126,10 @@ def check(progress, formats, deps, prices):
             _require(taker in deps and key in deps[taker], f"{taker} takes something from {key} and doesn't need it")
             _require(taker in later, f"{key} gives {taker} something, though its rest doesn't wait for {taker}. Then "
                                      f"{taker} waits until {key} is built")
+    for key, needs in dict(halves).items():
+        silent = needs.keys() - built - set(progress[key]["after"]) if key in progress.keys() - built else ()
+        _require(not silent, f"{key} has begun, and half of it waits for {_names(silent)}. Say so under `after` in "
+                             "progress.tsv")
     try:
         TopologicalSorter({key: _met(progress, key, refs) | set(progress.get(key, {}).get("after", ()))
                            for key, refs in deps.items()}).prepare()
@@ -212,8 +219,11 @@ def order(progress, deps, days, engineers):
     return taken
 
 
-def render(progress, deps, days, phase, parts, count=10):
-    """The first section of the schedule."""
+def render(progress, deps, days, phase, parts, count=10, receipt=None, times=None, halves=()):
+    """The first section of the schedule.
+
+    Once the first part of `receipt` in the order is done, the phase is signed. Its rest takes what `times` lists.
+    """
     def link(key):
         return f"[`{key}`](m7-plan.md#pkg-{key.partition('.')[0].lower()})"
 
@@ -223,12 +233,20 @@ def render(progress, deps, days, phase, parts, count=10):
     own = {key: progress[key]["days_left"] if key in progress else days[key] for key in deps}
     check_order(parts, progress, deps, own, phase)
     written = ordered(parts, own)
+    signed, parted = 0, [key for _, key, *_ in written].count(receipt) > 1
+    if parted:
+        for _, key, took, _ in written:
+            signed += took
+            if key == receipt:
+                break
+    split = (f": {signed:g} until {link(receipt)} signs its receipt, and {sum(row[2] for row in written) - signed:g} "
+             f"after that for [the times that wait for their machine]({times})") if parted else ""
     out = [
         "## What comes next",
         "",
         f"[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at "
-        f"most. A timing that only waits for its machine isn't counted. M7-{stage} has at most "
-        f"**{sum(end - start for start, end in left):g} days** left. Three engineers need "
+        f"most. What only waits for its machine isn't counted there. M7-{stage} has at most "
+        f"**{sum(end - start for start, end in left):g} days** left{split}. Three engineers need "
         f"{max(end for _, end in left):g}.",
         "",
     ]
@@ -247,6 +265,12 @@ def render(progress, deps, days, phase, parts, count=10):
     out += ["| |" + "".join(f" {name} | From day |" for name in rosters), "|---:|" + "---|---:|" * len(rosters)]
     for n, taken in enumerate(zip(*(rows[:count] for rows in rosters.values())), 1):
         out.append(f"| {n} |" + "".join(f" {link(key)} | {start:g} |" for key, start, _ in taken))
+    notes = [f"Half of {link(key)} waits for {link(before)}: {what}. This order can't say so until {link(key)} has "
+             "begun. From then on progress.tsv has it under `after`."
+             for key, needs in dict(halves).items() if key not in progress
+             for before, what in needs.items() if progress.get(before, {}).get("days_left", 1)]
+    if notes:
+        out += ["", *notes]
     out += ["", "| Begun | Days left | Takes from what isn't built | Its rest waits for | Why |", "|---|---:|---|---|---|"]
     for key, row in progress.items():
         if row["days_left"]:

@@ -1470,6 +1470,28 @@ fn restarting_mid_shot_returns_the_view_and_focus_immediately() {
     assert!(scene.camera().eye().distance(home) > 0.01);
 }
 
+/// A timeline that holds the fight from before its first step has its people all the same, and they can be posed.
+#[cfg(feature = "dev")]
+#[test]
+fn a_timeline_before_the_first_step_has_its_people() {
+    use crate::combat::{Combat, CombatOption};
+
+    let mut content = content_tests::mounted();
+    let (mut staged, _) = arena_stage(ArenaShot::Director);
+    let option = CombatOption::Fight { script: None, party: false };
+    let mut fight = Fight {
+        show: std::mem::take(&mut staged.show),
+        combat: Some(Combat::new(&option).expect("fight")),
+        ..Fight::default()
+    };
+    let has_people = |fight: &Fight| fight.show.arena.as_ref().expect("arena").clock_ticks(0).is_some();
+    fight.follow_content(&mut staged.scene, &mut content, ContentChanges::default());
+    assert!(!has_people(&fight), "it begins with its first step");
+    fight.show.play_timeline(square_look(), Origin::default());
+    fight.follow_content(&mut staged.scene, &mut content, ContentChanges::default());
+    assert!(has_people(&fight));
+}
+
 #[test]
 fn replacing_a_shot_with_post_only_blends_home() {
     const FRAME: f32 = 1.0 / 60.0;

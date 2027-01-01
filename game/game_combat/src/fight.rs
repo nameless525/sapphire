@@ -3785,6 +3785,13 @@ impl SceneShow for Fight {
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
         self.show.follow_content(scene, content, changes);
         self.advance_trip(scene, content);
+        // A timeline that holds the fight from before its first step has its people all the same, as the fight begins.
+        if self.show.followed_run.is_none()
+            && self.show.holds_simulation()
+            && let Some(combat) = &self.combat
+        {
+            self.show.follow_combat(scene, combat);
+        }
         #[cfg(feature = "dev")]
         {
             let zone = self.combat.as_ref().and_then(|combat| {

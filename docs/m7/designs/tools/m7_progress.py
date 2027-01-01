@@ -13,6 +13,11 @@ integration/progress.tsv has a row for every package or interface that has begun
   that the two would wait for each other. It has to be there already.
 - basis: why those days.
 
+integration/order.tsv has the order for one builder, which somebody wrote: the graph knows
+what has to wait and not what's worth doing first. A package can come more than once, with the
+days of each part. progress.tsv and the plan own the days: what's done comes off the front, and
+what's been added goes to a package's last part.
+
 The engine's contract for formats has the order in which M7 writes their versions,
 and by whom. The graph has to keep that order too.
 """
@@ -20,6 +25,7 @@ from graphlib import CycleError, TopologicalSorter
 import re
 
 HEADER = "package days_left takes after gives basis"
+ORDER = "step package days what"
 _FORMAT = re.compile(r'^("[^"]+"|\w+) = \{.* next = \[(.*)\] \}$', re.M)
 _VERSION = re.compile(r'\{ version = \d+, package = "(\w+)"(, written = true)? \}')
 # Who the contract names for a mend that is no package's.
@@ -54,6 +60,20 @@ def load(path, table, known):
                  f"{key} needs a reason for its days left")
         rows[key] = dict(days_left=float(left), takes=takes, after=sorted(waits), gives=gives, basis=basis)
     return rows
+
+
+def load_order(path, table, known):
+    """Returns (step, package, days, what it gives) as they're written."""
+    parts, step = [], 0
+    for number, key, days, what in table(path, ORDER):
+        _require(key in known, f"Unknown {key} in {path.name}")
+        _require(number in (str(step or 1), str(step + 1)), f"{path.name} has step {number} after {step}")
+        _require(re.fullmatch(r"\d{1,2}(\.[05])?", days) and float(days),
+                 f"{path.name} gives {key} {days} days, and half days are the least")
+        _require(what != "-" and "|" not in what, f"{path.name} doesn't say what {key} gives in step {number}")
+        step = int(number)
+        parts.append((step, key, float(days), what))
+    return parts
 
 
 def writers(path):
@@ -120,6 +140,43 @@ def check(progress, formats, deps, prices):
                      f"{second} writes {name} after {first}, so the plan has to say that it needs {first}")
 
 
+def ordered(parts, left):
+    """`parts` of load_order() that still take days, with those days."""
+    more = dict(left)
+    for _, key, days, _ in parts:
+        more[key] -= days
+    rows = []
+    for n, (step, key, days, what) in enumerate(parts):
+        if more[key] < 0:
+            done = min(days, -more[key])
+            more[key] += done
+            days -= done
+        elif key not in (part[1] for part in parts[n + 1:]):
+            days += more[key]
+        if days:
+            rows.append((step, key, days, what))
+    return rows
+
+
+def check_order(parts, progress, deps, left, phase):
+    """One phase with all that's left of it, and nobody before what they need."""
+    stages, keys = {phase[part[1]] for part in parts}, {part[1] for part in parts}
+    _require(len(stages) == 1, f"order.tsv is for one phase, and it has {_names(stages)}")
+    missing = {key for key in left if left[key] and phase[key] in stages} - keys
+    _require(not missing, f"order.tsv leaves out {_names(missing)}")
+    first, last = {}, {}
+    for n, (_, key, *_) in enumerate(ordered(parts, left)):
+        first.setdefault(key, n)
+        last[key] = n
+    for key in first:
+        # Whatever has begun has what it takes, and can't end before those it takes it from.
+        begun = key in progress
+        needs = _met(progress, key, deps[key]) | set(progress[key]["after"] if begun else ())
+        for before in sorted(needs & last.keys()):
+            _require(last[before] < (last if begun else first)[key],
+                     f"order.tsv has {key} {'end' if begun else 'begin'} before {before} is built")
+
+
 def order(progress, deps, days, engineers):
     """Whoever is free takes what can begin and has the longest chain of days behind it.
 
@@ -155,7 +212,7 @@ def order(progress, deps, days, engineers):
     return taken
 
 
-def render(progress, deps, days, phase, count=10):
+def render(progress, deps, days, phase, parts, count=10):
     """The first section of the schedule."""
     def link(key):
         return f"[`{key}`](m7-plan.md#pkg-{key.partition('.')[0].lower()})"
@@ -163,6 +220,9 @@ def render(progress, deps, days, phase, count=10):
     one, three = (order(progress, deps, days, n) for n in (1, 3))
     stage = phase[one[0][0]]
     left = [(start, end) for key, start, end in three if phase[key] == stage]
+    own = {key: progress[key]["days_left"] if key in progress else days[key] for key in deps}
+    check_order(parts, progress, deps, own, phase)
+    written = ordered(parts, own)
     out = [
         "## What comes next",
         "",
@@ -171,14 +231,22 @@ def render(progress, deps, days, phase, count=10):
         f"**{sum(end - start for start, end in left):g} days** left. Three engineers need "
         f"{max(end for _, end in left):g}.",
         "",
-        "Whoever is free takes what can begin and has the longest chain of days behind it. That's all this order knows: "
-        "a finding can make something else more urgent.",
-        "",
-        "| | One engineer | From day | Three engineers | From day |",
-        "|---:|---|---:|---|---:|",
     ]
-    for n, (a, b) in enumerate(zip(one[:count], three[:count]), 1):
-        out.append(f"| {n} | {link(a[0])} | {a[1]:g} | {link(b[0])} | {b[1]:g} |")
+    if written:
+        out += ["**One builder on one machine** takes it in this order. It's [written by hand](tools/integration/order.tsv), "
+                "and the tools hold it to the graph and to the days left. A finding can make something else more urgent.",
+                "", "| Step | Work | Days | From day | What it gives |", "|---:|---|---:|---:|---|"]
+        day = 0.0
+        for step, key, took, what in written:
+            out.append(f"| {step} | {link(key)} | {took:g} | {day:g} | {what} |")
+            day += took
+        out.append("")
+    out += ["**Several engineers.** Whoever is free takes what can begin and has the longest chain of days behind it. "
+            "That's all this order knows.", ""]
+    rosters = {"Three engineers": three} if written else {"One engineer": one, "Three engineers": three}
+    out += ["| |" + "".join(f" {name} | From day |" for name in rosters), "|---:|" + "---|---:|" * len(rosters)]
+    for n, taken in enumerate(zip(*(rows[:count] for rows in rosters.values())), 1):
+        out.append(f"| {n} |" + "".join(f" {link(key)} | {start:g} |" for key, start, _ in taken))
     out += ["", "| Begun | Days left | Takes from what isn't built | Its rest waits for | Why |", "|---|---:|---|---|---|"]
     for key, row in progress.items():
         if row["days_left"]:

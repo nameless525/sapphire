@@ -238,6 +238,8 @@ Give whatever has begun a row in [progress.tsv](tools/integration/progress.tsv),
 
 An edge that's missing for any other reason, or a name in the contract that's wrong, isn't found.
 
+What one builder does next is written in [order.tsv](tools/integration/order.tsv), because the graph knows what has to wait and not what's worth doing first. A package can come more than once, with the days of each part. The days left belong to `progress.tsv` and the plan: what's done comes off a package's first part, and what's added goes to its last. The tools refuse an order that leaves out work of its phase, or has a package before one it needs. Change the order when a finding makes something else more urgent, and say why in the commit.
+
 **Regeneration only.** Review the [delivery schedule](m7-delivery.md), [qualification plan](m7-qualification.md), [estimate report](m7-estimates.md), integration order, implementation register and manifest together. `--write` stages all changed files before replacing each separately. Identical files stay untouched. After an interruption, rerun `m7.py` without options and resolve any mismatch before using the outputs.
 
 ```sh

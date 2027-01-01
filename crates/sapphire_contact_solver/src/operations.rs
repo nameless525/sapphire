@@ -12,9 +12,14 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::f32::consts::PI;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::common::{Dice, Scene, cases, heap, playing};
+use sapphire_math::Vec3;
+use sapphire_math::det::sin_cos;
+
+use crate::common::{Dice, Pose, Scene, block, cases, heap, hug, playing};
+use crate::problem::Obstacle;
 use crate::real::Real;
 use crate::report::Room;
 use crate::solve::{Ended, Work};
@@ -174,29 +179,90 @@ const PLAYING: [(&str, [u64; 2]); 10] = [
     ("seven hold one", [210, 230]),
 ];
 
+/// What each tick of `scene` costs with its clips playing, in thousands of operations a member, from the tenth on, in order, and
+/// how many iterations it takes on average. The first few come from the clips.
+fn plays(scene: &Scene, iterations: u8) -> (Vec<u64>, f64) {
+    let mut work = Work::<Counted>::new(Room::EIGHT);
+    let people = scene.targets.len();
+    let mut starts = Vec::new();
+    let (mut costs, mut took) = (Vec::new(), 0);
+    for tick in 0..70 {
+        let now = Scene { starts, ..playing(scene, tick) };
+        DONE.set(0);
+        let ended = now.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
+        starts = (0..people).map(|member| Some(work.start(member))).collect();
+        if tick >= 10 {
+            costs.push(DONE.get().div_ceil(people as u64).div_ceil(1000));
+            took += u32::from(ended.iterations);
+        }
+    }
+    costs.sort_unstable();
+    let mean = f64::from(took) / costs.len() as f64;
+    (costs, mean)
+}
+
 #[test]
 fn no_tick_costs_more_than_it_did() {
     for ((name, iterations, scene), (named, most)) in cases().iter().zip(PLAYING) {
         assert_eq!(*name, named);
-        let mut work = Work::<Counted>::new(Room::EIGHT);
-        let people = scene.targets.len();
-        let mut starts = Vec::new();
-        let (mut costs, mut took) = (Vec::new(), 0);
-        for tick in 0..70 {
-            let now = Scene { starts, ..playing(scene, tick) };
-            DONE.set(0);
-            let ended = now.problem(*iterations, |problem| work.solve(problem)).expect("it's solved");
-            starts = (0..people).map(|member| Some(work.start(member))).collect();
-            // The first few come from the clips.
-            if tick >= 10 {
-                costs.push(DONE.get().div_ceil(people as u64).div_ceil(1000));
-                took += u32::from(ended.iterations);
-            }
-        }
-        costs.sort_unstable();
+        let (costs, mean) = plays(scene, *iterations);
         let [middle, dearest] = [costs[costs.len() / 2], costs[costs.len() - 1]];
-        let mean = f64::from(took) / costs.len() as f64;
         eprintln!("{name}: {middle} thousand a member and tick, {dearest} at most, {mean:.1} iterations");
+        assert!(middle <= most[0], "{name}: {middle} thousand operations a member, over {}", most[0]);
+        assert!(dearest <= most[1], "{name}: {dearest} thousand operations a member, over {}", most[1]);
+    }
+}
+
+/// As many obstacles as a room has places for, in a ring of `radius` about `middle`: a wall behind everybody and one beside
+/// them, each a metre thick, and posts between.
+fn hemmed_in(scene: &Scene, middle: Vec3, radius: f32) -> Scene {
+    let most = Room::EIGHT.obstacles;
+    let mut scene = scene.clone();
+    for (key, number) in (100..).zip(0..most) {
+        let obstacle = match number {
+            0 => block(middle + Vec3::new(0.0, 1.0, -radius - 0.5), Vec3::new(3.0, 1.5, 0.5)),
+            1 => block(middle + Vec3::new(-radius - 0.5, 1.0, 0.0), Vec3::new(0.5, 1.5, 3.0)),
+            _ => {
+                let (sine, cosine) = sin_cos(number as f32 * 2.0 * PI / most as f32);
+                let way = Vec3::new(sine, 0.0, cosine);
+                block(middle + way * (radius + 0.1) + Vec3::Y, Vec3::new(0.1, 1.0, 0.1))
+            }
+        };
+        scene.obstacles.push(Obstacle { key, ..obstacle });
+    }
+    scene
+}
+
+/// How far from the outermost of them the ring is, and the most that each may cost in it, as [`PLAYING`] has it. What's in
+/// nobody's way costs 2 to 3 thousand operations a member. Somebody who's pressed from two sides has rows for it in every
+/// step, and takes all eight iterations.
+const HEMMED_IN: [(&str, f32, [u64; 2]); 7] = [
+    ("a handshake", 0.35, [104, 110]),
+    ("a handshake out of reach", 0.35, [179, 187]),
+    ("two back to back", 0.35, [121, 171]),
+    ("a ring of six", 0.35, [190, 207]),
+    ("seven hold one", 0.35, [196, 207]),
+    ("an embrace", 0.35, [610, 745]),
+    ("an embrace", 0.20, [1000, 1900]),
+];
+
+#[test]
+fn a_full_list_of_obstacles_costs_little_till_somebody_is_pressed() {
+    let mut all = cases();
+    all.push(("an embrace", 8, hug()));
+    for (name, gap, most) in HEMMED_IN {
+        let (_, iterations, scene) = all.iter().find(|(other, ..)| *other == name).expect("a case");
+        let flat = |target: &Pose| target[0].translation * Vec3::new(1.0, 0.0, 1.0);
+        let middle = scene.targets.iter().map(flat).sum::<Vec3>() / scene.targets.len() as f32;
+        let out = scene.targets.iter().map(|target| flat(target).distance(middle)).fold(0.0, f32::max);
+        let (bare, _) = plays(scene, *iterations);
+        let (costs, mean) = plays(&hemmed_in(scene, middle, out + gap), *iterations);
+        let of = |costs: &[u64]| [costs[costs.len() / 2], costs[costs.len() - 1]];
+        let ([middle, dearest], [without, _]) = (of(&costs), of(&bare));
+        eprintln!(
+            "{name}, {gap} m: {middle} thousand a member and tick, {dearest} at most, {mean:.1} iterations, and \
+             {without} without"
+        );
         assert!(middle <= most[0], "{name}: {middle} thousand operations a member, over {}", most[0]);
         assert!(dearest <= most[1], "{name}: {dearest} thousand operations a member, over {}", most[1]);
     }

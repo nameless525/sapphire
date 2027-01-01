@@ -74,7 +74,9 @@ Replace `<clip>` with the name the source gives the clip or its cooked asset ID 
 `tests/replays/` holds the combat regression suite (spec §9, gates 2 and 4): `<name>.sreplay` files of per-tick actions, and one `checksums.<architecture>.txt` per architecture (`aarch64`, `x86_64`) of what each must reach. CI's `Replays` job plays them on Linux, Windows and macOS with no GPU.
 
 - **Run them:** `cargo xtask replay`, or one with `--replay <name>`. A failure names the first tick that differs, counted as steps run, and a step that allocated fails its replay too.
-- **A change moved one on purpose:** `cargo xtask replay --update`, then read the diff, as with a golden. It rewrites this architecture's file alone and prints what moved from which tick. After a move edit it can stamp the new hash into verified plain recordings once playback and the allocation check pass. A mismatched legacy recording has no setup marker, so the runner refuses to migrate it. Re-record with the original setup. Configured recordings need their matching runtime setup.
+- **A change moved one on purpose:** `cargo xtask replay --update`, then read the diff, as with a golden. It rewrites this architecture's file alone and prints what moved from which tick. When only the code changed, it takes the new checksums whatever they show, and names as `CHANGED` each replay that gives another fight now, with the first tick that differs, or that has none kept from before. **When the tables changed** (moves, controllers, collision, a navmesh, whatever `tables_hash` covers), it stamps the new hash into a recording only if that's shown to give the same fight. Either it still reaches every checksum it's recorded with, or its fight is the one it gave on the old tables: each cue on its tick, from the same actor, on the same target, with the same numbers and outcome, and everyone at each second with the same health within 5 cm of where they stood. So **run `cargo xtask replay` before the change**: a run that passes keeps each replay's fight in `target/replays/fights/`, and the update after it holds the new one to that. (Too late? Check out the commit before the change, run it there with the same `target`, and come back.)
+  - One that doesn't pass is named as `LEFT`, with the first tick that differs and what both have there, and stays as it was; the rest is written. Both fights are in `target/replays/fights/`, `<name>.txt` and `<name>.new.txt`. Look at what it shows now, then record it again from its input: delete the file and `cargo xtask replay --record <name> --scenario <scenario> --script <script> --ticks <n>` (`--list` has the scenarios and ticks).
+  - A recording that says an app set it up further than its scenario does is refused: only that app can play it.
 - **See what there is:** `cargo xtask replay --list`.
 
 ### Adding a replay
@@ -91,6 +93,7 @@ No machine here runs x86-64, so its values come from CI, whenever a replay is ad
 1. Find the failed run: `gh run list --branch <branch> --workflow CI`.
 2. Download what the Linux job uploaded: `gh run download <run> -n replay-checksums-ubuntu-24.04 -D <dir>`. It holds the whole file as it should be.
 3. Copy `<dir>/checksums.x86_64.txt` over `tests/replays/checksums.x86_64.txt`, and commit it.
+4. If you stamped replays for new tables, hold x86-64's fights to this machine's too: `<dir>/fights/<name>.new.txt` against `target/replays/fights/<name>.txt`. The `cue` lines should be the same.
 
 The next run's Linux and Windows jobs compare against that one file, which is what proves they agree. If Windows then fails, it names the first tick where it differs from Linux: that's a determinism bug to fix, not a value to update.
 
@@ -104,7 +107,7 @@ The next run's Linux and Windows jobs compare against that one file, which is wh
 
 `--arena --fight` is a fight with no file, player against the enemy's brain, on the graphs, cues, HUD and sword a game would have: in a window it's played on combat's bindings alone, by pad, keyboard or touch ([m2-exit-run.md](m2-exit-run.md) has a phone's run), and it starts over 4 s after someone falls, or on `R` or the d-pad's down. Nothing's written. With `--script <name>` and `--capture`, `--bench` or `--offscreen`, a script plays it down the same path, which is how to run one here, where no window may open. A script plays it in a window too, which is how a phone fights unattended for exit test 4: `cargo xtask run --platform ios|android --release -- --arena --fight --script fight-back --tier mobile-low`. Each fight logs a line when it ends, with its ticks, who fell, both healths, its checksum and its allocations; the checksum is the one a headless run of that script reaches at that tick.
 
-The player's moves reach the simulation as a cooked copy, `crates/sapphire_gameplay/baked/player.smoves`. After changing `content/combat/player/` or `MoveSet`'s layout, rewrite it and the fight's replays:
+The player's moves reach the simulation as a cooked copy, `crates/sapphire_gameplay/baked/player.smoves`. After changing `content/combat/player/` or `MoveSet`'s layout, rewrite it and the fight's replays, whose fights a run from before the change keeps ([Replays](#replays)):
 
 ```
 SAPPHIRE_BAKE_MOVES=1 cargo test -p sapphire_pipeline --test player_moves the_simulations_copy

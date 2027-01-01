@@ -115,10 +115,10 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift, Footing,
-    FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, MoonPhase,
-    PipelineInventory, PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky,
-    Underwater, ViewData, Weather, Wind, WindField, WindVolume,
+    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
+    FoliageFade, Footing, FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle,
+    MoonPhase, PipelineInventory, PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics,
+    StormSky, Underwater, ViewData, Weather, Wind, WindField, WindVolume,
 };
 #[cfg(feature = "samples")]
 use sapphire_render::{LightKind, LocalLight};
@@ -961,6 +961,7 @@ pub struct Scene {
     soft_backdrop: Option<f32>,
     /// How the characters fade (`--fade`, `--proximity-fade`).
     fade: Fade,
+    foliage_fade: FoliageFade,
     /// What the characters' materials are driven by (`--dissolve`, `--emission-scale`,
     /// `--flash`; M5 L11).
     drive: MaterialDrive,
@@ -1225,6 +1226,7 @@ impl Scene {
             shafts: None,
             soft_backdrop: None,
             fade: Fade::Off,
+            foliage_fade: FoliageFade::NONE,
             drive: MaterialDrive::NONE,
             close_up: false,
             character_lods: CharacterLods::On,
@@ -1684,6 +1686,11 @@ impl Scene {
     /// Fades the characters (but the face rig's heads) as `fade` says (M1 C7).
     pub fn set_fade(&mut self, fade: Fade) {
         self.fade = fade;
+    }
+
+    /// Fades foliage near the eye as `fade` says ([`ViewData::foliage_fade`]).
+    pub fn set_foliage_fade(&mut self, fade: FoliageFade) {
+        self.foliage_fade = fade;
     }
 
     /// Drives the characters' materials (but the face rig heads') by `drive` (M5 L11): how far
@@ -4291,7 +4298,7 @@ impl Scene {
         let water_floor = GroundFloor(&self.ground);
         let wakes = &mut self.wakes;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
-        let (focus, shafts) = (self.focus, self.shafts);
+        let (focus, shafts, foliage_fade) = (self.focus, self.shafts, self.foliage_fade);
         let (probe_hours, reflection_hours) = (&self.probe_hours, &self.reflection_hours);
         let (zone_air, zone_origin) = (&self.zone_air, self.zone.as_ref().map_or(0.0, |zone| -zone.stand.y));
         let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
@@ -4401,7 +4408,11 @@ impl Scene {
             show.write_effects(&mut packet.vfx, alpha);
             if let Some(aspect) = drawable_aspect(target_size) {
                 let cut = std::mem::take(view_cut);
-                packet.views.push(ViewData { cut, ..ViewData::new(camera.camera_data(aspect)) });
+                packet.views.push(ViewData {
+                    cut,
+                    foliage_fade,
+                    ..ViewData::new(camera.camera_data(aspect))
+                });
             }
             packet.ground_starts_over = std::mem::take(ground_starts_over);
             let probe = camera.eye();

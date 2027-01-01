@@ -249,7 +249,7 @@ Each step is a pull request of its own. The first four move no picture and no ch
 7. **The group's three crates,** in the order the plan's edges give:
    1. I4 makes `sapphire_contact_solver`, on I2 and I3. It's built, and I8's repair calls the same solve.
    2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`. Both are built, and a handshake is what's shown. Props, keep-outs and what stands around aren't.
-   3. D5 makes `sapphire_response` and gives the group its second solver. Its first part is built: whoever is struck gives way, and nobody else. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
+   3. D5 makes `sapphire_response` and gives the group its second solver. Its first part is built: whoever is struck gives way, and so does whoever holds them. It needs I4, I5 and the group's world that D2 builds, and nothing of D3. I6, I8 and I9 don't wait for it, and may land before or beside it.
    4. D6 comes last, on D5, I6, I8 and I9.
 
 ## What it changes in M7's plan

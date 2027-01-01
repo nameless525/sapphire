@@ -261,9 +261,10 @@ impl Response {
         Some(if before == now { now.on(pose) } else { before.blend(now, fraction).on(pose) })
     }
 
-    /// Forgets everybody, for another group.
+    /// Forgets everybody, for another group, and which walls they were too deep in.
     pub fn clear(&mut self) {
         self.people.fill_with(|| None);
+        self.walls.forget();
     }
 
     /// One tick.

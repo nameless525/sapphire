@@ -22,4 +22,5 @@ step	package	days	what
 12	I18	3	Fingers that close. If anything has to go to M7-B1, this goes first.
 13	R3.mobile	0.5	One response on a phone.
 13	I20.capture	0.5	The groups of four and of six, whose counts are held from here on.
-13	I11	6.5	The acceptance.
+13	I11	5	The acceptance: what works, on every host and on phones. Its receipt lets M7-B1 in.
+14	I11	1.5	[The times that M7-A left](m7-acceptance.md#timed-later), when their machine is back. No receipt waits for them.

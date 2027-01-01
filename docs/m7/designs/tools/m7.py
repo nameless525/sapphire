@@ -1834,9 +1834,9 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "The historical checks alone cannot clear this gate. Charge `D0` once within A.",
         "",
         f"1. **M7-A · Playable slice.** The {a_pkg_count} packages include [the inherited build checks](m7-plan.md#first-shipping-build) and `D1`/`D2` qualification and the `I11` acceptance binary. Land `R3.mobile`, `I20.capture` and `Q7.first_pair` before `I11`. "
-        "Collect the A evidence for Exits 1–3, 5–7 and 28 on desktop and physical iOS and Android devices. Off-branch L2 and spike prototypes may overlap A. Every later merge requires `A.receipt`.",
+        "Collect the A evidence for Exits 1–3, 5–7 and 28 on desktop and physical iOS and Android devices. That evidence is of what works. [Its times](m7-acceptance.md#timed-later) are `I20`'s to close by Exit 11, and the receipt doesn't wait for them. Off-branch L2 and spike prototypes may overlap A. Every later merge requires `A.receipt`.",
         "2. **M7-B1 through M7-D · Character, cloth, world physics and film.** Overlap as dependencies clear. "
-        "B1 freezes `ED3.schema` (`SapphireBlob v1`), finishes `R3` and `I20` and records the first seven spike dispositions for Exit 11. "
+        "B1 freezes `ED3.schema` (`SapphireBlob v1`), finishes `R3` and `I20`, closes the times that A left and records the first seven spike dispositions for Exit 11. "
         "B2 qualifies layered garments and `R12`–`R15`. C lands streamed physics, water and destruction (Exit 14a). "
         "D integrates anime and film output via the `O10 → Q8 → FM1` timeline sequence. `FM5` lands the shared DSP kernel after `FM4.delivery_manifest` for `UX5` parity at K.",
         "3. **M7-E through M7-G and M7-I through M7-P · Core integration.** Combine crowds, biomes and `AK8` animation with `VX1` Uber-PSOs (`45 (51 ext) / 41 / 35 / 30`; reconciled pre-consolidation `89 (92 ext) / 82 / 65 / 49`; ML `4×∪1×` union `36 ≤ 45`), "
@@ -2732,7 +2732,7 @@ def build_manifest(packages, gates, scenarios, global_checks, exits, edges, phas
         five_owner_parent_schedule=parent_sched,
         five_owner_priced_schedule=priced_sched,
         phase_barriers={
-            "after_A": "I11 and playable desktop + physical iOS and Android sign-off before any post-A merge",
+            "after_A": "I11 and playable desktop + physical iOS and Android sign-off before any post-A merge. Its times wait for I20, by Exit 11",
             "before_H": BEFORE_H,
             "final": "All spike dispositions, exit evidence, repeated six-hour soak and ten-year world soak",
         },

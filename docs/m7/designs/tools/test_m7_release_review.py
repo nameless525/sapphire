@@ -87,10 +87,13 @@ class FirstWriterListTests(unittest.TestCase):
         (_, _, wrong), = first_writer_lists(good.replace("Foliage v9", "Foliage v10"))[0]
         self.assertEqual(wrong, [("Foliage", 10)])
         self.assertEqual(first_writer_lists("BI1 writes `WaterMesh v7`."), ([], [(1, [("WaterMesh", 7)])]))
-        # Zone is the one format with a second and a third version, and a fourth is still wrong.
-        self.assertEqual((LATER, THIRD), ({"Zone": 35, "Ragdoll": 3}, {"Zone": 36}))
+        # Zone and Timeline have a second and a third version, and a fourth is still wrong.
+        self.assertEqual((LATER, THIRD), ({"Zone": 35, "Timeline": 6, "Ambient": 3, "Ragdoll": 3},
+                                          {"Zone": 36, "Timeline": 7}))
         self.assertEqual(first_writer_lists("`D3` writes `Zone v35` and I9 `Zone v36`."), ([], []))
         self.assertEqual(first_writer_lists("I9 writes `Zone v37`."), ([], [(1, [("Zone", 37)])]))
+        self.assertEqual(first_writer_lists("`Timeline v5` is Q1's, `Timeline v6` O10's and `Timeline v7` Q8's."), ([], []))
+        self.assertEqual(first_writer_lists("FM1 writes `Timeline v8`."), ([], [(1, [("Timeline", 8)])]))
         self.assertEqual(first_writer_lists("Line 77 has `Mesh v19`, `Zone v33` and `Script = 21`."), ([], []))
 
 

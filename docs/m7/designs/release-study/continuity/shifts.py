@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import m7_acceleration as model
 
 WEEKEND = (5, 6)
-SHIFT = {f"B{i:02}" for i in range(1, 14) if i != 3} | {"H01", "H02", "H03"}
+SHIFT = {f"B{i:02}" for i in (*range(1, 12), *range(20, 24)) if i != 4} | {"H01", "H02", "H03"}
 CONTENT = "production"
 
 
@@ -24,7 +24,7 @@ def graph():
     """Expand audited assignments to events, one per half-day of lead work."""
     study = model.Study(model.LEGACY_CONTENT_DAYS)
     plan = study.solve(model.paired(model.LEGACY_PAIRS), custom=model.approved(study))
-    if (plan["days"], plan["effort"], plan["content_days"]) != (232, 3385, 59):
+    if (plan["days"], plan["effort"], plan["content_days"]) != (231, 3334.5, 59):
         raise ValueError("Rebase on updated delivery assumptions")
     before, seats, queues, last = defaultdict(set), {}, defaultdict(list), {}
     for key, (lead, start, end, side, extra) in plan["jobs"].items():
@@ -94,10 +94,6 @@ def replay(network, shifted=False, relaxed_off=None):
             off = WEEKEND if key == CONTENT else relaxed_off if "B07" in owners else ()
         else:
             off, = {(0, 1) if shifted and seat in SHIFT else WEEKEND for seat in owners}
-            if shifted and event == ("LC8", 0):
-                # Hold the lead half a day so FD6 releases B09 for the
-                # helper window without interrupting LC8.
-                at += 1
         times[event] = next_tick(at, off)
         if relaxed_off is None:
             if t and times[event] != next_tick(times[key, t - 1] + 1, off):

@@ -9,6 +9,8 @@ integration/progress.tsv has a row for every package or interface that has begun
   row in the plan names that one or a spike does. Nothing can be taken from what hasn't
   begun, and an edge for which nothing can be named isn't one.
 - after: what the rest of it waits for. The graph can't say that: it orders starts.
+- gives: what somebody takes from it who needs it, and for whom its own rest waits. Without
+  that the two would wait for each other. It has to be there already.
 - basis: why those days.
 
 The engine's contract for formats has the order in which M7 writes their versions,
@@ -17,7 +19,7 @@ and by whom. The graph has to keep that order too.
 from graphlib import CycleError, TopologicalSorter
 import re
 
-HEADER = "package days_left takes after basis"
+HEADER = "package days_left takes after gives basis"
 _FORMAT = re.compile(r'^("[^"]+"|\w+) = \{.* next = \[(.*)\] \}$', re.M)
 _VERSION = re.compile(r'\{ version = \d+, package = "(\w+)"(, written = true)? \}')
 # Who the contract names for a mend that is no package's.
@@ -35,17 +37,22 @@ def _names(keys):
 
 def load(path, table, known):
     """`table` splits a register's rows, `known` holds every package and interface."""
+    def pairs(key, cell, word):
+        parts = [] if cell == "-" else [part.partition(": ")[::2] for part in cell.split("; ")]
+        named = dict(parts)
+        _require(len(named) == len(parts) and all(named.values()), f"{key} doesn't say what {word}")
+        return named
+
     rows = {}
-    for key, left, takes, after, basis in table(path, HEADER):
+    for key, left, takes, after, gives, basis in table(path, HEADER):
         _require(key in known and key not in rows, f"Unknown or repeated {key} in {path.name}")
         _require(re.fullmatch(r"\d{1,3}(\.[05])?", left), f"{key} has {left} days left, and half days are the least")
-        parts = [] if takes == "-" else [part.partition(": ")[::2] for part in takes.split("; ")]
-        named = dict(parts)
+        takes, gives = pairs(key, takes, "it takes from whom"), pairs(key, gives, "it gives to whom")
         waits = set() if after == "-" else set(after.split())
-        _require(len(named) == len(parts) and all(named.values()), f"{key} doesn't say what it takes from whom")
         _require(waits <= known.keys() - {key}, f"{key} waits for something unknown")
-        _require(basis != "-" and "|" not in takes + basis, f"{key} needs a reason for its days left")
-        rows[key] = dict(days_left=float(left), takes=named, after=sorted(waits), basis=basis)
+        _require(basis != "-" and not any("|" in text for text in (basis, *takes.values(), *gives.values())),
+                 f"{key} needs a reason for its days left")
+        rows[key] = dict(days_left=float(left), takes=takes, after=sorted(waits), gives=gives, basis=basis)
     return rows
 
 
@@ -69,6 +76,11 @@ def _before(key, deps):
     return seen
 
 
+def _met(progress, key, refs):
+    """The prerequisites that `key` still has to wait for: none that already gives it what it takes."""
+    return {ref for ref in refs if key not in progress.get(ref, {}).get("gives", ())}
+
+
 def check(progress, formats, deps, prices):
     """`deps` has every prerequisite, those of the spikes among them, and `prices` the days of each package."""
     built = {key for key, row in progress.items() if not row["days_left"]}
@@ -86,8 +98,14 @@ def check(progress, formats, deps, prices):
         _require(not early, f"{key} can't have taken anything from {_names(early)}, which hasn't begun")
         _require(not row["after"] or key not in built and built.isdisjoint(row["after"]),
                  f"progress.tsv has {key} wait for {_names(row['after'])}, though one of them is built")
+        later = set(row["after"]).union(*(_before(ref, deps) for ref in row["after"]))
+        for taker in row["gives"]:
+            _require(taker in deps and key in deps[taker], f"{taker} takes something from {key} and doesn't need it")
+            _require(taker in later, f"{key} gives {taker} something, though its rest doesn't wait for {taker}. Then "
+                                     f"{taker} waits until {key} is built")
     try:
-        TopologicalSorter({key: refs | set(progress.get(key, {}).get("after", ())) for key, refs in deps.items()}).prepare()
+        TopologicalSorter({key: _met(progress, key, refs) | set(progress.get(key, {}).get("after", ()))
+                           for key, refs in deps.items()}).prepare()
     except CycleError as error:
         raise SystemExit("What's left waits for itself: " + " -> ".join(error.args[1])) from None
 
@@ -105,10 +123,12 @@ def check(progress, formats, deps, prices):
 def order(progress, deps, days, engineers):
     """Whoever is free takes what can begin and has the longest chain of days behind it.
 
-    Whatever has begun has what it takes, so only `after` holds up the rest of it.
+    Whatever has begun has what it takes, so only `after` holds up the rest of it. Who is
+    given what it needs doesn't wait for the giver.
     Returns (package, first day, last day) in the order they're taken.
     """
-    waits = {key: set(progress[key]["after"]) if key in progress else refs for key, refs in deps.items()}
+    waits = {key: set(progress[key]["after"]) if key in progress else _met(progress, key, refs)
+             for key, refs in deps.items()}
     days = {key: progress[key]["days_left"] if key in progress else days[key] for key in deps}
     chain = dict(days)
     for key in reversed(list(TopologicalSorter(waits).static_order())):
@@ -163,7 +183,10 @@ def render(progress, deps, days, phase, count=10):
     for key, row in progress.items():
         if row["days_left"]:
             takes = "; ".join(f"{link(k)}: {what}" for k, what in row["takes"].items()) or "—"
-            after = ", ".join(map(link, row["after"])) or "—"
+            after = ", ".join(link(k) + (f", which takes {row['gives'][k]}" if k in row["gives"] else "")
+                              for k in row["after"])
+            after = "; ".join([after, *(f"{link(k)} takes {what}" for k, what in row["gives"].items()
+                                        if k not in row["after"])] if after else []) or "—"
             out.append(f"| {link(key)} | {row['days_left']:g} | {takes} | {after} | {row['basis']} |")
     built = [link(key) for key, row in progress.items() if not row["days_left"]]
     return out + ["", "**Built:** " + ", ".join(built) + ".", ""]

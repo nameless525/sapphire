@@ -34,9 +34,10 @@ WRITERS = {
 }
 # A format that M7 raises more than once: the versions after its first writer's. D3b's part C writes Zone 34, D3 then
 # writes 35, for props of several parts, and I9 writes 36. D4 writes
-# Ragdoll 2, without limits, and 3, without masses.
-LATER_WRITERS = {13: 35, 40: 3}
-THIRD_WRITERS = {13: 36}
+# Ragdoll 2, without limits, and 3, without masses. A timeline gets its holds with 5 (Q1), face lanes with 6 (O10)
+# and things that change hands with 7 (Q8). A zone's ambient people got greetings with 2 (I6) and get scenes with 3 (Q4).
+LATER_WRITERS = {13: 35, 18: 6, 30: 3, 40: 3}
+THIRD_WRITERS = {13: 36, 18: 7}
 # A tree ID covers the entire directory. Keep the counts file explicit
 # so a change to that calibration can be distinguished at a glance.
 TREES = {"crates/sapphire_gameplay/baked/zones", "tests/golden", "tests/replays", "tests/saves",

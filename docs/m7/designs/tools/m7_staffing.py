@@ -83,7 +83,7 @@ PRICED_MODEL = {
     **MODEL,
     "occupancy": "One uninterrupted owner for each interface and residual package. Owners may differ.",
     "handoffs": "Only the two release barriers have zero duration. No extra switching costs.",
-    "prices": "Sensitivity only. Deduct 3 ticks for R3.mobile, 4 for I20.capture and 1 for every "
+    "prices": "Sensitivity only. Deduct 3 ticks for R3.mobile, 4 for I20.capture, 3 for Q7.first_pair and 1 for every "
               "other interface from the respective parents. Each residual must retain at least 1 tick.",
     "fifo": "FIFO breaks ties by plan order followed by interface register order.",
     "extra_rules": "After the standard rules, dispatch A backward by longest path from the source through "
@@ -124,7 +124,7 @@ def price_interfaces(packages, nodes):
         parent = key.split(".")[0]
         if key not in ticks or parent not in packages:
             raise ValueError(f"Missing interface or parent for {key}")
-        ticks[key] = {"R3.mobile": 3, "I20.capture": 4}.get(key, 1)
+        ticks[key] = m7.PART_TICKS.get(key, 1)
         ticks[parent] -= ticks[key]
         if ticks[parent] < 1:
             raise ValueError(f"{parent} needs a positive residual after funding {key}")

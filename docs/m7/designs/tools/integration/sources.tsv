@@ -10,7 +10,7 @@ research	designs/m7-afternoon.html	ST3 LC7 LC8	-
 research	designs/m7-animation.md	M8 AK12 AK13 AK15 AK16 AK19 AK20	-
 research	designs/m7-architecture.md	D0 WK0	-
 research	designs/m7-bells.html	SL6 LC2 LC17	-
-research	designs/m7-capacity.md	I5 Q9 L6 MD0 LC0	-
+research	designs/m7-capacity.md	I5 L6 MD0 LC0	-
 research	designs/m7-checks.md	ED14	-
 research	designs/m7-fieldbook.html	ED7	-
 research	designs/m7-five-rounds.md	I20 ED7	-
@@ -31,7 +31,7 @@ research	designs/m7-valley.md	ST6 LC8	-
 research	designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md	I1 I4 I5 I6 I8 I10 I11 I18 I19	-
 research	designs/subsystems/01-character-and-physics/m7-d10-fluid-strands-decals.md	O16 O17	-
 research	designs/subsystems/01-character-and-physics/m7-d11-audio-camera-lod-tooling.md	I20 Q21 Q22	-
-research	designs/subsystems/01-character-and-physics/m7-d2-multi-actor-scenes.md	Q2 Q4 Q5 Q7 Q8 Q9 Q12	-
+research	designs/subsystems/01-character-and-physics/m7-d2-multi-actor-scenes.md	-	I6
 research	designs/subsystems/01-character-and-physics/m7-d3-physical-response.md	R0 R1 R3 R11 R12 R13 R14 R15	-
 research	designs/subsystems/01-character-and-physics/m7-d4-deformation.md	L6 L8 L9 L10 L11 L12 L13 L24	-
 research	designs/subsystems/01-character-and-physics/m7-d5-garments.md	L2 L4 L15 L16 L17 L19 L20 L21 L23	-
@@ -228,7 +228,7 @@ research	designs/tools/deck_recovery/cpu_arm64.txt	-	R3 AK16
 research	designs/tools/deck_recovery/lib.rs	-	R3 AK16
 research	designs/tools/deck_recovery/main.rs	-	R3 AK16
 research	designs/tools/deck_recovery/matcher.rs	AK16	-
-research	designs/tools/deck_recovery/pins.rs	Q8 R3 AK16	-
+research	designs/tools/deck_recovery/pins.rs	R3 AK16	-
 research	designs/tools/deck_recovery/tests.rs	-	R3 AK16
 research	designs/tools/field_transport/README.md	-	FD1 FD6
 research	designs/tools/field_transport/__init__.py	-	FD1 FD6
@@ -341,19 +341,19 @@ research	designs/tools/lighting/dfg.rs	WL0 VX4	-
 research	designs/tools/lighting/lobe.md	-	AN1 VX7
 research	designs/tools/lighting/lobe.py	-	AN1 VX7
 research	designs/tools/lighting/oracle.py	VX7	-
-research	designs/tools/load_transfer/README.md	Q9 AK6 CC6	-
+research	designs/tools/load_transfer/README.md	AK6 CC6	-
 research	designs/tools/load_transfer/certify.rs	I10 AK9	-
-research	designs/tools/load_transfer/dynamics.rs	-	I6 Q4 AK6
-research	designs/tools/load_transfer/episode.rs	I6 Q4 Q5 Q7 L12 AK6	-
-research	designs/tools/load_transfer/grip_limit.rs	Q5	-
-research	designs/tools/load_transfer/lib.rs	-	I6 Q4 AK6
-research	designs/tools/load_transfer/main.rs	-	I6 Q4 AK6
-research	designs/tools/load_transfer/math.rs	-	I6 Q4 AK6
-research	designs/tools/load_transfer/scene.rs	Q7	-
+research	designs/tools/load_transfer/dynamics.rs	-	I6 AK6
+research	designs/tools/load_transfer/episode.rs	I6 L12 AK6	-
+research	designs/tools/load_transfer/grip_limit.rs	AK6	-
+research	designs/tools/load_transfer/lib.rs	-	I6 AK6
+research	designs/tools/load_transfer/main.rs	-	I6 AK6
+research	designs/tools/load_transfer/math.rs	-	I6 AK6
+research	designs/tools/load_transfer/scene.rs	AK6	-
 research	designs/tools/load_transfer/search.rs	AK9	-
-research	designs/tools/load_transfer/studio.py	-	I6 Q4 AK6
-research	designs/tools/load_transfer/swivel_studio.py	-	I6 Q4 AK6
-research	designs/tools/load_transfer/tests.rs	-	I6 Q4 AK6
+research	designs/tools/load_transfer/studio.py	-	I6 AK6
+research	designs/tools/load_transfer/swivel_studio.py	-	I6 AK6
+research	designs/tools/load_transfer/tests.rs	-	I6 AK6
 research	designs/tools/luau_runner.cpp	SC3 SC8 SC9	-
 research	designs/tools/luau_vm/README.md	-	SC0 SC3 SC5
 research	designs/tools/luau_vm/host_checks.cpp	SC4	-
@@ -458,17 +458,17 @@ research	designs/tools/shade/README.md	-	LC12 LC13
 research	designs/tools/shade/check.rs	CG7	-
 research	designs/tools/sim_kernel_vm_alloc.rs	SC7 SC8	-
 research	designs/tools/sim_kernel_vm_v1.rs	SC7 SC10 SC11	-
-research	designs/tools/swivel/README.md	-	I8 Q12 AK9
-research	designs/tools/swivel/access.rs	-	I8 Q12 AK9
-research	designs/tools/swivel/check.rs	-	I8 Q12 AK9
-research	designs/tools/swivel/enclose.py	-	I8 Q12 AK9
-research	designs/tools/swivel/inn.rs	Q12	-
-research	designs/tools/swivel/oracle.rs	-	I8 Q12 AK9
-research	designs/tools/swivel/packed.rs	-	I8 Q12 AK9
-research	designs/tools/swivel/pulse.rs	-	I8 Q12 AK9
-research	designs/tools/swivel/reference.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/README.md	-	I8 AK9
+research	designs/tools/swivel/access.rs	-	I8 AK9
+research	designs/tools/swivel/check.rs	-	I8 AK9
+research	designs/tools/swivel/enclose.py	-	I8 AK9
+research	designs/tools/swivel/inn.rs	I8	-
+research	designs/tools/swivel/oracle.rs	-	I8 AK9
+research	designs/tools/swivel/packed.rs	-	I8 AK9
+research	designs/tools/swivel/pulse.rs	-	I8 AK9
+research	designs/tools/swivel/reference.rs	-	I8 AK9
 research	designs/tools/swivel/solve.rs	I8	-
-research	designs/tools/swivel/tests.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/tests.rs	-	I8 AK9
 research	designs/tools/test_m7_afternoon.py	WL3 WL10 LC8 LC17 LC9	-
 research	designs/tools/test_m7_age_transfer.py	WS3 WS4 WK0 PR3 IM5 IM6 MD3 NW2	-
 research	designs/tools/test_m7_agency.py	ED7 ST3 LC17	-
@@ -482,7 +482,7 @@ research	designs/tools/test_m7_chronicle_soak.py	IM3 LC4 LC10	-
 research	designs/tools/test_m7_commute.py	WS0 WS4 WK0 MD3 LC9	-
 research	designs/tools/test_m7_contact_field.py	D7 I18 I19 L8 L9 L10 L12 L31	-
 research	designs/tools/test_m7_daylight.py	AN6 HI4	-
-research	designs/tools/test_m7_deck_recovery.py	Q8 R3 M5 AK16 AK20	-
+research	designs/tools/test_m7_deck_recovery.py	R3 M5 AK16 AK20	-
 research	designs/tools/test_m7_editor.py	UX0 UX5 UX6 UX7 ED1 ED2 ED3 ED6 ST1 ST2 ST7	-
 research	designs/tools/test_m7_field_transport.py	FD0 FD1 FD6 IS8	-
 research	designs/tools/test_m7_film_precision.py	AN6 FM4 FM8 FM9 BI5	-
@@ -490,7 +490,7 @@ research	designs/tools/test_m7_fixation.py	O3 O5 AK4 AK7 AK15 AK18 AK20 CC3 CC6	
 control	designs/tools/test_m7_gait_search.py	AK12	-
 research	designs/tools/test_m7_gangway.py	WL2 WL10 WS4 LC8	-
 research	designs/tools/test_m7_garment.py	L2 L4 L15 L16 L17 L19 L21 L23	-
-control	designs/tools/test_m7_group_pose.py	Q2	-
+control	designs/tools/test_m7_group_pose.py	I20	-
 research	designs/tools/test_m7_holds.py	WL10 LC7 LC8	-
 research	designs/tools/test_m7_interior_light.py	WL13 VX4 HI1	-
 research	designs/tools/test_m7_jolt_v2.py	D0 D1 D2 D9 R0	-
@@ -498,7 +498,7 @@ research	designs/tools/test_m7_kernels.py	I20 ED4 ED7 SC5	-
 research	designs/tools/test_m7_life_time.py	WS1 IM4 IM6 SL1 SL2 SL7	-
 research	designs/tools/test_m7_light_readback.py	VX7 HI1	-
 research	designs/tools/test_m7_links.py	ED14	-
-research	designs/tools/test_m7_load_transfer.py	I6 I10 Q2 Q4 Q5 Q7 Q9 AK6 AK9 AK16 AK20 CC3 CC6 SO6	-
+research	designs/tools/test_m7_load_transfer.py	I6 I10 AK6 AK9 AK16 AK20 CC3 CC6 SO6	-
 research	designs/tools/test_m7_lobe.py	VX7	-
 research	designs/tools/test_m7_luau_hosts.py	SC0 SC4	-
 research	designs/tools/test_m7_luau_idl.py	SC0 ST8	-
@@ -523,7 +523,7 @@ research	designs/tools/test_m7_shade.py	CG7 SO2 SO7 OB3 IM2 IM6 LC12 LC13	-
 research	designs/tools/test_m7_shelf.py	OB1 LC13 LC16	-
 research	designs/tools/test_m7_silence.py	ED12 SC1 NW2 LC7 LC8 LC9	-
 research	designs/tools/test_m7_sim_kernel_vm.py	MD1 SC7 SC8 SC9 SC10 SC11 NW2	-
-research	designs/tools/test_m7_swivel.py	I8 Q12	-
+research	designs/tools/test_m7_swivel.py	I8	-
 control	designs/tools/test_m7_traversal_reach.py	M7 M8	-
 research	designs/tools/test_m7_valley_coverage.py	ST6 LC8 LC9	-
 research	designs/tools/test_m7_valley_event.py	SO1 SO7 WS1 OB6 PL1 SL1 SL7 GP6 LC8 LC16	-
@@ -581,9 +581,9 @@ research	designs/tools/valley/studio/kettle.css	-	ED7 LC11
 research	designs/tools/valley/studio/kettle.js	-	ED7 LC11
 research	designs/tools/valley/studio/lab.css	-	ED7 ST6 LC8
 research	designs/tools/valley/studio/lab.js	-	ED7 ST6 LC8
-research	designs/tools/valley/studio/load-data.js	-	Q4 ED7
-research	designs/tools/valley/studio/load.css	-	Q4 ED7
-research	designs/tools/valley/studio/load.js	-	Q4 ED7
+research	designs/tools/valley/studio/load-data.js	-	AK6 ED7
+research	designs/tools/valley/studio/load.css	-	AK6 ED7
+research	designs/tools/valley/studio/load.js	-	AK6 ED7
 research	designs/tools/valley/studio/optics.js	-	WL13 ED7 HI1
 research	designs/tools/valley/studio/shade.js	-	ED7 LC12 LC13
 research	designs/tools/valley/studio/swivel-data.js	-	I8 ED7

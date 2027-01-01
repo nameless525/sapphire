@@ -31,26 +31,13 @@ I17	0.5	0.0	0.0	-
 I18	3.0	3.5	2.0	Integrate ordered Bernstein subdivision across moving blockers, testing the shared split limit, missed tangency, earliest ties and uncertain clearance.
 I19	3.0	1.0	1.0	Apply shared sweep bounds to each stretching link before transform collapse and verify coverage under local rotation and transverse travel.
 I20	3.0	2.5	3.5	Extend the recorder with control identities and comparison checks, audit 108 rows across eight suites and rerun integrated device budgets.
-Q0	0.5	0.0	0.0	-
-Q1	3.5	0.0	0.0	-
-Q2	3.0	0.5	1.0	Separate carrier movement from crossing updates and compare phase, commands and random state across split frames and empty redraws.
-Q3	3.0	0.0	0.0	-
-Q4	3.0	3.5	2.5	Bound writer storage, order event retirement and isolate display work, then replay custody changes and grant loss across every restore cut.
-Q5	3.0	3.0	2.5	Track zero-share dependencies and pressure reuse separately, then compare live contested replay with direct checks around the friction threshold.
-Q6	3.0	0.0	0.0	-
-Q7	3.0	1.5	1.5	Stage staggered closure and cancellation on one shared timeline, verifying rim clearance and load release before the socket changes.
-Q8	3.0	3.0	2.0	Implement bounded support masks with ramp carry and direct fallback, comparing packed and streamed costs across binding and block changes.
-Q9	3.0	1.5	1.0	Extend admission to concurrent emissions and retained witness costs, then verify mobile overflow leaves the cast and supports untouched.
-Q10	3.0	0.0	0.0	-
-Q11	0.5	0.0	0.0	-
-Q12	0.5	0.5	1.0	Refresh reactions after elbow adjustment and compare breath phase and arm poses through dry and cancelled catch-up runs.
-Q13	3.0	0.0	0.0	-
-Q14	0.5	0.0	0.0	-
-Q15	0.5	0.0	0.0	-
-Q16	0.5	0.0	0.0	-
-Q17	3.0	0.0	0.0	-
-Q18	0.5	0.0	0.0	-
-Q19	3.0	0.0	0.0	-
+Q1	1.0	0.0	0.0	-
+Q4	4.0	0.0	0.0	-
+Q5	2.0	0.0	0.0	-
+Q7	2.5	0.0	0.0	-
+Q8	2.0	0.0	0.0	-
+Q9	3.5	0.0	0.0	-
+Q17	1.5	0.0	0.0	-
 Q20	0.5	0.0	0.0	-
 Q21	3.0	3.5	2.5	Aggregate impulses before cooldown, rescan overflow and advance silent speech cursors, then test reversed storms, clock wrap and starvation recovery.
 Q22	3.0	4.5	3.0	Sweep every blocker provider, cache exposure queries and revalidate the final view under the eight-call limit through overflow and eye occlusion.
@@ -109,7 +96,7 @@ O0	0.5	0.0	0.0	-
 O1	0.5	0.5	1.0	Isolate the two legacy layouts during migration and trace combined cover and snow buffers through rebinding and final frame fences.
 O2	6.5	2.5	1.5	Separate fade and spring lanes, bound decay and replay dense ticks on divergence, checking scalar parity at crossings and sleep thresholds.
 O3	3.0	2.5	1.5	Solve shared binocular fixation through decoded corrections and keyed zeros, then distinguish the rounded preview from the feasible depth interval.
-O4	3.0	0.0	0.0	-
+O4	4.5	0.0	0.0	-
 O5	3.0	0.5	1.0	Apply the shared fixation check after facial projection and inspect every released view for opposite-edge and partial occlusion failures.
 O6	3.0	0.0	0.0	-
 O7	3.0	0.0	0.0	-
@@ -342,7 +329,7 @@ SC10	6.0	1.0	1.5	Extend existing cross-ISA runs with sparse cancellations and or
 SC11	4.5	1.0	1.5	Route parallel effects through the shared display guard and compare alternating regions, register costs and mobile timing with serial execution.
 CB0	2.5	0.0	0.0	-
 CB1	5.5	1.5	1.5	Bind hit selection to the published scene revision and compare full-scan retries against near-tangent sweeps and reversed changed-cell queries.
-CB2	5.0	0.0	0.0	-
+CB2	5.5	0.0	0.0	-
 CB3	5.0	0.0	0.0	-
 CB4	3.5	0.0	0.0	-
 CB5	4.5	0.0	0.0	-

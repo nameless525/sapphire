@@ -2435,12 +2435,17 @@ impl Scene {
     ) -> Result<RagdollDriver, String> {
         let kind = lookdev::character_kind(content)?;
         let none = || format!("playable kind {kind} cooked no ragdoll or no body profile");
-        let ground = bed.world();
         let driver = content.ragdoll_of(kind, pose)?.ok_or_else(none)?;
-        let height = IkGround::stand(&ground, 0.0, 0.0);
-        self.stand_on(&ground);
-        self.set_demo_ground(block, bed.blocks(), height);
+        self.stand_bed(bed, block);
         Ok(driver)
+    }
+
+    /// Stands the look-dev character on `bed`, its blocks drawn with `block` where IK's go: what a graph's script asks for
+    /// ([`GraphScript::bed`](crate::anim_graph::GraphScript::bed)).
+    pub fn stand_bed(&mut self, bed: RagdollBed, block: MeshHandle) {
+        let ground = bed.world();
+        self.stand_on(&ground);
+        self.set_demo_ground(block, bed.blocks(), IkGround::stand(&ground, 0.0, 0.0));
     }
 
     fn set_demo_ground(&mut self, block: MeshHandle, places: Vec<Mat4>, height: f32) {

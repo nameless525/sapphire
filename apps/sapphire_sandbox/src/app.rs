@@ -362,6 +362,9 @@ impl App for SandboxApp {
                 }
                 scene.set_powered_reactions(!options.powered_reactions_off);
                 set_motion_tier(&mut scene, quality.active().id, &options);
+                if let (Some(bed), Some(block)) = (script.bed(), renderer.ik_block) {
+                    scene.stand_bed(bed, block);
+                }
                 if script.has_partner() {
                     scene
                         .stand_partner(&content, playable.kind, options.springs != Some(false))
@@ -1834,8 +1837,10 @@ pub(crate) fn create_renderer(
             })
             .transpose()?;
         let stage = options.stage.map(|_| content.studio_meshes(&mut renderer)).transpose()?;
-        // IK's blocks, or a ragdoll's bed's (M6 A10).
-        let ik_block = (options.ik.is_some() && options.arena.is_none() || options.ragdoll_drop.is_some())
+        // IK's blocks, or a bed's: a ragdoll's (M6 A10), or what a script stands against.
+        let has_bed =
+            options.ragdoll_drop.is_some() || options.graph.is_some_and(|script| script.bed().is_some());
+        let ik_block = (options.ik.is_some() && options.arena.is_none() || has_bed)
             .then(|| studio::upload_block(&mut renderer))
             .transpose()?;
         let sky = content.sky_material(&mut renderer, gpu)?;

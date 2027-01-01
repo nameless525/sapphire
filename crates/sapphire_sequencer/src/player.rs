@@ -629,6 +629,8 @@ pub fn shake_roll(rotation: Quat) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::slice::from_ref;
+
     use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
     use sapphire_timeline::TimelineDocument;
 
@@ -1031,13 +1033,13 @@ mod tests {
         let shake = (Name::new("handshake"), vec![porter, guest]);
         let shoulder = (Name::new("hand_on_shoulder"), vec![guest, child]);
         assert_eq!(wanted(&at(0.9)), []);
-        assert_eq!(wanted(&at(1.0)), [shake.clone()], "from its `from` on");
+        assert_eq!(wanted(&at(1.0)), from_ref(&shake), "from its `from` on");
         assert_eq!(
             wanted(&at(2.5)),
             [shake.clone(), shoulder.clone()],
             "two at once, in the document's order"
         );
-        assert_eq!(wanted(&at(3.0)), [shoulder.clone()], "until its `to`");
+        assert_eq!(wanted(&at(3.0)), from_ref(&shoulder), "until its `to`");
         assert_eq!(wanted(&at(4.5)), [shoulder, shake]);
         assert_eq!(wanted(&at(5.0)), []);
         let mut skipped = at(2.5);

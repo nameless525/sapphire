@@ -151,6 +151,21 @@ pub struct FaceCue {
     pub since: f32,
 }
 
+/// A hold that's wanted at the playhead (M7 Q1): which of the book's, and who takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldCue<'a> {
+    /// Its name in the book of holds.
+    pub hold: Name,
+    who: &'a [u64],
+}
+
+impl<'a> HoldCue<'a> {
+    /// The roles that take it, in the order the book lists its people.
+    pub fn who(self) -> impl ExactSizeIterator<Item = Name> + 'a {
+        self.who.iter().map(|role| Name::from_u64(*role))
+    }
+}
+
 /// A cue the playhead reached since the last advance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FiredCue {
@@ -471,6 +486,18 @@ impl TimelinePlayer {
         CharacterCue { row, serial, position_ticks, placed, face, look, curves, face_clip }
     }
 
+    /// The holds wanted at the playhead, in the document's order, which is the one to ask for them in: each from its
+    /// `from` until just before its `to`. None once it's over, so all are let go.
+    pub fn holds(&self) -> impl Iterator<Item = HoldCue<'_>> {
+        let holds = match self.state {
+            Playing::Yes => &self.timeline.presentation.holds[..],
+            Playing::Finished | Playing::Skipped => &[],
+        };
+        let begun = holds.partition_point(|span| span.from <= self.playhead);
+        let on = holds[..begun].iter().filter(|span| self.playhead < span.to);
+        on.map(|span| HoldCue { hold: Name::from_u64(span.hold), who: &span.who })
+    }
+
     /// The cues the last advance reached. Each frame's are gone at the next, and a skip fires none.
     pub fn fired(&self) -> impl ExactSizeIterator<Item = FiredCue> + '_ {
         let cues: &[CookedCue] = &self.timeline.presentation.cues[self.fired_from..self.next_cue];
@@ -641,6 +668,7 @@ mod tests {
 
     const CUTSCENE: &str = include_str!("../../sapphire_timeline/test_content/cutscene.timeline.ron");
     const CINEMATIC: &str = include_str!("../../sapphire_timeline/test_content/cinematic.timeline.ron");
+    const HOLDS: &str = include_str!("../../sapphire_timeline/test_content/holds.timeline.ron");
     const DT: f32 = 1.0 / 60.0;
 
     fn timeline(text: &str) -> Arc<Timeline> {
@@ -987,6 +1015,44 @@ mod tests {
         assert_eq!(cue(2.0).face.unwrap().expression, Name::new("relaxed"), "and the step holds' face");
     }
 
+    /// M7 Q1: what's wanted at the playhead is the holds on there, each with its people in the book's order, and
+    /// nothing once the timeline is over.
+    #[test]
+    fn holds_are_wanted_from_when_they_begin_until_they_end() {
+        let wanted = |player: &TimelinePlayer| {
+            player.holds().map(|cue| (cue.hold, cue.who().collect())).collect::<Vec<(_, Vec<_>)>>()
+        };
+        let at = |seconds| {
+            let mut player = TimelinePlayer::new(timeline(HOLDS), Origin::default());
+            player.advance(seconds, None);
+            player
+        };
+        let [porter, guest, child] = ["porter", "guest", "child"].map(Name::new);
+        let shake = (Name::new("handshake"), vec![porter, guest]);
+        let shoulder = (Name::new("hand_on_shoulder"), vec![guest, child]);
+        assert_eq!(wanted(&at(0.9)), []);
+        assert_eq!(wanted(&at(1.0)), [shake.clone()], "from its `from` on");
+        assert_eq!(
+            wanted(&at(2.5)),
+            [shake.clone(), shoulder.clone()],
+            "two at once, in the document's order"
+        );
+        assert_eq!(wanted(&at(3.0)), [shoulder.clone()], "until its `to`");
+        assert_eq!(wanted(&at(4.5)), [shoulder, shake]);
+        assert_eq!(wanted(&at(5.0)), []);
+        let mut skipped = at(2.5);
+        skipped.skip();
+        assert_eq!(wanted(&skipped), [], "a skip lets everybody go");
+        // One that's on up to the end is let go there.
+        let mut to_the_end = TimelineDocument::from_ron(HOLDS).unwrap();
+        to_the_end.holds[2].to = to_the_end.length;
+        let mut player = TimelinePlayer::new(Arc::new(to_the_end.cook().unwrap()), Origin::default());
+        player.advance(5.9, None);
+        assert_eq!(player.holds().count(), 1);
+        player.advance(0.2, None);
+        assert_eq!((player.state(), player.holds().count()), (Playing::Finished, 0));
+    }
+
     /// M5 C5: a face key holds from its time on, with how long ago it was passed; a look moves between keys
     /// and is handed back by one that looks nowhere.
     #[test]
@@ -1104,6 +1170,7 @@ mod tests {
             return;
         }
         let mut player = player();
+        let mut held = TimelinePlayer::new(timeline(HOLDS), Origin::default());
         let hero = Name::new("hero");
         let mut post = PostParams::default();
         let mut sink = 0.0;
@@ -1115,6 +1182,8 @@ mod tests {
                 sink += player.subtitle().map_or(0.0, |line| line.key.len() as f32);
                 sink += player.character(hero).map_or(0.0, |cue| cue.position_ticks as f32);
                 sink += player.fired().map(|cue| cue.place.x).sum::<f32>();
+                held.advance(DT, None);
+                sink += held.holds().flat_map(HoldCue::who).count() as f32;
             }
         });
         assert!(sink.is_finite());

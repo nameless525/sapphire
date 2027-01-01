@@ -1,0 +1,323 @@
+//! The environment's surfaces near the eye (the `near` module, [`ViewData::solid_fade`]): what a view that fades them
+//! leaves out of a post, what it never does (a floor, a backdrop, and everything for a view that doesn't ask), and
+//! that a main pass testing `Equal` against the scene prepass's depth, which draws them through the opaque pipeline,
+//! draws every byte that one cutting them itself does. Run with
+//! `cargo test -p sapphire_render --test gpu render::near:: -- --ignored`.
+
+use sapphire_assets::material::{AlphaMode, EnvironmentMaterial, MaterialDocument};
+use sapphire_render::quality::TierTable;
+use sapphire_render::{DepthFade, MainDepth, PipelineInventory, RenderStats};
+
+use super::killed_fragments::derivatives_read_a_killed_fragment_whole;
+use super::*;
+
+const SIZE: (u32, u32) = (160, 120);
+const FADE: DepthFade = DepthFade { whole: 1.6, gone: 0.4 };
+const EYE: f32 = 1.5;
+
+/// A box `half` metres each way about the origin, of an environment material.
+fn solid(half: Vec3, alpha: AlphaMode) -> Mesh {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for axis in 0..3 {
+        for sign in [-1.0, 1.0] {
+            let [normal, a, b] = [0, 1, 2].map(|turn| Vec3::AXES[(axis + turn) % 3]);
+            let first = vertices.len() as u32;
+            for (s, t) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                vertices.push(Vertex {
+                    position: ((normal * sign + a * s + b * t) * half).to_array(),
+                    normal: (normal * sign).to_array(),
+                    outline_normal: (normal * sign).to_array(),
+                    uv: [0.5; 2],
+                    color: VERTEX_COLOR_NEUTRAL,
+                    flags: VertexFlags::NONE,
+                });
+            }
+            let quad = if sign > 0.0 { [0, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] };
+            indices.extend(quad.map(|index| first + index));
+        }
+    }
+    let document = EnvironmentMaterial { base_color: [0.9, 0.1, 0.05, 1.0], alpha, ..Default::default() };
+    let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
+    let material = Material::from_document(&document, &swizzles).expect("a valid material");
+    let submeshes = vec![Submesh { first_index: 0, index_count: indices.len() as u32, material: 0 }];
+    let slots = vec![MaterialSlot::embedded("solid", material)];
+    Mesh::from_vertices(&vertices, indices, submeshes, slots, PositionFormat::Unorm16)
+}
+
+/// Looking along −Z from `height` metres up, `pitch` radians down.
+fn camera(height: f32, pitch: f32) -> CameraData {
+    let eye = Vec3::Y * height;
+    let toward = Vec3::new(0.0, -pitch.sin(), -pitch.cos());
+    CameraData::look_at(eye, eye + toward, Vec3::Y, 0.9, SIZE.0 as f32 / SIZE.1 as f32, 0.05)
+}
+
+/// One renderer, and what its view says.
+struct Stage<'a> {
+    gpu: &'a GpuContext,
+    frames: Frames,
+    texture: wgpu::Texture,
+    view: ViewData,
+    /// Sent with the next packet only: instances that never fade, and ones that go.
+    unfading: Vec<u64>,
+    removed: Vec<u64>,
+}
+
+impl<'a> Stage<'a> {
+    fn new(gpu: &'a GpuContext, settings: RenderSettings) -> Self {
+        let frames = Frames::with_settings(gpu, FORMAT, settings).expect("a renderer");
+        let view = ViewData { solid_fade: FADE, ..ViewData::new(camera(EYE, 0.0)) };
+        Self {
+            gpu,
+            frames,
+            texture: target(gpu, FORMAT, SIZE),
+            view,
+            unfading: Vec::new(),
+            removed: Vec::new(),
+        }
+    }
+
+    fn upload(&mut self, half: Vec3, alpha: AlphaMode) -> MeshHandle {
+        upload(&mut self.frames.renderer, &solid(half, alpha))
+    }
+
+    /// The next frame's pixels, its packet changing `changed`.
+    fn frame(&mut self, changed: &[MeshInstance]) -> Vec<[u8; 4]> {
+        let packet = self.frames.packets.begin();
+        packet.views.push(self.view);
+        packet.sun = self.frames.sun;
+        packet.sky = self.frames.sky;
+        packet.ambient = self.frames.ambient;
+        packet.post = self.frames.post;
+        packet.instances.changed.extend_from_slice(changed);
+        packet.instances.removed.extend(self.removed.drain(..).map(InstanceId));
+        packet.instances.unfading.extend(self.unfading.drain(..).map(InstanceId));
+        let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        self.frames.renderer.prepare(self.gpu, self.frames.packets.current());
+        let view = self.texture.create_view(&Default::default());
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        self.frames.renderer.record(&mut graph, target).expect("a view and a target");
+        self.frames.graph.execute(self.gpu, graph).expect("a valid graph");
+        assert!(pollster::block_on(scope.pop()).is_none(), "no validation error");
+        read_back(self.gpu, &self.texture)
+    }
+
+    /// How much of the next frame is the red of a solid: a pixel it covers in part counts in part.
+    fn red(&mut self, changed: &[MeshInstance]) -> f32 {
+        let red = |[r, g, _, _]: [u8; 4]| (srgb_to_linear(r) - srgb_to_linear(g)).max(0.0);
+        self.frame(changed).into_iter().map(red).sum()
+    }
+
+    fn stats(&self) -> RenderStats {
+        self.frames.renderer.stats()
+    }
+}
+
+/// Each way a main pass draws: testing `Equal` against the prepass's depth, and with a depth of its own, one sample a
+/// pixel and four, as the phones' tiers draw. Temporal AA's history would hold what a test before drew.
+fn arms() -> [(&'static str, RenderSettings); 3] {
+    let plain = RenderSettings { msaa: Msaa::Off, ..RenderSettings::default() };
+    [
+        ("equal", RenderSettings { main_depth: MainDepth::FromPrepass, ..temporal() }),
+        ("own", plain),
+        ("msaa", RenderSettings { msaa: Msaa::X4, ..plain }),
+    ]
+}
+
+/// How often the scene's draws were listed, whole or in part.
+fn listed(stats: &RenderStats) -> u32 {
+    stats.draw_list_builds + stats.draw_list_patches
+}
+
+/// The first desktop tier's that can take the prepass's depth, which has temporal AA.
+fn temporal() -> RenderSettings {
+    let asks = |settings: &RenderSettings| {
+        RenderSettings { main_depth: MainDepth::FromPrepass, ..*settings }.main_depth_from_prepass()
+    };
+    let table = TierTable::shipped();
+    table.tiers().iter().map(|tier| tier.render_settings()).find(asks).expect("a desktop tier")
+}
+
+/// The next frames' red, past what temporal AA keeps of the frames before: the mean over its jitter's whole round, and
+/// taken from the same place in it each time.
+fn settled(stage: &mut Stage<'_>, changed: &[MeshInstance]) -> f32 {
+    const ROUND: usize = 16;
+    stage.view.cut = true;
+    let _ = stage.red(changed);
+    stage.view.cut = false;
+    let after: Vec<f32> = (1..3 * ROUND).map(|_| stage.red(&[])).collect();
+    after[after.len() - ROUND..].iter().sum::<f32>() / ROUND as f32
+}
+
+/// A post whole past 1.6 m, half gone half way, and gone at 0.4 m, in every kind of main pass, alpha-tested or not; and
+/// whole at every distance to a view that doesn't ask, and where it's a backdrop's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_post_fades_as_it_nears_the_eye() {
+    let gpu = gpu();
+    for (name, settings) in arms() {
+        for alpha in [AlphaMode::Opaque, AlphaMode::Mask { cutoff: 0.5 }] {
+            let mut stage = Stage::new(&gpu, settings);
+            let post = stage.upload(Vec3::new(0.05, 3.0, 0.005), alpha);
+            let at = |depth: f32| [instance(1, post, Mat4::from_translation(Vec3::new(0.0, EYE, -depth)))];
+            // The same post unfaded, for its share at each depth.
+            let share = |stage: &mut Stage<'_>, depth: f32| {
+                stage.view.solid_fade = DepthFade::NONE;
+                let whole = settled(stage, &at(depth));
+                assert!(whole > 100.0, "{name}: it shows, {whole}");
+                stage.view.solid_fade = FADE;
+                settled(stage, &[]) / whole
+            };
+            let [far, half, gone] = [1.7, 1.0, 0.38].map(|depth| share(&mut stage, depth));
+            eprintln!("near: {name} {alpha:?}: {far} at 1.7 m, {half} at 1.0 m, {gone} at 0.38 m");
+            assert!((far - 1.0).abs() < 0.01, "{name} {alpha:?}: whole past the fade, {far}");
+            assert!((half - 0.5).abs() < 0.08, "{name} {alpha:?}: half gone half way, {half}");
+            assert!(gone < 0.01, "{name} {alpha:?}: gone, {gone}");
+            let equal = alpha == AlphaMode::Opaque && name == "equal" && gpu.caps().depth32float_stencil8;
+            let expected = if equal { MainDepth::FromPrepass } else { MainDepth::Own };
+            assert_eq!(stage.stats().main_depth, expected, "{name} {alpha:?}");
+            // And a backdrop's stays.
+            stage.unfading.push(1);
+            let backdrop = share(&mut stage, 0.6);
+            assert!((backdrop - 1.0).abs() < 0.01, "{name} {alpha:?}: a backdrop never fades, {backdrop}");
+        }
+    }
+}
+
+/// A slab under the eye is a floor, and stays whole, up to 2 m above the feet of whom the camera follows; higher, it's
+/// the roof over them, and fades. A slab over the eye isn't a floor wherever they stand.
+#[test]
+#[ignore = "needs a GPU"]
+fn floors_stay_and_the_roof_over_a_hero_fades() {
+    let gpu = gpu();
+    for (name, settings) in arms() {
+        let mut stage = Stage::new(&gpu, settings);
+        let slab = stage.upload(Vec3::new(4.0, 0.05, 4.0), AlphaMode::Opaque);
+        // The eye a metre over the slab's top, or a metre under its foot.
+        let over = [instance(1, slab, Mat4::from_translation(Vec3::Y * 2.95))];
+        let mut share = |height: f32, pitch: f32, feet: Option<f32>| {
+            stage.view = ViewData { feet, ..ViewData::new(camera(height, pitch)) };
+            let whole = settled(&mut stage, &over);
+            stage.view.solid_fade = FADE;
+            settled(&mut stage, &[]) / whole
+        };
+        let (down, up) = (std::f32::consts::FRAC_PI_2 - 0.05, 0.05 - std::f32::consts::FRAC_PI_2);
+        let whole = |share: f32| (share - 1.0).abs() < 0.01;
+        let [own, terrace, nobody] = [Some(3.0), Some(1.01), None].map(|feet| share(4.0, down, feet));
+        assert!(whole(own), "{name}: the floor they stand on stays, {own}");
+        assert!(whole(terrace), "{name}: and one 1.99 m over their feet, {terrace}");
+        assert!(whole(nobody), "{name}: and one below the eye with nobody followed, {nobody}");
+        let roof = share(4.0, down, Some(0.99));
+        assert!(roof < 0.7, "{name}: a roof over their head fades, {roof}");
+        let ceiling = share(1.9, up, Some(0.0));
+        assert!(ceiling < 0.7, "{name}: and a ceiling over the eye, {ceiling}");
+    }
+}
+
+/// Posts in front of one another, a wall behind them and a floor, past an eye that walks and turns through them: the
+/// main pass that tests `Equal` keeps the opaque pipeline and the prepass's depth on every frame, and draws every byte
+/// that the one cutting them itself draws.
+#[test]
+#[ignore = "needs a GPU"]
+fn testing_equal_draws_what_cutting_in_the_main_pass_draws() {
+    let gpu = gpu();
+    if !gpu.caps().depth32float_stencil8 {
+        return;
+    }
+    let draw = |main_depth| {
+        let mut stage = Stage::new(&gpu, RenderSettings { main_depth, ..temporal() });
+        let post = stage.upload(Vec3::new(0.15, 3.0, 0.15), AlphaMode::Opaque);
+        let wall = stage.upload(Vec3::new(6.0, 3.0, 0.1), AlphaMode::Opaque);
+        let floor = stage.upload(Vec3::new(6.0, 0.1, 6.0), AlphaMode::Opaque);
+        let at = |id, mesh, x, y, z| instance(id, mesh, Mat4::from_translation(Vec3::new(x, y, z)));
+        let mut world = vec![at(1, wall, 0.0, 2.0, -4.0), at(2, floor, 0.0, -0.1, 0.0)];
+        world.extend((0..6).map(|n| at(3 + n, post, n as f32 * 0.3 - 0.8, 1.0, -0.5 - n as f32 * 0.35)));
+        (0..40)
+            .map(|frame| {
+                let eye = Vec3::new(frame as f32 * 0.04 - 0.8, EYE, 0.4 - frame as f32 * 0.03);
+                let turn = frame as f32 * 0.05 - 1.0;
+                let toward = Vec3::new(turn.sin(), -0.2, -turn.cos());
+                let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+                let camera = CameraData::look_at(eye, eye + toward, Vec3::Y, 0.9, aspect, 0.05);
+                stage.view = ViewData { solid_fade: FADE, feet: Some(0.0), ..ViewData::new(camera) };
+                // One goes while it's near.
+                stage.removed.extend((frame == 14).then_some(4));
+                let pixels = stage.frame(if frame == 0 { &world } else { &[] });
+                let stats = stage.stats();
+                assert_eq!(stats.main_depth, main_depth, "frame {frame}");
+                (pixels, stats)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (equal, own) = (draw(MainDepth::FromPrepass), draw(MainDepth::Own));
+    let moved = listed(&equal.last().expect("frames").1) - 1;
+    assert!(moved > 4, "instances came near and left on {moved} frames");
+    let differing = equal
+        .iter()
+        .zip(&own)
+        .map(|((equal, _), (own, _))| equal.iter().zip(own).filter(|(equal, own)| equal != own).count());
+    let differing: Vec<usize> = differing.collect();
+    eprintln!("near: pixels that differ, by frame: {differing:?}");
+    // Where a pixel's derivatives read a neighbour the depth test killed (`render::killed_fragments`), its color depends
+    // on which was, so there it's printed alone.
+    if derivatives_read_a_killed_fragment_whole(&gpu) {
+        assert!(differing.iter().all(|&count| count == 0), "{differing:?}");
+    }
+}
+
+/// A load that says its views fade solids builds all they draw through: the first post to come near builds nothing, and
+/// a still frame after it leaves the draw list as it is.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_declared_fade_builds_nothing_on_its_first_frame() {
+    let gpu = gpu();
+    for (name, settings) in arms() {
+        for declared in [true, false] {
+            let mut stage = Stage::new(&gpu, settings);
+            let post = stage.upload(Vec3::new(0.1, 3.0, 0.1), AlphaMode::Opaque);
+            let at = |depth: f32| [instance(1, post, Mat4::from_translation(Vec3::new(0.0, EYE, -depth)))];
+            let inventory = PipelineInventory { solid_fades: declared, ..PipelineInventory::default() };
+            stage.frames.renderer.prewarm(&inventory);
+            let _ = stage.frame(&at(5.0));
+            let far = stage.stats();
+            let _ = stage.frame(&at(1.0));
+            let near = stage.stats();
+            let built = near.pipelines.first_use_builds - far.pipelines.first_use_builds;
+            assert_eq!(built == 0, declared, "{name}: {built} built on the frame it came near");
+            assert_eq!(
+                near.environment_draws, far.environment_draws,
+                "{name}: an environment draw either way"
+            );
+            assert_eq!(listed(&near), listed(&far) + 1, "{name}: coming near lists it anew");
+            let _ = stage.frame(&[]);
+            assert_eq!(listed(&stage.stats()), listed(&near), "{name}: and then it's near");
+        }
+    }
+}
+
+/// A post just behind the eye, half faded were it in view, casts its whole shadow down the floor ahead.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_fades_casts_its_whole_shadow() {
+    let gpu = gpu();
+    let draw = |solid_fade, post: bool| {
+        let mut stage = Stage::new(&gpu, temporal());
+        stage.frames.sun.direction = Vec3::new(0.1, -1.0, -1.0).normalize();
+        stage.view = ViewData { solid_fade, feet: Some(0.0), ..ViewData::new(camera(EYE, 0.5)) };
+        let floor = stage.upload(Vec3::new(8.0, 0.1, 8.0), AlphaMode::Opaque);
+        let thin = stage.upload(Vec3::new(0.2, 2.0, 0.2), AlphaMode::Opaque);
+        let mut world = vec![instance(1, floor, Mat4::from_translation(Vec3::Y * -0.1))];
+        if post {
+            world.push(instance(2, thin, Mat4::from_translation(Vec3::new(0.0, 2.0, 0.9))));
+        }
+        let _ = stage.frame(&world);
+        (stage.frame(&[]), stage.stats().passes.shadows())
+    };
+    let (whole, cast) = draw(DepthFade::NONE, true);
+    let (faded, near) = draw(FADE, true);
+    let shaded =
+        whole.iter().zip(&draw(DepthFade::NONE, false).0).filter(|(with, bare)| with != bare).count();
+    assert!(shaded > 500, "its shadow shows at {shaded} pixels");
+    assert!(whole == faded, "the floor's the same");
+    assert_eq!(near, cast, "and the shadow passes draw the same");
+}

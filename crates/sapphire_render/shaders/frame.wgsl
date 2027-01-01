@@ -185,6 +185,10 @@ struct ViewUniforms {
     // `fog::GpuFogVolumes::seen`; see "Fog volumes" below): in the main view those its frustum doesn't leave out,
     // in every other view all of them. yzw: 0.
     fog_volumes: vec4<u32>,
+    // How the environment's surfaces fade near the eye (`solid_fade`), zero in every view but the main one. x: how far
+    // from the eye they're gone, in metres; y: 1 over how much farther they're whole, 0 for no fade; z: the height
+    // under which a floor below the eye stays whole; w: 0.
+    solids: vec4<f32>,
 }
 
 struct InstanceData {
@@ -202,6 +206,8 @@ struct InstanceData {
     // How far its character has dissolved (M5 L11; `CharacterDrive`): 0 whole. The prepasses'
     // masked pipelines read it as they read the fade.
     dissolve: f32,
+    // 1 for an instance that never fades near the eye (a zone's backdrop), 0 for every other.
+    unfading: u32,
 }
 
 // A character's light rig (M1 C2), resolved on the CPU for this frame
@@ -505,6 +511,41 @@ fn fade_sample_mask(covered: u32, threshold: f32, samples: u32) -> u32 {
 // agree on the character's pixels.
 fn faded_out(fade: f32, pixel: vec2<f32>, character: u32, samples: u32) -> bool {
     return fade_coverage(fade, fade_threshold(pixel, character), samples) == 0u;
+}
+
+// How much of the pixel at framebuffer position `at` what fades near the eye leaves out, 0 (none) to 1, by its depth
+// over `range`, a view's lanes (`DepthFade`): every pass draws it at that depth, so they all cut the same pixels. No
+// fade is exactly 0.
+fn depth_fade(at: vec4<f32>, range: vec2<f32>) -> f32 {
+    let depth = view.clip_from_view[3][2] / max(at.z, 1e-6);
+    let whole = smoothstep(0.0, 1.0, saturate((depth - range.x) * range.y));
+    return select(0.0, 1.0 - whole, range.y > 0.0);
+}
+
+// The upward facing (the face's normal's y) past which a surface is a floor to `solid_fade`.
+const SOLID_FLOOR_FACING: f32 = 0.7;
+
+// The same of a surface of the environment there, whose point `position` changes by `dx` and `dy` a pixel: 0 on a
+// floor, a face that looks up, lies below the eye and no higher than the view says floors stay whole at. By the face
+// and not the vertices' normals, which round edges off.
+fn solid_fade(at: vec4<f32>, position: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
+    let to_eye = view.position.xyz - position;
+    let across = cross(dx, dy);
+    // The side the eye sees.
+    let face = select(-across, across, dot(across, to_eye) > 0.0);
+    let floor_below = face.y > SOLID_FLOOR_FACING * length(face) && to_eye.y > 0.0 && position.y <= view.solids.z;
+    return select(depth_fade(at, view.solids.xy), 0.0, floor_below);
+}
+
+// The main pass's samples a pixel, as the view's narrowest line says them (`view.lines`).
+fn view_samples() -> u32 {
+    return u32(round(1.0 / view.lines.y));
+}
+
+// Whether what fades near the eye by `fade` covers none of those samples at `pixel`, so every pass leaves it out
+// (`faded_out`). It is all one pattern, whatever it's of, so a post before a wall opens the same holes in both.
+fn near_faded_out(fade: f32, pixel: vec2<f32>) -> bool {
+    return fade > 0.0 && faded_out(fade, pixel, 0u, view_samples());
 }
 
 // Whether the scene prepass has a velocity target (`pipelines::override_constant::VELOCITY`): only

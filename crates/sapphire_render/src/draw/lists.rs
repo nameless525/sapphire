@@ -120,7 +120,7 @@ pub(crate) struct Rank {
 /// The sorted groups' orders: per [`ViewKind`] that sorts, format and depth-writing variant, the
 /// positions of the variant's static commands in key order. Built with the draw list, so a frame
 /// that only moves instances sorts nothing.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Orders {
     sorted: [[[Vec<u32>; SORTED]; FORMATS]; ORDERS.len()],
     /// Largest group of a single mesh that can mix levels, per format and variant.
@@ -129,6 +129,17 @@ pub(crate) struct Orders {
     keys: Vec<(DrawKey, u32)>,
     /// Scratch for the ranks. Compaction needs only the order they gave the group.
     firsts: FirstRecords,
+}
+
+impl Default for Orders {
+    fn default() -> Self {
+        Self {
+            sorted: std::array::from_fn(|_| std::array::from_fn(|_| std::array::from_fn(|_| Vec::new()))),
+            largest: [[0; SORTED]; FORMATS],
+            keys: Vec::new(),
+            firsts: FirstRecords::default(),
+        }
+    }
 }
 
 impl Orders {
@@ -377,7 +388,7 @@ impl ViewKind {
 /// Whether the views that write colour sort `variant`'s static surfaces ([`ViewKind::key`]): the
 /// world's, the environment's and foliage's, opaque and cut out.
 pub(crate) fn sorts_in_colour(variant: SurfaceVariant) -> bool {
-    matches!(variant.shading, Shading::Environment | Shading::Foliage)
+    (variant.is_environment() || variant.shading == Shading::Foliage)
         && SurfaceVariant::DEPTH_WRITING.contains(&variant)
 }
 

@@ -29,6 +29,7 @@ mod killed_fragments;
 mod level_switches;
 mod levels;
 mod lost_frames;
+mod near;
 mod one_prepass;
 mod runs;
 mod scale_views;

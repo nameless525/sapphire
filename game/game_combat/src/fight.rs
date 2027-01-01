@@ -43,7 +43,7 @@ use sapphire_moves::Enemy;
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterDetail, EffectScale, Focus, FoliageFade, MeshHandle, PipelineInventory, PostParams, Renderer,
+    CharacterDetail, DepthFade, EffectScale, Focus, MeshHandle, PipelineInventory, PostParams, Renderer,
     UiDrawList, VfxFrame,
 };
 use sapphire_rhi::GpuContext;
@@ -121,7 +121,7 @@ pub const FIGHTER_FADE: ProximityFade = ProximityFade { start: 2.0, end: 0.5 };
 /// before the eye, gone a metre and a half before it. One of the ward's leaf cards is up to 0.75 m across and covers a
 /// quarter of a 10° field from about four metres in, so a crown the eye passes through flashes with every leaf (WCAG
 /// 2.3.1) and hides the fight. From 2 m to 0.5 m stopped the flashes but left the fight behind the leaves.
-pub const FOLIAGE_FADE: FoliageFade = FoliageFade { whole: 4.0, gone: 1.5 };
+pub const FOLIAGE_FADE: DepthFade = DepthFade { whole: 4.0, gone: 1.5 };
 
 /// What the arena (`--arena`) stands on and how it's framed, around what the look-dev stage draws,
 /// and the enemy who fights there.

@@ -61,8 +61,8 @@ use sapphire_assets::rig::ExpressionBinds;
 
 use crate::beams::Beam;
 use crate::fog::Underwater;
-use crate::foliage::FoliageFade;
 use crate::froxels::FroxelAir;
+use crate::near::DepthFade;
 use crate::precipitation::PrecipitationFrame;
 use crate::water::RingEvent;
 use crate::{MaterialHandle, MeshHandle, ProbeKeys};
@@ -542,14 +542,21 @@ pub struct ViewData {
     /// as unmoved. Set it for the first frame of the new shot only: if that frame is lost before
     /// its passes run, the cut applies to the next one that runs.
     pub cut: bool,
-    /// How foliage near this camera fades: [`FoliageFade::NONE`] unless whoever moves the camera says.
-    pub foliage_fade: FoliageFade,
+    /// How alpha-tested foliage near this camera fades: [`DepthFade::NONE`] unless whoever moves the camera says.
+    /// Opaque foliage (trunks, solid canopies) never does.
+    pub foliage_fade: DepthFade,
+    /// How the environment's surfaces near this camera fade (the `near` module), likewise. Floors and the instances
+    /// of [`InstanceDeltas::unfading`] never do.
+    pub solid_fade: DepthFade,
+    /// The height in the world of the feet of whom this camera follows, which says what floors are theirs; `None`
+    /// where it follows nobody.
+    pub feet: Option<f32>,
 }
 
 impl ViewData {
     /// A view from `camera` that continues the last frame's.
     pub fn new(camera: CameraData) -> Self {
-        Self { camera, cut: false, foliage_fade: FoliageFade::NONE }
+        Self { camera, cut: false, foliage_fade: DepthFade::NONE, solid_fade: DepthFade::NONE, feet: None }
     }
 }
 
@@ -657,20 +664,28 @@ pub struct InstanceDeltas {
     /// and held until it is removed or named again. IDs the renderer doesn't draw are ignored; an instance never
     /// named here casts into every cascade.
     pub reaches: Vec<(InstanceId, CasterReach)>,
+    /// Instances that never fade near the eye ([`ViewData::solid_fade`]), as a zone's backdrop doesn't, sent with the
+    /// instance or after it and held until it is removed. IDs the renderer doesn't draw are ignored.
+    pub unfading: Vec<InstanceId>,
 }
 
 impl InstanceDeltas {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.removed.is_empty() && self.cells.is_empty() && self.reaches.is_empty()
+        self.changed.is_empty()
+            && self.removed.is_empty()
+            && self.cells.is_empty()
+            && self.reaches.is_empty()
+            && self.unfading.is_empty()
     }
 
     /// Empties every list, keeping their capacity: a packet begun again carries none of the last frame's.
     pub fn clear(&mut self) {
-        let Self { changed, removed, cells, reaches } = self;
+        let Self { changed, removed, cells, reaches, unfading } = self;
         changed.clear();
         removed.clear();
         cells.clear();
         reaches.clear();
+        unfading.clear();
     }
 }
 

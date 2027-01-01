@@ -325,7 +325,9 @@
 //!   (opaque, the masked alpha-tested ones and the two-sided ones), the environment's opaque ones, foliage
 //!   (displaced by the same wind, cut out alike), the foliage field's plants and impostor trees (M6 W28a: the
 //!   field's `Equal` twins of its surfaces and their weathered twins, and the impostor's, whose prepass piece cuts
-//!   each card as the main pass does) and the hulls (plain and masked). Decals, eyes through
+//!   each card as the main pass does) and the hulls (plain and masked). An opaque environment surface that fades near
+//!   the eye keeps its twin though the prepass cuts it (the `near` module): a pixel left out holds another surface's
+//!   depth. Decals, eyes through
 //!   hair, the sky, transparent surfaces, eye layers, fog cards and effects never wrote depth, so the pass
 //!   writes none.
 //! - **Ties:** under `Greater` the first fragment at a pixel's depth kept it; under `Equal` every tied
@@ -1025,6 +1027,7 @@ mod measure;
 mod memory_ledger;
 mod mesh_pool;
 mod mip_streaming;
+mod near;
 mod outlines;
 mod overlays;
 mod raise_staging;
@@ -1081,7 +1084,7 @@ pub use fog::{
     BeamFogVolumes, FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings, FogVolumeSkip,
     LateFogVolumes, MAX_UNDERWATER_DENSITY, Underwater, WATERLINE_BAND,
 };
-pub use foliage::{FoliageFade, FoliageSettings, FoliageWeather, FoliageWeatherStats, LocalAir};
+pub use foliage::{FoliageSettings, FoliageWeather, FoliageWeatherStats, LocalAir};
 pub use foliage_field::{
     FieldChunk, FieldError, FieldImpostor, FieldInstance, FieldKind, FieldPreview, FieldSettings, FieldStats,
     FieldVertex,
@@ -1108,6 +1111,7 @@ pub use measure::{
 };
 pub use memory_ledger::{LEDGER_ROWS, LedgerRow, MemoryLedger};
 pub use mesh_pool::{MeshHandle, MeshPoolStats, VariantSlot};
+pub use near::DepthFade;
 pub use pipeline_builds::{
     BuiltPipeline, FirstUseBuild, FirstUseReport, LOAD_CONSTANTS, PipelineFamily, PipelineInventory,
     PipelineStats, PipelineWarmup, WarmUpBuilds, built_twice, label_pipelines_by_key, warm_up_builds,

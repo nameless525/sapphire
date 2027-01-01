@@ -6,9 +6,9 @@ use glam::{Mat3, Mat4, Vec2, Vec3};
 use sapphire_assets::material;
 
 use crate::fog::{GpuFog, GpuFogVolumes, GpuUnderwater};
-use crate::foliage::FoliageFade;
 use crate::lights::LightUniforms;
 use crate::lights::capsule_bins::UNBINNED_CAPSULES;
+use crate::near::DepthFade;
 use crate::{CameraData, FramePacket};
 
 /// Per-frame constants (WGSL `FrameUniforms`, group 0).
@@ -203,7 +203,7 @@ pub(crate) struct ViewUniforms {
     /// sixteenth under temporal AA, 0 without and in every other view. y: 1 in a shadow cascade
     /// past the first, where the foliage field's casters drop leaf flutter (M6 G3,
     /// [`Self::without_flutter`]); 0 in every other view. zw: how foliage fades near the eye
-    /// ([`FoliageFade`]): 0, not at all, in every view but the main one.
+    /// ([`DepthFade`]): 0, not at all, in every view but the main one.
     pub dither: [f32; 4],
     /// What keeps outlines whole below render scale 1 (M4 T6, `whole_line` in outline.wgsl):
     /// x, the output's height over this target's (1 at scale 1, and in every view but the main
@@ -214,6 +214,10 @@ pub(crate) struct ViewUniforms {
     /// [`GpuFogVolumes::seen`]): every one ([`ALL_FOG_VOLUMES`]) but in the main view, which takes those its
     /// frustum leaves in ([`Self::seeing_fog_volumes`]). yzw: 0.
     pub fog_volumes: [u32; 4],
+    /// How the environment's surfaces fade near the eye (the `near` module). xy: the fade's lanes
+    /// ([`DepthFade::lanes`]), 0, not at all, in every view but the main one; z: the height under which a floor below
+    /// the eye stays whole. w: 0.
+    pub solids: [f32; 4],
 }
 
 /// Every fog volume's bit, as a view that leaves none out has them (M6 W28b; `FOG_EVERY_VOLUME` in `frame.wgsl`).
@@ -246,6 +250,7 @@ impl ViewUniforms {
             dither: [0.0; 4],
             lines: [1.0, 1.0, width.recip(), height.recip()],
             fog_volumes: [ALL_FOG_VOLUMES, 0, 0, 0],
+            solids: [0.0; 4],
         }
     }
 
@@ -255,9 +260,15 @@ impl ViewUniforms {
     }
 
     /// The view with foliage near its eye fading by `fade`.
-    pub(crate) fn with_foliage_fade(self, fade: FoliageFade) -> Self {
+    pub(crate) fn with_foliage_fade(self, fade: DepthFade) -> Self {
         let [gone, per_metre] = fade.lanes();
         Self { dither: [self.dither[0], self.dither[1], gone, per_metre], ..self }
+    }
+
+    /// The view with the environment's surfaces near its eye fading by `fade`, but for floors under `floor`.
+    pub(crate) fn with_solid_fade(self, fade: DepthFade, floor: f32) -> Self {
+        let [gone, per_metre] = fade.lanes();
+        Self { solids: [gone, per_metre, floor, 0.0], ..self }
     }
 
     /// The view as a shadow cascade's past the first (M6 G3): field plants cast without leaf flutter
@@ -330,8 +341,10 @@ pub(crate) struct InstanceData {
     ///
     /// [`MaterialDrive::dissolved`]: crate::MaterialDrive::dissolved
     pub dissolve: f32,
-    /// Pads the struct to WGSL's 16-byte storage alignment.
-    pub padding: u32,
+    /// 1 for an instance that never fades near the eye ([`InstanceDeltas::unfading`]), 0 for every other.
+    ///
+    /// [`InstanceDeltas::unfading`]: crate::InstanceDeltas::unfading
+    pub unfading: u32,
 }
 
 impl InstanceData {

@@ -370,7 +370,7 @@ pub const WIREFRAME_TONES: [(&str, [f32; 3]); 4] = [
 /// [`WIREFRAME_TONES`] + 1 (0 is no line).
 fn wireframe_tag(shading: Shading) -> u32 {
     match shading {
-        Shading::Environment => 1,
+        Shading::Environment | Shading::EnvironmentNear => 1,
         Shading::Foliage => 2,
         Shading::FogCard => 3,
         Shading::Character(_) => 4,

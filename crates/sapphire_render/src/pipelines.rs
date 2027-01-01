@@ -598,6 +598,9 @@ pub(crate) enum Shading {
     Character(Part),
     /// The environment shader (`environment.wgsl`, M1 W4).
     Environment,
+    /// The environment shader again, for the opaque surfaces near the eye ([`SurfaceVariant::NEAR`], the `near`
+    /// module): opaque alone.
+    EnvironmentNear,
     /// The foliage shader (`foliage.wgsl`, M1 W6).
     Foliage,
     /// Fog cards (`fog_card.wgsl`, M1 W3): transparent alone.
@@ -614,7 +617,7 @@ impl Shading {
     pub(crate) fn family(self) -> MaterialFamily {
         match self {
             Self::Character(_) => MaterialFamily::AnimeCharacter,
-            Self::Environment => MaterialFamily::Environment,
+            Self::Environment | Self::EnvironmentNear => MaterialFamily::Environment,
             Self::Foliage => MaterialFamily::Foliage,
             Self::FogCard => MaterialFamily::FogCard,
         }
@@ -640,8 +643,9 @@ impl Shading {
 /// whether both faces draw. For anime characters these are the permutation bits that change the
 /// shader or its render state today (see [`Permutation`]);
 /// environment and foliage materials vary by their coverage alone, foliage is never transparent
-/// (its variant of that coverage has no draws and no pipeline), and fog cards are always
-/// transparent. Outline hulls depend on the coverage alone, and only anime characters draw them.
+/// (its variant of that coverage has no draws and no pipeline), the environment's near surfaces are
+/// opaque alone (likewise), and fog cards are always transparent. Outline hulls depend on the
+/// coverage alone, and only anime characters draw them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SurfaceVariant {
     pub coverage: Coverage,
@@ -667,11 +671,11 @@ impl SurfaceVariant {
 
     /// The surfaces of one coverage, in drawing order: the anime characters' parts, then those
     /// with the layers (but eyes, which always have them), then the same on both sides (M1 C8),
-    /// then the world (the environment, then foliage), whose pixels behind them depth then
-    /// rejects. Foliage is never transparent: its variant of that coverage has no draws and no
-    /// pipeline. Fog cards are transparent alone. Each entry is the shading, the layers and the
-    /// sides.
-    const PER_COVERAGE: [(Shading, bool, bool); 16] = [
+    /// then the world (the environment, its surfaces near the eye, then foliage), whose pixels
+    /// behind them depth then rejects. Foliage is never transparent, and the near surfaces are
+    /// opaque alone: their variants of the other coverages have no draws and no pipeline. Fog cards
+    /// are transparent alone. Each entry is the shading, the layers and the sides.
+    const PER_COVERAGE: [(Shading, bool, bool); 17] = [
         (Shading::Character(Part::Body), false, false),
         (Shading::Character(Part::Face), false, false),
         (Shading::Character(Part::Hair), false, false),
@@ -687,6 +691,7 @@ impl SurfaceVariant {
         (Shading::Character(Part::Face), true, true),
         (Shading::Character(Part::Hair), true, true),
         (Shading::Environment, false, false),
+        (Shading::EnvironmentNear, false, false),
         (Shading::Foliage, false, false),
     ];
     /// The anime character variants of one coverage and one side: [`Self::PER_COVERAGE`]'s first
@@ -695,8 +700,8 @@ impl SurfaceVariant {
     /// The anime character variants of a coverage, both sides: [`Self::PER_COVERAGE`]'s first.
     const CHARACTER_KINDS: usize = 2 * Self::CHARACTER_PARTS;
     /// Every variant, in drawing order: by coverage, then shading, and fog cards last.
-    pub(crate) const ALL: [Self; 49] = {
-        let mut all = [Self::FOG_CARD; 49];
+    pub(crate) const ALL: [Self; 52] = {
+        let mut all = [Self::FOG_CARD; 52];
         let coverages = [Coverage::Opaque, Coverage::AlphaTest, Coverage::Transparent];
         let per = Self::PER_COVERAGE.len();
         let mut index = 0;
@@ -708,8 +713,8 @@ impl SurfaceVariant {
         all
     };
     /// The variants that write depth: drawn first, and into the prepasses and shadow maps.
-    pub(crate) const DEPTH_WRITING: [Self; 32] = {
-        let mut variants = [Self::OPAQUE; 32];
+    pub(crate) const DEPTH_WRITING: [Self; 34] = {
+        let mut variants = [Self::OPAQUE; 34];
         let mut index = 0;
         while index < variants.len() {
             variants[index] = Self::ALL[index];
@@ -721,8 +726,8 @@ impl SurfaceVariant {
     /// every family's but foliage's, whose own pipelines displace by the wind and cut alpha-tested
     /// cards out ([`Self::FOLIAGE`]). The shared casters cull nothing, so they draw two-sided
     /// surfaces as they are.
-    pub(crate) const SHARED_DEPTH: [Self; 30] = {
-        let mut variants = [Self::OPAQUE; 30];
+    pub(crate) const SHARED_DEPTH: [Self; 32] = {
+        let mut variants = [Self::OPAQUE; 32];
         let (mut from, mut to) = (0, 0);
         while from < Self::DEPTH_WRITING.len() {
             if !matches!(Self::DEPTH_WRITING[from].shading, Shading::Foliage) {
@@ -794,7 +799,8 @@ impl SurfaceVariant {
     /// The variants the scene prepass draws through its plain pipeline: [`Self::SHARED_DEPTH`]
     /// but the alpha-tested anime character variants, which it draws masked (M1 C7), the
     /// two-sided ones, which it draws without culling (M1 C8), and the environment's alpha-tested
-    /// one, which it draws cut through its own (M6 Z3, [`Self::ENVIRONMENT_ALPHA_TEST`]).
+    /// one and near ones, which it draws cut through their own (M6 Z3, [`Self::ENVIRONMENT_ALPHA_TEST`];
+    /// [`Self::NEAR_SCENE_PREPASS`]).
     pub(crate) const UNMASKED_SHARED_DEPTH: [Self; 8] = {
         let mut variants = [Self::OPAQUE; 8];
         let (mut from, mut to) = (0, 0);
@@ -803,7 +809,8 @@ impl SurfaceVariant {
             let character = matches!(variant.shading, Shading::Character(_));
             let masked = character && (matches!(variant.coverage, Coverage::AlphaTest) || variant.two_sided);
             let environment_cut = matches!(variant.shading, Shading::Environment)
-                && matches!(variant.coverage, Coverage::AlphaTest);
+                && matches!(variant.coverage, Coverage::AlphaTest)
+                || matches!(variant.shading, Shading::EnvironmentNear);
             if !masked && !environment_cut {
                 variants[to] = variant;
                 to += 1;
@@ -864,8 +871,8 @@ impl SurfaceVariant {
     /// The surfaces' variants blended over the frame after the sky (foliage's and the two-sided
     /// characters' never have draws); fog cards ([`Self::FOG_CARD`]) blend after them, sorted
     /// back to front.
-    pub(crate) const TRANSPARENT: [Self; 16] = {
-        let mut variants = [Self::OPAQUE; 16];
+    pub(crate) const TRANSPARENT: [Self; 17] = {
+        let mut variants = [Self::OPAQUE; 17];
         let mut index = 0;
         while index < variants.len() {
             variants[index] = Self::ALL[Self::DEPTH_WRITING.len() + index];
@@ -883,6 +890,19 @@ impl SurfaceVariant {
         layers: false,
         two_sided: false,
     };
+    /// The environment's opaque surfaces of an instance near the eye, where the view fades them (the `near`
+    /// module): the draw list routes them here. The scene prepass cuts them through a pipeline of their own, and
+    /// the main pass draws them through another variant's ([`Self::drawn_through`]).
+    pub(crate) const NEAR: Self = Self {
+        coverage: Coverage::Opaque,
+        shading: Shading::EnvironmentNear,
+        layers: false,
+        two_sided: false,
+    };
+    /// What the scene prepass draws through the near surfaces' pipeline: [`Self::NEAR`], and the alpha-tested one
+    /// that never has draws, so that every variant is in one of that pass's sets.
+    pub(crate) const NEAR_SCENE_PREPASS: [Self; 2] =
+        [Self::NEAR, Self::NEAR.with_coverage(Coverage::AlphaTest)];
     /// Fog cards (M1 W3).
     pub(crate) const FOG_CARD: Self =
         Self { coverage: Coverage::Transparent, shading: Shading::FogCard, layers: false, two_sided: false };
@@ -925,6 +945,32 @@ impl SurfaceVariant {
     /// [`Self::ENVIRONMENT_ALPHA_TEST`].
     pub(crate) fn shares_prepass_depth(self) -> bool {
         self != Self::ENVIRONMENT_ALPHA_TEST && Self::DEPTH_WRITING.contains(&self)
+    }
+
+    /// The variant whose main pass pipeline for `depth` draws this one: itself, but for [`Self::NEAR`]. Testing
+    /// `Equal` against the scene prepass's depth, which left the pixels near the eye out, that one draws through the
+    /// opaque environment's, which discards nothing; with the pass's own depth, through the alpha-tested one's,
+    /// which cuts them itself and whose cutoff of 0 cuts nothing else of an opaque material.
+    pub(crate) fn drawn_through(self, depth: MainDepth) -> Self {
+        match depth {
+            _ if self != Self::NEAR => self,
+            MainDepth::FromPrepass => Self::environment(Coverage::Opaque),
+            MainDepth::Own => Self::ENVIRONMENT_ALPHA_TEST,
+        }
+    }
+
+    /// Whether it is the environment's, near the eye or not.
+    pub(crate) fn is_environment(self) -> bool {
+        matches!(self.shading, Shading::Environment | Shading::EnvironmentNear)
+    }
+
+    /// Whether it has no draws and no pipeline: foliage's and the near surfaces' of the coverages they don't take.
+    pub(crate) fn never_draws(self) -> bool {
+        match self.shading {
+            Shading::EnvironmentNear => self != Self::NEAR,
+            Shading::Foliage => self.coverage == Coverage::Transparent,
+            _ => false,
+        }
     }
 
     /// The anime character variant of `coverage` and `part` without the layers, but an eye's,
@@ -974,7 +1020,8 @@ impl SurfaceVariant {
             Shading::Character(part) if self.layers => Part::ALL.len() + part.index(),
             Shading::Character(part) => part.index(),
             Shading::Environment => Self::CHARACTER_KINDS,
-            Shading::Foliage => Self::CHARACTER_KINDS + 1,
+            Shading::EnvironmentNear => Self::CHARACTER_KINDS + 1,
+            Shading::Foliage => Self::CHARACTER_KINDS + 2,
         };
         let sides = if self.two_sided { Self::CHARACTER_PARTS } else { 0 };
         self.coverage.index() * Self::PER_COVERAGE.len() + sides + within
@@ -992,10 +1039,7 @@ impl SurfaceVariant {
     /// sides'. Environment pipelines add their tier's specular model, foliage's their tier's
     /// settings. Fog cards have none (their pipelines add the depth fade).
     pub(crate) fn constants(self) -> Vec<(&'static str, f64)> {
-        debug_assert!(
-            self != Self::foliage(Coverage::Transparent),
-            "foliage is never transparent (`mesh_draw`)"
-        );
+        debug_assert!(!self.never_draws(), "{self:?} has no draws (`mesh_draw`)");
         let mut constants = match self.shading {
             Shading::FogCard => Vec::new(),
             _ => self.coverage.constants().to_vec(),
@@ -1545,6 +1589,9 @@ pub(crate) struct MeshPipelines {
     /// The environment's alpha-tested surfaces into the scene prepass (`environment.wgsl`, M6 Z3), built
     /// with the format's first of them where the scene prepass runs: cut out as the main pass cuts them.
     environment_prepass: Option<wgpu::RenderPipeline>,
+    /// The environment's opaque surfaces near the eye into the scene prepass (`prepass.wgsl`, the `near` module),
+    /// built with the format's first of them, or with a load that says its views fade them.
+    near_scene: Option<wgpu::RenderPipeline>,
 }
 
 /// A prepass pipeline (none until built), the mesh pass it draws and the variants it draws.
@@ -1700,6 +1747,8 @@ enum Piece {
     ThroughHair(usize),
     /// The environment's alpha-tested surfaces in the scene prepass, cut (M6 Z3).
     EnvironmentPrepass,
+    /// The environment's opaque surfaces near the eye in the scene prepass, cut ([`SurfaceVariant::NEAR`]).
+    NearScenePrepass,
 }
 
 /// A [`Piece`], built.
@@ -1786,6 +1835,7 @@ impl Piece {
             Self::FoliageCaster(coverage) => build_foliage_caster(device, target, modules, format, coverage),
             Self::MaskedCaster => build_masked_caster(device, target, modules, format),
             Self::EnvironmentPrepass => build_environment_prepass(device, target, modules, format),
+            Self::NearScenePrepass => build_near_scene_prepass(device, target, modules, format),
             Self::ThroughHair(index) => {
                 build_through_hair(device, target, modules, format, SurfaceVariant::THROUGH_HAIR[index])
             }
@@ -1872,7 +1922,7 @@ impl MeshPipelines {
         Self {
             surfaces: std::array::from_fn(|_| None),
             outline: Default::default(),
-            equal_surfaces: Default::default(),
+            equal_surfaces: std::array::from_fn(|_| None),
             equal_outline: Default::default(),
             scene_prepass: None,
             character_scene: None,
@@ -1889,6 +1939,7 @@ impl MeshPipelines {
             foliage_casters: Default::default(),
             masked_caster: None,
             environment_prepass: None,
+            near_scene: None,
         }
     }
 
@@ -1923,6 +1974,7 @@ impl MeshPipelines {
             Piece::MaskedCaster => self.masked_caster.is_some(),
             Piece::ThroughHair(index) => at(&self.through_hair, index),
             Piece::EnvironmentPrepass => self.environment_prepass.is_some(),
+            Piece::NearScenePrepass => self.near_scene.is_some(),
         }
     }
 
@@ -1966,6 +2018,7 @@ impl MeshPipelines {
             (self.masked_outline.is_some(), Piece::MaskedOutlinePrepass),
             (self.masked_caster.is_some(), Piece::MaskedCaster),
             (self.environment_prepass.is_some(), Piece::EnvironmentPrepass),
+            (self.near_scene.is_some(), Piece::NearScenePrepass),
         ];
         pieces.extend(built.into_iter().filter(|&(built, _)| built).map(|(_, piece)| piece));
         pieces.extend(
@@ -2014,6 +2067,7 @@ impl MeshPipelines {
             Piece::FoliageCaster(coverage) => self.foliage_casters[coverage.index()] = built,
             Piece::MaskedCaster => self.masked_caster = built,
             Piece::EnvironmentPrepass => self.environment_prepass = built,
+            Piece::NearScenePrepass => self.near_scene = built,
             Piece::ThroughHair(index) => self.through_hair[index] = built,
         }
     }
@@ -2072,8 +2126,9 @@ impl MeshPipelines {
     /// The scene prepass's surface pipelines but foliage's, likewise: every depth-writing
     /// variant but foliage's through the plain one, the one-sided alpha-tested anime character
     /// variants through the masked one, and the two-sided ones through theirs (M1 C8). The one-sided
-    /// opaque character variants come first, through their own where it is built.
-    pub(crate) fn scene_prepasses(&self) -> [PrepassDraws<'_>; 5] {
+    /// opaque character variants come first, through their own where it is built, and the environment's near the eye
+    /// last, through theirs.
+    pub(crate) fn scene_prepasses(&self) -> [PrepassDraws<'_>; 6] {
         let [opaque, alpha_test] = &self.two_sided;
         let unmasked: &'static [SurfaceVariant] = &SurfaceVariant::UNMASKED_SHARED_DEPTH;
         let characters = if self.character_scene.is_some() { SurfaceVariant::CHARACTER_PARTS } else { 0 };
@@ -2084,6 +2139,7 @@ impl MeshPipelines {
             (self.masked_scene.as_ref(), MeshPass::MaskedScenePrepass, &SurfaceVariant::ONE_SIDED_ALPHA_TEST),
             (opaque.scene.as_ref(), MeshPass::ScenePrepass, &SurfaceVariant::TWO_SIDED_OPAQUE),
             (alpha_test.scene.as_ref(), MeshPass::MaskedScenePrepass, &SurfaceVariant::TWO_SIDED_ALPHA_TEST),
+            (self.near_scene.as_ref(), MeshPass::ScenePrepass, &SurfaceVariant::NEAR_SCENE_PREPASS),
         ]
     }
 
@@ -2117,12 +2173,14 @@ impl MeshPipelines {
     }
 
     /// The main pass's surface pipeline of `variant` for `depth` (M5 D10): its own, or under
-    /// [`MainDepth::FromPrepass`] its `Equal` twin where it has one, once prepared.
+    /// [`MainDepth::FromPrepass`] its `Equal` twin where it has one, once prepared. Another variant's where
+    /// [`SurfaceVariant::drawn_through`] says so.
     pub(crate) fn surface_at(
         &self,
         variant: SurfaceVariant,
         depth: MainDepth,
     ) -> Option<&wgpu::RenderPipeline> {
+        let variant = variant.drawn_through(depth);
         match depth {
             MainDepth::FromPrepass if variant.shares_prepass_depth() => {
                 self.equal_surfaces[variant.index()].as_ref()
@@ -2149,7 +2207,7 @@ impl MeshPipelines {
     /// The outline pipeline of `variant`'s coverage, once it was prepared; transparent surfaces,
     /// the environment and foliage have none.
     pub(crate) fn outline(&self, variant: SurfaceVariant) -> Option<&wgpu::RenderPipeline> {
-        if matches!(variant.shading, Shading::Environment | Shading::Foliage) {
+        if variant.is_environment() || variant.shading == Shading::Foliage {
             return None;
         }
         self.outline.get(variant.coverage.index())?.as_ref()
@@ -2238,7 +2296,9 @@ impl MeshPipelines {
             MaterialFamily::Foliage => {
                 self.foliage_prepass.iter().flatten().count() + self.foliage_casters.iter().flatten().count()
             }
-            MaterialFamily::Environment => usize::from(self.environment_prepass.is_some()),
+            MaterialFamily::Environment => {
+                usize::from(self.environment_prepass.is_some()) + usize::from(self.near_scene.is_some())
+            }
             _ => 0,
         };
         (surfaces + equal_surfaces + own) as u32
@@ -2381,7 +2441,7 @@ impl MainPipeline {
     /// draw through hair.
     pub(crate) fn of(variant: SurfaceVariant, set: DrawSet) -> Option<Self> {
         match set {
-            DrawSet::Surfaces => Some(Self::Surface(variant)),
+            DrawSet::Surfaces => Some(Self::Surface(variant.drawn_through(MainDepth::Own))),
             DrawSet::Outlines => {
                 SurfaceVariant::OUTLINED.contains(&variant).then_some(Self::Outline(variant.coverage))
             }
@@ -2436,6 +2496,9 @@ pub(crate) struct Pipelines {
     /// a tier that never reads it, as Mobile-Low, pays nothing for a pass the frame graph culls
     /// ([`Self::keep_scene_prepass`]).
     scene_prepass: bool,
+    /// Something has asked for what draws near the eye, so a scene prepass read from then on has the near surfaces'
+    /// pipeline with the rest ([`Self::prepare_solid_fades`]).
+    solid_fades: bool,
     /// The environment's surfaces for the weathers the frame isn't in (M5 L4, M6 V5, [`Self::set_weather`]).
     other_weather: OtherWeather,
     /// The pass that writes the characters' depth from the scene prepass's character section (M6 F4,
@@ -2653,6 +2716,8 @@ pub(crate) struct MeshWarm {
     pub keys: Vec<PipelineKey>,
     /// A fading character's pipelines, for every anime character surface built by then.
     pub fades: bool,
+    /// The near surfaces' pipelines, for every opaque environment surface built by then (the `near` module).
+    pub solid_fades: bool,
     /// The scene prepass's, kept from then on: debug lines read it.
     pub scene_prepass: bool,
     /// The environment's surfaces for both weathers, kept from then on: its frames may go wet (M5 L4).
@@ -2772,7 +2837,7 @@ impl MeshModules {
     fn surface(&self, shading: Shading) -> (&wgpu::ShaderModule, Program) {
         match shading {
             Shading::Character(_) => (&self.character, Program::AnimeCharacter),
-            Shading::Environment => (&self.environment, Program::Environment),
+            Shading::Environment | Shading::EnvironmentNear => (&self.environment, Program::Environment),
             Shading::Foliage => (&self.foliage, Program::Foliage),
             Shading::FogCard => (&self.fog_card, Program::FogCard),
         }
@@ -3688,6 +3753,7 @@ impl Pipelines {
             generation: 0,
             field_generation: 0,
             scene_prepass,
+            solid_fades: false,
             other_weather,
             character_depth,
         };
@@ -3745,6 +3811,8 @@ impl Pipelines {
         self.other_weather.kept.wet |= warm.wet_surfaces;
         self.other_weather.kept.covered |= warm.cover_surfaces;
         let newly_read = warm.scene_prepass && !std::mem::replace(&mut self.scene_prepass, true);
+        let near_drawn = self.solid_fades;
+        self.solid_fades |= warm.solid_fades;
         let casters = self.target.foliage_caster_layout.is_some();
         let settings = (casters, self.scene_prepass, self.target.equal_depth, self.target.shares_characters);
         let rebuilds =
@@ -3764,6 +3832,9 @@ impl Pipelines {
                         SurfaceVariant::ALL.into_iter().filter(|&variant| mesh.has(Piece::Surface(variant)))
                     {
                         mesh.missing_scene_prepass(variant, self.target.shares_characters, pieces);
+                    }
+                    if let Some(near) = near_draw(&|piece| mesh.has(piece)).filter(|_| near_drawn) {
+                        mesh.missing(near, settings, pieces);
                     }
                 }
             }
@@ -3788,7 +3859,8 @@ impl Pipelines {
             }
         }
         // A fading character's, for every opaque anime character surface built or planned ([`Self::prepare_fades`]).
-        if warm.fades {
+        // And those of what nears the eye, for every opaque environment surface ([`Self::prepare_solid_fades`]).
+        if warm.fades || warm.solid_fades {
             for format in PositionFormat::ALL {
                 let slot = format_index(format);
                 let mesh = self.mesh[slot].as_ref();
@@ -3797,7 +3869,9 @@ impl Pipelines {
                 }
                 let so_far = planned[slot].clone();
                 let has = |piece| mesh.is_some_and(|mesh| mesh.has(piece)) || so_far.contains(&piece);
-                for draw in fade_draws(&has) {
+                let fades = if warm.fades { fade_draws(&has) } else { Vec::new() };
+                let near = near_draw(&has).filter(|_| warm.solid_fades);
+                for draw in fades.into_iter().chain(near) {
                     missing_pieces(&has, draw, settings, &mut planned[slot]);
                 }
             }
@@ -3880,6 +3954,9 @@ impl Pipelines {
             if warm.fades {
                 draws.extend(fade_draws(&|piece| mesh.has(piece)));
             }
+            if warm.solid_fades {
+                draws.extend(near_draw(&|piece| mesh.has(piece)));
+            }
             for draw in draws {
                 mesh.missing(
                     draw,
@@ -3955,6 +4032,7 @@ impl Pipelines {
                 | Piece::MaskedOutlinePrepass
                 | Piece::TwoSidedScenePrepass(_)
                 | Piece::EnvironmentPrepass
+                | Piece::NearScenePrepass
                 | Piece::FoliagePrepass(_) => self.scene_prepass,
                 _ => true,
             };
@@ -3983,6 +4061,26 @@ impl Pipelines {
                 self.prepare_draws(device, format, &draws, on);
             }
         }
+    }
+
+    /// Builds what the opaque environment surfaces built so far draw through near the eye (the `near` module), as the
+    /// first frame with one near would.
+    pub(crate) fn prepare_solid_fades(&mut self, device: &wgpu::Device, on: BuildOn) {
+        self.solid_fades = true;
+        for format in PositionFormat::ALL {
+            let near = self.mesh(format).and_then(|mesh| near_draw(&|piece| mesh.has(piece)));
+            if let Some(near) = near {
+                self.prepare_draws(device, format, &[near], on);
+            }
+        }
+    }
+
+    /// Whether everything `variant`'s surfaces draw through in `format` is built.
+    pub(crate) fn draws(&self, format: PositionFormat, variant: SurfaceVariant) -> bool {
+        self.mesh(format).is_some_and(|mesh| {
+            let through = mesh.surface(variant.drawn_through(MainDepth::Own)).is_some();
+            through && (variant != SurfaceVariant::NEAR || !self.scene_prepass || mesh.near_scene.is_some())
+        })
     }
 
     /// The same pipelines as these, with the programs in `changed` (mesh programs among them)
@@ -4069,7 +4167,7 @@ impl Pipelines {
             let mut pipelines = MeshPipelines {
                 surfaces: std::array::from_fn(|_| None),
                 outline: Default::default(),
-                equal_surfaces: Default::default(),
+                equal_surfaces: std::array::from_fn(|_| None),
                 equal_outline: Default::default(),
                 scene_prepass,
                 character_scene,
@@ -4090,6 +4188,11 @@ impl Pipelines {
                 environment_prepass: old.environment_prepass.as_ref().map(|old| {
                     rebuild(Program::Environment, old, &|| {
                         build_environment_prepass(device, target, &modules, format)
+                    })
+                }),
+                near_scene: old.near_scene.as_ref().map(|old| {
+                    rebuild(Program::Prepass, old, &|| {
+                        build_near_scene_prepass(device, target, &modules, format)
                     })
                 }),
             };
@@ -4163,6 +4266,7 @@ impl Pipelines {
             generation,
             field_generation,
             scene_prepass,
+            solid_fades: self.solid_fades,
             other_weather,
             character_depth,
         };
@@ -4238,6 +4342,11 @@ impl Pipelines {
             {
                 mesh.missing_scene_prepass(variant, self.target.shares_characters, &mut pieces);
             }
+            if let Some(near) = near_draw(&|piece| mesh.has(piece)).filter(|_| self.solid_fades) {
+                let casters = self.target.foliage_caster_layout.is_some();
+                let settings = (casters, true, self.target.equal_depth, self.target.shares_characters);
+                mesh.missing(near, settings, &mut pieces);
+            }
             let (target, modules) = (&self.target, &self.modules);
             let builds =
                 pieces.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
@@ -4289,6 +4398,7 @@ impl Pipelines {
         draws: &[Drawn],
         on: BuildOn,
     ) {
+        self.solid_fades |= draws.iter().any(|draw| draw.variant == SurfaceVariant::NEAR);
         let slot = format_index(format);
         let mesh = self.mesh[slot].as_ref().expect("prepare_format built the format's pipelines");
         let mut pieces = Vec::new();
@@ -4834,7 +4944,16 @@ fn build_surface(
             }
             "anime character"
         }
-        Shading::Environment => {
+        Shading::Environment | Shading::EnvironmentNear => {
+            debug_assert_eq!(
+                variant.shading,
+                Shading::Environment,
+                "near surfaces draw through its pipelines"
+            );
+            // Under MSAA a surface near the eye covers a share of each pixel's samples, as a fading character.
+            if target.covered(variant.coverage).is_some() {
+                fragment = Some("fs_environment_covered");
+            }
             constants.push((environment::SPECULAR_CONSTANT, target.environment.specular.constant()));
             constants.extend(target.ambient.iter().copied());
             // Left out of a dry frame's, which are the shader as it was before weather (M5 L4).
@@ -5431,6 +5550,29 @@ fn build_environment_prepass(
     )
 }
 
+/// The scene prepass pipeline of the environment's opaque surfaces near the eye for meshes in `format` (the `near`
+/// module): the plain scene prepass's, with a fragment stage that leaves out what the view's fade does. It reads no
+/// texture.
+fn build_near_scene_prepass(
+    device: &wgpu::Device,
+    target: &PipelineTarget,
+    modules: &MeshModules,
+    format: PositionFormat,
+) -> wgpu::RenderPipeline {
+    let mut constants = vec![target.velocity_constant()];
+    if target.screen_reflections {
+        constants.push((crate::screen_reflections::override_constant::ASK, 1.0));
+    }
+    target.build_prepass(
+        device,
+        ("near scene prepass", Sides::One.cull(), target.depth_format()),
+        &modules.prepass,
+        &MeshPass::ScenePrepass.buffers(format),
+        &target.scene_prepass_targets(None),
+        (target.scene_prepass_layout(), &constants),
+    )
+}
+
 /// Foliage's shadow caster pipeline of `coverage` for meshes in `format` (shadows on): displaced
 /// by the wind as the main pass draws it, two-sided with the shared casters' raster bias, and for
 /// alpha-tested cards a fragment stage that cuts them out.
@@ -5940,6 +6082,16 @@ fn fade_draws(has: &dyn Fn(Piece) -> bool) -> Vec<Drawn> {
         .collect()
 }
 
+/// What an opaque environment surface near the eye draws through, if `has` says one is built
+/// ([`Pipelines::prepare_solid_fades`]).
+fn near_draw(has: &dyn Fn(Piece) -> bool) -> Option<Drawn> {
+    has(Piece::Surface(SurfaceVariant::environment(Coverage::Opaque))).then_some(Drawn {
+        variant: SurfaceVariant::NEAR,
+        surface: true,
+        through_hair: false,
+    })
+}
+
 /// Adds what `draw` draws through that `has` says isn't built, and isn't in `pieces` already, to `pieces`
 /// ([`MeshPipelines::missing`]): against a format's pipelines as built, or as they will be once a plan is built
 /// ([`Pipelines::warm`]).
@@ -5955,6 +6107,17 @@ fn missing_pieces(
         }
     };
     let Drawn { variant, surface, through_hair } = draw;
+    // The near surfaces have a pipeline of their own in the scene prepass alone.
+    if variant == SurfaceVariant::NEAR {
+        let own = Piece::Surface(variant.drawn_through(MainDepth::Own));
+        let twin = Piece::EqualSurface(variant.drawn_through(MainDepth::FromPrepass));
+        for (wanted, piece) in [(true, own), (equal, twin), (scene_prepass, Piece::NearScenePrepass)] {
+            if wanted && !has(piece) {
+                add(pieces, piece);
+            }
+        }
+        return;
+    }
     let coverage = variant.coverage;
     if surface && !has(Piece::Surface(variant)) {
         add(pieces, Piece::Surface(variant));
@@ -6351,6 +6514,7 @@ mod tests {
                 &SurfaceVariant::TWO_SIDED_OPAQUE,
                 &SurfaceVariant::TWO_SIDED_ALPHA_TEST,
                 &[SurfaceVariant::ENVIRONMENT_ALPHA_TEST],
+                &SurfaceVariant::NEAR_SCENE_PREPASS,
             ];
             let drawn = scene.iter().filter(|set| set.contains(&variant)).count();
             let shared = depth && !matches!(variant.shading, Shading::Foliage | Shading::FogCard);
@@ -6372,14 +6536,14 @@ mod tests {
             let drawn = depth || !variant.two_sided;
             assert_eq!(draws_through, drawn && variant.through_hair_index().is_some(), "{variant:?}");
         }
-        assert_eq!(SurfaceVariant::DEPTH_WRITING, SurfaceVariant::ALL[..32]);
+        assert_eq!(SurfaceVariant::DEPTH_WRITING, SurfaceVariant::ALL[..34]);
         assert!(SurfaceVariant::EYE_LAYERS.through_hair_index().is_some());
         assert!(!SurfaceVariant::CHARACTER_DEPTH_WRITING.contains(&SurfaceVariant::EYE_LAYERS));
         assert!(SurfaceVariant::THROUGH_HAIR.iter().all(|variant| variant.through_hair_index().is_some()));
-        // The eight shadings at three coverages: the anime character's four parts, three of them
-        // with the layers too (eyes always have them), on one side or both, the environment and
-        // foliage; and fog cards.
-        assert_eq!(SurfaceVariant::ALL.len(), 3 * (2 * (4 + 3) + 2) + 1, "and fog cards");
+        // The nine shadings at three coverages: the anime character's four parts, three of them
+        // with the layers too (eyes always have them), on one side or both, the environment, its
+        // near surfaces and foliage; and fog cards.
+        assert_eq!(SurfaceVariant::ALL.len(), 3 * (2 * (4 + 3) + 3) + 1, "and fog cards");
     }
 
     #[test]

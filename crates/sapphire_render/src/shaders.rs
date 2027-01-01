@@ -1498,6 +1498,7 @@ mod tests {
             &[
                 "vs_environment",
                 "fs_environment",
+                "fs_environment_covered",
                 "vs_environment_prepass",
                 "fs_environment_prepass",
                 "vs_ice",
@@ -1529,6 +1530,8 @@ mod tests {
                 "fs_character_prepass",
                 "vs_scene_prepass",
                 "fs_scene_prepass",
+                "vs_near_scene_prepass",
+                "fs_near_scene_prepass",
                 "vs_character_prepass_masked",
                 "fs_character_prepass_masked",
                 "vs_scene_prepass_masked",
@@ -1744,7 +1747,7 @@ mod tests {
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
-    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 22] = [
+    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 23] = [
         (Program::AnimeCharacter, "vs_anime_character", MeshPass::Main),
         (Program::AnimeCharacter, "vs_through_hair", MeshPass::Main),
         (Program::Environment, "vs_environment", MeshPass::Main),
@@ -1756,6 +1759,7 @@ mod tests {
         (Program::Prepass, "vs_character_prepass", MeshPass::CharacterPrepass),
         (Program::Prepass, "vs_character_prepass_masked", MeshPass::MaskedCharacterPrepass),
         (Program::Prepass, "vs_scene_prepass", MeshPass::ScenePrepass),
+        (Program::Prepass, "vs_near_scene_prepass", MeshPass::ScenePrepass),
         (Program::Prepass, "vs_scene_prepass_masked", MeshPass::MaskedScenePrepass),
         (Program::Prepass, "vs_character_scene_prepass", MeshPass::ScenePrepass),
         (Program::Prepass, "vs_character_scene_prepass_masked", MeshPass::MaskedScenePrepass),
@@ -3246,6 +3250,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     dither,
                     lines,
                     fog_volumes,
+                    solids,
                 }),
             ),
             (
@@ -3257,6 +3262,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     character,
                     fade,
                     dissolve,
+                    unfading,
                 }),
             ),
             (
@@ -4426,10 +4432,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             SurfaceVariant::ALL
                 .iter()
                 .filter(move |variant| shading(variant.shading))
-                // Foliage is never transparent: that variant never builds.
-                .filter(|variant| {
-                    !(variant.shading == Shading::Foliage && variant.coverage == Coverage::Transparent)
-                })
+                // Foliage is never transparent, and the near surfaces opaque alone: the others never build.
+                .filter(|variant| !variant.never_draws())
                 .flat_map(|variant| {
                     shadows.iter().map(move |shadows| {
                         let constants =

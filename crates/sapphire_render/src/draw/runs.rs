@@ -145,7 +145,9 @@ pub(crate) fn calls_alone_in_colour(view: RunView, variant: SurfaceVariant, runs
     variant.coverage == Coverage::Opaque
         && match variant.shading {
             Shading::Foliage => true,
-            Shading::Environment => view == RunView::Shown && runs != DrawRuns::EveryViewOpaque,
+            Shading::Environment | Shading::EnvironmentNear => {
+                view == RunView::Shown && runs != DrawRuns::EveryViewOpaque
+            }
             _ => false,
         }
 }

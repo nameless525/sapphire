@@ -115,8 +115,8 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
-    FoliageFade, Footing, FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle,
+    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, DepthFade, FaceExpression, Fog,
+    FogLift, Footing, FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle,
     MoonPhase, PipelineInventory, PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics,
     StormSky, Underwater, ViewData, Weather, Wind, WindField, WindVolume,
 };
@@ -961,7 +961,7 @@ pub struct Scene {
     soft_backdrop: Option<f32>,
     /// How the characters fade (`--fade`, `--proximity-fade`).
     fade: Fade,
-    foliage_fade: FoliageFade,
+    foliage_fade: DepthFade,
     /// What the characters' materials are driven by (`--dissolve`, `--emission-scale`,
     /// `--flash`; M5 L11).
     drive: MaterialDrive,
@@ -1226,7 +1226,7 @@ impl Scene {
             shafts: None,
             soft_backdrop: None,
             fade: Fade::Off,
-            foliage_fade: FoliageFade::NONE,
+            foliage_fade: DepthFade::NONE,
             drive: MaterialDrive::NONE,
             close_up: false,
             character_lods: CharacterLods::On,
@@ -1689,7 +1689,7 @@ impl Scene {
     }
 
     /// Fades foliage near the eye as `fade` says ([`ViewData::foliage_fade`]).
-    pub fn set_foliage_fade(&mut self, fade: FoliageFade) {
+    pub fn set_foliage_fade(&mut self, fade: DepthFade) {
         self.foliage_fade = fade;
     }
 

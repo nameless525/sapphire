@@ -38,6 +38,7 @@ fn record(streams: MeshStreams, lods: Vec<Vec<SubmeshDraw>>, foliage: Option<u32
         placement: Placement::default(),
         slots: Vec::new(),
         bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
+        half: Vec3::ONE,
         palette_reach: Vec::new(),
         joint_sets: Default::default(),
         morph_reach: Vec::new(),

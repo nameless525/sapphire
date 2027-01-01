@@ -50,7 +50,7 @@ use crate::fog::{
     FogAdmission, FogCards, FogStats, FogVolumeSettings, FogVolumeSkip, GpuFog, GpuUnderwater,
     beam_constants, late_constants,
 };
-use crate::foliage::{self, FoliageFade, FoliageSettings, FoliageWeatherStats, WindPush};
+use crate::foliage::{self, FoliageSettings, FoliageWeatherStats, WindPush};
 use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldImpostor, FieldKind, FieldPreview, FieldSettings,
     FieldStats, FieldView, FoliageField, TrailFrameInputs,
@@ -74,6 +74,7 @@ use crate::mesh_pool::{
     MeshPool, MeshPoolStats, MeshRecord, PoolMoves, SlotChoice, SubmeshMaterial, VariantSlot,
 };
 use crate::mip_streaming::{MipStreaming, MipStreamingStats, Replaced};
+use crate::near::DepthFade;
 use crate::outlines::OutlineCull;
 use crate::overlays::Overlays;
 use crate::pipeline_builds::{
@@ -1397,7 +1398,10 @@ pub struct Renderer {
     /// ways before their passes run, and the cut applies to the next frame that runs.
     pending_cut: bool,
     /// How the main view fades foliage near its eye ([`ViewData::foliage_fade`](crate::ViewData::foliage_fade)).
-    foliage_fade: FoliageFade,
+    foliage_fade: DepthFade,
+    /// How it fades the environment's surfaces there ([`ViewData::solid_fade`](crate::ViewData::solid_fade)), and the
+    /// height under which a floor stays whole.
+    solid_fade: (DepthFade, f32),
     /// Eye adaptation settles at once on the next frame that runs, as on a cut but with nothing else reset: asked
     /// by [`Self::settle_eye`] before a prepare, and pending from that prepare until a frame runs, as a cut is.
     settle_asked: bool,
@@ -1984,7 +1988,8 @@ impl Renderer {
             prepared: None,
             previous_clip_from_world: None,
             pending_cut: false,
-            foliage_fade: FoliageFade::NONE,
+            foliage_fade: DepthFade::NONE,
+            solid_fade: (DepthFade::NONE, f32::MAX),
             settle_asked: false,
             pending_settle: false,
             frame_ran: AtomicBool::new(false),
@@ -3903,6 +3908,7 @@ impl Renderer {
         let mesh = MeshWarm {
             ambient,
             fades: inventory.fades,
+            solid_fades: inventory.solid_fades,
             scene_prepass: inventory.debug_draw,
             wet_surfaces: inventory.wet_surfaces,
             cover_surfaces: kept.covered,
@@ -4365,6 +4371,9 @@ impl Renderer {
             renderer.water.build(&renderer.shaders, on, WaterParts::declared(inventory));
             if inventory.fades {
                 renderer.prepare_fades();
+            }
+            if inventory.solid_fades {
+                renderer.pipelines.prepare_solid_fades(&renderer.device, on);
             }
             if inventory.debug_draw {
                 renderer.pipelines.keep_scene_prepass(&renderer.device, on);
@@ -4952,6 +4961,10 @@ impl Renderer {
         // (patched since M6 J6b; rebuilt whole on the arm that never patches).
         let patch = self.settings.patch_draw_list;
         self.scene.cuts_changed(self.characters.cut_changed(), patch);
+        // And what comes near the eye: an opaque environment surface's draws there go through the near variant
+        // (the `near` module).
+        let reach = packet.main_view().and_then(crate::near::Reach::of);
+        self.scene.follow_near(reach, self.meshes.records(), patch);
         let materials = &self.materials;
         let material = |handle: MaterialHandle| {
             materials
@@ -5083,7 +5096,9 @@ impl Renderer {
         });
         self.stats.fog.underwater = underwater.on();
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
-        self.foliage_fade = main_view.map_or(FoliageFade::NONE, |view| view.foliage_fade);
+        self.foliage_fade = main_view.map_or(DepthFade::NONE, |view| view.foliage_fade);
+        self.solid_fade = main_view
+            .map_or((DepthFade::NONE, f32::MAX), |view| (view.solid_fade, crate::near::floor_height(view)));
         self.pending_settle |= std::mem::take(&mut self.settle_asked);
         // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
         // frame's constants place (M6 W7), and the rain on surfaces.
@@ -5241,7 +5256,7 @@ impl Renderer {
         self.stats.face_draws = draws(|variant| variant.shading == Shading::Character(Part::Face));
         self.stats.hair_draws = draws(|variant| variant.shading == Shading::Character(Part::Hair));
         self.stats.eye_draws = draws(|variant| variant.shading == Shading::Character(Part::Eye));
-        self.stats.environment_draws = draws(|variant| variant.shading == Shading::Environment);
+        self.stats.environment_draws = draws(SurfaceVariant::is_environment);
         self.stats.fog.cards = draws(|variant| variant == SurfaceVariant::FOG_CARD) - unsupported_cards;
         self.stats.fog.layers =
             fog.map_or_else(|| GpuFog::new(&packet.fog).layers(), |fog| fog.uniforms.layers());
@@ -6115,9 +6130,10 @@ impl Renderer {
         // renderer may (the settings take it and the device has the stencil), the prepass's depth is temporal
         // AA's (one sample, the scene's size, the same jittered view) and nothing in the main view's list has no
         // `Equal` twin (the environment's alpha-tested surfaces, which the prepass cuts through their own pipeline,
-        // M6 Z3), nor anything the foliage field draws there (M6 W28a: a twin not yet built, or an impostor where
-        // the prepass draws none); else its own, as before. Runs compose with it: the stencil keeps ties in the
-        // pass's own order, whatever draws them.
+        // M6 Z3; what it cuts near the eye has one, the opaque surfaces', as `Equal` keeps the cut), nor anything
+        // the foliage field draws there (M6 W28a: a twin not yet built, or an impostor where the prepass draws
+        // none); else its own, as before. Runs compose with it: the stencil keeps ties in the pass's own order,
+        // whatever draws them.
         let no_equal_twin = lists.list(Walk::Main).is_some_and(|list| {
             let variant = SurfaceVariant::ENVIRONMENT_ALPHA_TEST;
             list.has(Source::Deformed, variant)
@@ -6193,6 +6209,7 @@ impl Renderer {
         let view = ViewUniforms::new(&camera, size, previous_clip_from_world, jitter)
             .with_fade_turn(fade_turn)
             .with_foliage_fade(self.foliage_fade)
+            .with_solid_fade(self.solid_fade.0, self.solid_fade.1)
             .upscaled_to(output, samples)
             .seeing_fog_volumes(seen_volumes);
         // The frame's effects, if any: a frame with none adds nothing to the graph below. Post reads temporal
@@ -7610,8 +7627,7 @@ impl Renderer {
             for variant in SurfaceVariant::ALL {
                 let commands = &list.commands[format_slot][variant.index()];
                 let drawn = !commands.is_empty() || (deformed && !list.deformed[variant.index()].is_empty());
-                let built = self.pipelines.mesh(format).is_some_and(|mesh| mesh.surface(variant).is_some());
-                if drawn && !built {
+                if drawn && !self.pipelines.draws(format, variant) {
                     self.pipelines.prepare_variant(&self.device, format, variant);
                 }
                 if drawn && variant.through_hair_index().is_some() {

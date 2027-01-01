@@ -161,6 +161,7 @@ fn record(foliage: bool, deformed: bool) -> MeshRecord {
         slots: Vec::new(),
         proxy: None,
         bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
+        half: Vec3::ONE,
         palette_reach: Vec::new(),
         joint_sets: Default::default(),
         morph_reach: Vec::new(),

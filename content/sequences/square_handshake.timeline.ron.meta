@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "f7661280-4ce2-415d-9a84-f36226246667",
+        importer: Timeline(()),
+    ),
+)

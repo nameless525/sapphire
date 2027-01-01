@@ -9,7 +9,7 @@ step	package	days	what
 5	D5	1	A blow in a fight reaches the group of whoever is held.
 5	I6	1	The hero and the warrior.
 5	D5	1	Its last pull request. From here on a fight shows all of it.
-6	D3	1	The phones' fight starts ([C046](m7-m6-carryover.md#c046)). It needs no phone to build, and [`I11`](m7-plan.md#pkg-i11) plays that fight.
+6	D3	2	The arena's fight starts on phones ([C046](m7-m6-carryover.md#c046)), and a desktop replays it alike. It needs no phone to build, and [`I11`](m7-plan.md#pkg-i11) plays that fight.
 7	I10	2	A hand on a ledge and on a crate. It waits for no furniture.
 8	R1	3	Hair, cloth and springs meet a partner.
 8	D6	2	Grips that open.

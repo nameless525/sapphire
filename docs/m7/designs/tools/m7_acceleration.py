@@ -302,7 +302,7 @@ def optimize(net, work, team, finish, tail, floor, slack):
     # of early rehearsal builds visible even if far from the longest chain.
     targets = [(0, 0, 0, 0, 0), (47, 36, 26, 14, 5), (60, 48, 34, 17, 7),
                (38, 25, 20, 10, 5), (70, 58, 45, 25, 10), (53, 43, 32, 22, 10),
-               (35, 35, 35, 19, 3), (50, 49, 47, 25, 11)]
+               (35, 35, 35, 19, 3), (50, 49, 47, 25, 11), (30, 25, 25, 25, 6)]
     for weights in targets:
         downstream = {}
         for k in net.keys:
@@ -313,7 +313,8 @@ def optimize(net, work, team, finish, tail, floor, slack):
                 downstream[p] = max(downstream[p], downstream[k] + work[k][0])
             for p, lag in net.lags(k, work):
                 downstream[p] = max(downstream[p], downstream[k] + lag)
-        for bias in (0, 3):
+        # Half a step of bias is enough to settle near ties for the earlier phase.
+        for bias in (0, .5, 3):
             priority = {k: (-downstream[k] - work[k][0] + bias * net.rank[k], -tail[k], net.rank[k])
                         for k in net.keys}
             jobs = dispatch(net, work, team, net.priority_order(priority))

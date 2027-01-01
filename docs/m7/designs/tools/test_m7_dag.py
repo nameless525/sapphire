@@ -870,7 +870,7 @@ class DeliveryGraphTests(unittest.TestCase):
                                  ("BT1", "IS4"), ("PR4", "FD1"),
                                  ("BS4", "CR0"), ("BS4", "M5"), ("BS5", "CR0"),
                                  ("L22", "L6"), ("L18", "L22.bands"), ("O15", "L6"),
-                                 ("O15", "L22.bands"), ("I18", "R1"), ("VX2", "FM1"), ("FD4", "M2"), ("FD4", "VX2"),
+                                 ("O15", "L22.bands"), ("I18", "D5"), ("I19", "I18"), ("VX2", "FM1"), ("FD4", "M2"), ("FD4", "VX2"),
                                  ("CG3", "WL2.crowd_flow_api"), ("ST5", "CC3"), ("UX8", "CG4"),
                                  ("UX8", "BI3"), ("BI9", "ED3.schema"),
                                  ("CB1", "BI6.sim_weather"), ("CB1", "M2"), ("CB1", "FD2"),

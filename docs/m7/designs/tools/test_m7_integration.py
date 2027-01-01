@@ -31,11 +31,11 @@ class IntegrationTests(unittest.TestCase):
                          "8a58a92c396cb84ed80fac9b6c6816821d44ead02f3cc0433e30c4f1fe8a8d12")
         # No package of D2 is in the register. Its rows were priced anew and add no requirements from the research.
         self.assertEqual(len({r["design"] for r in self.rows.values()}), 43)
-        self.assertEqual(len(self.rows), 294)
-        self.assertEqual(sum(bool(row["passages"]) for row in self.rows.values()), 264)
-        self.assertEqual(len((bridge.DATA / "passages.tsv").read_text().splitlines()) - 1, 600)
-        self.assertEqual(sum(len(r["scenarios"]) for r in self.rows.values()), 349)
-        self.assertEqual(len({s for r in self.rows.values() for s in r["scenarios"]}), 109)
+        self.assertEqual(len(self.rows), 289)
+        self.assertEqual(sum(bool(row["passages"]) for row in self.rows.values()), 259)
+        self.assertEqual(len((bridge.DATA / "passages.tsv").read_text().splitlines()) - 1, 598)
+        self.assertEqual(sum(len(r["scenarios"]) for r in self.rows.values()), 343)
+        self.assertEqual(len({s for r in self.rows.values() for s in r["scenarios"]}), 108)
         self.assertEqual(sum(len(r["groups"]) for r in self.rows.values()), 19)
         self.assertEqual(len({s for r in self.rows.values() for s in r["timings"]}), 108)
 
@@ -61,11 +61,11 @@ class IntegrationTests(unittest.TestCase):
         manifest = json.loads((m7.D / "m7-manifest.json").read_text())
         prior = {k: v["original_days"] for k, v in sorted(self.packages.items())}
         self.assertEqual(hashlib.sha256(json.dumps(prior).encode()).hexdigest(),
-                         "0a39fef2ab3919a821b9ebb7cd06b205571fe9efe9c21725c5c958064d414ad9")
+                         "34668ad531416815539c8a0f44b8dcbeee5e83edbae9db43f1f2cd49d92a53f6")
         rev = manifest["estimate_revision"]
         self.assertEqual([rev[k] for k in ("affected_packages", "original_owner_days", "build_days",
                                           "verification_days", "revised_owner_days")],
-                         [294, 2008.0, 720.0, 586.0, 3314.0])
+                         [289, 2007.5, 712.5, 581.5, 3301.5])
         prices = (m7.D / "m7-estimates.md").read_text()
         self.assertEqual(prices, bridge.render_estimates(manifest))
         self.assertEqual(prices.count('<a id="estimate-'), 411)
@@ -119,26 +119,26 @@ class IntegrationTests(unittest.TestCase):
                 if job["helpers"]:
                     expected += f" · {job['coordination_days']:g} d coordination"
                 self.assertIn(expected, register)
-        # The early parts of R3, I20 and Q7 shift 5 days into A at no new cost.
+        # The early parts of R3, I20 and Q7 shift 2.5 days into A at no new cost.
         rows = [line.split(" | ") for line in prices.splitlines() if line.startswith("| M7-")]
         self.assertEqual(len(rows), len(m7.PHASES))
-        self.assertEqual(rows[0][6:10], ["5.0", "5.5", "165.0", "38"])
-        self.assertEqual(rows[-1][6:10], ["0.0", "2.5", "44.5", "206"])
+        self.assertEqual(rows[0][6:10], ["2.5", "4.5", "126.0", "32"])
+        self.assertEqual(rows[-1][6:10], ["0.0", "2.5", "44.5", "200"])
         totals = [sum(float(row[i].replace(",", "")) for row in rows) for i in range(5, 9)]
-        self.assertEqual(totals, [3314, 0, 20.5, 3334.5])
-        self.assertIn("4,001.4 owner-days", prices)
+        self.assertEqual(totals, [3301.5, 0, 19.5, 3321])
+        self.assertIn("3,985.2 owner-days", prices)
 
     def test_float_includes_parallel_ties_and_only_charges_finish_join_tail(self):
         edges, phase = self.index._edges, self.index.phase
         manifest = json.loads((m7.D / "m7-manifest.json").read_text())
         rev = manifest["estimate_revision"]
         self.assertEqual([rev[k]["days"] for k in ("original_critical_path", "original_priced_critical_path",
-                                                  "priced_critical_path")], [136, 137.5, 239.5])
+                                                  "priced_critical_path")], [136, 135.5, 233])
         windows = m7.precedence_windows(edges, phase, self.packages)
         self.assertEqual(windows, rev["precedence_windows"])
         zero = {k for k, row in windows.items() if row["total_float"] == 0}
         self.assertEqual(zero, set(manifest["baseline_critical_path"]["chain"]) |
-                         {"D6", "O10", "Q8", "FM1", "FM6", "AK1", "ST3", "NV2", "PR2", "I20.capture"})
+                         {"D4", "O10", "Q8", "FM1", "FM6", "AK1", "ST3", "NV2", "PR2"})
         self.assertEqual(len(zero & self.packages.keys()), 36)
         for key, preds in m7.release_barriers(edges, phase).items():
             self.assertGreaterEqual(windows[key]["total_float"], 0)
@@ -150,7 +150,7 @@ class IntegrationTests(unittest.TestCase):
         after = m7.precedence_windows(edges, phase, late)
         self.assertEqual(after["D3"]["earliest_finish"], after["ED12"]["earliest_finish"] + 0.5)
         self.assertEqual(after["D3"]["earliest_finish"], windows["D3"]["earliest_finish"] + 0.5)
-        self.assertEqual(after["L36"]["earliest_finish"], 243)
+        self.assertEqual(after["L36"]["earliest_finish"], 237.5)
 
     def test_campaign_has_an_owner_for_each_offline_comparison(self):
         campaign = (m7.D / "m7-campaign.md").read_text().split('id="research-visits"')[1].split('id="qualification"')[0]

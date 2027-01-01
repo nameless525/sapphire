@@ -25,7 +25,7 @@ class Qualification(unittest.TestCase):
         self.assertEqual((m7.D/"m7-qualification.md").read_text(encoding="utf-8"),
                          q.render(self.delivery,self.plan))
         self.assertEqual((len(self.index.packages),len(self.delivery["jobs"])),(411,486))
-        self.assertEqual((self.delivery["days"], self.delivery["effort"]),(206,3334.5))
+        self.assertEqual((self.delivery["days"], self.delivery["effort"]),(200,3321))
 
     def test_coverage_and_reachability(self):
         gates = self.plan["gates"]
@@ -63,20 +63,20 @@ class Qualification(unittest.TestCase):
     def test_release_path_and_shifts(self):
         self.assertEqual(self.plan["default_hours"],10)
         self.assertEqual(list(self.plan["cases"]),["10","15","20","24","25"])
-        for pace,start in [(10,68.3),(15,58.3),(20,53.3),(24,51.3),(25,50.3)]:
+        for pace,start in [(10,67.1),(15,57.1),(20,52.1),(24,50.1),(25,49.1)]:
             case = self.plan["cases"][str(pace)]
             self.assertEqual(case["conditional"],pace!=10)
             self.assertEqual(case["other_hours"],10)
             self.assertEqual(case["milestone_weeks"]["H.START"], [start,start+1])
-            self.assertEqual(case["milestone_weeks"]["S.SEAL"],[36.1,36.1])
+            self.assertEqual(case["milestone_weeks"]["S.SEAL"],[34.9,34.9])
             self.assertEqual(case["h_jobs"]["L36"]["end"],case["milestone_weeks"]["H.SEAL"])
             for i,lag in enumerate((1,2)):
-                end = round(206/5+13/5+2*((300+pace-1)//pace+lag),1)
+                end = round(200/5+13/5+2*((300+pace-1)//pace+lag),1)
                 self.assertEqual(case["release_weeks"][i],end)
                 self.assertEqual(case["with_reference_execution"][i],round(end+200/168,2))
                 for key,v in case["h_jobs"].items():
                     for field in ("start","end"):
-                        delta = (self.delivery["jobs"][key][field]-180.5)/5
+                        delta = (self.delivery["jobs"][key][field]-174.5)/5
                         self.assertAlmostEqual(v[field][i],start+i+delta)
         bad = deepcopy(self.delivery)
         bad["jobs"]["L32"]["start"] -= .5

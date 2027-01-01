@@ -27,7 +27,7 @@ Step 3–4 (Pose Generation, Warping & Rigging — Dual-Mode Native SoA):
   └── Path B [Contact Groups, 1..=6 actors]:
         AK8 Decode, 4 joints at once as in Path A -> each member's joints -> its 19 segments (Body::segments_from_joints)
         -> the timeline's playhead, the graph and O4's breath (AK3b) -> Step 5 I4 Coupled Solve (one solve for every row: contacts, limits and pairs of capsules; skyline LDLt in f32, normalized Cayley steps)
-        -> Step 6 D5/D6 / AK16b L5-Only Active Ragdoll (Semi-Implicit PD + 256 B 16-Pose Pelvis Get-Up Matcher, 0 AK5a search budget) -> I8 Repair -> I18 Fingers -> I19 DetailChains (Bishop RMF)
+        -> Step 6 D5/D6 / AK16b L5-Only Active Ragdoll (Semi-Implicit PD + 256 B 16-Pose Pelvis Get-Up Matcher, 0 AK5a search budget) -> D5 Repair -> I18 Fingers -> I19 DetailChains (Bishop RMF)
 
 Step 8 (Atomic Commit & Cadence Latch):
   ├── Each tick: commit contacts, events

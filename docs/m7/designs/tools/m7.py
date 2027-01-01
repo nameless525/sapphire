@@ -76,8 +76,8 @@ TRACKS = "D I Q R L O M AN FM WL BI AK VX AI UX ED CG CC SO WS WK FD OB BS PL PR
 
 # Early interface parts remain included in their parent package's baseline days.
 PARTS = {
-    "R3.mobile": ("A", "R0 R2 D5 I5 I7 A8", "Mobile-Low and Mobile-High impact, recoil and recovery on Springs before MH Bodies qualification"),
-    "I20.capture": ("A", "D0 I0 I5 D6 R3.mobile", "Profile schema, focal intent interface, timer scopes, raw capture and tools-only sapphire_bench importer. Replay early D0 probes before I11"),
+    "R3.mobile": ("A", "R0 R2 D5 I5 I7 A8", "Whether a Mobile-High phone can have one response, behind a dev flag. Without one a blow on a held pair is the hit as it is now, with the hands kept on. The springs follow with R3"),
+    "I20.capture": ("A", "D0 I0 I5 D6 R3.mobile", "A bench scene with groups of four and six, whose counts are held as rows. The profile schema, timer scopes, raw capture and sapphire_bench importer follow with I20"),
     "Q7.first_pair": ("A", "Q5", "Two who dance: the first clips made for two, their hold and timeline, and the test that every shipped scene closes its holds"),
     "L22.base": ("B1", "L4", "Prefix allocation, pinned output spans and motion history"),
     "L22.bands": ("B1", "L22.base L16", "Band-aware order and final-view placement"),
@@ -245,7 +245,7 @@ LANDINGS = {
 }
 
 # Half-days that an early interface takes from its parent's price. Every other one takes one.
-PART_TICKS = {"R3.mobile": 3, "I20.capture": 4, "Q7.first_pair": 3}
+PART_TICKS = {"R3.mobile": 1, "I20.capture": 1, "Q7.first_pair": 3}
 
 # Validate required handoffs without injecting hidden scheduling edges.
 # Parent integration and shared-file sequences are checked separately.
@@ -373,7 +373,8 @@ INTEGRATION_INPUTS = {
     "AK18": "AK10 LC17 SO7 WL2",
     "AK19": "AK10 I20 Q4 L6 ED7 NW2",
     "AK20": "AK12 AK13 AK14 AK15 AK16 AK17 AK18 AK19 CR2 NV5 CB6 NW1 HI6",
-    "I18": "R1",
+    "I18": "D5",
+    "I19": "I18",
     "L22": "L6",
     "L18": "L22.bands",
     "O15": "L6 L22.bands",
@@ -953,9 +954,9 @@ def parse(*, sources=None, _defer_design_check=None):
     core_days = round(sum(x["baseline_days"] for x in core_pkgs.values()), 2)
     exp_days = round(sum(x["baseline_days"] for x in exp_pkgs.values()), 2)
     total_days = round(sum(x["baseline_days"] for x in packages.values()), 2)
-    require(sum(x["original_days"] for x in core_pkgs.values()) == 782.5 and
+    require(sum(x["original_days"] for x in core_pkgs.values()) == 782.0 and
             sum(x["original_days"] for x in exp_pkgs.values()) == 1225.5, "Pre-integration budget changed")
-    require((core_days, exp_days, total_days) == (1455.0, 1859.0, 3314.0),
+    require((core_days, exp_days, total_days) == (1442.5, 1859.0, 3301.5),
             f"M7 effort drifted to {core_days} Core + {exp_days} Q/R/S = {total_days}")
 
     require(len(gates) == 38, f"Expected 38 spikes, found {len(gates)}")
@@ -1897,7 +1898,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         f"The increase covers {revision['build_days']:,.1f} days of implementation and {revision['verification_days']:,.1f} of verification. "
         f"Across [all {len(TRACKS)} tracks](#package-summary) and 44 designs, Core takes {core_days:,.1f} days and Expansion takes {exp_days:,.1f}.",
         "",
-        f"**Active budget.** Fund all {len(PARTS)} interfaces from their parents, including {priced_ticks['R3.mobile'] / 2:g} days for `R3.mobile`, {priced_ticks['I20.capture'] / 2:g} for `I20.capture`, {priced_ticks['Q7.first_pair'] / 2:g} for `Q7.first_pair` and half a day for each other interface. "
+        f"**Active budget.** Fund all {len(PARTS)} interfaces from their parents, including {priced_ticks['Q7.first_pair'] / 2:g} days for `Q7.first_pair` and half a day for each other interface. "
         f"Keep a lead through verification on each of the {n_splits} [split packages](m7-delivery.md). The {n_helpers} helper assignments add {coordination:,.1f} owner-days of coordination at {delivery['helper_charge_days']:g} day each. "
         f"Engineering therefore needs **{active_effort:,.1f} owner-days** plus a 20% reserve of {delivery['reserve_days']:,.1f}, or **{delivery['envelope_days']:,.1f} owner-days** in total. "
         "Budget production and independent review staff separately. Verify every merge on the same revision before accepting the parent.",
@@ -2023,7 +2024,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "",
         "<a id=\"priced-interfaces\"></a>",
         f"**Sensitivity to early work.** Run `python3 -ISB designs/tools/m7_staffing.py --price-interfaces --json` to give all {len(PARTS)} interfaces owners. "
-        f"Deduct {priced_ticks['R3.mobile'] / 2:g} days for `R3.mobile`, {priced_ticks['I20.capture'] / 2:g} for `I20.capture`, {priced_ticks['Q7.first_pair'] / 2:g} for `Q7.first_pair` and half a day for every other interface from their respective parents. "
+        f"Deduct {priced_ticks['Q7.first_pair'] / 2:g} days for `Q7.first_pair` and half a day for every other interface from their respective parents. "
         f"The interfaces take {priced['interface_owner_days']:.1f} of the same {total_days:,.1f} owner-days. "
         "Each interface and residual package needs at least one uninterrupted half-day. Owners can differ and switching costs zero. "
         f"The solver takes **{priced['optimized_days']:.1f} days ({priced['optimized_weeks']:.1f} weeks)** versus {priced['fifo_days']:.1f} FIFO. "

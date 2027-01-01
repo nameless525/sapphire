@@ -28,15 +28,15 @@ research	designs/m7-results.md	D0 I20	-
 research	designs/m7-systems.md	I20	-
 research	designs/m7-valley-lab.html	ED7 ST6 LC8	-
 research	designs/m7-valley.md	ST6 LC8	-
-research	designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md	I1 I4 I5 I6 I8 I10 I11 I18 I19	-
+research	designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md	I1 I4 I5 I6 I11 I19	-
 research	designs/subsystems/01-character-and-physics/m7-d10-fluid-strands-decals.md	O16 O17	-
 research	designs/subsystems/01-character-and-physics/m7-d11-audio-camera-lod-tooling.md	I20 Q21 Q22	-
 research	designs/subsystems/01-character-and-physics/m7-d2-multi-actor-scenes.md	-	I6
-research	designs/subsystems/01-character-and-physics/m7-d3-physical-response.md	R0 R1 R3 R11 R12 R13 R14 R15	-
+research	designs/subsystems/01-character-and-physics/m7-d3-physical-response.md	R3 R4 R11 R12 R13 R14 R15	-
 research	designs/subsystems/01-character-and-physics/m7-d4-deformation.md	L6 L8 L9 L10 L11 L12 L13 L24	-
 research	designs/subsystems/01-character-and-physics/m7-d5-garments.md	L2 L4 L15 L16 L17 L19 L20 L21 L23	-
 research	designs/subsystems/01-character-and-physics/m7-d6-face-skin-shadows.md	O1 O2 O3 O5 O10 O12	-
-research	designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md	D0 D1 D2 D3 D5 D6 D7 D9	-
+research	designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md	D0 D1 D2 D3 D5 D7 D9	-
 research	designs/subsystems/01-character-and-physics/m7-d8-ananta-world-physics.md	M0 M1 M2 M3 M5 M7 M8 M9 M12	-
 research	designs/subsystems/01-character-and-physics/m7-d9-soft-tissue-upgrade.md	L31 L32 L33 L34 L35 L36 L37	-
 research	designs/subsystems/02-rendering-and-world/m7-d12-anime-polish.md	AN0 AN1 AN2 AN3 AN4 AN6 AN7	-
@@ -204,8 +204,8 @@ research	designs/tools/commute/plot.rs	-	WS4 WK0 LC9
 research	designs/tools/commute/pressure.rs	WK0	-
 research	designs/tools/commute/resume.rs	-	WS4 WK0 LC9
 research	designs/tools/contact_field/README.md	L9	-
-research	designs/tools/contact_field/lib.rs	I18 L8 L10 L12 L31	-
-research	designs/tools/contact_field/main.rs	-	I18 L10 L31
+research	designs/tools/contact_field/lib.rs	I19 L8 L10 L12 L31	-
+research	designs/tools/contact_field/main.rs	-	I19 L10 L31
 research	designs/tools/daylight/README.md	-	AN6 HI4
 research	designs/tools/daylight/ambient/README.md	AN6	-
 research	designs/tools/daylight/ambient/checks.rs	-	AN6 HI4
@@ -342,7 +342,7 @@ research	designs/tools/lighting/lobe.md	-	AN1 VX7
 research	designs/tools/lighting/lobe.py	-	AN1 VX7
 research	designs/tools/lighting/oracle.py	VX7	-
 research	designs/tools/load_transfer/README.md	AK6 CC6	-
-research	designs/tools/load_transfer/certify.rs	I10 AK9	-
+research	designs/tools/load_transfer/certify.rs	L12 AK9	-
 research	designs/tools/load_transfer/dynamics.rs	-	I6 AK6
 research	designs/tools/load_transfer/episode.rs	I6 L12 AK6	-
 research	designs/tools/load_transfer/grip_limit.rs	AK6	-
@@ -378,7 +378,7 @@ research	designs/tools/metal/backend/src/bin/light_probe.rs	-	VX7 HI1
 research	designs/tools/motion/coast.md	AK3	-
 research	designs/tools/motion/coast.rs	AK3	-
 research	designs/tools/motion/distance.rs	AK5 AK12 AK18	-
-research	designs/tools/motion/limb.rs	I8 AK13	-
+research	designs/tools/motion/limb.rs	AK13	-
 research	designs/tools/motion/pose.rs	L11 L24 AK1	-
 research	designs/tools/motion/search.rs	AK0 AK5 AK12	-
 research	designs/tools/motion/spring.rs	O2 O10	-
@@ -401,9 +401,9 @@ research	designs/tools/orchard_native/checks.hpp	-	BS1 LC5
 research	designs/tools/orchard_native/orchard.cpp	-	BS1 LC5
 research	designs/tools/orchard_native/orchard.hpp	LC5	-
 research	designs/tools/orchard_native/reader.rs	LC5	-
-research	designs/tools/physics_core_v2.rs	D6 D7 I1 I4 I5 Q22 R0 R3 L13 L37 O16 O17 M9	-
+research	designs/tools/physics_core_v2.rs	D7 I1 I4 I5 Q22 R3 L13 L37 O16 O17 M9	-
 research	designs/tools/physics_v2/adversarial.rs	D3 L37 M2 M9 BS2	-
-research	designs/tools/physics_v2/capsules.rs	R1 R11	-
+research	designs/tools/physics_v2/capsules.rs	R4 R11	-
 research	designs/tools/physics_v2/cloth.rs	R11 R12 R13 R15	-
 research	designs/tools/physics_v2/cloth_packets.rs	R12 R13	-
 research	designs/tools/physics_v2/columns.rs	D1	-
@@ -458,17 +458,17 @@ research	designs/tools/shade/README.md	-	LC12 LC13
 research	designs/tools/shade/check.rs	CG7	-
 research	designs/tools/sim_kernel_vm_alloc.rs	SC7 SC8	-
 research	designs/tools/sim_kernel_vm_v1.rs	SC7 SC10 SC11	-
-research	designs/tools/swivel/README.md	-	I8 AK9
-research	designs/tools/swivel/access.rs	-	I8 AK9
-research	designs/tools/swivel/check.rs	-	I8 AK9
-research	designs/tools/swivel/enclose.py	-	I8 AK9
-research	designs/tools/swivel/inn.rs	I8	-
-research	designs/tools/swivel/oracle.rs	-	I8 AK9
-research	designs/tools/swivel/packed.rs	-	I8 AK9
-research	designs/tools/swivel/pulse.rs	-	I8 AK9
-research	designs/tools/swivel/reference.rs	-	I8 AK9
-research	designs/tools/swivel/solve.rs	I8	-
-research	designs/tools/swivel/tests.rs	-	I8 AK9
+research	designs/tools/swivel/README.md	-	AK9
+research	designs/tools/swivel/access.rs	-	AK9
+research	designs/tools/swivel/check.rs	-	AK9
+research	designs/tools/swivel/enclose.py	-	AK9
+research	designs/tools/swivel/inn.rs	AK9	-
+research	designs/tools/swivel/oracle.rs	-	AK9
+research	designs/tools/swivel/packed.rs	-	AK9
+research	designs/tools/swivel/pulse.rs	-	AK9
+research	designs/tools/swivel/reference.rs	-	AK9
+research	designs/tools/swivel/solve.rs	AK9	-
+research	designs/tools/swivel/tests.rs	-	AK9
 research	designs/tools/test_m7_afternoon.py	WL3 WL10 LC8 LC17 LC9	-
 research	designs/tools/test_m7_age_transfer.py	WS3 WS4 WK0 PR3 IM5 IM6 MD3 NW2	-
 research	designs/tools/test_m7_agency.py	ED7 ST3 LC17	-
@@ -480,7 +480,7 @@ research	designs/tools/test_m7_carts.py	ST3 LC17	-
 research	designs/tools/test_m7_check.py	ED14	-
 research	designs/tools/test_m7_chronicle_soak.py	IM3 LC4 LC10	-
 research	designs/tools/test_m7_commute.py	WS0 WS4 WK0 MD3 LC9	-
-research	designs/tools/test_m7_contact_field.py	D7 I18 I19 L8 L9 L10 L12 L31	-
+research	designs/tools/test_m7_contact_field.py	D7 I19 L8 L9 L10 L12 L31	-
 research	designs/tools/test_m7_daylight.py	AN6 HI4	-
 research	designs/tools/test_m7_deck_recovery.py	R3 M5 AK16 AK20	-
 research	designs/tools/test_m7_editor.py	UX0 UX5 UX6 UX7 ED1 ED2 ED3 ED6 ST1 ST2 ST7	-
@@ -493,12 +493,12 @@ research	designs/tools/test_m7_garment.py	L2 L4 L15 L16 L17 L19 L21 L23	-
 control	designs/tools/test_m7_group_pose.py	I20	-
 research	designs/tools/test_m7_holds.py	WL10 LC7 LC8	-
 research	designs/tools/test_m7_interior_light.py	WL13 VX4 HI1	-
-research	designs/tools/test_m7_jolt_v2.py	D0 D1 D2 D9 R0	-
+research	designs/tools/test_m7_jolt_v2.py	D0 D1 D2 D9	-
 research	designs/tools/test_m7_kernels.py	I20 ED4 ED7 SC5	-
 research	designs/tools/test_m7_life_time.py	WS1 IM4 IM6 SL1 SL2 SL7	-
 research	designs/tools/test_m7_light_readback.py	VX7 HI1	-
 research	designs/tools/test_m7_links.py	ED14	-
-research	designs/tools/test_m7_load_transfer.py	I6 I10 AK6 AK9 AK16 AK20 CC3 CC6 SO6	-
+research	designs/tools/test_m7_load_transfer.py	I6 L12 AK6 AK9 AK16 AK20 CC3 CC6 SO6	-
 research	designs/tools/test_m7_lobe.py	VX7	-
 research	designs/tools/test_m7_luau_hosts.py	SC0 SC4	-
 research	designs/tools/test_m7_luau_idl.py	SC0 ST8	-
@@ -511,7 +511,7 @@ research	designs/tools/test_m7_ops_studio_core_v2.py	FM3 WL13 UX1 UX2 UX3 UX4 UX
 research	designs/tools/test_m7_orchard_native.py	BS6 LC5 LC6 LC15	-
 research	designs/tools/test_m7_pbr_workflows.py	VX4	-
 control	designs/tools/test_m7_persistence.py	MD3	-
-research	designs/tools/test_m7_physics_core_v2.py	D0 D3 D5 D6 D7 I1 I4 I5 I11 Q21 Q22 R1 R11 R12 R13 R14 R15 L13 L23 L32 L33 L34 L35 L36 L37 O16 O17 M0 M2 M3 M5 M9 M12 BI1 BS2 CB1 NW2 PX2	-
+research	designs/tools/test_m7_physics_core_v2.py	D0 D3 D5 D7 I1 I4 I5 I11 Q21 Q22 R4 R11 R12 R13 R14 R15 L13 L23 L32 L33 L34 L35 L36 L37 O16 O17 M0 M2 M3 M5 M9 M12 BI1 BS2 CB1 NW2 PX2	-
 research	designs/tools/test_m7_procgen_core_v2.py	BI2 BI3 BI8 BI9 VX0 VX1 VX3 VX4 UX3 BS2 PL4 MD4 SC2 SC7 SC11 BT2 BT4	-
 research	designs/tools/test_m7_readable.py	IS1	-
 research	designs/tools/test_m7_recollection.py	SO4 SO6 SO7 PR1 NV4 NV5 LC11 LC12	-
@@ -523,7 +523,7 @@ research	designs/tools/test_m7_shade.py	CG7 SO2 SO7 OB3 IM2 IM6 LC12 LC13	-
 research	designs/tools/test_m7_shelf.py	OB1 LC13 LC16	-
 research	designs/tools/test_m7_silence.py	ED12 SC1 NW2 LC7 LC8 LC9	-
 research	designs/tools/test_m7_sim_kernel_vm.py	MD1 SC7 SC8 SC9 SC10 SC11 NW2	-
-research	designs/tools/test_m7_swivel.py	I8	-
+research	designs/tools/test_m7_swivel.py	AK9	-
 control	designs/tools/test_m7_traversal_reach.py	M7 M8	-
 research	designs/tools/test_m7_valley_coverage.py	ST6 LC8 LC9	-
 research	designs/tools/test_m7_valley_event.py	SO1 SO7 WS1 OB6 PL1 SL1 SL7 GP6 LC8 LC16	-
@@ -586,8 +586,8 @@ research	designs/tools/valley/studio/load.css	-	AK6 ED7
 research	designs/tools/valley/studio/load.js	-	AK6 ED7
 research	designs/tools/valley/studio/optics.js	-	WL13 ED7 HI1
 research	designs/tools/valley/studio/shade.js	-	ED7 LC12 LC13
-research	designs/tools/valley/studio/swivel-data.js	-	I8 ED7
-research	designs/tools/valley/studio/swivel.js	-	I8 ED7
+research	designs/tools/valley/studio/swivel-data.js	-	ED7
+research	designs/tools/valley/studio/swivel.js	-	ED7
 research	designs/tools/valley/studio/winter.js	-	ED7 ST6 LC8
 research	designs/tools/valley/studio/workshops.css	-	ED7 ST6 LC8
 research	designs/tools/valley/visibility.py	WL4 WL12 BI2 ED7 PL4 LC14	-

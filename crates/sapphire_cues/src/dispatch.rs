@@ -925,7 +925,7 @@ impl CueDispatcher {
         self.stats
     }
 
-    /// Notes a cut-in's panel, sweeping across the frame for `length` seconds from now, as a full-screen flash
+    /// Notes a cut-in's panel, over the frame for `length` seconds from now, as a full-screen flash
     /// it let through (M6 N15). Never held. A flash of its own near it is held as near any, and the ultimate's
     /// own (`FlashRank::Ultimate`) within its second, so the chop doesn't count again in the second its
     /// cut-in already counted in.
@@ -2353,8 +2353,8 @@ mod tests {
     /// Fights made up at random of the shipped table's cues whose screen shows, cut-ins and lightning among them: by the
     /// limiter's own books no second of any holds more than WCAG 2.3.1's three flashes, six transitions, on any path a
     /// player takes. A flash is two, up as it starts and down as it ends, and what isn't in the books is none
-    /// (`ScreenEffect::flashes`). A cut-in's panel is one, though it shows whatever came before it: it closes where it
-    /// stands (`sapphire_world::cutin`'s tests hold the shipped ones to that).
+    /// (`ScreenEffect::flashes`). A cut-in's panel is one, though it shows whatever came before it: it opens and
+    /// closes where it stands (`sapphire_world::cutin`'s tests hold the shipped ones to that).
     #[test]
     fn no_made_up_fight_flashes_more_than_three_times_a_second() {
         const PANEL: f32 = 0.84;

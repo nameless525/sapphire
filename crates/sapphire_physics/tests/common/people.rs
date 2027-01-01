@@ -1,8 +1,8 @@
 //! People of [`PERSON`] parts, in seats, for the tests of a [`Figure`](sapphire_physics::dynamics::Figure) that holds
 //! several.
 
-use glam::{Quat, Vec3};
 use sapphire_math::det::quat_rotate;
+use sapphire_math::{Quat, Vec3};
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
     FigureDesc, FigureStep, GroundPiece, Joint, JointLimit, Led, Part, PartState, REACH,

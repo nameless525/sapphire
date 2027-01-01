@@ -645,6 +645,21 @@ fn field_fade_covers(crossfade: u32, pixel: vec2<u32>) -> bool {
     return !FOLIAGE_FIELD || crossfade == 0u || ((field_fade_rank(pixel) < (crossfade & 0xffu)) != outgoing);
 }
 
+// How much of the pixel at framebuffer position `at` foliage near the eye leaves out, 0 (none) to 1 (`FoliageFade`):
+// by the depth both passes draw it at, so they cut the same pixels. No fade is exactly 0.
+fn near_fade(at: vec4<f32>) -> f32 {
+    let depth = view.clip_from_view[3][2] / max(at.z, 1e-6);
+    let whole = smoothstep(0.0, 1.0, saturate((depth - view.dither.z) * view.dither.w));
+    return select(0.0, 1.0 - whole, view.dither.w > 0.0);
+}
+
+// Whether that leaves a pixel of `samples` any. Every leaf takes one pattern, so leaves behind one another at one depth
+// open the same holes and what's past them shows, however many there are.
+fn near_covers(at: vec4<f32>, samples: u32) -> bool {
+    let fade = near_fade(at);
+    return !(fade > 0.0 && faded_out(fade, at.xy, 0u, samples));
+}
+
 // Opaque Metal draws use the same shading with a live barycentric input (foliage_opaque.wgsl).
 fn shade_foliage(in: FoliageVaryings) -> vec3<f32> {
     let uv = foliage_uv(in);
@@ -680,7 +695,9 @@ fn fs_foliage(in: FoliageVaryings) -> @location(0) vec4<f32> {
     let uv = foliage_uv(in);
     let base = foliage_base(in.material, uv);
     let pixel = vec2<u32>(in.clip_position.xy);
-    let kept = base.a >= foliage_materials[in.material].shading.x && field_fade_covers(in.crossfade, pixel);
+    let kept = base.a >= foliage_materials[in.material].shading.x
+        && field_fade_covers(in.crossfade, pixel)
+        && near_covers(in.clip_position, 1u);
     if PERMUTATION_ALPHA_TEST {
         if !quad_any(kept) {
             discard;
@@ -746,6 +763,11 @@ fn fs_foliage_coverage(in: FoliageVaryings) -> FoliageCoverage {
     let coverage = saturate((base.a - cutoff) / max(fwidth(base.a), 1e-4) + 0.5);
     var out: FoliageCoverage;
     out.mask = coverage_mask(coverage, FOLIAGE_SAMPLES, pixel, in.card);
+    let fade = near_fade(in.clip_position);
+    if fade > 0.0 {
+        let threshold = fade_threshold(in.clip_position.xy, 0u);
+        out.mask &= fade_sample_mask(fade_coverage(fade, threshold, FOLIAGE_SAMPLES), threshold, FOLIAGE_SAMPLES);
+    }
     let kept = field_fade_covers(in.crossfade, pixel);
     let shades = quad_any(out.mask != 0u && kept);
     // The snow's patch gate, at the top level (`foliage_patched`).
@@ -831,8 +853,11 @@ fn foliage_covered(material: u32, uv: vec2<f32>) -> bool {
 fn fs_foliage_prepass(in: FoliagePrepassVaryings) -> ScenePrepassTargets {
     let covered = foliage_covered(in.material, in.uv);
     let targets = scene_prepass_targets(ScenePrepassVaryings(in.clip_position, in.world_normal, in.current, in.previous));
-    // The main pass's cut: below the cutoff, or the pixel a field draw's crossfade leaves to its other level.
-    let kept = covered && field_fade_covers(in.crossfade, vec2<u32>(in.clip_position.xy));
+    // The main pass's cut: below the cutoff, the pixel a field draw's crossfade leaves to its other level, or one the
+    // fade near the eye leaves out.
+    let kept = covered
+        && field_fade_covers(in.crossfade, vec2<u32>(in.clip_position.xy))
+        && near_covers(in.clip_position, FOLIAGE_SAMPLES);
     if PERMUTATION_ALPHA_TEST && !kept {
         discard;
     }

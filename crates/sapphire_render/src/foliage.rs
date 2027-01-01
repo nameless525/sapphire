@@ -243,6 +243,30 @@ impl FoliageWeather {
     }
 }
 
+/// How a view fades alpha-tested foliage near its eye ([`ViewData::foliage_fade`](crate::ViewData::foliage_fade)): whole
+/// from `whole` metres of depth out, gone by `gone`, easing between, as a dither every pass that draws it shares
+/// (a fading character's). A camera has no collider to keep it out of a crown, and a leaf within a pace or two of
+/// the eye sweeps over a quarter of a 10° field at once: a flash by WCAG 2.3.1 each time one comes or goes.
+/// Shadows stay whole, as a fading character's do. Opaque foliage (trunks, solid canopies) never fades.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FoliageFade {
+    pub whole: f32,
+    pub gone: f32,
+}
+
+impl FoliageFade {
+    /// Foliage whole however near: what a view has unless it says otherwise.
+    pub const NONE: Self = Self { whole: 0.0, gone: 0.0 };
+
+    /// The view uniforms' two lanes: where it's gone, and 1 over how much farther it's whole. 0 for none, and for a
+    /// fade that isn't one.
+    pub(crate) fn lanes(self) -> [f32; 2] {
+        let across = self.whole - self.gone;
+        let fades = self.whole.is_finite() && self.gone >= 0.0 && across > 0.0;
+        if fades { [self.gone, across.recip()] } else { [0.0; 2] }
+    }
+}
+
 /// Where foliage samples the wind field's local air ([`FoliageSettings::local_air`], the pipeline
 /// constant `FOLIAGE_LOCAL_AIR`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
@@ -656,6 +680,17 @@ mod tests {
     /// The global wind alone, as foliage swayed before the field.
     fn global(wind: &Wind, seconds: f64, levels: u32, weights: [f32; 4], at: Vec3, origin: Vec3) -> Vec3 {
         offset(&WindState::new(wind, seconds), levels, RESPONSE, weights, 0.0, at, origin)
+    }
+
+    /// No fade, and one that isn't one, reach the shader as 0, where it draws foliage as before it had any.
+    #[test]
+    fn only_a_fade_that_is_one_reaches_the_view() {
+        assert_eq!(FoliageFade { whole: 4.0, gone: 1.5 }.lanes(), [1.5, 0.4]);
+        for (whole, gone) in
+            [(0.0, 0.0), (1.5, 4.0), (2.0, 2.0), (4.0, -1.0), (f32::INFINITY, 1.0), (f32::NAN, 1.0)]
+        {
+            assert_eq!(FoliageFade { whole, gone }.lanes(), [0.0; 2], "{whole} to {gone}");
+        }
     }
 
     #[test]

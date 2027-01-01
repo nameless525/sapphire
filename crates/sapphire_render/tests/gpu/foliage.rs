@@ -32,7 +32,7 @@ use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, FieldChunk, FieldImpostor, FieldInstance, FieldKind,
-    FieldPreview, FieldSettings, FieldVertex, Fog, FogLayer, FoliageSettings, FramePacketRing,
+    FieldPreview, FieldSettings, FieldVertex, Fog, FogLayer, FoliageFade, FoliageSettings, FramePacketRing,
     GrassTrailSettings, HeightFog, InstanceId, LightKind, LocalLight, MainDepth, MaterialDrive,
     MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings,
     Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Weather, Wind, WindField,
@@ -40,6 +40,8 @@ use sapphire_render::{
 };
 use sapphire_render::{CoverSurfaceSettings, FoliageWeather, LocalAir};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
+use sapphire_testkit::flashes::{FlashAnalyser, MOST_TRANSITIONS};
+use sapphire_testkit::golden::Image;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Image side in pixels.
@@ -270,6 +272,8 @@ struct Harness {
     precipitation: sapphire_render::PrecipitationFrame,
     /// The frame's weather (M6 G4).
     weather: Weather,
+    /// How the view fades foliage near its eye.
+    foliage_fade: FoliageFade,
 }
 
 impl Harness {
@@ -310,6 +314,7 @@ impl Harness {
             bodies: Vec::new(),
             precipitation: sapphire_render::PrecipitationFrame::default(),
             weather: Weather::DRY,
+            foliage_fade: FoliageFade::NONE,
         }
     }
 
@@ -359,7 +364,7 @@ impl Harness {
     /// Prepares one frame of the scene.
     fn prepare(&mut self) {
         let packet = self.packets.begin();
-        packet.views.push(ViewData::new(self.camera));
+        packet.views.push(ViewData { foliage_fade: self.foliage_fade, ..ViewData::new(self.camera) });
         packet.time_seconds = self.time_seconds;
         packet.probe_keys = self.probe_keys;
         packet.wind = self.wind;
@@ -894,21 +899,107 @@ fn the_scene_prepass_cuts_cards_out_as_the_main_pass_does() {
     harness.add(card, Mat4::IDENTITY);
     harness.render();
     harness.time_seconds += 1.0 / 60.0;
-    let depths = Readback::new(&harness.gpu, (SIDE, SIDE), 4);
-    let reads: [Read<'_>; 1] = [(|t| t.depth, &depths)];
-    let frame = harness.render_reading(&reads);
-    let depths = depths.texels(&harness.gpu);
-    let (mut drawn, mut mismatched) = (0, 0);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let covered = depth(&depths[(y * SIDE + x) as usize]) > 0.0;
-            drawn += usize::from(frame.drawn(x, y));
-            mismatched += usize::from(covered != frame.drawn(x, y));
+    let mut cut = |fade: FoliageFade| {
+        harness.foliage_fade = fade;
+        let depths = Readback::new(&harness.gpu, (SIDE, SIDE), 4);
+        let reads: [Read<'_>; 1] = [(|t| t.depth, &depths)];
+        let frame = harness.render_reading(&reads);
+        let depths = depths.texels(&harness.gpu);
+        let (mut drawn, mut mismatched) = (0, 0);
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let covered = depth(&depths[(y * SIDE + x) as usize]) > 0.0;
+                drawn += usize::from(frame.drawn(x, y));
+                mismatched += usize::from(covered != frame.drawn(x, y));
+            }
         }
-    }
+        assert_eq!(mismatched, 0, "the prepass and the main pass cover the same pixels: {fade:?}");
+        drawn
+    };
+    let whole = cut(FoliageFade::NONE);
     let card_pixels = (SIDE * SIDE) as usize;
-    assert!(drawn > card_pixels / 8 && drawn < card_pixels / 2, "half the card's squares: {drawn} pixels");
-    assert_eq!(mismatched, 0, "the prepass and the main pass cover the same pixels");
+    assert!(whole > card_pixels / 8 && whole < card_pixels / 2, "half the card's squares: {whole} pixels");
+    // The card is two metres before the eye: halfway through one fade, past the end of another, and beyond a third.
+    let half = cut(FoliageFade { whole: 3.0, gone: 1.0 });
+    let share = half as f32 / whole as f32;
+    assert!((share - 0.5).abs() < 0.08, "half its pixels: {share}");
+    assert_eq!(cut(FoliageFade { whole: 4.0, gone: 2.5 }), 0, "gone");
+    assert_eq!(cut(FoliageFade { whole: 1.5, gone: 0.5 }), whole, "whole");
+}
+
+/// Under MSAA a leaf near the eye fades by its samples, with alpha-to-coverage and without: half gone, it lets half the
+/// light behind it through.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_card_near_the_eye_fades_by_its_samples_under_msaa() {
+    for alpha_to_coverage in [true, false] {
+        let mut harness = Harness::new(RenderSettings {
+            msaa: Msaa::X4,
+            temporal: false,
+            foliage: FoliageSettings { alpha_to_coverage, ..FoliageSettings::default() },
+            ..RenderSettings::default()
+        });
+        // Something behind it, so a hole shows what's there rather than black.
+        harness.sky = SkyGradient { zenith: Vec3::X, horizon: Vec3::X, ground: Vec3::X };
+        let map = card_map(&harness.gpu, |_, _| 1.0);
+        let material = harness.material(&flat(0.5, 0.5, WindResponse::default()), &[(CARD, &map)]);
+        let still = stored(FoliageVertex::default());
+        let card = mesh(vec![square(Vec3::ZERO, Vec3::Z, Vec3::X, 2.0)], Some(still));
+        let card = harness.mesh(&card, &[material]);
+        harness.add(card, Mat4::IDENTITY);
+        let mut red_and_green = |fade: FoliageFade| {
+            harness.foliage_fade = fade;
+            let frame = harness.render();
+            let mid = SIDE / 4..3 * SIDE / 4;
+            let sum: Vec3 = mid
+                .clone()
+                .flat_map(|y| mid.clone().map(move |x| (x, y)))
+                .map(|(x, y)| frame.linear(x, y))
+                .sum();
+            let mean = sum / (mid.len() * mid.len()) as f32;
+            (mean.x, mean.y)
+        };
+        let (_, leaf) = red_and_green(FoliageFade::NONE);
+        let (red, through) = red_and_green(FoliageFade { whole: 3.0, gone: 1.0 });
+        assert!(leaf > 0.05, "{leaf}");
+        assert!((through / leaf - 0.5).abs() < 0.08, "coverage {alpha_to_coverage}: {through} of {leaf}");
+        assert!(red > 0.4, "coverage {alpha_to_coverage}: the sky shows through, {red}");
+        let (red, gone) = red_and_green(FoliageFade { whole: 4.0, gone: 2.5 });
+        assert!(gone < 0.01 && red > 0.9, "coverage {alpha_to_coverage}: {red}, {gone}");
+    }
+}
+
+/// Leaves swept past the eye are flashes by WCAG 2.3.1 wherever a camera backs into a crown, and faded near it are
+/// none: a card the size of the ward's largest, four times across the view in a second, at three depths.
+#[test]
+#[ignore = "needs a GPU"]
+fn leaves_sweeping_past_the_eye_flash_unless_they_fade_near_it() {
+    let transitions = |fade: FoliageFade, away: f32| {
+        let mut harness = Harness::exact();
+        harness.foliage_fade = fade;
+        let map = card_map(&harness.gpu, |_, _| 1.0);
+        let material = harness.material(&flat(0.9, 0.5, WindResponse::default()), &[(CARD, &map)]);
+        let still = stored(FoliageVertex::default());
+        let card = mesh(vec![square(Vec3::ZERO, Vec3::Z, Vec3::X, 0.375)], Some(still));
+        let card = harness.mesh(&card, &[material]);
+        harness.add(card, Mat4::IDENTITY);
+        let mut analyser = FlashAnalyser::new(SIDE, SIDE, 60).expect("a size it takes");
+        for frame in 0..90 {
+            let aside = 1.6 * (std::f32::consts::TAU * 2.0 * frame as f32 / 60.0).cos();
+            let eye = Vec3::new(aside, 0.0, away);
+            harness.camera = CameraData::look_at(eye, eye - Vec3::Z, Vec3::Y, 0.75, 1.0, 0.05);
+            let rgba = harness.render().pixels.concat();
+            analyser.push(&Image { width: SIDE, height: SIDE, rgba }).expect("a frame its size");
+        }
+        analyser.report(None).expect("a second and a half").general.rate
+    };
+    // What a fight's view fades leaves by.
+    let fade = FoliageFade { whole: 4.0, gone: 1.5 };
+    for away in [1.0, 1.5, 2.0] {
+        let whole = transitions(FoliageFade::NONE, away);
+        assert!(whole > MOST_TRANSITIONS, "{away} m: {whole} transitions a second");
+        assert_eq!(transitions(fade, away), 0, "{away} m");
+    }
 }
 
 #[test]

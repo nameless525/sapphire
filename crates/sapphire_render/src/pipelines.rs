@@ -5057,6 +5057,7 @@ impl Pipelines {
                 let mut constants = coverage.constants().to_vec();
                 constants.extend(target.foliage.wind_constants(&target.wind));
                 constants.push(target.velocity_constant());
+                constants.push(target.foliage_cut_samples());
                 // The field's, so its alpha-tested variant cuts a crossfading chunk's levels as the main pass
                 // does.
                 constants.push(field);
@@ -5395,6 +5396,7 @@ fn build_foliage_prepass(
     let mut constants = coverage.constants().to_vec();
     constants.extend(target.foliage.wind_constants(&target.wind));
     constants.push(target.velocity_constant());
+    constants.push(target.foliage_cut_samples());
     constants.extend(target.trail.constant());
     target.build_prepass(
         device,
@@ -5745,6 +5747,13 @@ impl PipelineTarget {
             color_targets,
             (layout, constants),
         )
+    }
+
+    /// The samples a pixel the main pass's leaf cards are cut by, for foliage's prepasses to keep the pixels it does:
+    /// each of the main pass's under alpha-to-coverage, else the whole pixel.
+    fn foliage_cut_samples(&self) -> (&'static str, f64) {
+        let samples = if self.foliage.covers(self.sample_count) { self.sample_count } else { 1 };
+        (foliage::override_constant::SAMPLES, f64::from(samples))
     }
 
     /// [`Self::build_prepass`] through the entry points `(vs, fs)`.

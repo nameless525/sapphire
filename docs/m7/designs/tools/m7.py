@@ -77,7 +77,7 @@ TRACKS = "D I Q R L O M AN FM WL BI AK VX AI UX ED CG CC SO WS WK FD OB BS PL PR
 
 # Early interface parts remain included in their parent package's baseline days.
 PARTS = {
-    "R3.mobile": ("A", "R0 R2 D5 I5 I7 A8", "Whether a Mobile-High phone can have one response, behind a dev flag. Without one a blow on a held pair is the hit as it is now, with the hands kept on. The springs follow with R3"),
+    "R3.mobile": ("A", "R0 D5 I5 I7", "Whether a Mobile-High phone can have one response, behind a dev flag. Without one a blow on a held pair is the hit as it is now, with the hands kept on. The springs follow with R3"),
     "I20.capture": ("A", "D0 I0 I5 D6 R3.mobile", "A bench scene with groups of four and six, whose counts are held as rows. The profile schema, timer scopes, raw capture and sapphire_bench importer follow with I20"),
     "Q7.first_pair": ("A", "Q5", "Two who dance: the first clips made for two, their hold and timeline, and the test that every shipped scene closes its holds"),
     "L22.base": ("B1", "L4", "Prefix allocation, pinned output spans and motion history"),
@@ -89,7 +89,7 @@ PARTS = {
     "L17.axis_schema": ("B1", "L15 L3", "L2 GarmentState axis and band-offset descriptor schema decoupling L21 from L17"),
     "L38.reaction_schema": ("B1", "I2 O3", "L2 ReactionProfile micro-acting presets (O4) in sapphire_assets decoupling AK3 from L38"),
     "O2.face_vocab": ("B1", "O0", "L2 64-target / 8-class / 7-region facial key-name table in sapphire_look decoupling O10 Timeline from O2 blendshapes"),
-    "Q21.audio_profile": ("B1", "I20.capture", "L2 PhysicsAudioProfile and impact-surface tag schema decoupling UX5 and WL9 from Q21"),
+    "Q21.audio_profile": ("B1", "D6", "L2 PhysicsAudioProfile and impact-surface tag schema decoupling UX5 and WL9 from Q21"),
     "R12.cloth_schema": ("B2", "R11 L3", "L2 ClothProxy constraint and seam-binding schema decoupling R13 and R14 from R12"),
     "M3.vehicle": ("C", "D7.interface D3", "Vehicle bridge declaration in the shared native target"),
     "M2.colliders": ("C", "M3.vehicle M1", "Collider bridge declaration for streamed shapes"),
@@ -253,7 +253,7 @@ PART_TICKS = {"R3.mobile": 1, "I20.capture": 1, "Q7.first_pair": 3}
 HANDOFF_CONSUMERS = {
     "R3.mobile": "I20.capture",
     "Q7.first_pair": "I11",
-    "I20.capture": "ED0",
+    "I20.capture": "I11",
     "D3": "WK0.contracts",
     "ED3.schema": "AI1 UX6 WK0.contracts",
     "L11.skeleton_v2": "I19",

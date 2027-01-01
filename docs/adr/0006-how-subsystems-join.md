@@ -263,6 +263,6 @@ The [plan](../m7/designs/m7-plan.md)'s rows say the same.
 - **D3b's part C** writes zone document 3 and Zone 34. Zone 35 is `D3`'s too, for props of several parts, and I9 moves to Zone 36. The simulation half stays 5.
 - **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. The simulation reads none of it.
 - **D8 and M11** hand a body to its owner's ragdoll, since there is no shared presentation world. Step 6 gives the ragdoll a start from each body's velocity, which D8 needs.
-- **A scene of several people is a timeline,** with one lane that says who holds whom and when (Q1). It has no asset, clock, graph or fit of its own.
+- **A scene of several people is a timeline,** with one lane that says who holds whom and when (Q1, built: `holds` in timeline version 5). It has no asset, clock, graph or fit of its own.
 - **Q8** has a cup that changes hands in a picture. The inn's check of who bears it, and the runs S120 and S125, are AK6's, AK15's and AK20's.
 - **Out of M7-A until something uses them:** soft slots, co-op receipts, parked tier-2 layers, prop handoff and mounts, slime state, and colliders for chains' tips (I19). The hands' detail colliders stay, since R1 and I18 use them.

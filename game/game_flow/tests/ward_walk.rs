@@ -9,7 +9,9 @@
 //! hit the player, so a walk that loses says what to. With `SAPPHIRE_WALK_OUT=<file>` it writes the run's
 //! replay there: that's how `tests/replays/ward-whole-walk.sreplay` was made, and how it's made again when the
 //! fight changes under it (then `cargo xtask replay --update --replay ward-whole-walk`). `SAPPHIRE_WALK_REACHED=<m>`
-//! walks another way through the same ward ([`REACHED`]), for `flashes_in_the_ward` to judge beside it.
+//! walks another way through the same ward ([`REACHED`]), for `flashes_in_the_ward` to judge beside it; so do
+//! `SAPPHIRE_WALK_ASIDE=<m>`, which keeps that far to the right of the tour (to the left, below zero), by other trees
+//! and posts, and `SAPPHIRE_WALK_ULTIMATES=no`, by a player who never spends the meter.
 //! `the_whole_walk_replays_to_the_win` plays the committed file through the same flow.
 //!
 //! Installs `CountingAllocator` as this test binary's global allocator.
@@ -175,6 +177,8 @@ struct Walker {
     next: usize,
     /// How close to it is close enough: [`REACHED`], unless asked otherwise.
     reached: f32,
+    /// Whether it spends a full meter on an ultimate.
+    ultimates: bool,
     /// Each foe's move, by actor.
     seen: Vec<(ActorId, Seen)>,
     /// How long each move's startup ran on its foe's clock, by the move's name, as first seen.
@@ -209,6 +213,7 @@ impl Walker {
             tour,
             next: 0,
             reached: REACHED,
+            ultimates: true,
             seen: Vec::new(),
             startups: Vec::new(),
             mine: (0, 0),
@@ -289,6 +294,20 @@ impl Walker {
         }
     }
 
+    /// Moves each of the tour's points but its first and last `aside` meters to the right of the way between its
+    /// neighbours.
+    fn keep_aside(&mut self, aside: f32) {
+        let tour = self.tour.clone();
+        for (point, around) in self.tour[1..].iter_mut().zip(tour.windows(3)) {
+            let (dx, dz) = (around[2][0] - around[0][0], around[2][1] - around[0][1]);
+            let length = (dx * dx + dz * dz).sqrt();
+            // There and back to one place has no side.
+            if length > 0.5 {
+                *point = [point[0] - dz / length * aside, point[1] + dx / length * aside];
+            }
+        }
+    }
+
     /// This tick's actions for `player`, from the simulation as it stands.
     fn actions(&mut self, sim: &Simulation, player: ActorId) -> (TickActions, Doing) {
         let mut actions = TickActions::NEUTRAL;
@@ -317,7 +336,7 @@ impl Walker {
                     (Buttons::DODGE, Stick::CENTER, Doing::Fighting)
                 } else if range > IN_REACH {
                     (Buttons::NONE, stick_toward(at, ground(foe.position)), Doing::Fighting)
-                } else if ready && sim.tick().is_multiple_of(2) {
+                } else if ready && self.ultimates && sim.tick().is_multiple_of(2) {
                     (Buttons::ULTIMATE, Stick::CENTER, Doing::Fighting)
                 } else {
                     let next = self.next_move(sim, &me);
@@ -441,6 +460,13 @@ fn records_the_whole_walk() {
     let mut walker = Walker::along(tour(run()));
     if let Ok(reached) = std::env::var("SAPPHIRE_WALK_REACHED") {
         walker.reached = reached.parse().expect("SAPPHIRE_WALK_REACHED is meters");
+    }
+    if let Ok(aside) = std::env::var("SAPPHIRE_WALK_ASIDE") {
+        walker.keep_aside(aside.parse().expect("SAPPHIRE_WALK_ASIDE is meters"));
+    }
+    if let Ok(ultimates) = std::env::var("SAPPHIRE_WALK_ULTIMATES") {
+        assert_eq!(ultimates, "no", "SAPPHIRE_WALK_ULTIMATES is no or unset");
+        walker.ultimates = false;
     }
     let player = combat.cast()[0];
     let mut doing = Doing::Waiting;

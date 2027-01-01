@@ -23,6 +23,8 @@
 //!   from the title on, as `--weather-state` does a capture's: the walk judged in rain (M6 N16).
 //! - `SAPPHIRE_FLASH_REPLAY=<file>`: judges another walk of the ward's whole run, such as one `game_flow`'s
 //!   `ward_walk` recorded with `SAPPHIRE_WALK_REACHED`, whatever its length, whole or by `<from>..<to>`.
+//! - `SAPPHIRE_FLASH_LOOK=<look>`: turns the camera all the way through, as a hand on it would, which no replay
+//!   records: `orbit` or `high` ([`Look`]). Unset, the camera is left alone.
 //! - `SAPPHIRE_FLASH_WRITE=<dir>`: writes each frame read to `<dir>/<setting>/frame-NNNNN.png`, numbered as the
 //!   walk's frames, for `sapphire_testkit flashes <dir> --trace` and a look at what made a second's transitions.
 //!
@@ -42,6 +44,7 @@ use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::GameSetup;
 use game_ui::menus::{Flashes, PlayerSettings};
 use sapphire_gameplay::{EncounterPhase, Simulation};
+use sapphire_math::Vec2;
 use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, Timestamp};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
@@ -137,6 +140,44 @@ fn part() -> Result<(u32, u32), String> {
             Ok((from, to))
         }
         _ => Err(format!("SAPPHIRE_FLASH_PART: {raw:?} isn't <i>/<n> with 1 <= i <= n, or <from>..<to>")),
+    }
+}
+
+/// A hand on the camera from the first frame to the last, drawn back as far as it goes: what the follow camera meets
+/// then, a gate's posts and a lintel between it and the player, it doesn't meet when it's left alone. In each of these
+/// the picture once turned seven times in a second, in the market and in the garden, before solid things faded near the
+/// eye.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Round to the right, a turn in six seconds.
+    Orbit,
+    /// Round to the left, a turn in eight, and down onto the player.
+    High,
+}
+
+impl Look {
+    /// The look `SAPPHIRE_FLASH_LOOK` names, if it's set.
+    fn asked() -> Result<Option<Self>, String> {
+        match std::env::var("SAPPHIRE_FLASH_LOOK").as_deref() {
+            Err(_) => Ok(None),
+            Ok("orbit") => Ok(Some(Self::Orbit)),
+            Ok("high") => Ok(Some(Self::High)),
+            Ok(name) => Err(format!("SAPPHIRE_FLASH_LOOK: {name:?} isn't orbit or high")),
+        }
+    }
+
+    /// Turns the camera for one frame, the `frame`th.
+    fn turn(self, stage: &mut Stage<GameShow>, frame: u32) {
+        /// Frames the zoom goes out over, at a hundredth each: past as far as it goes.
+        const DRAWN_BACK: u32 = 400;
+        // Radians a second.
+        let (yaw, pitch) = match self {
+            Self::Orbit => (1.05, 0.0),
+            Self::High => (-0.8, 0.3),
+        };
+        let zoom = if frame < DRAWN_BACK { 0.01 } else { 0.0 };
+        let taken = stage.show.shown.fight.show.drive_camera(0.0, Vec2::new(yaw, pitch) / RATE as f32, zoom);
+        assert!(taken, "the fight has a camera to turn");
     }
 }
 
@@ -292,12 +333,18 @@ fn walk(
     let mut stretches = Stretches::default();
     let started = platform.now();
     let mut clock = 1_000_000_000_u64;
+    let look = Look::asked().map_err(AppInitError::msg)?;
+    let mut turned = 0_u32;
     // The title, then a new game: the frames counted from the first after it.
     let mut play = |stage: &mut Stage<GameShow>, draw: bool| -> Result<Option<Image>, AppInitError> {
         clock += 16_666_667;
         stage.show.update_menus(Timestamp::from_nanos(clock));
         stage.show.follow_input(Timestamp::from_nanos(clock));
         stage.step();
+        if let Some(look) = look {
+            look.turn(stage, turned);
+            turned += 1;
+        }
         stage.show.drive_view(Duration::from_millis(16));
         stage.lose_frames = !draw;
         if !draw {
@@ -519,6 +566,7 @@ fn main() -> ExitCode {
     drive::checked::<OutsideCaller>("flashes_in_the_ward", || {
         settings()?;
         part()?;
+        Look::asked()?;
         Ok(())
     })
 }

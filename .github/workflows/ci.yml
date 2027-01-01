@@ -1737,6 +1737,64 @@ jobs:
               python3 .github/scripts/app_tests_bundle.py run flashes_in_the_ward -- --ignored --nocapture
           fi
 
+  # Exit test 6's flashes with a hand on the camera, nightly and on a dispatch: no replay records a look, so the lanes
+  # above judge the ward with the camera left alone, and two walks that passed there made seven transitions in a second
+  # once it was turned, past the garden's gate and past the market's posts. Each is recorded here by `ward_walk` (the
+  # fight it walks through is this commit's, so there is no replay to keep up) and judged whole at both settings with
+  # the camera turned throughout (`SAPPHIRE_FLASH_LOOK`). On Metal, in a job of its own: on lavapipe the two would be
+  # 26 more lanes, and the nightly tests below have no room for them. A walk takes an M5 about 3 minutes a setting, so
+  # by that job's measure (3 to 7 times an M5's) up to 45 minutes for both, over about 45 to build and cook. No night
+  # has timed it yet.
+  nightly-hand-on-camera:
+    name: Nightly flashes (metal, a hand on the camera, ${{ matrix.walk }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { walk: the garden's gate, reached: "1.7", ultimates: "no", look: high }
+          - { walk: the market's posts in rain, reached: "2.0", aside: "0.5", look: orbit, weather: rain }
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      SAPPHIRE_GPU_BACKEND: metal
+      SAPPHIRE_GPU_DEBUG: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
+      - name: Select the macOS SDK
+        run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+      - name: Install Rust (job targets)
+        uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          # The Metal golden shards' cache, read and never written, as the nightly tests below read it.
+          shared-key: golden
+          env-vars: ${{ env.RUST_CACHE_ENV_VARS }}
+          save-if: false
+      - name: Record the walk
+        env:
+          WALK_REACHED: ${{ matrix.reached }}
+          WALK_ASIDE: ${{ matrix.aside }}
+          WALK_ULTIMATES: ${{ matrix.ultimates }}
+        run: |
+          export SAPPHIRE_WALK_OUT="$RUNNER_TEMP/walk.sreplay" SAPPHIRE_WALK_REACHED="$WALK_REACHED"
+          if [ -n "$WALK_ASIDE" ]; then export SAPPHIRE_WALK_ASIDE="$WALK_ASIDE"; fi
+          if [ -n "$WALK_ULTIMATES" ]; then export SAPPHIRE_WALK_ULTIMATES="$WALK_ULTIMATES"; fi
+          cargo test --package game_flow --locked --test ward_walk -- --ignored --nocapture
+          test -s "$SAPPHIRE_WALK_OUT"
+      - name: Cook the content
+        run: cargo --locked xtask --locked content
+      - name: The walk's flashes, the camera turning (WCAG 2.3.1)
+        env:
+          WALK_WEATHER: ${{ matrix.weather }}
+          SAPPHIRE_FLASH_LOOK: ${{ matrix.look }}
+        run: |
+          export SAPPHIRE_FLASH_REPLAY="$RUNNER_TEMP/walk.sreplay"
+          if [ -n "$WALK_WEATHER" ]; then export SAPPHIRE_FLASH_WEATHER="$WALK_WEATHER"; fi
+          cargo test --package game_app --features dev --locked --test flashes_in_the_ward -- --ignored --nocapture
+
   # The ignored tests no other lane runs, on Metal, nightly and on a dispatch (M6 Z3): the editor's cook, its viewport
   # and its viewport on the stage (all but four of the five `the-rest` runs: the graph edit's runs in both), the
   # sandbox's audio link and look-dev captures, each load's pipelines built once (Z1c's twenty loads), the game's

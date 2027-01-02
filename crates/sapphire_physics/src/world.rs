@@ -561,6 +561,7 @@ impl PhysicsWorld {
     /// colliders they lie on, each as it is, and the room for them does too. No character is one in either world until
     /// [`Self::set_character`] says so again. Allocates nothing.
     pub fn swap_statics(&mut self, other: &mut Self) {
+        let _floats = DefaultFloats::hold();
         std::mem::swap(&mut self.statics, &mut other.statics);
         std::mem::swap(&mut self.rigid, &mut other.rigid);
         for world in [self, other] {

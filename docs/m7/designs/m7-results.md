@@ -111,7 +111,7 @@ The [combined ledger](m7-systems.md) covers `252` comparisons across 49 modules,
 <details>
 <summary>Original comparisons and separate host measurements</summary>
 
-The sizes of a group's world here are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](m7-architecture.md#contact-group-obligations).
+The sizes of a group's world, its shells and how its contacts are told apart are the plan's here, right once `D7`'s soft props come. What's built is in [Architecture §5](m7-architecture.md#contact-group-obligations).
 
 The original group holds `92` [fixed comparisons](m7-optimization.md#workload-results). They are included in the combined ledger.
 

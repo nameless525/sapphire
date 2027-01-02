@@ -658,6 +658,54 @@ fn another_versions_file_that_cant_be_read_is_left_alone() {
     assert_eq!(self::file(&dir).load().value, Options { language: "fr".to_owned(), ..chosen });
 }
 
+/// The settings had no file at the start and another copy of the game has made one since, which can't be read. It's
+/// what's in the way, so it goes aside whole, and the other version's file doesn't stand in for it.
+#[test]
+fn a_file_that_turned_up_and_cant_be_read_is_moved_aside_too() {
+    let dir = TestDir::new("unread_turned_up");
+    let theirs = dir.path().join("theirs.ron");
+    fs::write(&theirs, as_ron(&played())).expect("another version's");
+    let file = file(&dir);
+    let chosen = Options { volume: 0.5, ..file.load().value };
+    file.take_over_at_write(&theirs);
+    hold(file.path());
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, chosen);
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.bad.1", "theirs.ron"]);
+}
+
+/// A second look and its write are one turn of the writer's lock, as a plain write is: another copy of the game can't
+/// write between them.
+#[test]
+fn every_write_holds_the_lock() {
+    let dir = TestDir::new("settings_lock");
+    let (file, chosen) = unread_launch(&dir);
+    let lock_path = file.lock_path.clone();
+    let holding = move |path: &Path, bytes: &[u8]| {
+        let lock = fs::File::open(&lock_path)?;
+        assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)), "nobody holds the lock");
+        fs::write(path, bytes)
+    };
+    let file = SettingsFile { replace: Arc::new(holding), ..file };
+    keep(&file, &Options { volume: 0.5, ..chosen }).expect("after a second look");
+    file.load();
+    keep(&file, &played()).expect("a plain one");
+}
+
+/// What could be read of a damaged file is the launch's own value: a field put at its default is kept.
+#[test]
+fn a_repaired_launch_writes_its_whole_value() {
+    let dir = TestDir::new("repaired_whole");
+    let file = file(&dir);
+    fs::write(file.path(), as_ron(&played()).replace("Sized(1280, 720)", "Sized(1280, tall)"))
+        .expect("damaged");
+    let loaded = file.load();
+    assert!(matches!(loaded.outcome, SettingsOutcome::Repaired { .. }), "{:?}", loaded.outcome);
+    let chosen = Options { volume: Options::default().volume, ..loaded.value };
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, chosen);
+}
+
 /// What a virus scanner or a backup does: while it has the file open without sharing it, nothing can read,
 /// move or replace it.
 #[cfg(windows)]

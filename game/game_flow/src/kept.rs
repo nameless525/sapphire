@@ -534,6 +534,11 @@ mod tests {
         for (name, held) in [("unread-own", "m7/settings.ron"), ("unread-m6", "settings.ron")] {
             let dir = Dir::new(name);
             std::fs::create_dir(dir.0.join(OWN_DIR)).expect("M7's own");
+            if held != "settings.ron" {
+                // M6's is still there beside the game's own, older, and doesn't stand in for it.
+                std::fs::write(dir.0.join("settings.ron"), m6s().0.replace("70", "30"))
+                    .expect("M6's settings");
+            }
             let path = dir.0.join(held);
             let (text, theirs) = m6s();
             std::fs::create_dir(&path).expect("held");

@@ -14,9 +14,9 @@ use std::time::Instant;
 use sapphire_anim::{
     AnimGraph, ArchivedClip, ArchivedSkeleton, CharacterPose, Clip, ClothSheet, CombatInput, FeetInput,
     FootGround, GraphBinding, GraphInput, GraphPlayer, Grip, GroundHit, Hand, HeldWeapon, IkInput, Joint,
-    JointMask, JointTransform, LocomotionInput, LookInput, PackedRotation, RotationTrack, Skeleton,
-    SpringBones, SpringFrame, Substeps, Target, Transform, VectorRange, VectorTrack, WeaponPlace, add, blend,
-    make_delta, sample,
+    JointMask, JointTransform, LocomotionInput, LookInput, MAX_OUTSIDE, Outside, PackedRotation,
+    RotationTrack, Skeleton, SpringBones, SpringFrame, Substeps, Target, Transform, VectorRange, VectorTrack,
+    WeaponPlace, add, blend, make_delta, sample,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::DEFAULT_RATE;
@@ -354,17 +354,13 @@ fn ik_stage_by_stage() {
     );
 }
 
-/// What chain cloth costs a sub-step, on the sheet M5 C3 reports: a skirt of eight chains of eight
-/// swinging joints round the hips as one closed sheet, with two leg capsules, on a walk at 60 frames a
-/// second and two sub-steps a tick. The same chains as springs alone (0 iterations) beside 4, 2 and 1, in
-/// interleaved rounds, the least round of each.
-#[test]
-#[ignore = "prints what cloth costs; run it in release"]
-fn a_cloth_sheet_by_iterations() {
-    const CHAINS: usize = 8;
-    const DEPTH: usize = 8;
-    const FRAMES: u32 = 1_200;
-    const LAPS: u32 = 7;
+/// The skirt's chains, and the swinging joints of each.
+const CHAINS: usize = 8;
+const DEPTH: usize = 8;
+
+/// A skirt of [`CHAINS`] chains of [`DEPTH`] swinging joints round the hips, with two leg capsules: its rig, its
+/// joints and the whole of it as one closed sheet.
+fn skirt() -> (CharacterRig, Vec<Joint>, ClothSheet) {
     let joint = |name: String, parent: usize, translation: [f32; 3]| Joint {
         name,
         parent: Some(parent as u16),
@@ -412,15 +408,39 @@ fn a_cloth_sheet_by_iterations() {
         collider_groups: vec![ColliderGroup { name: "legs".into(), colliders: vec![0, 1] }],
         ..CharacterRig::default()
     };
-    let rig_bytes = rig.to_cooked().expect("cooked");
-    let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
-    let skeleton_bytes = Skeleton::new(&joints).to_cooked().expect("cooked");
     let sheet = ClothSheet {
         chains: (0..CHAINS).map(|chain| format!("skirt {chain}")).collect(),
         closed: true,
         lateral_compliance: 1e-6,
         bend_compliance: 1e-4,
     };
+    (rig, joints, sheet)
+}
+
+/// The hips swaying and the legs going, at `seconds`.
+fn walk_in_it(pose: &mut CharacterPose, seconds: f32) {
+    let wave = (seconds * std::f32::consts::TAU).sin();
+    pose.reset();
+    let locals = pose.locals_mut();
+    locals[1].rotation = Quat::from_rotation_y(wave * 0.2);
+    locals[2].rotation = Quat::from_rotation_x(-wave * 0.5);
+    locals[3].rotation = Quat::from_rotation_x(wave * 0.5);
+    pose.finish();
+}
+
+/// What chain cloth costs a sub-step, on the sheet M5 C3 reports: a skirt of eight chains of eight
+/// swinging joints round the hips as one closed sheet, with two leg capsules, on a walk at 60 frames a
+/// second and two sub-steps a tick. The same chains as springs alone (0 iterations) beside 4, 2 and 1, in
+/// interleaved rounds, the least round of each.
+#[test]
+#[ignore = "prints what cloth costs; run it in release"]
+fn a_cloth_sheet_by_iterations() {
+    const FRAMES: u32 = 1_200;
+    const LAPS: u32 = 7;
+    let (rig, joints, sheet) = skirt();
+    let rig_bytes = rig.to_cooked().expect("cooked");
+    let skeleton_bytes = Skeleton::new(&joints).to_cooked().expect("cooked");
+    let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
 
     let counts = [0, 4, 2, 1];
     let mut least = [f64::MAX; 4];
@@ -437,13 +457,7 @@ fn a_cloth_sheet_by_iterations() {
             substeps = 0;
             for frame in 0..FRAMES {
                 let seconds = frame as f32 / 60.0;
-                let wave = (seconds * std::f32::consts::TAU).sin();
-                pose.reset();
-                let locals = pose.locals_mut();
-                locals[1].rotation = Quat::from_rotation_y(wave * 0.2);
-                locals[2].rotation = Quat::from_rotation_x(-wave * 0.5);
-                locals[3].rotation = Quat::from_rotation_x(wave * 0.5);
-                pose.finish();
+                walk_in_it(&mut pose, seconds);
                 let frame = SpringFrame {
                     world_from_model: Affine3A::from_translation(Vec3::new(0.0, 0.0, seconds * 1.4)),
                     ticks: f64::from(frame),
@@ -468,5 +482,69 @@ fn a_cloth_sheet_by_iterations() {
             "{iterations} iterations: {micros:6.2} µs a sub-step, {:6.2} of it the cloth's",
             micros - least[0]
         );
+    }
+}
+
+/// What somebody else's capsules cost a sub-step (M7 R1), on the same skirt's 64 tails on the same walk, as springs and as
+/// cloth at 4 iterations: nobody, sixteen out of every tail's reach, four of them close by on one side, and sixteen close
+/// round it. Every second one that's close leans into it. In interleaved rounds, the least round of each.
+#[test]
+#[ignore = "prints what other people's capsules cost; run it in release"]
+fn others_by_how_near_they_are() {
+    const FRAMES: u32 = 1_200;
+    const LAPS: u32 = 7;
+    let (rig, joints, sheet) = skirt();
+    let rig_bytes = rig.to_cooked().expect("cooked");
+    let skeleton_bytes = Skeleton::new(&joints).to_cooked().expect("cooked");
+    let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
+    let ring = |away: f32| -> [Outside; MAX_OUTSIDE] {
+        std::array::from_fn(|part| {
+            let (sin, cos) = (std::f32::consts::TAU * part as f32 / MAX_OUTSIDE as f32).sin_cos();
+            let out = away + if part % 2 == 0 { 0.0 } else { 0.05 };
+            let foot = Vec3::new(out * cos, 0.45, out * sin);
+            Outside { key: part as u64, ends: [foot + Vec3::Y * 0.5, foot], radii: [0.08, 0.06] }
+        })
+    };
+    let (near, far) = (ring(0.34), ring(1.5));
+    let beside =
+        std::array::from_fn::<_, MAX_OUTSIDE, _>(|part| if part < 4 { near[part] } else { far[part] });
+    let crowds: [(&str, &[Outside]); 4] =
+        [("nobody", &[]), ("out of reach", &far), ("on one side", &beside), ("round it", &near)];
+    println!("{CHAINS} chains of {DEPTH} swinging joints, a sub-step:");
+    for iterations in [0, 4] {
+        let mut least = [f64::MAX; 4];
+        for _ in 0..LAPS {
+            for (least, (_, others)) in least.iter_mut().zip(crowds) {
+                let skeleton = Skeleton::read(&skeleton_bytes).expect("a valid skeleton");
+                let mut pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
+                let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
+                springs.set_substeps(Substeps::Two);
+                springs.set_cloth(rig, std::slice::from_ref(&sheet)).expect("its chains");
+                springs.set_cloth_iterations(iterations);
+                let (mut spent, mut substeps) = (0.0, 0);
+                for frame in 0..FRAMES {
+                    let seconds = frame as f32 / 60.0;
+                    walk_in_it(&mut pose, seconds);
+                    let frame = SpringFrame {
+                        world_from_model: Affine3A::from_translation(Vec3::new(0.0, 0.0, seconds * 1.4)),
+                        ticks: f64::from(frame),
+                        pose_moved: true,
+                        active: true,
+                        wind: Vec3::ZERO,
+                    };
+                    let started = Instant::now();
+                    springs.set_others(others);
+                    let work = springs.update(&mut pose, &frame);
+                    spent += started.elapsed().as_secs_f64();
+                    substeps += work.substeps;
+                    black_box(pose.model());
+                }
+                *least = least.min(spent * 1e6 / f64::from(substeps));
+            }
+        }
+        for ((name, _), micros) in crowds.iter().zip(least) {
+            let over = micros - least[0];
+            println!("{iterations} iterations, {name:13} {micros:6.2} µs, {over:6.2} over nobody");
+        }
     }
 }

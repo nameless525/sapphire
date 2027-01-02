@@ -17,7 +17,7 @@ import study
 
 def engineering(days):
     """Working days through L36. With 27 production days something else than content is longest."""
-    return max(193.5, 166 + days)
+    return max(195.5, 166.5 + days)
 
 
 class Study(unittest.TestCase):
@@ -97,14 +97,14 @@ class Study(unittest.TestCase):
                         self.assertGreaterEqual(last,max(w[k] for k in ('motion','soak','route')))
 
     def test_specific_paths(self):
-        self.assertEqual(self.cases[59,20,'current',False]['release'],[82,84])
-        for rate,goal in [(10,104.6),(15,84.6),(20,74.6),(24,70.6),(25,68.6),(30,64.6)]:
+        self.assertEqual(self.cases[59,20,'current',False]['release'],[82.1,84.1])
+        for rate,goal in [(10,104.7),(15,84.7),(20,74.7),(24,70.7),(25,68.7),(30,64.7)]:
             self.assertEqual(self.cases[34,rate,'expanded',False]['release'],[goal,round(goal+2,1)])
         p=self.cases[34,24,'expanded',False]
         self.assertEqual([r['weeks'] for r in p['flex']],[73.33,73.48])
         self.assertEqual([r['weeks'] for r in p['allowance']],[72.05,74.05])
         self.assertEqual(p['single'][0]['stages']['H']['controls'],'motion')
-        self.assertEqual(self.cases[34,20,'expanded',True]['release'],[70.5,72.5])
+        self.assertEqual(self.cases[34,20,'expanded',True]['release'],[70.6,72.6])
 
     def test_production_and_phases(self):
         for c in self.data['production']['cases']:
@@ -121,10 +121,10 @@ class Study(unittest.TestCase):
 
     def test_shift_bound(self):
         r=self.data['shift_test']
-        self.assertEqual(r['weekdays']['engineering_elapsed_days'],313)
+        self.assertEqual(r['weekdays']['engineering_elapsed_days'],315.5)
         self.assertEqual(r['staggered']['engineering_elapsed_days'],315.5)
-        self.assertEqual(r['staggered']['weekend_person_days'],879)
-        self.assertEqual(r['fixed_week_lower_bound_days'],313)
+        self.assertEqual(r['staggered']['weekend_person_days'],1031)
+        self.assertEqual(r['fixed_week_lower_bound_days'],313.5)
 
     def test_attendance(self):
         for rate,scope in product(risk.CALENDAR,('site','continuity','long')):
@@ -136,6 +136,22 @@ class Study(unittest.TestCase):
         self.assertAlmostEqual(risk.weekend(.02,.10),.40351428)
         self.assertAlmostEqual(risk.at_horizon(25,13,.02),.994227276)
         self.assertEqual(risk.delay(24,.02)['added_p90'],1)
+
+    def test_reference_written_in_the_template(self):
+        # The page compares each case with the 20-hour reference, whose weeks are written by hand.
+        row=self.cases[59,20,'current',False]
+        early,late=row['release']
+        parts=[round(engineering(59)/5,1),2*row['play_weeks'],sum(self.data['rosters']['current']['read_days'])/5,2]
+        self.assertAlmostEqual(sum(parts),early)
+        page=(study.ROOT/'template.html').read_text()
+        for text in (f'historical {early}–{late}-week',f'vs {early}–{late}<',f'({early}-z.release[0])',
+                     "['20 h reference',[%s]]" % ','.join(f'{n:g}' for n in parts)):
+            self.assertEqual(page.count(text),1,text)
+        # So is what engineering has left after signed S, with early physics and without.
+        left=[{round(r['release'][0]-r['pre_S']-2*r['play_weeks']-sum(self.data['rosters'][r['readers']]['read_days'])/5-2,1)
+               for r in self.data['comparisons'] if r['advanced'] is moved} for moved in (True,False)]
+        self.assertEqual([len(weeks) for weeks in left],[1,1])
+        self.assertEqual(page.count('(m?{:g}:{:g})'.format(*(weeks.pop() for weeks in left))),1)
 
     def test_published(self):
         self.assertEqual(render.render(self.data),(study.ROOT/'explorer.html').read_text())

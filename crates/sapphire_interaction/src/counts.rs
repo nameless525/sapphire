@@ -11,7 +11,7 @@
 //! nothing.
 //!
 //! **No number here is how deep anybody is drawn in anybody.** An answer's depth is the solver's, and a walk and a push come
-//! after it.
+//! after it. That of a [mend](SolveFor::Mend) is the nearest to it, but only a part of one is laid on as a push ends.
 
 use sapphire_contact_solver::{Problem, Report, Unsolved};
 
@@ -26,6 +26,8 @@ pub enum SolveFor {
     Look,
     /// That way itself, for those whose hands would be.
     Walk,
+    /// What a push has opened, closed again. A group has one a frame for as long as anybody is off their answer.
+    Mend,
 }
 
 /// What solves for one purpose came to.
@@ -40,8 +42,9 @@ pub struct SolveCounts {
     pub steps: u32,
     /// How many came to rest.
     pub settled: u32,
-    /// How many neither did nor took all their steps nor gave up, with nobody held back: they had spent the work that they may
-    /// take. One that had and has somebody held back isn't told apart from one that ended for that, and isn't here.
+    /// How many neither did nor took all their steps nor gave up, with nobody held back and no [free arm](Report::swings) on its
+    /// way round its body: they had spent the work that they may take. One that had and has either isn't told apart from one
+    /// that ended for that, and isn't here.
     pub spent: u32,
     /// In how many somebody was stopped on their way by their pace.
     pub held_back: u32,
@@ -93,10 +96,11 @@ impl SolveCounts {
             Err(_) => return Self { refused: 1, ..one },
         };
         let (gave_up, held_back) = (report.gave_up != 0, report.held_back != 0);
+        let is_on_its_way = held_back || report.swings != 0;
         Self {
             steps: report.iterations.into(),
             settled: report.settled.into(),
-            spent: (report.iterations < iterations && !report.settled && !gave_up && !held_back).into(),
+            spent: (report.iterations < iterations && !report.settled && !gave_up && !is_on_its_way).into(),
             held_back: held_back.into(),
             crossing: (report.crossing != 0).into(),
             gave_up: gave_up.into(),
@@ -117,14 +121,16 @@ pub(crate) struct Solves {
     bad_try: SolveCounts,
     look: SolveCounts,
     walk: SolveCounts,
+    mend: SolveCounts,
 }
 
 impl Solves {
-    fn add(&mut self, Self { answer, bad_try, look, walk }: &Self) {
+    fn add(&mut self, Self { answer, bad_try, look, walk, mend }: &Self) {
         self.answer.add(answer);
         self.bad_try.add(bad_try);
         self.look.add(look);
         self.walk.add(walk);
+        self.mend.add(mend);
     }
 }
 
@@ -171,23 +177,25 @@ pub struct GroupCounts {
 impl GroupCounts {
     #[must_use]
     pub fn solves(&self, purpose: SolveFor) -> &SolveCounts {
-        let Solves { answer, bad_try, look, walk } = &self.solves;
+        let Solves { answer, bad_try, look, walk, mend } = &self.solves;
         match purpose {
             SolveFor::Answer => answer,
             SolveFor::BadTry => bad_try,
             SolveFor::Look => look,
             SolveFor::Walk => walk,
+            SolveFor::Mend => mend,
         }
     }
 
     /// Notes a solve.
     pub(crate) fn solved(&mut self, purpose: SolveFor, one: &SolveCounts) {
-        let Solves { answer, bad_try, look, walk } = &mut self.solves;
+        let Solves { answer, bad_try, look, walk, mend } = &mut self.solves;
         let all = match purpose {
             SolveFor::Answer => answer,
             SolveFor::BadTry => bad_try,
             SolveFor::Look => look,
             SolveFor::Walk => walk,
+            SolveFor::Mend => mend,
         };
         all.add(one);
     }
@@ -231,6 +239,7 @@ mod tests {
         past_limits: [0.0; _],
         root_stopped: 0,
         held_back: 0,
+        swings: 0,
         crossing: 0,
         left_out: 0,
         gave_up: 0,
@@ -246,7 +255,13 @@ mod tests {
                 members: 2 * by,
                 holds: 3 * by,
                 ticks: 4 * by,
-                solves: Solves { answer: solves(1), bad_try: solves(2), look: solves(3), walk: solves(4) },
+                solves: Solves {
+                    answer: solves(1),
+                    bad_try: solves(2),
+                    look: solves(3),
+                    walk: solves(4),
+                    mend: solves(13),
+                },
                 contacts_without_room: 5 * by,
                 holds_without_room: 6 * by,
                 responses: 7 * by,
@@ -263,14 +278,14 @@ mod tests {
             order.iter().for_each(|&by| all.add(&of(by)));
             assert_eq!(all, GroupCounts { pushed_in_um: 2_000, ..of(3) });
         }
-        let purposes = [SolveFor::Answer, SolveFor::BadTry, SolveFor::Look, SolveFor::Walk];
+        let purposes = [SolveFor::Answer, SolveFor::BadTry, SolveFor::Look, SolveFor::Walk, SolveFor::Mend];
         let mut all = of(1);
         for purpose in purposes {
             all.solved(purpose, &SolveCounts { steps: 7, ..SolveCounts::default() });
         }
         assert_eq!(
             purposes.map(|purpose| (all.solves(purpose).solves, all.solves(purpose).steps)),
-            [(1, 7), (2, 7), (3, 7), (4, 7)]
+            [(1, 7), (2, 7), (3, 7), (4, 7), (13, 7)]
         );
     }
 
@@ -291,6 +306,7 @@ mod tests {
                 Ok(Report { iterations: 3, held_back: 0b1, ..NOTHING }),
                 SolveCounts { steps: 3, held_back: 1, ..one },
             ),
+            (Ok(Report { iterations: 3, swings: 0b10, ..NOTHING }), SolveCounts { steps: 3, ..one }),
             (Ok(Report { iterations: 8, ..NOTHING }), SolveCounts { steps: 8, ..one }),
             (
                 Ok(Report { iterations: 3, gave_up: 0b110, ..NOTHING }),
@@ -321,10 +337,10 @@ mod tests {
             Ok(Report { deepest: 0.002, past_limit: 0.01, left_out: 3, gave_up: 1, ..NOTHING }),
         ));
         let sums = SolveCounts {
-            solves: 10,
+            solves: 11,
             without_room: 1,
             refused: 1,
-            steps: 36,
+            steps: 39,
             settled: 1,
             spent: 1,
             held_back: 2,

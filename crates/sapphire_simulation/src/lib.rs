@@ -32,8 +32,9 @@
 //!   motion. The `resolve` module's docs say how a hit lands.
 //! - Props (M7 D3b): crates and barrels that characters push and hits knock, a zone's own and those a caller adds
 //!   ([`Simulation::add_prop`]), each found by its [`PropId`], in the `props` module.
-//! - Who has hold of whom ([`Seizes`], M7 I6): begun and ended by [`Simulation::seize`] and
-//!   [`Simulation::release`], and ended by whatever takes either of them out of it, in the `grabs` module.
+//! - Who has hold of whom ([`Seizes`], M7 I6): begun by a move that catches ([`Simulation::set_grabs`]), which holds
+//!   whoever it touched until its time is up or something frees them, or by [`Simulation::seize`]; ended by
+//!   [`Simulation::release`], and by whatever takes either of them out of it, in the `grabs` module.
 //! - Perfect dodges and counters (M2 G4), through [`HitQuery::dodged`], the `resolve` module and the
 //!   `moves` module's counter window, and [`assist`] (M4 A6), the player's setting that widens both.
 //! - [`brain`] (M2 G6): what presses an enemy's intents and tilts its stick, on the same paths as a

@@ -85,6 +85,17 @@ impl Membership {
         self.0.as_ref()?.body.placed(root)
     }
 
+    /// Their body, and where they stand by their `root`, as [`Self::placed`].
+    pub(super) fn stands_at(&self, root: &Mat4) -> Option<(&Arc<Body>, Frame)> {
+        let body = &self.0.as_ref()?.body;
+        Some((body, body.placed(root)?))
+    }
+
+    /// Whether a group has them this frame.
+    pub(in crate::bodies) fn is_in(&self) -> bool {
+        self.0.as_ref().is_some_and(|member| member.is_in)
+    }
+
     /// The graph starts somewhere else than where it was: nothing is left of how they were drawn there.
     pub(in crate::bodies) fn jump(&mut self) {
         if let Some(member) = self.member() {
@@ -134,6 +145,9 @@ impl GraphDriver {
     /// Makes this character ready to be in a group with `body`, their mesh's at their size. The group's first frame has
     /// the pose drawn last, if the graph has nothing newer by then.
     pub(super) fn make_member(&mut self, who: Who, body: &Arc<Body>, mesh_since: Option<Tick>) {
+        if let Some(springs) = &mut self.springs {
+            springs.make_room_for_others();
+        }
         if let Some(member) = self.membership.member().filter(|member| Arc::ptr_eq(&member.body, body)) {
             // It may still have something of an earlier group. Its clock begins anew.
             (member.who, member.mesh_since) = (who, mesh_since);

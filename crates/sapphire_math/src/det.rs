@@ -42,9 +42,10 @@
 //! - **Anything that bakes into cooked data must match across architectures,** because one replay
 //!   file holds one hash of the move data for all of them: a cook uses scalar [`Vec3`], `f32`, `Mat3`
 //!   and `Affine3` (matrices of [`Vec3`]) with this module, never `Vec3A`, `Vec4`, `Affine3A` or `Quat`
-//!   arithmetic: [`quat_mul`], [`quat_conjugate`], [`quat_rotate`] and [`quat_normalize`] stand in for
-//!   `Quat`'s, which only carries values there, and [`quat_from_mat3`] for `Quat::from_mat3` and the
-//!   `normalize` after it, which a bake turning frames into rotations would otherwise reach. The simulation's `clippy.toml` bans the named methods
+//!   arithmetic: [`quat_mul`], [`quat_conjugate`], [`quat_rotate`], [`quat_normalize`] and
+//!   [`quat_is_normalized`] stand in for `Quat`'s, which only carries values there, and
+//!   [`quat_from_mat3`] for `Quat::from_mat3` and the `normalize` after it, which a bake turning
+//!   frames into rotations would otherwise reach. The simulation's `clippy.toml` bans the named methods
 //!   that differ, and tests pin the test content's hash (M2 G2) and tables baked from clips (M2 N1,
 //!   `sapphire_pipeline`'s `moves`). They can't ban `Quat`'s operators, so `quat * vec` in a bake is
 //!   still caught only by those tests.
@@ -298,6 +299,14 @@ fn quat_unit(q: [f32; 4]) -> Quat {
 #[must_use]
 pub fn quat_normalize(q: Quat) -> Quat {
     quat_unit(q.to_array())
+}
+
+/// Whether `q`'s length squared is within 2e-4 of 1, as [`Quat::is_normalized`] asks, with the same answer on every
+/// architecture, which that one doesn't have at the edge.
+#[must_use]
+pub fn quat_is_normalized(q: Quat) -> bool {
+    let q = q.to_array();
+    (quat_dot(q, q) - 1.0).abs() <= 2e-4
 }
 
 /// `q` at unit length as glam's NEON [`Quat::normalize`] gives it on AArch64 (the dot of its products as
@@ -792,6 +801,37 @@ mod tests {
             } else if cfg!(target_arch = "x86_64") {
                 assert_eq!(glam, sse2_normalize(q), "{q:?}");
             }
+        }
+    }
+
+    /// Rotations at the edge of what's a unit's length: what [`quat_is_normalized`] must say on every target, and what
+    /// glam says on NEON and on SSE2, which add the four squares in orders of their own.
+    const AT_THE_EDGE: [([u32; 4], [bool; 3]); 4] = [
+        ([0xbee8_50ca, 0xbe5a_a2ee, 0xbf5d_5bbc, 0xbcd2_277b], [true, false, false]),
+        ([0x3f19_3241, 0xbe76_5625, 0xbedd_5066, 0x3f21_4b9f], [false, true, true]),
+        ([0x3f3c_0ead, 0x3e07_6a9b, 0xbf1b_6c8c, 0x3e8b_b9cd], [true, false, true]),
+        ([0x3f3f_fec4, 0x3e1e_d5e4, 0x3f14_b57e, 0x3e8c_fd9f], [false, true, false]),
+    ];
+
+    #[test]
+    fn quat_is_normalized_has_one_answer_on_every_architecture() {
+        for (bits, [expected, neon, sse2]) in AT_THE_EDGE {
+            let q = Quat::from_array(bits.map(f32::from_bits));
+            assert_eq!(quat_is_normalized(q), expected, "{q:?}");
+            // Glam's own, for whoever reads the bans after an upgrade.
+            if cfg!(target_arch = "aarch64") {
+                assert_eq!(q.is_normalized(), neon, "{q:?}");
+            } else if cfg!(target_arch = "x86_64") {
+                assert_eq!(q.is_normalized(), sse2, "{q:?}");
+            }
+        }
+        for (q, expected) in [
+            ([0.0; 4], false),
+            ([f32::NAN; 4], false),
+            ([0.0, 0.6, 0.0, 0.8], true),
+            ([0.0, 0.0, 0.0, 1.1], false),
+        ] {
+            assert_eq!(quat_is_normalized(Quat::from_array(q)), expected, "{q:?}");
         }
     }
 

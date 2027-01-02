@@ -2,7 +2,7 @@
 
 [Plan](m7-plan.md) · [Engineering assignments](m7-delivery.md) · [Implementation register](m7-integration.md) · [Release order](m7-schedule.md#release-sequence) · [Calculator](release-study/calculator.html) · [Capacity analysis](release-study/README.md)
 
-**Plan on 104.6–106.6 weeks plus uncovered waits.** All 20 checkpoints are open. M6 is unverified. Ten hours remains the default. The other four calendars are conditional. A projected date never signs a decision. Only the three 300-hour Continuity histories may exceed ten active hours per week. Test feasibility at 15 first. Before recruitment, independently validate and sign the specific higher pace, rest, access and reserves for both S and H. Without evidence for a higher pace, use ten and recheck capacity. After lock, stop on a breach and follow impact and rerun rules. Never change pace in flight.
+**Plan on 104.7–106.7 weeks plus uncovered waits.** All 20 checkpoints are open. M6 is unverified. Ten hours remains the default. The other four calendars are conditional. A projected date never signs a decision. Only the three 300-hour Continuity histories may exceed ten active hours per week. Test feasibility at 15 first. Before recruitment, independently validate and sign the specific higher pace, rest, access and reserves for both S and H. Without evidence for a higher pace, use ten and recheck capacity. After lock, stop on a breach and follow impact and rerun rules. Never change pace in flight.
 
 ## Release critical path
 
@@ -10,34 +10,34 @@ Weeks from verified M6 handoff include engineering with production, script readi
 
 | Continuity h/week | S seal | Signed S / H start | L36 | Final decision | With main runs |
 |---|---:|---:|---:|---:|---:|
-| 10 · Standard | 34.9 | 67.1–68.1 | 72.2–73.2 | 104.6–106.6 | 105.79–107.79 |
-| 15 · First validation only if approved | 34.9 | 57.1–58.1 | 62.2–63.2 | 84.6–86.6 | 85.79–87.79 |
-| 20 · Accelerated only if approved | 34.9 | 52.1–53.1 | 57.2–58.2 | 74.6–76.6 | 75.79–77.79 |
-| 24 · Four starts over six days only if approved | 34.9 | 50.1–51.1 | 55.2–56.2 | 70.6–72.6 | 71.79–73.79 |
-| 25 · Five starts over five days only if approved | 34.9 | 49.1–50.1 | 54.2–55.2 | 68.6–70.6 | 69.79–71.79 |
+| 10 · Standard | 35 | 67.2–68.2 | 72.3–73.3 | 104.7–106.7 | 105.89–107.89 |
+| 15 · First validation only if approved | 35 | 57.2–58.2 | 62.3–63.3 | 84.7–86.7 | 85.89–87.89 |
+| 20 · Accelerated only if approved | 35 | 52.2–53.2 | 57.3–58.3 | 74.7–76.7 | 75.89–77.89 |
+| 24 · Four starts over six days only if approved | 35 | 50.2–51.2 | 55.3–56.3 | 70.7–72.7 | 71.89–73.89 |
+| 25 · Five starts over five days only if approved | 35 | 49.2–50.2 | 54.3–55.3 | 68.7–70.7 | 69.89–71.89 |
 
 The last column adds 24 continuous 100-hour references per seal at real time on 24 independent machines. The other columns use the original comparison basis. The endpoints differ only in recall lag. Keep the [controls and both outcomes](m7-campaign.md#prove-the-alternatives), additional seeds, branches and witnesses. A full ten-hour control group for pace validation alone takes at least 31–32 weeks through recall. Charge any uncovered time before taking credit for acceleration.
 
-The [engineering chain](m7-delivery.md#critical-path) reaches S readiness on day 174.5. LC9 and AK20 supply the build and harness. Each seal starts independent control and animation work. Script review → play → last recall → joint admission → independent decisions on both arms controls the reference dates. Wait for the latest of that chain, independent animation evidence and every other applicable hold, then add sign-off. Resolve shared staff and hardware conflicts before overlapping lanes. A later finish moves all successors.
+The [engineering chain](m7-delivery.md#critical-path) reaches S readiness on day 175. LC9 and AK20 supply the build and harness. Each seal starts independent control and animation work. Script review → play → last recall → joint admission → independent decisions on both arms controls the reference dates. Wait for the latest of that chain, independent animation evidence and every other applicable hold, then add sign-off. Resolve shared staff and hardware conflicts before overlapping lanes. A later finish moves all successors.
 
 | Earliest milestone, week | 10 h | 15 h | 20 h | 24 h | 25 h |
 |---|---:|---:|---:|---:|---:|
-| [S.SEAL](#gate-s-seal) | 34.9 | 34.9 | 34.9 | 34.9 | 34.9 |
-| [S.SCRIPT](#gate-s-script) | 35.3 | 35.3 | 35.3 | 35.3 | 35.3 |
-| [S.PLAY](#gate-s-play) | 65.3 | 55.3 | 50.3 | 48.3 | 47.3 |
-| [S.RECALL](#gate-s-recall) | 66.3–67.3 | 56.3–57.3 | 51.3–52.3 | 49.3–50.3 | 48.3–49.3 |
-| [S.ADMIT](#gate-s-admit) | 66.3–67.3 | 56.3–57.3 | 51.3–52.3 | 49.3–50.3 | 48.3–49.3 |
-| [S.READ](#gate-s-read) | 67.1–68.1 | 57.1–58.1 | 52.1–53.1 | 50.1–51.1 | 49.1–50.1 |
-| [S.SIGN](#gate-s-sign) | 67.1–68.1 | 57.1–58.1 | 52.1–53.1 | 50.1–51.1 | 49.1–50.1 |
-| [H.START](#gate-h-start) | 67.1–68.1 | 57.1–58.1 | 52.1–53.1 | 50.1–51.1 | 49.1–50.1 |
-| [H.BUILD](#gate-h-build) | 72.2–73.2 | 62.2–63.2 | 57.2–58.2 | 55.2–56.2 | 54.2–55.2 |
-| [H.SEAL](#gate-h-seal) | 72.2–73.2 | 62.2–63.2 | 57.2–58.2 | 55.2–56.2 | 54.2–55.2 |
-| [H.SCRIPT](#gate-h-script) | 72.4–73.4 | 62.4–63.4 | 57.4–58.4 | 55.4–56.4 | 54.4–55.4 |
-| [H.PLAY](#gate-h-play) | 102.4–103.4 | 82.4–83.4 | 72.4–73.4 | 68.4–69.4 | 66.4–67.4 |
-| [H.RECALL](#gate-h-recall) | 103.4–105.4 | 83.4–85.4 | 73.4–75.4 | 69.4–71.4 | 67.4–69.4 |
-| [H.ADMIT](#gate-h-admit) | 103.4–105.4 | 83.4–85.4 | 73.4–75.4 | 69.4–71.4 | 67.4–69.4 |
-| [H.READ](#gate-h-read) | 104.6–106.6 | 84.6–86.6 | 74.6–76.6 | 70.6–72.6 | 68.6–70.6 |
-| [H.SIGN](#gate-h-sign) | 104.6–106.6 | 84.6–86.6 | 74.6–76.6 | 70.6–72.6 | 68.6–70.6 |
+| [S.SEAL](#gate-s-seal) | 35 | 35 | 35 | 35 | 35 |
+| [S.SCRIPT](#gate-s-script) | 35.4 | 35.4 | 35.4 | 35.4 | 35.4 |
+| [S.PLAY](#gate-s-play) | 65.4 | 55.4 | 50.4 | 48.4 | 47.4 |
+| [S.RECALL](#gate-s-recall) | 66.4–67.4 | 56.4–57.4 | 51.4–52.4 | 49.4–50.4 | 48.4–49.4 |
+| [S.ADMIT](#gate-s-admit) | 66.4–67.4 | 56.4–57.4 | 51.4–52.4 | 49.4–50.4 | 48.4–49.4 |
+| [S.READ](#gate-s-read) | 67.2–68.2 | 57.2–58.2 | 52.2–53.2 | 50.2–51.2 | 49.2–50.2 |
+| [S.SIGN](#gate-s-sign) | 67.2–68.2 | 57.2–58.2 | 52.2–53.2 | 50.2–51.2 | 49.2–50.2 |
+| [H.START](#gate-h-start) | 67.2–68.2 | 57.2–58.2 | 52.2–53.2 | 50.2–51.2 | 49.2–50.2 |
+| [H.BUILD](#gate-h-build) | 72.3–73.3 | 62.3–63.3 | 57.3–58.3 | 55.3–56.3 | 54.3–55.3 |
+| [H.SEAL](#gate-h-seal) | 72.3–73.3 | 62.3–63.3 | 57.3–58.3 | 55.3–56.3 | 54.3–55.3 |
+| [H.SCRIPT](#gate-h-script) | 72.5–73.5 | 62.5–63.5 | 57.5–58.5 | 55.5–56.5 | 54.5–55.5 |
+| [H.PLAY](#gate-h-play) | 102.5–103.5 | 82.5–83.5 | 72.5–73.5 | 68.5–69.5 | 66.5–67.5 |
+| [H.RECALL](#gate-h-recall) | 103.5–105.5 | 83.5–85.5 | 73.5–75.5 | 69.5–71.5 | 67.5–69.5 |
+| [H.ADMIT](#gate-h-admit) | 103.5–105.5 | 83.5–85.5 | 73.5–75.5 | 69.5–71.5 | 67.5–69.5 |
+| [H.READ](#gate-h-read) | 104.7–106.7 | 84.7–86.7 | 74.7–76.7 | 70.7–72.7 | 68.7–70.7 |
+| [H.SIGN](#gate-h-sign) | 104.7–106.7 | 84.7–86.7 | 74.7–76.7 | 70.7–72.7 | 68.7–70.7 |
 
 Equal planning weeks reserve no extra delay. Record distinct actual timestamps in the required [strict order](m7-campaign.md#study-start). Rebook late evidence. Keep the original observations.
 
@@ -48,12 +48,12 @@ Add each offset to the actual H start after signed S. L36 follows 25.5 working d
 
 | Work | Start offset | End offset | 10 h finish | 15 h finish | 20 h finish | 24 h finish | 25 h finish |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| [L32](m7-delivery.md#job-l32) | +0 | +1.4 | 68.5–69.5 | 58.5–59.5 | 53.5–54.5 | 51.5–52.5 | 50.5–51.5 |
-| [L33.stet_schema](m7-delivery.md#job-l33.stet_schema) | +1.4 | +1.5 | 68.6–69.6 | 58.6–59.6 | 53.6–54.6 | 51.6–52.6 | 50.6–51.6 |
-| [L33](m7-delivery.md#job-l33) | +1.5 | +3.1 | 70.2–71.2 | 60.2–61.2 | 55.2–56.2 | 53.2–54.2 | 52.2–53.2 |
-| [L34](m7-delivery.md#job-l34) | +1.5 | +3.2 | 70.3–71.3 | 60.3–61.3 | 55.3–56.3 | 53.3–54.3 | 52.3–53.3 |
-| [L35](m7-delivery.md#job-l35) | +3.2 | +4.1 | 71.2–72.2 | 61.2–62.2 | 56.2–57.2 | 54.2–55.2 | 53.2–54.2 |
-| [L36](m7-delivery.md#job-l36) | +4.1 | +5.1 | 72.2–73.2 | 62.2–63.2 | 57.2–58.2 | 55.2–56.2 | 54.2–55.2 |
+| [L32](m7-delivery.md#job-l32) | +0 | +1.4 | 68.6–69.6 | 58.6–59.6 | 53.6–54.6 | 51.6–52.6 | 50.6–51.6 |
+| [L33.stet_schema](m7-delivery.md#job-l33.stet_schema) | +1.4 | +1.5 | 68.7–69.7 | 58.7–59.7 | 53.7–54.7 | 51.7–52.7 | 50.7–51.7 |
+| [L33](m7-delivery.md#job-l33) | +1.5 | +3.1 | 70.3–71.3 | 60.3–61.3 | 55.3–56.3 | 53.3–54.3 | 52.3–53.3 |
+| [L34](m7-delivery.md#job-l34) | +1.5 | +3.2 | 70.4–71.4 | 60.4–61.4 | 55.4–56.4 | 53.4–54.4 | 52.4–53.4 |
+| [L35](m7-delivery.md#job-l35) | +3.2 | +4.1 | 71.3–72.3 | 61.3–62.3 | 56.3–57.3 | 54.3–55.3 | 53.3–54.3 |
+| [L36](m7-delivery.md#job-l36) | +4.1 | +5.1 | 72.3–73.3 | 62.3–63.3 | 57.3–58.3 | 55.3–56.3 | 54.3–55.3 |
 
 ## Checkpoints
 
@@ -138,11 +138,11 @@ Use the primary roster with four reading hours per working day. If unavailable b
 
 | Pace | Both primary | S relief | H relief | Both relief |
 |---:|---:|---:|---:|---:|
-| 10 | 104.6–106.6 | 105.4–107.4 | 106.2–108.2 | 107–109 |
-| 15 | 84.6–86.6 | 85.4–87.4 | 86.2–88.2 | 87–89 |
-| 20 | 74.6–76.6 | 75.4–77.4 | 76.2–78.2 | 77–79 |
-| 24 | 70.6–72.6 | 71.4–73.4 | 72.2–74.2 | 73–75 |
-| 25 | 68.6–70.6 | 69.4–71.4 | 70.2–72.2 | 71–73 |
+| 10 | 104.7–106.7 | 105.5–107.5 | 106.3–108.3 | 107.1–109.1 |
+| 15 | 84.7–86.7 | 85.5–87.5 | 86.3–88.3 | 87.1–89.1 |
+| 20 | 74.7–76.7 | 75.5–77.5 | 76.3–78.3 | 77.1–79.1 |
+| 24 | 70.7–72.7 | 71.5–73.5 | 72.3–74.3 | 73.1–75.1 |
+| 25 | 68.7–70.7 | 69.5–71.5 | 70.3–72.3 | 71.1–73.1 |
 
 All results are weeks from verified handoff before uncovered waits. The two relief rosters together reserve 1,160 hours and leave 120 for additional coverage.
 

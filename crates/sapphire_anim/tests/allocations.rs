@@ -7,9 +7,9 @@ use std::alloc::System;
 
 use sapphire_anim::{
     CharacterPose, Clip, ClothSheet, FeetInput, FootGround, Grip, GroundHit, Hand, HeldWeapon, IkInput,
-    Joint, JointMask, JointTransform, LookInput, PackedRotation, RotationTrack, Skeleton, SpringBones,
-    SpringFloor, SpringFrame, SpringPace, Substeps, Transform, VectorRange, VectorTrack, WeaponPlace,
-    WindResponse, add, blend, local_to_model, make_delta, root_motion, sample,
+    Joint, JointMask, JointTransform, LookInput, MAX_OUTSIDE, Outside, PackedRotation, RotationTrack,
+    Skeleton, SpringBones, SpringFloor, SpringFrame, SpringPace, Substeps, Transform, VectorRange,
+    VectorTrack, WeaponPlace, WindResponse, add, blend, local_to_model, make_delta, root_motion, sample,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::{DEFAULT_RATE, RootMotion};
@@ -38,6 +38,17 @@ fn skeleton() -> Skeleton {
         })
         .collect();
     Skeleton::new(&joints)
+}
+
+/// Somebody else's body about the chains, who sways, and comes, goes and gets new parts as `frame` goes on.
+fn others(frame: u32) -> ([Outside; MAX_OUTSIDE], usize) {
+    let sway = (frame as f32 * 0.07).sin() * 0.1;
+    let others = std::array::from_fn(|part| {
+        let at = Vec3::new(1.0 + part as f32 * 0.2, sway - 0.05, 0.03);
+        let key = u64::from(frame / 90) + part as u64;
+        Outside { key, ends: [at, at + Vec3::new(0.1, 0.0, 0.2)], radii: [0.08, 0.05] }
+    });
+    (others, [MAX_OUTSIDE, 5, 0][(frame / 70 % 3) as usize])
 }
 
 /// Every joint turning over 60 ticks, one moving, with root motion.
@@ -139,7 +150,7 @@ fn evaluating_a_pose_allocates_nothing_once_it_is_made() {
 }
 
 /// Spring bones allocate nothing once made, through everything a frame can ask of them: sub-steps on
-/// both sub-step counts that ship, colliders, a reset, sleeping and waking.
+/// both sub-step counts that ship, colliders, somebody else's, a reset, sleeping and waking.
 #[test]
 fn updating_springs_allocates_nothing_once_they_are_made() {
     let skeleton_bytes = skeleton().to_cooked().expect("cooked");
@@ -178,6 +189,7 @@ fn updating_springs_allocates_nothing_once_they_are_made() {
     let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
+    springs.make_room_for_others();
     // Leaning into the air (M6 Y3), set again inside the scope, and gusting over half the frames.
     let leaning = [WindResponse { chains: vec!["chain".into()], response: 0.3 }];
 
@@ -187,6 +199,8 @@ fn updating_springs_allocates_nothing_once_they_are_made() {
             if frame % 300 == 100 {
                 springs.reset();
             }
+            let (others, count) = others(frame);
+            springs.set_others(&others[..count]);
             if frame % 500 == 0 {
                 springs.set_wind(rig, &leaning).expect("its chains");
             }
@@ -230,8 +244,8 @@ fn updating_springs_allocates_nothing_once_they_are_made() {
 }
 
 /// Cloth allocates nothing once its sheets are set, through everything a frame and a tier can ask of it:
-/// its iterations changing, off and on again, at once and eased, sub-step counts, colliders, a reset,
-/// sleeping and waking, and a new version of the character taking its motion over.
+/// its iterations changing, off and on again, at once and eased, sub-step counts, colliders, somebody else's, a
+/// reset, sleeping and waking, and a new version of the character taking its motion over.
 #[test]
 fn updating_cloth_allocates_nothing_once_it_is_made() {
     let skeleton_bytes = skeleton().to_cooked().expect("cooked");
@@ -279,6 +293,7 @@ fn updating_cloth_allocates_nothing_once_it_is_made() {
     let make = || {
         let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
         springs.set_cloth(rig, std::slice::from_ref(&sheet)).expect("its chains");
+        springs.make_room_for_others();
         springs
     };
     let mut springs = make();
@@ -297,6 +312,8 @@ fn updating_cloth_allocates_nothing_once_it_is_made() {
                 next.continue_from(&springs);
                 std::mem::swap(&mut springs, &mut next);
             }
+            let (others, count) = others(frame);
+            springs.set_others(&others[..count]);
             if frame < 900 {
                 springs.set_cloth_iterations([4, 2, 1, 0][(frame / 50 % 4) as usize]);
             } else {
@@ -338,8 +355,8 @@ fn updating_cloth_allocates_nothing_once_it_is_made() {
 }
 
 /// Three characters sharing a frame allocate nothing (M5 C2): one in the lead, two taking turns in a
-/// rotation, one wearing cloth, a swap of who leads, a floor that comes and goes, a reset, sleeping and
-/// waking.
+/// rotation, one wearing cloth, a swap of who leads, a floor and somebody else who come and go, a
+/// reset, sleeping and waking.
 #[test]
 fn three_characters_taking_turns_allocate_nothing() {
     let skeleton_bytes = skeleton().to_cooked().expect("cooked");
@@ -386,6 +403,7 @@ fn three_characters_taking_turns_allocate_nothing() {
             if place == 2 {
                 springs.set_cloth(rig, std::slice::from_ref(&sheet)).expect("its chains");
             }
+            springs.make_room_for_others();
             (pose, springs)
         })
         .collect();
@@ -408,6 +426,8 @@ fn three_characters_taking_turns_allocate_nothing() {
                     if (frame + other).is_multiple_of(2) { SpringPace::Step } else { SpringPace::Wait }
                 });
                 springs.set_floor((frame % 250 < 200).then_some(floor));
+                let (others, count) = others(frame + 30 * place as u32);
+                springs.set_others(&others[..count]);
                 pose.sample(clip, (frame % 60) as f32);
                 pose.finish();
                 let world = Affine3A::from_translation(Vec3::new(place as f32, 0.0, frame as f32 * 0.03));

@@ -130,7 +130,14 @@ pub struct Member<'a> {
     /// less. Whoever may go farther does, so a hand can be left to follow at once where a blow throws what it holds. Where
     /// that would open a hand that holds, what closes it comes before the rest of the step. It can still come open where
     /// somebody is hemmed in and finds no way out.
+    ///
+    /// An arm that holds nobody, lies against an obstacle and would go over three tenths of this goes slower, if there's a
+    /// [`Self::start`] and it's known how it was [`Self::drawn`]: at two to three tenths, or as fast as its clip goes (`swing`).
     pub pace: Option<f32>,
+    /// The pose it was drawn in last, as [`Self::target`] has one and without what's laid over it after a solve, as a push, for
+    /// what may go only so fast as it's seen to. Of it only the arms count, as the chest sees them. Without one no arm goes
+    /// slower, and one that can't be read, as of somebody whose clip was bad, counts as none.
+    pub drawn: Option<&'a [Frame]>,
 }
 
 /// Something in the world that bodies keep out of. Nothing pushes it.

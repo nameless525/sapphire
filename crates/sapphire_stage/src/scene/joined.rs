@@ -22,7 +22,7 @@ pub use sapphire_contact::Source;
 pub use sapphire_interaction::{Ending, GroupCounts, HoldEvent, HoldKey, HoldNews, SolveCounts, SolveFor};
 
 pub use self::keeper::{HoldKeeper, WantedHold, Wish, Wishes};
-pub use super::book::{BookFault, HANDSHAKE, HoldBook, HoldBookError};
+pub use super::book::{BookFault, EMBRACE, HANDSHAKE, HoldBook, HoldBookError};
 pub use crate::bodies::{HoldError, Never, NotNow};
 use crate::ragdolls::Blow;
 

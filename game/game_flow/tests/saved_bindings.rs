@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use game_ui::menus::PlayerSettings;
-use sapphire_controls::{Remapped, default_bindings};
+use game_ui::menus::{HeldAction, HoldMode, PlayerSettings, Setting};
+use sapphire_controls::{RemapDevice, Remapped, default_bindings};
 use sapphire_input::{InputBindings, InputMap, Key, PadButton, Source};
 use sapphire_platform::durable_replace;
 use sapphire_save::{SettingsFile, SettingsOutcome};
@@ -90,6 +90,46 @@ fn a_broken_saved_binding_is_dropped_and_the_rest_stay() {
     let map = saved.bindings_over(&base);
     assert_eq!(source_of(&map, "light.keyboard"), Source::Key(Key::J));
     assert_eq!(source_of(&map, "jump.keyboard"), Source::Key(Key::F));
+}
+
+/// A launch that can't read the settings shows the game's own bindings. What the player remaps, resets and steps
+/// there is all that changes: the bindings and the rows they had and didn't touch are still theirs at the next one.
+#[test]
+fn a_launch_that_cant_read_the_bindings_changes_only_the_ones_it_remaps() {
+    let dir = Dir::new("unread");
+    let base = default_bindings().unwrap();
+    let remap = |binding: &str, source| Remapped { binding: binding.to_owned(), source };
+    let jump = remap("jump.keyboard", Source::Key(Key::F));
+    let dodge = remap("dodge.keyboard", Source::Key(Key::Space));
+    let mut theirs = PlayerSettings {
+        remapped: vec![jump.clone(), remap("light.gamepad", Source::Pad(PadButton::North)), dodge.clone()],
+        ..PlayerSettings::default()
+    };
+    theirs.holds.heavy = HoldMode::Toggle;
+    theirs.subtitles.speakers = !theirs.subtitles.speakers;
+
+    let file = dir.file();
+    std::fs::create_dir(file.path()).expect("held");
+    let loaded = file.load();
+    assert!(matches!(loaded.outcome, SettingsOutcome::Unreadable(_)), "{:?}", loaded.outcome);
+    std::fs::remove_dir(file.path()).expect("let go");
+    let text = sapphire_serialize::to_ron(&theirs).expect("written out");
+    std::fs::write(file.path(), text).expect("the player's settings");
+
+    let mut chosen = loaded.value;
+    let light = Source::Pad(PadButton::DpadUp);
+    sapphire_controls::set(&mut chosen.remapped, &base, "light.gamepad", light);
+    sapphire_controls::set(&mut chosen.remapped, &base, "skill.keyboard", Source::Key(Key::X));
+    file.write(&file.snapshot(&chosen).expect("a snapshot")).expect("written");
+    sapphire_controls::reset(&mut chosen.remapped, RemapDevice::Gamepad);
+    chosen.step(Setting::Hold(HeldAction::Light));
+    chosen.step(Setting::SubtitleSize);
+    file.write(&file.snapshot(&chosen).expect("a snapshot")).expect("written");
+
+    theirs.remapped = vec![jump, dodge, remap("skill.keyboard", Source::Key(Key::X))];
+    theirs.holds.light = chosen.holds.light;
+    theirs.subtitles.size = chosen.subtitles.size;
+    assert_eq!(dir.file().load().value, theirs);
 }
 
 #[test]

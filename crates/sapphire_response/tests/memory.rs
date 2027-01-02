@@ -33,7 +33,7 @@ fn used() -> usize {
 fn a_response_takes_what_its_page_says() {
     // Jolt's own tables, which are there once.
     drop(Response::new(2).expect("a solver"));
-    for (members, page) in [(4, 745_040), (6, 1_002_704)] {
+    for (members, page) in [(2, 437_904), (4, 745_040), (6, 1_002_704)] {
         let before = used();
         let response = Response::new(members).expect("a solver");
         let took = used() - before;

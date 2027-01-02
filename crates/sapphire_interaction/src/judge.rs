@@ -553,6 +553,7 @@ mod tests {
         past_limits: [1.0, 0.17, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
         root_stopped: 1,
         held_back: 0b10,
+        swings: 0,
         crossing: 0,
         left_out: 3,
         gave_up: 0,

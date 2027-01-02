@@ -354,7 +354,7 @@ fn a_prop_is_drawn_between_its_two_states_and_where_it_is_without_a_first() {
     desc.pose.rotation = det::quat_from_rotation_y(0.7);
     let id = sim.add_prop(&desc).unwrap();
     let new = *sim.prop(id).unwrap();
-    assert_eq!((new.shape, new.mass), (desc.shape, desc.mass));
+    assert_eq!((new.shape, new.mass), (cube(0.8), desc.mass));
     assert_eq!([0.0, 0.5, 1.0].map(|alpha| new.drawn(alpha)), [new.now; 3]);
     wait(&mut sim, 10);
     let falls = *sim.prop(id).unwrap();

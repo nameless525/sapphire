@@ -165,9 +165,9 @@ impl Display for Did<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(counts) = self;
         let answers = counts.solves(SolveFor::Answer);
-        let walks = counts.solves(SolveFor::Walk).solves;
+        let [walks, mends] = [SolveFor::Walk, SolveFor::Mend].map(|what| counts.solves(what).solves);
         let (solves, steps, gave_up) = (answers.solves, answers.steps, answers.gave_up);
-        write!(f, "{solves} solves, {steps} steps, {gave_up} gave up, {walks} walks")
+        write!(f, "{solves} solves, {steps} steps, {gave_up} gave up, {walks} walks, {mends} mends")
     }
 }
 

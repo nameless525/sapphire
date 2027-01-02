@@ -326,7 +326,9 @@ impl Ragdoll {
     fn hold_joints(&mut self) {
         match self.figure.set_joints(&self.limbs.placed().joints[..self.limbs.joints.len()]) {
             Ok(moved) => self.joints_moved += moved,
-            // A body's limits are within the solver's, and the bodies' places are finite, so nothing reaches this.
+            // A body's limits are within the solver's, and the bodies' places are finite. Only an absurd clip reaches
+            // this, one that puts a helper joint over 100 m from the body above it: the solver takes no anchor that
+            // far off. A release build goes on with the joints as they were.
             Err(error) => debug_assert!(false, "{error}"),
         }
     }

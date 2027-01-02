@@ -174,6 +174,7 @@ use crate::controller::{
 };
 pub use crate::controller::{climbable_face, hand_reach, hands, into_face};
 use crate::encounter::SimZone;
+use crate::grabs::Grabs;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner};
 use crate::party::Party;
@@ -617,7 +618,7 @@ pub fn vault_apex(vault: &Move) -> f32 {
 #[allow(clippy::type_complexity, reason = "a system's query reads as what it touches")]
 pub(crate) fn find_ledges(
     table: Res<'_, ActorTable>,
-    party: Res<'_, Party>,
+    (party, grabs): (Res<'_, Party>, Res<'_, Grabs>),
     library: Res<'_, MoveLibrary>,
     characters: Res<'_, CharacterWorld>,
     mut stats: ResMut<'_, TraversalStats>,
@@ -636,6 +637,7 @@ pub(crate) fn find_ledges(
             || fighter.is_defeated()
             || runner.is_running()
             || runner.forced.is_some()
+            || grabs.is_held(id)
             || !(controller.state.mode == GroundMode::Grounded
                 || controller.state.traversal == TraversalMode::Swimming)
             || clock.0.last_delta() == SimDuration::ZERO
@@ -690,7 +692,7 @@ pub(crate) fn find_ledges(
 #[allow(clippy::type_complexity, reason = "a system's query reads as what it touches")]
 pub(crate) fn climb_and_glide(
     table: Res<'_, ActorTable>,
-    party: Res<'_, Party>,
+    (party, grabs): (Res<'_, Party>, Res<'_, Grabs>),
     library: Res<'_, MoveLibrary>,
     characters: Res<'_, CharacterWorld>,
     zone: Option<Res<'_, SimZone>>,
@@ -720,6 +722,7 @@ pub(crate) fn climb_and_glide(
             || fighter.is_defeated()
             || runner.is_running()
             || runner.forced.is_some()
+            || grabs.is_held(id)
             || clock.0.last_delta() == SimDuration::ZERO
         {
             continue;

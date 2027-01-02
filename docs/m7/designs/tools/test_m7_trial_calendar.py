@@ -24,9 +24,9 @@ class TrialCalendarTests(unittest.TestCase):
         cls.work = calendar.engineering()
 
     def test_work_play_and_labor(self):
-        self.assertEqual(self.work, dict(before_S_days=174.5, after_signed_S_days=25.5))
-        for cap, first, peak_s, peak_h in ((5, 162, 67, 214), (10, 102, 120, 400),
-                                           (15, 82, 164, 568), (20, 72, 199, 718)):
+        self.assertEqual(self.work, dict(before_S_days=175, after_signed_S_days=25.5))
+        for cap, first, peak_s, peak_h in ((5, 162.1, 67, 214), (10, 102.1, 120, 400),
+                                           (15, 82.1, 164, 568), (20, 72.1, 199, 718)):
             for lag in (1, 2):
                 p = calendar.project(self.work, cap, lag)
                 s, h = p["S"], p["H"]
@@ -41,26 +41,26 @@ class TrialCalendarTests(unittest.TestCase):
                 self.assertEqual(h["peak_weekly_observer_hours"], peak_h)
                 self.assertEqual(s["pacing_slots"], ["S/life/continuity/1"])
                 self.assertEqual(h["pacing_slots"], ["H/life/continuity/1", "H/life/continuity/2"])
-                self.assertEqual(p["S_start_week"], 34.9)
-                self.assertAlmostEqual(p["H_work_start_week"], 34.9 + s["weeks"])
+                self.assertEqual(p["S_start_week"], 35)
+                self.assertAlmostEqual(p["H_work_start_week"], 35 + s["weeks"])
                 self.assertAlmostEqual(p["final_start_week"], p["H_work_start_week"] + 5.1)
                 self.assertAlmostEqual(p["elapsed_weeks"], p["final_start_week"] + h["weeks"])
-                self.assertEqual(p["elapsed_weeks"], first + 2 * (lag - 1))
+                self.assertEqual(p["elapsed_weeks"], round(first + 2 * (lag - 1), 1))
                 for wave in (s, h):
                     self.assertEqual(wave["campaign_weeks"], (99 // cap) + 1 + lag)
                     self.assertEqual(wave["life_weeks"], (299 // cap) + 1 + lag)
 
     def test_historical_five_owner_schedule_changes_only_engineering(self):
         historical = calendar.engineering(five_owner=True)
-        self.assertEqual(historical, dict(before_S_days=669.5, after_signed_S_days=33.5))
+        self.assertEqual(historical, dict(before_S_days=670, after_signed_S_days=33.5))
         for lag in (1, 2):
             old = calendar.project(historical, 10, lag, stagger=4)
             active = calendar.project(self.work, 10, lag, stagger=4)
             for field in ("S", "H", "person_hours", "observer_reservation"):
                 self.assertEqual(old[field], active[field])
-            self.assertAlmostEqual(old["elapsed_weeks"], 200.6 + 2*lag)
+            self.assertAlmostEqual(old["elapsed_weeks"], 200.7 + 2*lag)
             self.assertAlmostEqual(old["elapsed_weeks"] - active["elapsed_weeks"], 100.6)
-            for case, first in ((old, 217.6), (active, 117)):
+            for case, first in ((old, 217.7), (active, 117.1)):
                 review = calendar.review_booking(case, 20)
                 self.assertAlmostEqual(review["balanced_elapsed_weeks"], first + 2*(lag-1))
                 self.assertAlmostEqual(review["arm_elapsed_weeks"], first + 6 + 2*(lag-1))
@@ -84,8 +84,8 @@ class TrialCalendarTests(unittest.TestCase):
                         read()
 
     def test_cli_calendar_selection(self):
-        for options, label, weeks in (([], "8/30/4", [102, 104]),
-                                      (["--five-owner"], "Historical five-owner", [202.6, 204.6])):
+        for options, label, weeks in (([], "8/30/4", [102.1, 104.1]),
+                                      (["--five-owner"], "Historical five-owner", [202.7, 204.7])):
             with self.subTest(label=label), redirect_stdout(StringIO()) as output:
                 calendar.main([*options, "--hours", "10", "--json", "--review-hours", "20"])
                 result = json.loads(output.getvalue())
@@ -99,7 +99,7 @@ class TrialCalendarTests(unittest.TestCase):
                         self.assertEqual(row["booking_inputs"][key], days)
 
     def test_registered_calendars_include_daily_review_and_shift_every_h_job(self):
-        for pace, weeks in ((10, 104.6), (15, 84.6), (20, 74.6), (24, 70.6), (25, 68.6)):
+        for pace, weeks in ((10, 104.7), (15, 84.7), (20, 74.7), (24, 70.7), (25, 68.7)):
             args = [] if pace == 10 else ["--continuity-hours", str(pace)]
             with self.subTest(pace=pace), redirect_stdout(StringIO()) as output:
                 calendar.main([*args, "--json"])
@@ -117,7 +117,7 @@ class TrialCalendarTests(unittest.TestCase):
                     self.assertEqual(row["continuity_hours_per_week"], pace)
                     self.assertEqual(row["elapsed_weeks"], weeks + 2*i)
                     self.assertEqual(row["H_work_start_week"], plan["milestone_weeks"]["S.SIGN"][i])
-                    self.assertAlmostEqual(row["H_work_start_week"], 34.9 + row["S"]["weeks"] + 6/5)
+                    self.assertAlmostEqual(row["H_work_start_week"], 35 + row["S"]["weeks"] + 6/5)
                     self.assertAlmostEqual(row["final_start_week"], row["H_work_start_week"] + 5.1)
                     self.assertEqual(row["final_start_week"], plan["h_jobs"]["L36"]["end"][i])
                     for job in plan["h_jobs"].values():
@@ -268,7 +268,7 @@ class TrialCalendarTests(unittest.TestCase):
     def test_staggered_device_and_observer_floors(self):
         for lag in (1, 2):
             case = calendar.project(self.work, 10, lag, stagger=4)
-            self.assertAlmostEqual(case["elapsed_weeks"], 100 + 2*lag)
+            self.assertAlmostEqual(case["elapsed_weeks"], 100.1 + 2*lag)
             self.assertEqual(case["person_hours"], 9650.0)
             for stage, devices, hours in (("S", 10, 879), ("H", 17, 3358)):
                 r = case[stage]
@@ -315,7 +315,7 @@ class TrialCalendarTests(unittest.TestCase):
     def test_three_phone_limit(self):
         for lag in (1, 2):
             case = calendar.project(self.work, 10, lag, stagger=3)
-            self.assertAlmostEqual(case["elapsed_weeks"], 101 + 2*lag)
+            self.assertAlmostEqual(case["elapsed_weeks"], 101.1 + 2*lag)
             r = case["H"]
             demand = self.check_slots("H", r, lag)
             self.assertEqual(demand["ML/Android"], 92)
@@ -329,11 +329,11 @@ class TrialCalendarTests(unittest.TestCase):
     def test_complete_packet_review(self):
         case = calendar.project(self.work, 10, 1, stagger=4)
         booking = calendar.review_booking(case, 20)
-        self.assertAlmostEqual(booking["S_play_start_week"], 36.9)
-        self.assertAlmostEqual(booking["balanced_H_work_start_week"], 69.9)
-        self.assertAlmostEqual(booking["balanced_H_play_start_week"], 77)
-        self.assertAlmostEqual(booking["arm_elapsed_weeks"], 123)
-        self.assertAlmostEqual(booking["balanced_elapsed_weeks"], 117)
+        self.assertAlmostEqual(booking["S_play_start_week"], 37)
+        self.assertAlmostEqual(booking["balanced_H_work_start_week"], 70)
+        self.assertAlmostEqual(booking["balanced_H_play_start_week"], 77.1)
+        self.assertAlmostEqual(booking["arm_elapsed_weeks"], 123.1)
+        self.assertAlmostEqual(booking["balanced_elapsed_weeks"], 117.1)
         self.assertEqual(booking["H"]["balanced_hours_each"], [176, 156])
         self.assertEqual(len(booking["S"]["transfer"]), 2)
         self.assertEqual(len(booking["H"]["transfer"]), 8)
@@ -385,7 +385,7 @@ class TrialCalendarTests(unittest.TestCase):
             calendar.verify_booking(case)
         # Exports predating observer holds remain usable without inferred new claims.
         del case["booking_inputs"]["observer_turnaround_minutes"]
-        self.assertAlmostEqual(calendar.review_booking(case, 20)["balanced_elapsed_weeks"], 117)
+        self.assertAlmostEqual(calendar.review_booking(case, 20)["balanced_elapsed_weeks"], 117.1)
         self.assertTrue(all("observer_reservation" not in row for row in rows))
         concurrent = calendar.project(self.work, 10, 1)
         for level in (None, "S", "H"):

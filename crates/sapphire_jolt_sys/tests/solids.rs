@@ -120,7 +120,7 @@ fn room_that_goes_unused_changes_nothing() {
     let (slab, under) = ground();
     let walker = character(at(-3.0, 0.9, 0.0));
     let run = |falling, driven| {
-        let room = Room { falling, first_static: FIRST_STATIC, driven };
+        let room = Room { falling, first_static: FIRST_STATIC, driven, wholes: 0 };
         let solids = Solids::try_new(&config(FIRST_STATIC + 1 + driven), &room, &[(&slab, under, GROUND)]);
         let solids = solids.unwrap();
         let number = FIRST_STATIC + 1;
@@ -173,7 +173,7 @@ fn a_contact_that_had_no_room_is_back_in_the_next_step() {
 #[test]
 fn a_number_is_for_one_kind_of_body() {
     let (slab, under) = ground();
-    let room = Room { falling: 2, first_static: 4, driven: 2 };
+    let room = Room { falling: 2, first_static: 4, driven: 2, wholes: 0 };
     let full = Solids::try_new(&config(6), &room, &[(&slab, under, GROUND)]);
     assert_eq!(full.err(), Some(Status::WORLD_FULL));
     let early = Room { first_static: 1, ..room };

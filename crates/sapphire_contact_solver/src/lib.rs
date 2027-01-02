@@ -47,7 +47,7 @@
 //!         weight: ContactLoad::FULL,
 //!         key: 1,
 //!     };
-//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None, pace: None }];
+//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None, pace: None, drawn: None }];
 //!     let problem = Problem {
 //!         members: &members,
 //!         goals: &[goal],
@@ -150,11 +150,19 @@ mod spread;
 mod start;
 mod straight;
 mod sweeps;
+mod swing;
 mod tuning;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+/// `kept_bodies` takes its `AssetId` from there, and this is the same one.
+#[cfg(test)]
+extern crate sapphire_serialize as sapphire_assets;
+#[cfg(test)]
+#[path = "../../../tools/sapphire_pipeline/tests/support/kept_bodies.rs"]
+#[expect(dead_code, reason = "whoever makes the record writes it too")]
+mod kept_bodies;
 #[cfg(test)]
 mod lanes;
 #[cfg(test)]

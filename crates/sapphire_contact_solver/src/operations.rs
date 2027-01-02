@@ -18,7 +18,8 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 use sapphire_math::Vec3;
 use sapphire_math::det::sin_cos;
 
-use crate::common::{Dice, Pose, Scene, block, cases, heap, hug, playing};
+use crate::common::{Dice, Pose, Scene, block, cases, handshake, heap, hug, playing};
+use crate::figure::Figure;
 use crate::problem::Obstacle;
 use crate::real::Real;
 use crate::report::Room;
@@ -166,7 +167,10 @@ fn no_case_costs_more_than_it_did() {
 /// 17 thousand operations each time, for as long as anybody in the group takes another step. Where two shake hands beside
 /// four who only stand, with clips playing, that is 14 % on top of what the six cost by themselves. Where all have to do
 /// with each other it's nothing.
-const PLAYING: [(&str, [u64; 2]); 10] = [
+///
+/// **Neither is a wall.** What lies against one has rows for it, and an arm that's held back there (`swing`) takes more steps
+/// to come to rest: without that it's 140 and 273 in the last of these.
+const PLAYING: [(&str, [u64; 2]); 11] = [
     ("a handshake", [104, 124]),
     ("a handshake at half weight", [116, 119]),
     ("a handshake out of reach", [183, 185]),
@@ -177,20 +181,30 @@ const PLAYING: [(&str, [u64; 2]); 10] = [
     ("a ring of six", [186, 201]),
     ("five hold one", [118, 128]),
     ("seven hold one", [210, 230]),
+    ("a handshake beside a wall", [163, 287]),
 ];
+
+/// Two who shake hands, 17 cm from a wall that the second's free arm lies against.
+fn beside_a_wall() -> Scene {
+    let mut scene = handshake(0.75, 1.0);
+    scene.pace = Some(0.05);
+    scene.obstacles.push(block(Vec3::new(-0.67, 1.0, 0.3), Vec3::new(0.5, 1.5, 3.0)));
+    scene
+}
 
 /// What each tick of `scene` costs with its clips playing, in thousands of operations a member, from the tenth on, in order, and
 /// how many iterations it takes on average. The first few come from the clips.
 fn plays(scene: &Scene, iterations: u8) -> (Vec<u64>, f64) {
     let mut work = Work::<Counted>::new(Room::EIGHT);
     let people = scene.targets.len();
-    let mut starts = Vec::new();
+    let (mut starts, mut drawn) = (Vec::new(), Vec::new());
     let (mut costs, mut took) = (Vec::new(), 0);
     for tick in 0..70 {
-        let now = Scene { starts, ..playing(scene, tick) };
+        let now = Scene { starts, drawn, ..playing(scene, tick) };
         DONE.set(0);
         let ended = now.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
         starts = (0..people).map(|member| Some(work.start(member))).collect();
+        drawn = work.figures.iter().map(Figure::frames).collect();
         if tick >= 10 {
             costs.push(DONE.get().div_ceil(people as u64).div_ceil(1000));
             took += u32::from(ended.iterations);
@@ -203,7 +217,10 @@ fn plays(scene: &Scene, iterations: u8) -> (Vec<u64>, f64) {
 
 #[test]
 fn no_tick_costs_more_than_it_did() {
-    for ((name, iterations, scene), (named, most)) in cases().iter().zip(PLAYING) {
+    let mut all = cases();
+    all.push(("a handshake beside a wall", 8, beside_a_wall()));
+    assert_eq!(all.len(), PLAYING.len());
+    for ((name, iterations, scene), (named, most)) in all.iter().zip(PLAYING) {
         assert_eq!(*name, named);
         let (costs, mean) = plays(scene, *iterations);
         let [middle, dearest] = [costs[costs.len() / 2], costs[costs.len() - 1]];

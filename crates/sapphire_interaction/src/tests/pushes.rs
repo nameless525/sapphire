@@ -8,7 +8,9 @@ use sapphire_contact::{
     Batch, Contact, ContactFlags, ContactId, ContactLoad, ContactSet, ContactSpec, Draft, Endpoint,
     GroupClock, Motion, ProbeDir, Request, SupportMode,
 };
+use sapphire_contact_solver::{Obstacle, Solid};
 use sapphire_math::Vec3;
+use sapphire_math::det::sin;
 use sapphire_response::MAX_TIES;
 
 use super::common::people::{apart, sway};
@@ -23,7 +25,7 @@ const WAYS: [(Vec3, f32); 3] = [(Vec3::NEG_Z, 0.0), (Vec3::Z, 0.0), (Vec3::NEG_X
 /// How close a hold is, in metres.
 const HELD: f32 = 0.005;
 
-fn blow(weight: usize, way: usize) -> Blow {
+pub(super) fn blow(weight: usize, way: usize) -> Blow {
     let (along, twist) = WAYS[way];
     Blow { velocity: along * WEIGHTS[weight], spin: Vec3::Y * twist }
 }
@@ -46,7 +48,7 @@ fn drawn(stage: &Stage) -> [Pose; 2] {
     [stage.actors[0].drawn, stage.actors[1].drawn]
 }
 
-fn is_same(one: &Pose, other: &Pose) -> bool {
+pub(super) fn is_same(one: &Pose, other: &Pose) -> bool {
     let bits = |pose: &Pose| {
         pose.map(|f| (f.translation.to_array().map(f32::to_bits), f.rotation.to_array().map(f32::to_bits)))
     };
@@ -689,4 +691,38 @@ fn whoever_spins_gives_way_at_few_frames_too() {
     }
     // So fast they trail by some 5 mm, and so it ends 60 ticks after the blow, and 12 more.
     assert!(far[5] > 0.03 && far[8] > 0.005 && far[17] < 0.01 && far[25] < 1e-6, "{far:?}");
+}
+
+/// Both are struck again and again beside a wall, while an arm goes round between it and the body. How far that may go goes by the
+/// answer that was drawn, without the push on it, so every answer has the bits it has where nobody's struck.
+#[test]
+fn a_push_changes_no_answer_beside_a_wall() {
+    let (mut struck, mut quiet) = (shaking(1).0, shaking(0).0);
+    let wall = Obstacle {
+        shape: Solid::Box { half: Vec3::new(0.5, 1.5, 3.0) },
+        at: Frame { translation: Vec3::new(-0.72, 1.0, 0.3), ..Frame::IDENTITY },
+        key: 0,
+    };
+    let mut pushed = 0;
+    for frame in 0..300 {
+        if frame % 20 == 0 {
+            assert!(struck.groups.strike(who(frame / 20 % 2), blow(2, frame as usize / 20 % 3)));
+        }
+        let answers = [&mut struck, &mut quiet].map(|stage| {
+            for (n, actor) in stage.actors.iter_mut().enumerate() {
+                actor.clip = standing(1.0);
+                let angle = 0.3 * sin(frame as f32 / 60.0 * 0.7 * 2.0 * PI + n as f32);
+                actor.clip[SegmentId::LeftUpperArm.index()].rotation *= quat_from_axis_angle(Vec3::X, angle);
+            }
+            stage.groups.groups()[0].stand_among(&[wall]);
+            stage.frame(TICK);
+            let seats = stage.groups.groups()[0].seats.iter().flatten();
+            seats.map(|seat| seat.drawn.expect("an answer")).collect::<Vec<_>>()
+        });
+        pushed += usize::from(!is_same(&struck.actors[1].drawn, &quiet.actors[1].drawn));
+        for (n, (answer, without)) in answers[0].iter().zip(&answers[1]).enumerate() {
+            assert!(is_same(answer, without), "frame {frame}: {n} has other bits");
+        }
+    }
+    assert!(pushed > 200, "pushed in {pushed} frames");
 }

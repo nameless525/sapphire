@@ -221,9 +221,10 @@ impl Solution {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Report {
     /// How many steps it took. Fewer than asked, and neither settled nor given up, is one in which those whom their pace
-    /// [held back](Self::held_back) got no farther and all others stood still, or one that had spent its work ([`Room::work`])
-    /// when a step was done. Of one with somebody held back nothing says which of the two it was. Its pose is as good as one
-    /// that was asked for so many.
+    /// [held back](Self::held_back) got no farther and all others stood still, the same with a [free arm](Self::swings) on its
+    /// way round its body, or one that had spent its work ([`Room::work`]) when a step was done. Of one with somebody held back
+    /// or such an arm nothing says whether it had spent its work as well. Its pose is as good as one that was asked for so
+    /// many.
     pub iterations: u8,
     /// Whether the pose stands still with every row met within 0.05 mm and 0.05°: the last step was under 0.2 mm, and
     /// the way that's left is under a millimetre if the next ones go on shrinking as that one did. A contact that pulls
@@ -251,6 +252,9 @@ pub struct Report {
     /// Whom their [pace](crate::Member::pace) or that of somebody joined to them stopped on the way, a bit each. What a goal of
     /// theirs leaves open says nothing yet.
     pub held_back: u8,
+    /// Who has a free arm on its way round their body, between it and an obstacle, a bit each. It goes slower than their
+    /// [pace](crate::Member::pace), got no farther in this solve, and gets on in the next one that goes on from there.
+    pub swings: u8,
     /// Who is of a part in which a step still took two into or through each other, a bit a member, after it had been worked
     /// out again as often as it may be, or as the solve's work allowed. A limb can then be on the wrong side of another,
     /// and going on from there doesn't bring it back. A part is all whom contacts and near bodies join.
@@ -298,6 +302,7 @@ impl Report {
             past_limits,
             root_stopped,
             held_back: ended.held_back,
+            swings: ended.swings,
             crossing: ended.crossing,
             left_out: u16::try_from(ended.left_out + work.pairs.left_out).unwrap_or(u16::MAX),
             gave_up: ended.gave_up,

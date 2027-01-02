@@ -13,7 +13,8 @@
 //!   each [`Move`]'s tracks and tables, among them what its hits do ([`Attack`]) and what a dodge
 //!   through one does ([`PerfectDodgeWindow`]);
 //! - [`EnemyDocument`] and [`Enemy`], one kind of enemy (M3 B3): its [`BrainDef`]s, compiled against
-//!   its moves, its health's phases ([`EnemyMind`]), and its look ([`EnemyLook`]);
+//!   its moves, its health's phases ([`EnemyMind`]), and its look ([`EnemyLook`]). Beside what it compiles to, its
+//!   moves that catch somebody ([`GrabDocument`], [`GrabDef`], M7 I6);
 //! - [`PlayableDocument`] and [`Playable`], one playable kind (M5 C8): its set of moves and what draws
 //!   it, as an enemy's kind;
 //! - [`ControllerProfile`], how a fighter moves, as numbers, and what a document may hold of them
@@ -240,6 +241,7 @@
 mod brain;
 mod document;
 mod enemy;
+mod grab;
 mod movement;
 mod playable;
 mod set;
@@ -261,6 +263,7 @@ pub use enemy::{
     EnemyMind, EnemyPhase, EnemyPhaseDocument, HeldDocument, HeldLook, MAX_BRAINS, MAX_ENEMY_PHASES,
     NamedBrain, PER_MILLE, QUARTERS, phase_of,
 };
+pub use grab::{GrabDef, GrabDocument, MAX_GRABS};
 pub use movement::{
     ControllerProfile, HEIGHT_SLACK, MAX_JUMP_REACH, MAX_STAMINA, MOVEMENT_LIMITS, MovementLimit, PUSH_FORCE,
     ProfileError, TraversalMode,
@@ -630,7 +633,7 @@ mod tests {
         let halfway = blade.at(sub(3500));
         let (a, b) = (blade.samples()[3], blade.samples()[4]);
         assert!(halfway.offset().abs_diff_eq((a.offset() + b.offset()) * 0.5, 1e-6));
-        assert!(halfway.orientation().is_normalized());
+        assert!(det::quat_is_normalized(halfway.orientation()));
         let expected = det::quat_from_rotation_y(0.35);
         assert!(halfway.orientation().abs_diff_eq(expected, 1e-5), "{:?}", halfway.orientation());
     }

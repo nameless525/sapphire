@@ -170,6 +170,17 @@ impl Group {
             *is_drawn_anew |= pushed.is_some() || seat.pushed.is_some();
             seat.pushed = pushed;
         }
+        self.mend(&answers, work);
+    }
+
+    /// What's drawn of somebody before it's mended, against their own root. None for whoever isn't pushed.
+    #[cfg(test)]
+    pub(crate) fn pushed_alone(&self, seat: &Seat) -> Option<Pose> {
+        let Pushes { response, fraction, .. } = self.pushes.as_ref()?;
+        let origin = self.origin.unwrap_or_default();
+        let mut pose = response.pushed(seat.key, *fraction as f32 / TICK as f32, &seat.answer(origin)?)?;
+        pose[0] = seat.root(origin).inverse().then(pose[0]);
+        Some(pose)
     }
 }
 

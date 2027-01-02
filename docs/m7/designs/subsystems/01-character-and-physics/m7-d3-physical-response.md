@@ -266,7 +266,7 @@ impl Scene {
 
 - Treat collider and pin handles as run- and owner-scoped generations. Retire exhausted slots. Copy queued descriptors from borrowed slices into prepaid storage and reject partial registration. Revalidate command ordinals and handles at activation, including owner migration and a despawn racing the next tick.
 - Script-facing response commands use the checked stage cue route. Resolve the authored member, pin or response profile under the live scene generation. Distinguish durations in ticks from impulse in N·s and reject non-finite or out-of-range values before reservation. A presentation impulse cannot stand in for a gameplay hit.
-- <a id="segment-strengths"></a>**Strengths:** the cook writes `Segment::strength`, 4 Hz and 6 Hz for thighs, shins and feet, `ζ = 1`, and no torque limit. It's what the powered reactions were tuned to by eye, and the ragdoll reads it there: at the 8 to 12 Hz that `I2` wrote, a struck ragdoll moves about a third as far. It's scaled `0.6×` lying and `0.7×` carried upper body per [D7](m7-d7-jolt-physics-core.md) (`<kind>.response.ron` overrides; clamp mass ratios and drive frequencies; verify anchor/slot targets).
+- <a id="segment-strengths"></a>**Strengths:** the cook writes `Segment::strength`, 4 Hz and 6 Hz for thighs, shins and feet, `ζ = 1`, and no torque limit. It's what the powered reactions were tuned to by eye, and the ragdoll reads it there: at the 8 to 12 Hz that `I2` wrote, a struck ragdoll moves about a third as far. It may be scaled `0.6×` lying, and it's to be scaled `0.7×` carried upper body, [each with its first case](m7-d7-jolt-physics-core.md#segment-drives) (`<kind>.response.ron` overrides; clamp mass ratios and drive frequencies; verify anchor/slot targets).
 - **VRM & cloth validation:** Community VRMs auto-derive chain masks by anchor bone (head -> others `TORSO|ARM|HAND|HEAD|FURNITURE`; hip/leg adds `LEG` + own missing profile proxies; `<3` joints or `<8 cm` -> none). Lattice (`<name>.motion.ron`) refuses `>160` points and warns on mismatched chain lengths. The authoring mesh refuses `>600` particles, degenerate triangles, or untethered islands by name, builds constraints/tethers/render binding/painted `sim_weight` & `max_distance`, and requires a skinned fallback. Enforce the smaller cooked proxy cap (`≤160` live per garment) and the aggregate tier limits independently.
 
 ## 5. Budgets, Thresholds & Qualification
@@ -275,7 +275,7 @@ Four-tier caps and wall allowances per nominal displayed frame (aligned with [m7
 
 | Quantity | DH | DL | MH | ML |
 |---|---:|---:|---:|---:|
-| Members with bodies at once, all of one group (`Caps::responses`) | 6 | 6 | 0 | 0 |
+| Members with bodies at once, all of one group (`Caps::responses`) | 6 | 6 | 0 (4 once [`R3.mobile`](../../m7-plan.md#pkg-r3) has shown that a phone can) | 0 |
 | Response wall allowance (ms) | 0.18 | 0.13 | 0.09 gated / 0.02 springs | 0.02 |
 | Secondary motion incl. fluids (ms) | 0.30 | 0.24 | 0.10 | 0.08 |
 | Aggregate `R13` inside secondary (ms) | 0.24 | 0.12 | off (`0 B`) | off (`0 B`) |

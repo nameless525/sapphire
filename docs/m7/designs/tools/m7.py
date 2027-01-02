@@ -487,7 +487,7 @@ M6_LINE77_SUPPORT = {
     "H8b": ("BI1 BI2", "Keep the cooked fall curve and its landing foam at every distance."),
     "J1": ("R1 R2 R3 R13 AK1 AK2", "Keep springs' seeded entry and the clearance interval per tier."),
     "J1c": ("R1 R2 R3 R13 AK1", "Keep the cut's one-strand-a-tick order and Mobile-Low's split chain."),
-    "J1d": ("R1 R2 R3 R13 AK1", "Keep the bounded search with stale reads and search misses at 0."),
+    "J1d": ("R1 R2 R3 R13 AK1", "Keep the bounded search with search misses at 0, and stale reads at 0 for whoever nobody holds."),
     "J4c": ("PX7", "Lower textures for the pool only. A memory warning still drains at the full cap."),
     "K2b": ("NW5", "Start the install as the download ends, with no frame's poll between them, or prove a replacement at the same fault cuts."),
     "K2c": ("NW5", "Keep the clone install and its single claim. An update is installed or given up, never both."),
@@ -965,7 +965,7 @@ def parse(*, sources=None, _defer_design_check=None):
     total_days = round(sum(x["baseline_days"] for x in packages.values()), 2)
     require(sum(x["original_days"] for x in core_pkgs.values()) == 782.0 and
             sum(x["original_days"] for x in exp_pkgs.values()) == 1225.5, "Pre-integration budget changed")
-    require((core_days, exp_days, total_days) == (1443.0, 1859.0, 3302.0),
+    require((core_days, exp_days, total_days) == (1447.0, 1859.0, 3306.0),
             f"M7 effort drifted to {core_days} Core + {exp_days} Q/R/S = {total_days}")
 
     require(len(gates) == 38, f"Expected 38 spikes, found {len(gates)}")
@@ -1806,6 +1806,11 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
     split_prices = ", ".join(f"`{k}` {ticks[k] / 2:g}" for k in PARTS if ticks[k] != 1)
     split_deduct = sum(ticks[k] for k in PARTS) / 2
     above = finish - priced["positive_split_lower_bound_days"]
+    over = staffed["optimized_days"] - staffed["lower_bound_days"]
+    # test_m7_acceleration holds that calendar to this one's rules and to the bound.
+    shorter = (f"The [calendar with production in it](m7-acceleration.md#decision) keeps every rule of this one and ends on day "
+               f"{staffed['lower_bound_days']:g}, so that's the shortest and the solver here misses it by "
+               f"{over:g}. " if over else "")
     proof = f"finishes {above:g} days above" if above else "matches"
     priced_ticks = m7_staffing.price_interfaces(packages, joined)
     priced_a_extra_half = sum(priced_ticks[k] for k in PARTS if phase[k] == "A")
@@ -2011,7 +2016,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         f"**Constructive schedule.** With all effort on parents, half-day starts and five interchangeable owners, the [assignment solver](tools/m7_staffing.py) "
         f"reduces elapsed work from {staffed['fifo_days']:.1f} days in ready-queue order to **{staffed['optimized_days']:.1f} days ({staffed['optimized_weeks']:.1f} weeks)**. "
         f"The independently checked lower bound in this model is {staffed['lower_bound_days']:.1f} days. "
-        f"A takes at least {a_lb:.1f} days. Its {a_req_half} owner half-days including forced idle time require at least {(a_req_half + 4) // 5} half-days across five owners, and its longest path requires {timing['a_path'] * 2:g} half-days. "
+        f"{shorter}A takes at least {a_lb:.1f} days. Its {a_req_half} owner half-days including forced idle time require at least {(a_req_half + 4) // 5} half-days across five owners, and its longest path requires {timing['a_path'] * 2:g} half-days. "
         f"The middle needs at least {floors['B1-S']['lower_bound_days']:.1f} days in whole half-day slots and H needs {floors['H']['lower_bound_days']:.1f}. "
         "The previous bounds ignore packing or relax interface accounting. "
         "Run `python3 -ISB designs/tools/m7_staffing.py --json` for start, end and owner for every package. Times use half-days from M6 handoff.",
@@ -2056,7 +2061,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "Each interface receives half a day from its parent" +
         (f" except for these allocations in days ({split_prices})" if split_prices else "") +
         f". The transfers total {split_deduct:g} owner-days. A takes {split_a:g} days. "
-        f"The middle takes {split_mid:g} days with {split_idle:g} idle owner-days. H takes {split_h:g} days. This gives **{finish:g} days** with no change in total effort. "
+        f"The middle takes {split_mid:g} days with {split_idle:g} idle owner-day{'' if split_idle == 1 else 's'}. H takes {split_h:g} days. This gives **{finish:g} days** with no change in total effort. "
         f"V1–V4 are ready on days {v1:.1f}, {v2:.1f}, {v3:.1f} and {v4:.1f}. Verify actual interface costs before using this allocation.",
         "",
         "A pooled reserve alone implies no specific delay. These models omit external handoff waits, skill-specific availability, device queues and extra sign-off time. "

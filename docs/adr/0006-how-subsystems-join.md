@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits and masses from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, [props](#6-props) in the simulation, on the ground that presentation asks, drawn and heard, the contact solver, groups with posing, which a handshake in the look-dev scene uses, and a response that has whoever is struck give way and come back, alone. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits and masses from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, [props](#6-props) in the simulation, on the ground that presentation asks, drawn and heard, the contact solver, groups with posing, which a handshake in the look-dev scene uses, and a response that has whoever is struck give way and come back, and with them whoever holds them or is held by them. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -117,7 +117,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 1. **Contacts,** for each tick owed: `ContactSet::propose` says which are in force and how firm each is, and that's committed, with its events.
 2. **Pose** (`contact_solver`), once: from the targets and the rows to segments. A frame in which no tick fell due is solved too.
 3. **Judge:** what the answer means for the contacts from the next tick on.
-4. **Response** (`response`), for each tick owed, between the last two quiet poses, which are the solver's without the response's part. **Repair and fingers** (`contact_solver`), once: the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit. The response is built: whoever is struck feels a blow, whoever holds them or is held by them, and so on. Repair and fingers aren't built.
+4. **Response** (`response`), for each tick owed, between the last two quiet poses, which are the solver's without the response's part. **Repair and fingers** (`contact_solver`), once: the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit. The response is built: whoever is struck feels a blow, whoever holds them or is held by them, and so on. What a push opens in a hold is closed again by one more solve (`sapphire_interaction`'s `repair`). Fingers aren't built.
 
 **If nobody has a new pose, moves or has time go by, nothing runs,** and what's drawn stays to the bit. If only time goes by, there's no solve once every weight is where it's going and nothing is being counted.
 

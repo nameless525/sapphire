@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
-use sapphire_save::{ProgressStore, SettingsFile, SettingsOutcome, Snapshot};
+use sapphire_save::{LoadedSettings, ProgressStore, SettingsFile, SettingsOutcome, Snapshot};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -67,10 +67,28 @@ pub const PLAYER_SETTINGS: &str = "settings";
 /// what M6 wrote beside it stays as M6 left it.
 pub const OWN_DIR: &str = "m7";
 
-/// How often M6's settings are tried for when the disk won't give them, and the pause between: a tenth of a second
-/// in all, in case something else holds the file for a moment. It's spent before the first frame, and only then.
-const M6_TRIES: u32 = 5;
-const M6_PAUSE: Duration = Duration::from_millis(25);
+/// How often a file is tried for when the disk won't give it, and the pause between, in case something else holds it
+/// for a moment. The pauses come to a tenth of a second, and each try takes its own time too, as on a slow network
+/// folder. It's spent only as the game starts, or starts again on an update or after its GPU device was lost.
+pub(crate) const READ_TRIES: u32 = 5;
+pub(crate) const READ_PAUSE: Duration = Duration::from_millis(25);
+
+/// What `read` gives, and again after a `pause` while it's `unread`: the disk won't give the file.
+pub(crate) fn tried<L>(read: impl Fn() -> L, unread: impl Fn(&L) -> bool, mut pause: impl FnMut()) -> L {
+    let mut loaded = read();
+    for _ in 1..READ_TRIES {
+        if !unread(&loaded) {
+            break;
+        }
+        pause();
+        loaded = read();
+    }
+    loaded
+}
+
+fn unread<T>(loaded: &LoadedSettings<T>) -> bool {
+    matches!(loaded.outcome, SettingsOutcome::Unreadable(_))
+}
 
 impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static> Kept<SettingsFile<T>> {
     /// The player's settings, `name` in this version's own directory ([`OWN_DIR`]) under `user_dir`, kept from
@@ -80,19 +98,26 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static>
     ///
     /// Until that file is there, they start from M6's, `name` in `user_dir` itself, and are written out at once,
     /// so M6's are taken over a single time. M6's file is only read, whatever state it's in: a damaged or newer one
-    /// gives what can be read of it and isn't repaired. One the disk won't give is tried for a tenth of a second,
-    /// and then this launch goes on from the defaults and writes nothing by itself, so the next looks again. But a
-    /// setting changed in this launch is kept with those defaults, and M6's aren't looked at after that. Nothing
-    /// else is made or changed in `user_dir`. Call it with the job system up.
+    /// gives what can be read of it and isn't repaired. Nothing else is made or changed in `user_dir`.
+    ///
+    /// Either file is tried for a tenth of a second while the disk won't give it. Then this launch goes on
+    /// from the defaults to its end and writes nothing by itself. Its first change, which reading the flash
+    /// notice is, has the write look at the file again and lay only what this launch changed over what's
+    /// there ([`SettingsFile::write`]), so the next launch has the player's settings. This version's own file is
+    /// kept aside as it was. If the file still can't be read, what this launch has is written without it: this
+    /// version's own is kept aside all the same, and M6's isn't taken over, then or later, which is logged. If on
+    /// Windows another program only holds the file, the write fails, and the next change or the quit tries again.
+    ///
+    /// Call it with the job system up.
     pub fn load_settings(
         user_dir: &Path,
         name: &str,
         replace: impl Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync + 'static,
     ) -> (Self, T) {
-        Self::load_settings_with(user_dir, name, replace, || std::thread::sleep(M6_PAUSE))
+        Self::load_settings_with(user_dir, name, replace, || std::thread::sleep(READ_PAUSE))
     }
 
-    /// [`Self::load_settings`], calling `pause` between tries at an M6 file the disk won't give.
+    /// [`Self::load_settings`], calling `pause` between tries at a file the disk won't give.
     fn load_settings_with(
         user_dir: &Path,
         name: &str,
@@ -105,29 +130,27 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static>
             tracing::warn!(target: LOG_TARGET, dir = %dir.display(), %error, "no directory for the settings");
         }
         let file = SettingsFile::new(&dir, name, replace);
-        let own = file.load();
+        let own = tried(|| file.load(), unread, &mut pause);
         let mut kept = Self::new(file);
         match &own.outcome {
             SettingsOutcome::Missing => {}
             SettingsOutcome::Read => return (kept, own.value),
+            SettingsOutcome::Unreadable(error) => {
+                tracing::error!(target: LOG_TARGET, name, %error, "couldn't read the settings; using the defaults");
+                return (kept, own.value);
+            }
             outcome => {
                 tracing::warn!(target: LOG_TARGET, name, ?outcome, "the settings file wasn't whole");
                 return (kept, own.value);
             }
         }
         let path = user_dir.join(format!("{name}.ron"));
-        let mut theirs = SettingsFile::<T>::read_only(&path);
-        for _ in 1..M6_TRIES {
-            if !matches!(theirs.outcome, SettingsOutcome::Unreadable(_)) {
-                break;
-            }
-            pause();
-            theirs = SettingsFile::read_only(&path);
-        }
+        let theirs = tried(|| SettingsFile::<T>::read_only(&path), unread, &mut pause);
         match &theirs.outcome {
             SettingsOutcome::Missing => {}
             SettingsOutcome::Unreadable(error) => {
                 tracing::error!(target: LOG_TARGET, name, %error, "couldn't read M6's settings; using the defaults");
+                kept.store.take_over_at_write(&path);
             }
             outcome => {
                 tracing::info!(target: LOG_TARGET, name, ?outcome, "took over M6's settings");
@@ -449,7 +472,7 @@ mod tests {
     }
 
     /// The disk won't give M6's settings at first and then does, and the player changes one: the rest are
-    /// still M6's at the next launch. Held for longer than a launch waits, they're the defaults, once.
+    /// still M6's at the next launch. Held for longer than a launch waits, they're the defaults, for that launch.
     #[test]
     fn m6s_settings_held_for_a_moment_arent_lost_to_a_change() {
         use game_ui::menus::PlayerSettings;
@@ -463,7 +486,7 @@ mod tests {
         std::fs::create_dir(&path).expect("held");
         let mut pauses = 0;
         let (mut kept, held) = Settings::load_settings_with(&dir.0, "settings", write, || pauses += 1);
-        assert_eq!((held, pauses, kept.stats().asked), (PlayerSettings::default(), M6_TRIES - 1, 0));
+        assert_eq!((held, pauses, kept.stats().asked), (PlayerSettings::default(), READ_TRIES - 1, 0));
         kept.finish();
 
         let mut pauses = 0;
@@ -479,6 +502,100 @@ mod tests {
         let (_, next) = Settings::load_settings(&dir.0, "settings", write);
         assert_eq!(next, PlayerSettings { rumble: !theirs.rumble, ..theirs });
         assert_eq!(std::fs::read_to_string(&path).expect("M6's settings"), text);
+    }
+
+    /// The game's own file is tried for as M6's is: held for a moment, it costs the launch nothing.
+    #[test]
+    fn the_games_own_settings_held_for_a_moment_are_read() {
+        use game_ui::menus::PlayerSettings;
+
+        let dir = Dir::new("own-held");
+        let own = dir.0.join(OWN_DIR);
+        std::fs::create_dir(&own).expect("M7's own");
+        let (text, theirs) = m6s();
+        let path = own.join("settings.ron");
+        std::fs::create_dir(&path).expect("held");
+        let mut pauses = 0;
+        let (kept, loaded) = Kept::<SettingsFile<PlayerSettings>>::load_settings_with(
+            &dir.0,
+            "settings",
+            |path: &Path, bytes: &[u8]| std::fs::write(path, bytes),
+            || {
+                pauses += 1;
+                std::fs::remove_dir(&path).expect("let go");
+                std::fs::write(&path, &text).expect("the player's settings");
+            },
+        );
+        assert_eq!((loaded, pauses, kept.stats().asked), (theirs, 1, 0));
+    }
+
+    /// The whole way of a launch that can't read the settings, the game's own or M6's at the first start: it
+    /// starts from the defaults, so it shows the flash notice, and the player reads it, which is a changed
+    /// setting, and changes nothing else. The next launch has every setting they had, and the notice read.
+    #[test]
+    fn a_launch_that_cant_read_the_settings_loses_none() {
+        use game_ui::menus::PlayerSettings;
+
+        type Settings = Kept<SettingsFile<PlayerSettings>>;
+        let write = |path: &Path, bytes: &[u8]| std::fs::write(path, bytes);
+        for (name, held) in [("unread-own", "m7/settings.ron"), ("unread-m6", "settings.ron")] {
+            let dir = Dir::new(name);
+            std::fs::create_dir(dir.0.join(OWN_DIR)).expect("M7's own");
+            if held != "settings.ron" {
+                // M6's is still there beside the game's own, older, and doesn't stand in for it.
+                std::fs::write(dir.0.join("settings.ron"), m6s().0.replace("70", "30"))
+                    .expect("M6's settings");
+            }
+            let path = dir.0.join(held);
+            let (text, theirs) = m6s();
+            std::fs::create_dir(&path).expect("held");
+            let mut pauses = 0;
+            let (mut kept, mut chosen) =
+                Settings::load_settings_with(&dir.0, "settings", write, || pauses += 1);
+            assert_eq!((&chosen, pauses), (&PlayerSettings::default(), READ_TRIES - 1), "{name}");
+            std::fs::remove_dir(&path).expect("let go");
+            std::fs::write(&path, &text).expect("the player's settings");
+
+            assert!(!chosen.flash_notice_read, "{name}: so the title shows it");
+            chosen.flash_notice_read = true;
+            kept.keep(&chosen);
+            kept.finish_with(&chosen);
+            assert_eq!((kept.stats().failed, kept.dirty()), (0, false), "{name}");
+
+            let (_, next) = Settings::load_settings(&dir.0, "settings", write);
+            assert_eq!(next, PlayerSettings { flash_notice_read: true, ..theirs }, "{name}");
+            if held == "settings.ron" {
+                assert_eq!(std::fs::read_to_string(&path).expect("M6's settings"), text);
+            }
+        }
+    }
+
+    /// The same with the settings unreadable to the end: what the player changed is kept, the game's own file
+    /// goes aside whole, and M6's stays where it is.
+    #[test]
+    fn settings_that_can_never_be_read_keep_no_player_from_changing_them() {
+        use game_ui::menus::PlayerSettings;
+
+        type Settings = Kept<SettingsFile<PlayerSettings>>;
+        let write = |path: &Path, bytes: &[u8]| std::fs::write(path, bytes);
+        for (name, held, after) in [
+            ("never-own", "m7/settings.ron", "m7/settings.ron.unread.1"),
+            ("never-m6", "settings.ron", "settings.ron"),
+        ] {
+            let dir = Dir::new(name);
+            std::fs::create_dir(dir.0.join(OWN_DIR)).expect("M7's own");
+            std::fs::create_dir(dir.0.join(held)).expect("held");
+            std::fs::write(dir.0.join(held).join("inside"), "theirs").expect("something in it");
+            let (mut kept, mut chosen) = Settings::load_settings_with(&dir.0, "settings", write, || {});
+            chosen.sound = 20;
+            kept.keep(&chosen);
+            kept.finish_with(&chosen);
+            assert_eq!((kept.stats().failed, kept.dirty()), (0, false), "{name}");
+            let (_, next) = Settings::load_settings(&dir.0, "settings", write);
+            assert_eq!(next, chosen, "{name}");
+            let inside = std::fs::read_to_string(dir.0.join(after).join("inside")).expect("still there");
+            assert_eq!(inside, "theirs", "{name}");
+        }
     }
 
     /// Two copies of the game start together. The first takes M6's settings over and changes one before the

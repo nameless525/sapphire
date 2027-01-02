@@ -10,6 +10,13 @@
 //! A [`PropId`] says which prop, for as long as it's part of its zone, and never another. Where each was after the last
 //! two steps is in [`Simulation::props`](crate::Simulation::props), for drawing. The `props::table` module keeps both.
 //!
+//! # Several parts
+//!
+//! A heavy one is one shape or several that hold together, a table's top and its legs ([`RigidParts`]), and a world has room
+//! for [`MAX_PROP_PARTS`] of them all. It's one prop to everyone: a character stands on its seat, walks under its top and is
+//! stopped by its leg, and what they push or hit is the whole of it, at the part they met. Where it is, is where its own
+//! space begins, and it turns about the middle of its mass, which may be anywhere.
+//!
 //! # In a step
 //!
 //! All in [`CombatSet::Movement`](crate::CombatSet::Movement), but for the hits:
@@ -69,10 +76,10 @@ use sapphire_moves::Knockback;
 use sapphire_physics::rigid::{GRAVITY, MAX_RIGID_BODIES, STATIC_FRICTION};
 use sapphire_physics::{
     BEARS, BodyId, CollisionGroups, Group, GroupMask, HitTarget, Pose, RigidBody, RigidDesc, RigidId,
-    RigidLimits, Shape,
+    RigidLimits, RigidParts, Shape,
 };
 use sapphire_time::SimDuration;
-use sapphire_zone::props::{FRICTION, MAX_PROPS};
+use sapphire_zone::props::{FRICTION, MAX_PROP_PARTS, MAX_PROPS};
 use sapphire_zone::{ArchivedZone, PropShape};
 
 use crate::controller::CharacterWorld;
@@ -108,7 +115,8 @@ pub(crate) const FALLEN: GroupMask = GroupMask::mark(crate::Faction::COUNT as u3
 /// A prop to add.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PropDesc {
-    pub shape: Shape,
+    /// One alone sits at [`Self::pose`], and a light prop has no more.
+    pub parts: RigidParts,
     /// Where it goes in, at rest and awake.
     pub pose: Pose,
     /// A character walks through it and kicks it aside, where a heavy one stops them.
@@ -129,8 +137,14 @@ impl PropDesc {
     /// A heavy one, upright, whose middle is at `position`, with the surface of rough wood.
     #[must_use]
     pub const fn new(shape: Shape, position: Vec3, mass: f32) -> Self {
+        Self::of(RigidParts::one(shape), position, mass)
+    }
+
+    /// The same of several parts, whose own space begins at `position`.
+    #[must_use]
+    pub const fn of(parts: RigidParts, position: Vec3, mass: f32) -> Self {
         Self {
-            shape,
+            parts,
             pose: Pose::at(position),
             light: false,
             mass,
@@ -142,14 +156,14 @@ impl PropDesc {
     }
 
     pub(crate) fn rigid(&self) -> RigidDesc {
-        let Self { shape, pose, light, mass, friction, restitution, damping, spin_damping } = *self;
+        let Self { parts, pose, light, mass, friction, restitution, damping, spin_damping } = *self;
         let among = Group::World | Group::Prop;
         let groups = if light {
             CollisionGroups::new(Group::Prop.mask(), among)
         } else {
             CollisionGroups::new(BEARS | Group::Prop, among | Group::Character | FALLEN)
         };
-        RigidDesc { shape, pose, groups, mass, friction, restitution, damping, spin_damping }
+        RigidDesc { parts, pose, groups, mass, friction, restitution, damping, spin_damping }
     }
 }
 
@@ -174,13 +188,19 @@ pub(crate) fn of_zone(zone: &ArchivedZone) -> impl ExactSizeIterator<Item = (Nam
 }
 
 /// The room a world has for its props, among `actors` characters. A crate in a pile touches some ten others, and each
-/// character may stand among a few.
+/// character may stand among a few. However many parts two props meet with, they're one pair.
 fn room(actors: u32) -> RigidLimits {
     let bodies = MAX_PROPS as u32;
     let of = |each: u32, character: u32, most: u32| {
         actors.saturating_mul(character).saturating_add(bodies * each).min(most)
     };
-    RigidLimits { bodies, pairs: of(32, 16, 262_144), contacts: of(16, 8, 131_072), characters: actors }
+    RigidLimits {
+        bodies,
+        parts: MAX_PROP_PARTS as u32,
+        pairs: of(32, 16, 262_144),
+        contacts: of(16, 8, 131_072),
+        characters: actors,
+    }
 }
 
 /// Whether these are the groups of a character's capsule, and not of a defeated one's.
@@ -227,31 +247,43 @@ impl Push {
         let speed = self.wanted.length();
         let way = self.wanted.try_normalize()?;
         let into = -met.normal.dot(way);
-        let gap = speed - body.state.velocity.dot(way);
+        let gap = speed - gives(body, met.point).dot(way);
         if into <= 0.0 || gap <= 0.0 || self.time <= 0.0 {
             return None;
         }
-        let RigidDesc { shape, mass, friction, .. } = body.desc;
+        let RigidDesc { mass, friction, .. } = body.desc;
         let force = (self.force * (gap / speed).min(1.0)).min(mass * gap / self.time) * into;
         let drag = (friction * STATIC_FRICTION).sqrt() * mass * GRAVITY;
-        let middle = body.state.position.as_vec3();
+        let middle = body.middle().as_vec3();
         // The push at `up` and the drag at 0 turn it about its middle by `force * (up - low) + drag * low`, `low` being
         // how far its underside is under that.
-        let low = reach_down(&shape, body.state.rotation);
+        let low = reach_down(body);
         let up = low * (1.0 - drag / force).max(0.0);
         let point = Vec3::new(met.point.x, middle.y - low + up, met.point.z);
         Some((way * (force * self.time), point))
     }
 }
 
-/// How far a shape goes under its middle, turned this way.
-fn reach_down(shape: &Shape, rotation: Quat) -> f32 {
-    let up = det::quat_rotate(det::quat_conjugate(rotation), Vec3::Y);
-    match *shape {
-        Shape::Sphere { radius } => radius,
-        Shape::Capsule { half_height, radius } => half_height * up.y.abs() + radius,
-        Shape::Box { half_extents } => half_extents.dot(up.abs()),
-    }
+/// How fast a prop goes where a character met it. One of a single shape is taken to go as its middle does, and one of several
+/// swings round when it's pushed at a leg.
+pub(crate) fn gives(body: &RigidBody, point: Vec3) -> Vec3 {
+    if body.desc.parts.len() == 1 { body.state.velocity } else { body.velocity_at(point) }
+}
+
+/// How far a prop goes under the middle of its mass.
+fn reach_down(body: &RigidBody) -> f32 {
+    let middle = body.middle().as_vec3();
+    let under = body.desc.parts.iter().map(|part| {
+        let at = part.place(body.state.position, body.state.rotation);
+        let up = det::quat_rotate(det::quat_conjugate(at.rotation), Vec3::Y);
+        let low = match part.shape {
+            Shape::Sphere { radius } => radius,
+            Shape::Capsule { half_height, radius } => half_height * up.y.abs() + radius,
+            Shape::Box { half_extents } => half_extents.dot(up.abs()),
+        };
+        low + (middle.y - at.position.y)
+    });
+    under.fold(f32::NEG_INFINITY, f32::max)
 }
 
 /// The momentum a knockback gives a prop of `mass`, `direction` being which way.

@@ -123,7 +123,7 @@ Register the calendar model, acceleration, exact start and end, control and emit
 | A frame's passes on the GPU | Each pass's ceiling in the table | `I11` | G9, [the same section](m7-capacity.md#frame-and-stage-limits) |
 | A fight that starts over | `1 ms` at its worst, on every tier | `I11` | M6, [the same section](m7-capacity.md#frame-and-stage-limits) |
 | A load screen's worst frame | Two of the tier's own: `33.3 ms`, and `66.7 ms` on ML | `I11` | [M4](../../m4-exit-run.md), which M6 kept |
-| A phone's power and heat while it plays the four scenes of the [sign-off](#a-sign-off), and at 15 and at 30 minutes of the tour and of the fight | Skin at most `45.0 °C`. The watts have no limit before S98 | `I20` | Exits 5 and 6, [power](m7-capacity.md#power-and-thermal), [the half hour](m7-capacity.md#phone-half-hour) |
+| A phone's power and heat while it plays the four scenes of the [sign-off](#a-sign-off), and at 15 and at 30 minutes of the tour and of the fight. [C130's session](m7-m6-carryover.md#c130) gives the fight's half hour. Its town isn't the tour, whose half hour comes on top | Skin at most `45.0 °C`. The watts have no limit before S98 | `I20` | Exits 5 and 6, [power](m7-capacity.md#power-and-thermal), [the half hour](m7-capacity.md#phone-half-hour) |
 
 `L2`'s `0.10 ms` and `I20`'s own gates aren't in it. They are M7-B1's, as their packages are. Nor is G9's [launch](m7-capacity.md#launch-qualification). Its limits judge [`ED3`](m7-plan.md#pkg-ed3)'s format, which comes at `M7-L`. What M6 itself left to be timed has [its own rows](m7-m6-carryover.md#deferred).
 
@@ -604,7 +604,7 @@ Follow the [animation qualification protocol](m7-animation.md). S117, S118 and S
 Use the [exit calendar](m7-schedule.md#exit-calendar) to find the scenarios due in each phase and any linked fixtures to repeat. Retain prior evidence and retest affected work on change. A `B` receipt is due by `B2` (`B == B2` in `m7.py`, so `Exit 9` with `due=B1, B2` closing `S13` with `due=B` is valid). Explicit `B1` checks still apply. Each exit requires its listed primary scenarios, applicable global invariants, linked package checks and the human or production evidence below, of which `M7-A` [owes less](#a-people); prose scenario mentions in Exits `9, 10, 33, 47, 48, 49, 58, 65` denote cross-referenced prior or follow-on evidence owned by their respective exits rather than duplicate primary exit bindings.
 
 - **Exits 1, 3, 5, 6 and 7.** At A they ask for what works. Their times, and a phone's power, are on [the list that waits](#timed-later). A phone's high-water in the allocator is a count, so Exit 6 asks for it at A. Exit 2 has none, and Exit 4 isn't A's.
-- **Exit 11.** At B1 require the first seven spike dispositions, I20, a verdict for [each time that A left](#timed-later) and Exit 5's [independent platform review](#a-people). At final review all prior S22 evidence and all 38 dispositions, including L32 at H.
+- **Exit 11.** At B1 require the first seven spike dispositions, I20, a verdict for [each time that A left](#timed-later), Exit 5's [independent platform review](#a-people) and the [people of Exits 1 to 3](#a-people). At final review all prior S22 evidence and all 38 dispositions, including L32 at H.
 - **Exit 14.** Collect independent receipts for 14a on S20 at C and 14b on S21 at H.
 - **Exit 30.** At N run S42 and S43. S43 repeats S16 on the showcase wardrobe and the S22 face binding check with live CC1. Repeat S43 with L32 at H.
 

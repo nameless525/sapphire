@@ -5,7 +5,7 @@ mod common;
 
 use common::Rng;
 use glam::{Quat, Vec3, Vec4};
-use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z};
+use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z, quat_is_normalized};
 use sapphire_math::float_state::FloatState;
 use sapphire_physics::rigid::MAX_RIGID_BODIES;
 use sapphire_physics::{
@@ -16,7 +16,7 @@ use sapphire_physics::{
 use xxhash_rust::xxh3::Xxh3;
 
 const DT: f32 = 1.0 / 60.0;
-const LIMITS: RigidLimits = RigidLimits { bodies: 64, pairs: 2048, contacts: 1024, characters: 4 };
+const LIMITS: RigidLimits = RigidLimits { bodies: 64, parts: 0, pairs: 2048, contacts: 1024, characters: 4 };
 const PLAYER: BodyId = BodyId(1);
 const HALF: Shape = Shape::Box { half_extents: Vec3::splat(0.5) };
 const PROPS: QueryFilter = QueryFilter::new(Group::Prop.mask());
@@ -32,7 +32,7 @@ fn light() -> CollisionGroups {
 
 fn prop(shape: Shape, position: Vec3, groups: CollisionGroups, mass: f32) -> RigidDesc {
     RigidDesc {
-        shape,
+        parts: shape.into(),
         pose: Pose::at(position),
         groups,
         mass,
@@ -356,6 +356,99 @@ fn rigid_bodies_come_out_the_same_on_a_spoiled_thread() {
     }
 }
 
+/// A field that nobody made level or even, edited under crates that came to rest on it, and taken back. Settled in the
+/// default state, so that what's compared comes of the edits. Where the field is lowest is what a build works out.
+#[test]
+fn a_field_edited_under_crates_comes_out_the_same_on_a_spoiled_thread() {
+    let bumps = |seed: u32, low: f32| {
+        let mut rng = Rng(seed);
+        let heights: Vec<u16> = (0..41 * 41).map(|_| (rng.next() >> 16) as u16).collect();
+        HeightField { height_min: low, height_max: low + 0.7, heights: heights.into(), ..plain(0.0) }
+    };
+    let rotation = turned(Vec4::new(0.05, 0.3, -0.07, 1.0));
+    let position = rotation * Vec3::new(-100.0, 0.0, -100.0);
+    let play = |state: FloatState| {
+        let ground = StaticCollider {
+            shape: StaticShape::HeightField(bumps(7, -0.3)),
+            pose: Pose { position, rotation },
+            ..field(0.0)
+        };
+        let mut world = world(vec![ground]);
+        for id in 0..6_u32 {
+            let n = id as f32;
+            let pose = Pose { rotation, ..Pose::at(Vec3::new(1.3 * n - 3.0, 1.5, 0.4 * n)) };
+            let desc = RigidDesc { pose, friction: 1.0, ..a_crate(Vec3::ZERO) };
+            world.add_rigid(RigidId(id), &desc).unwrap();
+        }
+        settle(&mut world);
+        let before = world.statics_copy();
+        let mut elsewhere = on_the_slab();
+        let mut left = Vec::new();
+        let mut keep = |what: &'static str, world: &PhysicsWorld| {
+            left.push((what, world.lowest_static().map(f32::to_bits), bytes(world)));
+        };
+        // SAFETY: whatever changes the statics or a rigid body takes the default state before it computes anything.
+        unsafe {
+            state.spoil_while(|| {
+                world.replace_height_field(ColliderId(0), bumps(8, -0.6)).unwrap();
+                keep("edited", &world);
+                run(&mut world, 90);
+                keep("stepped", &world);
+                world.retake_statics(&before).unwrap();
+                keep("taken back", &world);
+                run(&mut world, 20);
+                keep("stepped again", &world);
+                world.swap_statics(&mut elsewhere);
+                world.swap_statics(&mut elsewhere);
+                run(&mut world, 30);
+                keep("gone from and come back to", &world);
+            });
+        }
+        left
+    };
+    let right = play(FloatState::DEFAULT);
+    for pair in right.windows(2) {
+        assert!(pair[0].2 != pair[1].2, "nothing happened between {} and {}", pair[0].0, pair[1].0);
+    }
+    for &(name, state) in FloatState::SPOILED {
+        for (right, left) in right.iter().zip(play(state)) {
+            assert!(left == *right, "{name}: {}", right.0);
+        }
+    }
+}
+
+/// A character that goes with a swap wakes the crates within 5 cm of it. Stood so near that it's the last bit that says
+/// whether it's within, the answer is the default state's.
+#[test]
+fn what_a_swap_wakes_is_the_same_on_a_spoiled_thread() {
+    let wakes = |x: f32, state: FloatState| {
+        let (mut here, mut there) = (on_the_slab(), on_the_slab());
+        here.add_rigid(RigidId(0), &a_crate(Vec3::new(0.0, 0.6, 0.0))).unwrap();
+        settle(&mut here);
+        add_player(&mut here, Vec3::new(x, 0.0, 0.0));
+        here.set_character(PLAYER, Vec3::ZERO).unwrap();
+        settle(&mut here);
+        // SAFETY: a swap takes the default state before it computes anything.
+        unsafe { state.spoil_while(|| here.swap_statics(&mut there)) };
+        there.step(DT).unwrap();
+        awake(&there) == 1
+    };
+    for side in [-1.0_f32, 1.0] {
+        let (mut near, mut far) = (0.8_f32.to_bits(), 1.0_f32.to_bits());
+        let at = |bits: u32| side * f32::from_bits(bits);
+        assert!(wakes(at(near), FloatState::DEFAULT) && !wakes(at(far), FloatState::DEFAULT));
+        while far - near > 1 {
+            let middle = near.midpoint(far);
+            let end = if wakes(at(middle), FloatState::DEFAULT) { &mut near } else { &mut far };
+            *end = middle;
+        }
+        for &(name, state) in FloatState::SPOILED {
+            assert!(wakes(at(near), state), "{name}: {} wakes it", at(near));
+            assert!(!wakes(at(far), state), "{name}: {} doesn't", at(far));
+        }
+    }
+}
+
 /// Turned by any four numbers that aren't all 0.
 fn turned(by: Vec4) -> Quat {
     let [x, y, z, w] = by.to_array();
@@ -549,7 +642,7 @@ fn a_character_kicks_a_light_one_aside_and_is_never_moved_by_it() {
 /// How far a body's lowest point is over 0.
 fn bottom(body: &RigidBody) -> f32 {
     let RigidState { position, rotation, .. } = body.state;
-    lowest(&body.desc.shape, Pose::new(position.as_vec3(), rotation))
+    lowest(&body.desc.parts[0].shape, Pose::new(position.as_vec3(), rotation))
 }
 
 /// Walked and run into for 5 m, square on and askew, a light crate slides. Against a capsule, whose round foot touches it
@@ -625,7 +718,7 @@ fn inside(world: &PhysicsWorld, id: u32) -> f32 {
     let body = world.rigid_body(RigidId(id)).unwrap();
     let player = world.body_pose(PLAYER).unwrap().position;
     let from = (player - body.state.position.as_vec3()).with_y(0.0);
-    let half_extents = match body.desc.shape {
+    let half_extents = match body.desc.parts[0].shape {
         Shape::Box { half_extents } => half_extents,
         Shape::Sphere { radius } => return 0.35 + radius - from.length(),
         Shape::Capsule { .. } => panic!("a ball or a box"),
@@ -1423,7 +1516,7 @@ fn one_too_many_is_refused_and_changes_nothing() {
     let limits = RigidLimits { bodies: 2, characters: 1, ..LIMITS };
     let mut world = PhysicsWorld::new(vec![slab()], 8).unwrap().with_rigid_bodies(&limits).unwrap();
     let good = a_crate(Vec3::new(0.0, 0.5, 0.0));
-    assert!(good.is_valid());
+    good.check(RigidId(1)).unwrap();
     world.add_rigid(RigidId(1), &good).unwrap();
     add_player(&mut world, Vec3::new(5.0, 0.0, 0.0));
     let another = BodyDesc { id: BodyId(2), ..world.bodies().next().unwrap() };
@@ -1444,13 +1537,13 @@ fn one_too_many_is_refused_and_changes_nothing() {
         RigidDesc { restitution: 1.5, ..good },
         RigidDesc { damping: f32::INFINITY, ..good },
         RigidDesc { spin_damping: -0.1, ..good },
-        RigidDesc { shape: Shape::Sphere { radius: 0.0 }, ..good },
-        RigidDesc { shape: Shape::Sphere { radius: 100.1 }, ..good },
-        RigidDesc { shape: Shape::Box { half_extents: Vec3::splat(0.001) }, mass: 0.1, ..good },
+        RigidDesc { parts: Shape::Sphere { radius: 0.0 }.into(), ..good },
+        RigidDesc { parts: Shape::Sphere { radius: 100.1 }.into(), ..good },
+        RigidDesc { parts: Shape::Box { half_extents: Vec3::splat(0.001) }.into(), mass: 0.1, ..good },
         RigidDesc { pose: Pose::at(Vec3::splat(f32::NAN)), ..good },
         RigidDesc { pose: Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)), ..good },
     ] {
-        assert!(!bad.is_valid(), "{bad:?}");
+        assert!(matches!(bad.check(RigidId(0)), Err(WorldError::InvalidRigidBody(RigidId(0)))), "{bad:?}");
         let refused = world.add_rigid(RigidId(0), &bad);
         assert!(matches!(refused, Err(WorldError::InvalidRigidBody(RigidId(0)))), "{bad:?}: {refused:?}");
     }
@@ -1490,7 +1583,7 @@ fn one_too_many_is_refused_and_changes_nothing() {
 fn a_world_says_what_room_it_has() {
     let mut world = PhysicsWorld::new(vec![slab()], 4).unwrap();
     assert_eq!(world.rigid_limits(), None);
-    let limits = RigidLimits { bodies: 2, pairs: 64, contacts: 64, characters: 1 };
+    let limits = RigidLimits { bodies: 2, parts: 0, pairs: 64, contacts: 64, characters: 1 };
     world.make_rigid_room(&limits).unwrap();
     assert_eq!(world.rigid_limits(), Some(limits));
     assert!(matches!(world.make_rigid_room(&limits), Err(WorldError::HasRigidBodies)));
@@ -1581,7 +1674,7 @@ fn what_is_taken_can_be_solved() {
         world.step(between(1.0e-4, 0.1)).unwrap();
         for RigidBody { desc, state, .. } in world.rigid_bodies() {
             let numbers = state.position.is_finite() && state.velocity.is_finite() && state.spin.is_finite();
-            assert!(numbers && state.rotation.is_normalized(), "round {round}: {desc:?} is at {state:?}");
+            assert!(numbers && quat_is_normalized(state.rotation), "round {round}: {desc:?} is at {state:?}");
         }
     }
     assert!(taken > 2000, "{taken}");
@@ -1693,7 +1786,7 @@ fn every_body_changes_its_groups_at_once() {
 
 #[test]
 fn a_step_that_drops_contacts_says_so() {
-    let limits = RigidLimits { bodies: 64, pairs: 64, contacts: 8, characters: 0 };
+    let limits = RigidLimits { bodies: 64, parts: 0, pairs: 64, contacts: 8, characters: 0 };
     let mut world = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&limits).unwrap();
     for id in 0..64_u8 {
         let place = Vec3::new(f32::from(id % 8) * 1.5, 0.49, f32::from(id / 8) * 1.5);
@@ -1754,7 +1847,7 @@ fn a_pair_that_touches_with_two_surfaces_counts_two_contacts() {
 #[test]
 fn pairs_go_on_in_the_room_that_contacts_leave() {
     for (contacts, fits) in [(128, true), (64, false)] {
-        let limits = RigidLimits { bodies: 64, pairs: 4, contacts, characters: 0 };
+        let limits = RigidLimits { bodies: 64, parts: 0, pairs: 4, contacts, characters: 0 };
         let mut world = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&limits).unwrap();
         for id in 0..64_u8 {
             let place = Vec3::new(f32::from(id % 8) * 1.5, 0.49, f32::from(id / 8) * 1.5);
@@ -1793,7 +1886,7 @@ fn the_bytes_have_every_rigid_body_and_nothing_without_one() {
         (0, RigidDesc { damping: 0.1, ..good }),
         (0, RigidDesc { spin_damping: 0.1, ..good }),
         (0, RigidDesc { groups: light(), ..good }),
-        (0, RigidDesc { shape: Shape::Sphere { radius: 0.5 }, ..good }),
+        (0, RigidDesc { parts: Shape::Sphere { radius: 0.5 }.into(), ..good }),
         (0, a_crate(Vec3::new(3.0, 0.5, 0.1))),
     ] {
         assert_ne!(of(0, good), of(id, other), "{other:?}");

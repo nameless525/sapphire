@@ -23,7 +23,7 @@ use sapphire_gameplay::{
     TraversalMode, VolumeSweep, WarpTarget, ZoneCast, remove_hurtboxes,
 };
 use sapphire_math::{Vec3, det};
-use sapphire_moves::{BakedPath, MoveSet, MoveSetDocument, PathSample};
+use sapphire_moves::{BakedPath, GrabDef, MoveSet, MoveSetDocument, PathSample};
 use sapphire_physics::{
     ColliderId, Group, GroupMask, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape,
 };
@@ -187,6 +187,49 @@ fn grabs_do_not_allocate() {
         .collect();
     assert_eq!((held.len(), held), (2, others), "each of the two was in two grabs of the six");
     assert_eq!(counts.allocations, 0, "grabs allocated {} times", counts.allocations);
+}
+
+/// A move that catches (M7 I6), twice over from the first tick: two who catch each other and a third who's caught by one
+/// of two, held for their time or until their presses free them.
+#[test]
+fn a_move_that_catches_does_not_allocate() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut document = MoveSetDocument::parse(SLICE).expect("parses");
+    let seize = include_str!("../../sapphire_moves/test_content/seize.moves.ron");
+    let seize = MoveSetDocument::parse(seize).expect("parses");
+    document.intents.extend(seize.intents);
+    document.moves.extend(seize.moves);
+    let mut sim = Simulation::new(SimConfig { max_actors: 5, ..SimConfig::default() });
+    let set = sim.add_move_set(document.compile().expect("compiles"));
+    let [catches, holds, lets_go] = ["seize", "seize_hold", "seize_lost"].map(Name::new);
+    let row = GrabDef { catches, holds, lets_go, ticks: 90, reach: 1.1, past: 1.4, press: 15, spares: 120 };
+    sim.set_grabs(set, vec![row]).expect("it has the moves");
+    let places = [(0.0, 0.0), (1.0, PI), (50.0, 0.0), (51.0, PI), (49.0, 0.0)];
+    let actors = places.map(|(z, yaw)| {
+        let position = Vec3::Z * z;
+        sim.spawn(ActorSpawn { position, yaw, moves: Some(set), ..ActorSpawn::default() }).expect("room")
+    });
+    let mut most = [0; 2];
+    let ((), counts) = alloc::count_in_scope(|| {
+        // The second time is once they're spared no longer.
+        for step in 0..500 {
+            if step % 250 == 0 {
+                for id in [actors[0], actors[1], actors[3], actors[4]] {
+                    sim.force_move(id, catches);
+                }
+            }
+            // For as long as they're held, which the fourth ends: any other press would be a dodge.
+            let presses = [24, 32, 40, 48].contains(&(step % 250));
+            sim.step(&if presses { press(actors[2], Buttons::DODGE) } else { TickActions::NEUTRAL });
+            let most = &mut most[step / 250];
+            *most = (*most).max(sim.actors().filter(|actor| actor.seizes.is_some()).count());
+        }
+    });
+    assert_eq!(most, [3; 2], "the two each other, and one of the others");
+    assert_eq!(sim.actors().filter(|actor| actor.seizes.is_some()).count(), 0, "all over");
+    assert_eq!(counts.allocations, 0, "it allocated {} times", counts.allocations);
 }
 
 /// 64 props, kicked, pushed, swung at and falling out of the world, among eight characters (M7 D3b).

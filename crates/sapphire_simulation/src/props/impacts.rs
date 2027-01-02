@@ -19,7 +19,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_math::{Quat, Vec3, det};
 use sapphire_physics::rigid::GRAVITY;
 use sapphire_physics::{
-    BodyId, Group, GroupMask, HitTarget, PhysicsWorld, Pose, QueryFilter, RigidId, Shape, ShapeHit,
+    BodyId, Group, GroupMask, HitTarget, PhysicsWorld, Pose, QueryFilter, RigidBody, Shape, ShapeHit,
 };
 use sapphire_time::SimDuration;
 
@@ -139,10 +139,7 @@ pub(super) fn feel(physics: &PhysicsWorld, props: &mut Props, impacts: &mut Impa
         }
         // Something bears it, as nothing does in the air.
         if given.y > 0.5 * fall {
-            let place = Pose::new(body.state.position.as_vec3(), body.state.rotation);
-            let ground =
-                goes_over(physics, body.id, &body.desc.shape, &place, body.state.velocity, body.state.spin);
-            (prop.slides, prop.rolls) = ground;
+            (prop.slides, prop.rolls) = goes_over(physics, body);
         }
     }
 
@@ -158,11 +155,13 @@ pub(super) fn feel(physics: &PhysicsWorld, props: &mut Props, impacts: &mut Impa
         let groups = body.desc.groups.filter | Group::Character;
         let ask = |back: Vec3| {
             let from = Pose::new(prop.now.position + back, prop.now.rotation);
-            against(physics, body.id, &body.desc.shape, from, -way, back.length() + reach, groups)
+            against(physics, body, from, -way, back.length() + reach, groups)
         };
         // Between two things, that far out may be in the other one.
         let found = ask(back).filter(|hit| !hit.started_overlapping).or_else(|| ask(Vec3::ZERO));
-        let point = found.map_or(prop.now.position, |hit| hit.point);
+        // With nothing found, where the middle of its mass was.
+        let middle = prop.now.position - (body.state.position - body.middle()).as_vec3();
+        let point = found.map_or(middle, |hit| hit.point);
         on[at] = found.map_or(On::Nothing, |hit| match (prop_of(hit.target), hit.target) {
             (Some(other), _) => props.holder(other).map_or(On::Nothing, On::Prop),
             (None, HitTarget::Body(someone)) => On::Someone(someone),
@@ -187,34 +186,43 @@ pub(super) fn feel(physics: &PhysicsWorld, props: &mut Props, impacts: &mut Impa
 }
 
 /// How fast a prop slides over what it lies on, and how fast it rolls over it, in m/s. A box that tumbles does neither.
-fn goes_over(
-    physics: &PhysicsWorld,
-    id: RigidId,
-    shape: &Shape,
-    place: &Pose,
-    velocity: Vec3,
-    spin: Vec3,
-) -> (f32, f32) {
+fn goes_over(physics: &PhysicsWorld, body: &RigidBody) -> (f32, f32) {
     let level = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
-    let under = underside(shape, place.rotation);
-    let touching = velocity + spin.cross(under);
+    let (velocity, middle) = (body.state.velocity, body.middle().as_vec3());
+    let (under, round) = bears(body, middle);
+    let touching = velocity + body.state.spin.cross(under);
     if level(velocity).length().max(level(touching).length()) < CREEPS {
         return (0.0, 0.0);
     }
     // Only another prop moves, so only they are asked.
-    let carrier = against(physics, id, shape, *place, Vec3::NEG_Y, REACH, Group::Prop.mask());
-    let carried =
-        carrier.and_then(|hit| physics.rigid_body(prop_of(hit.target)?)).map_or(Vec3::ZERO, |body| {
-            let from = place.position + under - body.state.position.as_vec3();
-            body.state.velocity + body.state.spin.cross(from)
-        });
+    let place = Pose::new(body.state.position.as_vec3(), body.state.rotation);
+    let carrier = against(physics, body, place, Vec3::NEG_Y, REACH, Group::Prop.mask());
+    let carried = carrier
+        .and_then(|hit| physics.rigid_body(prop_of(hit.target)?))
+        .map_or(Vec3::ZERO, |carrier| carrier.velocity_at(middle + under));
     let slides = level(touching - carried).length();
-    let rolls = match shape {
-        Shape::Box { .. } => 0.0,
-        Shape::Sphere { .. } | Shape::Capsule { .. } => level(velocity - carried).length() - slides,
-    };
+    let rolls = if round { level(velocity - carried).length() - slides } else { 0.0 };
     let told = |speed: f32| if speed < CREEPS { 0.0 } else { speed };
     (told(slides), told(rolls))
+}
+
+/// From the middle of a prop's mass to what it lies on, and whether that's round. One of several parts lies on each that goes
+/// as low as the lowest of them, give or take the skin, and that's their middle.
+fn bears(body: &RigidBody, middle: Vec3) -> (Vec3, bool) {
+    let round = |shape: &Shape| !matches!(shape, Shape::Box { .. });
+    if let [only] = &body.desc.parts[..] {
+        return (underside(&only.shape, body.state.rotation), round(&only.shape));
+    }
+    let lows = body.desc.parts.iter().map(|part| {
+        let at = part.place(body.state.position, body.state.rotation);
+        (at.position - middle + underside(&part.shape, at.rotation), round(&part.shape))
+    });
+    let lowest = lows.clone().map(|(low, _)| low.y).fold(f32::INFINITY, f32::min);
+    let on = lows.filter(|(low, _)| low.y <= lowest + SKIN);
+    let (sum, count, rolls) = on.fold((Vec3::ZERO, 0.0, true), |(sum, count, rolls), (low, round)| {
+        (sum + low, count + 1.0, rolls && round)
+    });
+    (sum / count, rolls)
 }
 
 /// From a shape's middle to the lowest of it. Where an edge or a face of it is as low all along, to the middle of that.
@@ -233,30 +241,34 @@ fn underside(shape: &Shape, rotation: Quat) -> Vec3 {
     }
 }
 
-/// What a prop at `place` meets `toward` there within `reach`, but for what it only lies on or leans against.
+/// What a prop meets from `place` on, `toward` there and within `reach`, but for what it only lies on or leans against: the
+/// nearest to any of its parts, and of equals the earlier part's.
 fn against(
     physics: &PhysicsWorld,
-    id: RigidId,
-    shape: &Shape,
+    body: &RigidBody,
     place: Pose,
     toward: Vec3,
     reach: f32,
     groups: GroupMask,
 ) -> Option<ShapeHit> {
     let less = |half: f32| half - SKIN.min(half * 0.5);
-    let shape = match *shape {
-        Shape::Box { half_extents } => Shape::Box { half_extents: half_extents.map(less) },
-        Shape::Sphere { radius } => Shape::Sphere { radius: less(radius) },
-        Shape::Capsule { half_height, radius } => Shape::Capsule { half_height, radius: less(radius) },
-    };
-    // A face it comes at aslant is further off by more than the skin.
-    physics.cast_shape(
-        &shape,
-        place,
-        toward,
-        reach + 2.0 * SKIN,
-        &QueryFilter::new(groups).excluding(id.body()),
-    )
+    let filter = QueryFilter::new(groups).excluding(body.id.body());
+    let mut nearest = None::<ShapeHit>;
+    for part in body.desc.parts.iter() {
+        let shape = match part.shape {
+            Shape::Box { half_extents } => Shape::Box { half_extents: half_extents.map(less) },
+            Shape::Sphere { radius } => Shape::Sphere { radius: less(radius) },
+            Shape::Capsule { half_height, radius } => Shape::Capsule { half_height, radius: less(radius) },
+        };
+        let from = part.place(place.position.into(), place.rotation);
+        // A face it comes at aslant is further off by more than the skin.
+        let hit = physics.cast_shape(&shape, from, toward, reach + 2.0 * SKIN, &filter);
+        nearest = match (nearest, hit) {
+            (Some(known), Some(hit)) if known.distance <= hit.distance => Some(known),
+            (known, hit) => hit.or(known),
+        };
+    }
+    nearest
 }
 
 /// [`CombatSet::Cues`](crate::CombatSet::Cues), after the hits': what this step's props felt.

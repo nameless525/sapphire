@@ -1023,7 +1023,8 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
         let Some(over) = over else { break };
         world.resource_mut::<HitQuery>().forget_swing_on(actor, over);
     }
-    world.resource_mut::<Grabs>().end(actor);
+    let party = *world.resource::<Party>();
+    world.resource_mut::<Grabs>().start_over(actor, &party);
     crate::body::cut(world, actor);
     let mut entry = world.entity_mut(entity);
     if let Some(mut controls) = entry.get_mut::<Controls>() {
@@ -1387,6 +1388,32 @@ mod terrain_tests {
         assert!((cooked - low - 3.0).abs() < 0.01, "{cooked} to {low}");
         let spawned = sim.spawn(spawn(Vec3::new(24.0, cooked, 8.0))).expect("spawns");
         assert_eq!(feet(&sim, spawned).y, low, "on the dug ground, not in the air over it");
+    }
+
+    /// Whoever an edit lifts onto uneven ground stands at the same height, to the bit, when the thread rounds otherwise.
+    #[test]
+    fn an_edit_on_a_spoiled_thread_lifts_to_the_same_ground() {
+        use sapphire_math::float_state::FloatState;
+
+        let lifted = |state: FloatState| {
+            let (mut sim, profile, mut raised) = flat_terrain_run(3.0);
+            for (index, height) in raised.heights.iter_mut().enumerate() {
+                *height += (index * 37 % 101) as u16;
+            }
+            let level = sim.physics().floor_below(Vec3::new(24.0, 60.0, 8.0), 64.0).expect("ground");
+            let stood = [(17.3, 1.7), (22.1, 6.9), (29.7, 13.3)].map(|(x, z)| {
+                let position = Vec3::new(x, level, z);
+                let spawn = crate::ActorSpawn { position, controller: Some(profile), ..Default::default() };
+                sim.spawn(spawn).expect("spawns")
+            });
+            // SAFETY: an edit takes the default state before it computes anything.
+            unsafe { state.spoil_while(|| sim.edit_terrain(&[raised])) }.expect("takes it");
+            stood.map(|actor| feet(&sim, actor).y)
+        };
+        let right = lifted(FloatState::DEFAULT);
+        for &(name, state) in FloatState::SPOILED {
+            assert_eq!(lifted(state), right, "{name}");
+        }
     }
 
     #[test]

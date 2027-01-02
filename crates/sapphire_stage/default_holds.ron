@@ -29,6 +29,30 @@
                     ),
                 ],
             ),
+            // Whoever is first has their arms round the other's waist, who has both hands on their shoulders. Nobody greets
+            // with it. Two whose arms hang come into it from 35 to 50 cm.
+            (
+                name: "embrace",
+                people: ["one", "other"],
+                contacts: [
+                    (
+                        from: ("one", "palm_l"), to: ("other", "waist_r"), kind: Touch, facing: true, slide: 0.05,
+                        comes: 18, goes: 18, required: true,
+                    ),
+                    (
+                        from: ("one", "palm_r"), to: ("other", "waist_l"), kind: Touch, facing: true, slide: 0.05,
+                        comes: 18, goes: 18, required: true,
+                    ),
+                    (
+                        from: ("other", "palm_l"), to: ("one", "shoulder_top_r"), kind: Touch, facing: true, slide: 0.05,
+                        comes: 18, goes: 18, required: true,
+                    ),
+                    (
+                        from: ("other", "palm_r"), to: ("one", "shoulder_top_l"), kind: Touch, facing: true, slide: 0.05,
+                        comes: 18, goes: 18, required: true,
+                    ),
+                ],
+            ),
         ],
     ),
 )

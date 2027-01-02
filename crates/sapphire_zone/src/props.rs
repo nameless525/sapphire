@@ -60,6 +60,9 @@ use crate::document::{
 /// pile touches some ten others, so what a step costs is a pile's to say, long before this is.
 pub const MAX_PROPS: usize = 128;
 
+/// The most parts that all of a zone's props have together, one of a single shape having one.
+pub const MAX_PROP_PARTS: usize = 192;
+
 /// What a kind's file name ends with.
 pub const PROP_KIND_SUFFIX: &str = ".prop.ron";
 

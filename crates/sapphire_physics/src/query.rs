@@ -9,6 +9,7 @@ use crate::bounds::Aabb;
 use crate::narrow::{Hit, Place, SweepMode, stops};
 use crate::native::{self, Cast};
 use crate::ray::{Met, Ray};
+use crate::rigid::RigidId;
 use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
 use crate::world::{BodyEntry, BodyId, ColliderId, HitTarget, PhysicsWorld, StaticEntry};
@@ -18,7 +19,8 @@ use crate::world::{BodyEntry, BodyId, ColliderId, HitTarget, PhysicsWorld, Stati
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryFilter {
     pub groups: GroupMask,
-    /// Normally the body asking.
+    /// Normally the body asking. A [`RigidId::body`] leaves out every part of the rigid body, and a later part's own ID that
+    /// part alone.
     pub exclude_body: Option<BodyId>,
     /// The first and last IDs of a run of bodies, both included. An excluded body takes no test and
     /// no room in a result list, which filtering a list afterward can't promise.
@@ -62,8 +64,9 @@ impl QueryFilter {
     }
 
     fn excludes(&self, body: &BodyEntry) -> bool {
-        self.exclude_body == Some(body.id)
-            || self.exclude_bodies.is_some_and(|(first, last)| first <= body.id && body.id <= last)
+        self.exclude_body.is_some_and(|out| {
+            out == body.id || RigidId::from_body(body.id).is_some_and(|whole| out == whole.body())
+        }) || self.exclude_bodies.is_some_and(|(first, last)| first <= body.id && body.id <= last)
             || self.exclude_groups.intersects(body.groups.memberships)
     }
 }

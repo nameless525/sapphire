@@ -6,6 +6,7 @@ use sapphire_math::{Vec3, det};
 
 use crate::actors::ActorTable;
 use crate::controller::{CharacterController, ControllerDrive};
+use crate::grabs::Grabs;
 use crate::moves::{MoveOutput, MoveRunner};
 use crate::resolve::Fighter;
 
@@ -40,16 +41,18 @@ pub struct RootDelta {
 ///
 /// A running move takes the stick away from its first tick, startup's still frames included, and a defeat
 /// takes it for good: the fallen stay where they fell, whatever input goes on saying. A move's last stretch
-/// of motion arrives on the tick it ends, when it isn't running any more.
+/// of motion arrives on the tick it ends, when it isn't running any more. Whoever a grab has hold of (M7 I6) hasn't the
+/// stick either, and goes nowhere but where a blow pushes them.
 pub(crate) fn apply_root_motion(
     table: Res<'_, ActorTable>,
+    grabs: Res<'_, Grabs>,
     mut actors: Query<
         '_,
         '_,
         (&mut ActorTransform, &mut MoveOutput, &MoveRunner, &Fighter, &mut CharacterController),
     >,
 ) {
-    for (_, entity) in table.iter() {
+    for (id, entity) in table.iter() {
         let Ok((mut transform, mut output, runner, fighter, mut controller)) = actors.get_mut(entity) else {
             continue;
         };
@@ -61,7 +64,7 @@ pub(crate) fn apply_root_motion(
         } else if output.flight {
             // A flying move's table owns the height, on its last stretch too (M6 A15).
             controller.drive = ControllerDrive::flight(delta);
-        } else if runner.is_running() || delta != Vec3::ZERO || fighter.is_defeated() {
+        } else if runner.is_running() || delta != Vec3::ZERO || fighter.is_defeated() || grabs.is_held(id) {
             controller.drive = ControllerDrive::strike(delta);
         }
     }

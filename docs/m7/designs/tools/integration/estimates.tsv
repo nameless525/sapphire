@@ -4,9 +4,9 @@ D1	3.0	4.5	3.0	Pay the step's memory up front, retest tied hits and hold each pa
 D2	0.5	0.5	1.0	Grow the ragdoll's world into a group's, time six ragdolls in it, and verify that a step with one contact more than there's room for says so, and what memory it takes.
 D3	6.5	7.0	4.0	Move queries, bodies and props onto Jolt, props of several parts last, then record once more for changes to the fight. Shortcuts, crush loads and restores wait.
 D4	3.0	0.0	0.0	-
-D5	3.0	1.0	1.0	Force a full group, one contact too many and a seat that somebody new takes.
+D5	3.0	1.5	1.0	Force a full group, one contact too many and a seat that somebody new takes. Bring a flat floor under a group and strike somebody who lies on it.
 D6	2.0	0.0	0.0	-
-D7	6.5	3.5	2.0	Move reciprocal mass and friction updates inside native substeps, bring the table of pairs and its point records, guard display sampling and compare momentum and strip crossings with the hook disabled.
+D7	6.5	4.0	2.0	Move reciprocal mass and friction updates inside native substeps, bring the softer shells, the table of pairs and its point records, guard display sampling and compare momentum and strip crossings with the hook disabled.
 D8	0.5	0.0	0.0	-
 D9	0.5	0.5	0.5	Share the native visitor, skip inconsistent snapshots and compare the next step with drawing toggled during cache rotation.
 D10	3.0	0.0	0.0	-
@@ -16,7 +16,7 @@ I2	3.0	0.0	0.0	-
 I3	0.5	0.0	0.0	-
 I4	3.5	4.0	2.5	Extend motion bounds through helper rotations, integrate Cayley steps and starts, then verify overflow and convergence against serialized solves.
 I5	3.0	1.0	1.0	Instrument joins and rejected work per crossing, then reconcile overlapping spans with full six-member display traces under cold eviction.
-I6	0.5	1.5	1.0	Compare socket trajectories and one-sided rates around each switch, testing wrong tangents and retained attachments when future choices remain unavailable.
+I6	0.5	2.0	1.5	Mend the rest that comes too soon and give each script that showed it a test. Compare socket trajectories and one-sided rates around each switch, testing wrong tangents and retained attachments when future choices remain unavailable.
 I7	1.0	0.0	0.0	-
 I8	3.0	0.0	0.0	-
 I9	2.0	0.0	0.0	-
@@ -30,7 +30,7 @@ I16	3.0	0.0	0.0	-
 I17	0.5	0.0	0.0	-
 I18	3.0	0.0	0.0	-
 I19	3.0	2.0	2.0	Apply shared sweep bounds to each stretching link before transform collapse, publish the hands' capsules and hold the finger curl to a certified sweep, including a fourth blocker and a tangent that samples miss.
-I20	3.0	3.0	3.5	Extend the recorder with control identities and comparison checks, let a lower tier take steps from a group's solve, audit 108 rows across eight suites and rerun integrated device budgets.
+I20	3.0	4.0	3.5	Let the sandbox's window show a zone and walk it. Extend the recorder with control identities and comparison checks, let a lower tier take steps from a group's solve, audit 108 rows across eight suites and rerun integrated device budgets.
 Q1	1.0	0.0	0.0	-
 Q4	4.0	0.0	0.0	-
 Q5	2.0	0.0	0.0	-
@@ -65,7 +65,7 @@ L8	3.0	1.0	1.0	Wire shared field derivatives into contact rendering and compare 
 L9	3.0	1.5	1.0	Separate transform reservations from shared textures, bind one held sample and reject stale geometry, competing drivers and duplicate paused advances.
 L10	3.0	2.0	1.5	Add continuous geometric witnesses independent of field estimates and test hidden crossings, tangential drift and changes of provider or triangle.
 L11	3.0	3.0	2.0	Integrate periodic decoded fitting and atomic revision checks, then test negative pivots, mask parity, singular approaches and exact keys.
-L12	3.0	4.0	2.0	Follow who rests on whom to the ground, split mass across both transfers and certify triangle intervals with cubic bounds, testing floating cycles, conservation and a violation missed by sampled heights.
+L12	3.0	5.0	2.0	Follow who rests on whom to the ground, report and hide whoever can't be posed (the record of what was asked for, its two counters and a safe exit), split mass across both transfers and certify triangle intervals with cubic bounds, testing floating cycles, conservation and a violation missed by sampled heights.
 L13	3.0	0.5	1.0	Reuse fixed-goal coefficients for enabled chains and verify subdivided impulses, invalid mass handling and blended volume across four rates.
 L14	0.5	0.0	0.0	-
 L15	3.0	1.0	1.0	Time directional propagation against direct scans only after matching disconnected masks, then measure complete actor costs with changed eligibility.

@@ -5,16 +5,28 @@
 //! component of each actor because a grab is between two and ends with what happens to either: [`Grabs::end`] is the
 //! one place where it does, for a teleport, a zone's entry, a swap, a defeat and a despawn alike. A restart empties it.
 //!
-//! Doesn't own: which moves grab, for how long and what whoever is held can still do, since no move grabs yet and only
-//! [`crate::Simulation::seize`] begins one; or how it looks. Nothing in a step reads what's drawn of it.
+//! [`Grabs`] also says who is spared: nobody catches whoever a move has just had hold of, or anyone of their party, for
+//! as long as that move's row says ([`sapphire_moves::GrabDef::spares`]). Two enemies who take turns would have a player
+//! for good otherwise. It's for the whole party, or a swap would only hand them somebody else.
+//!
+//! Two things begin one. A move that catches does, by the rule in [`rule`], which also says what whoever is held can't do
+//! and what ends it: [`Seizes::until`] is set for as long as that rule has it. [`crate::Simulation::seize`] does too,
+//! between steps, and such a grab changes nothing in a step.
+//!
+//! Doesn't own: which moves catch, which is a kind of enemy's to say ([`sapphire_moves::GrabDocument`]); or how it
+//! looks. Nothing in a step reads what's drawn of it.
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 
 use crate::actors::{ActorId, ActorTable};
 use crate::checksum::StateHasher;
-use crate::party::Party;
+use crate::party::{PARTY_SLOTS, Party};
 use crate::resolve::Fighter;
+
+pub(crate) mod rule;
+#[cfg(test)]
+mod rule_tests;
 
 /// Whom an actor has hold of, since when and by what: [`crate::ActorView::seizes`], on whoever holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,23 +37,78 @@ pub struct Seizes {
     pub since: u64,
     /// The move that began it, which stays once that move is over.
     pub by: Name,
+    /// The simulation's tick on which its time is up, if a move that catches began it: each press of dodge by whoever is
+    /// held brings that nearer. `None` for one that only [`crate::Simulation::seize`] began, which has no end of its own
+    /// and holds nobody back.
+    pub until: Option<u64>,
 }
 
-/// Every grab there is, by whoever holds, in ID order. Each actor holds one at most, and any number can hold the same
-/// one or each other.
+/// Every grab there is, and who's spared one.
 #[derive(Resource, Debug)]
-pub(crate) struct Grabs(Vec<(ActorId, Seizes)>);
+pub(crate) struct Grabs {
+    /// By whoever holds, in ID order. Each actor holds one at most, and any number can hold the same one or each other.
+    all: Vec<(ActorId, Seizes)>,
+    /// Whom a move has hold of or had lately, in ID order, and the tick until which nobody catches them or anyone of
+    /// their party. It's written anew in each step that they're held through, so whatever ends the hold needn't say so.
+    spared: Vec<(ActorId, u64)>,
+}
 
 impl Grabs {
-    /// Room for each actor of a pool to hold one, so that none allocates.
+    /// Room for each actor of a pool to hold one, and to be spared with a whole party that's gone, so that none
+    /// allocates.
     pub(crate) fn with_capacity(max_actors: u32) -> Self {
-        Self(Vec::with_capacity(max_actors as usize))
+        let max_actors = max_actors as usize;
+        Self { all: Vec::with_capacity(max_actors), spared: Vec::with_capacity(max_actors + PARTY_SLOTS) }
     }
 
     /// Whom `holder` has hold of.
     pub(crate) fn of(&self, holder: ActorId) -> Option<Seizes> {
-        let at = self.0.binary_search_by_key(&holder, |&(id, _)| id).ok()?;
-        Some(self.0[at].1)
+        let at = self.all.binary_search_by_key(&holder, |&(id, _)| id).ok()?;
+        Some(self.all[at].1)
+    }
+
+    /// Every one there is, by whoever holds.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(ActorId, Seizes)> {
+        self.all.iter()
+    }
+
+    /// Whether a move that caught `actor` has them still, which is what holds them back. Somebody that only
+    /// [`crate::Simulation::seize`] has hold of isn't.
+    pub(crate) fn is_held(&self, actor: ActorId) -> bool {
+        self.all.iter().any(|(_, seizes)| seizes.whom == actor && seizes.until.is_some())
+    }
+
+    /// Whether the rule of a move that catches has nothing to do here: it holds nobody, and nobody's spared.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.spared.is_empty() && self.all.iter().all(|(_, seizes)| seizes.until.is_none())
+    }
+
+    /// Ends each that `goes_on` says doesn't. It can change them.
+    pub(crate) fn retain(&mut self, mut goes_on: impl FnMut(ActorId, &mut Seizes) -> bool) {
+        self.all.retain_mut(|(holder, seizes)| goes_on(*holder, seizes));
+    }
+
+    /// Whether nobody may catch `actor`, as a move had hold of them or of one of their party. It asks those whom
+    /// [`Self::forget_spared`] left in this step.
+    pub(crate) fn is_spared(&self, actor: ActorId, party: &Party) -> bool {
+        self.spared.iter().any(|&(id, _)| party.are_together(id, actor))
+    }
+
+    /// Spares whoever a move has hold of until the tick that `until` says for who holds and by what.
+    pub(crate) fn spare_the_held(&mut self, until: impl Fn(ActorId, Name) -> Option<u64>) {
+        let Self { all, spared } = self;
+        for &(holder, Seizes { whom, by, .. }) in all.iter().filter(|(_, seizes)| seizes.until.is_some()) {
+            let Some(until) = until(holder, by) else { continue };
+            match spared.binary_search_by_key(&whom, |&(id, _)| id) {
+                Ok(at) => spared[at].1 = until,
+                Err(at) => spared.insert(at, (whom, until)),
+            }
+        }
+    }
+
+    /// Forgets those whose time was up by `tick`, and those who aren't there any more, by `is_there`.
+    pub(crate) fn forget_spared(&mut self, tick: u64, is_there: impl Fn(ActorId) -> bool) {
+        self.spared.retain(|&(id, until)| tick < until && is_there(id));
     }
 
     /// Begins one, and says whether it did: not of oneself, not if `holder` has one already, and not unless both are
@@ -65,41 +132,60 @@ impl Grabs {
         if holder == seizes.whom || !is_there(holder) || !is_there(seizes.whom) {
             return false;
         }
-        let Err(at) = self.0.binary_search_by_key(&holder, |&(id, _)| id) else { return false };
-        self.0.insert(at, (holder, seizes));
+        let Err(at) = self.all.binary_search_by_key(&holder, |&(id, _)| id) else { return false };
+        self.all.insert(at, (holder, seizes));
         true
     }
 
     /// `holder` lets go, and it says whether there was anything to let go of.
     pub(crate) fn release(&mut self, holder: ActorId) -> bool {
-        let Ok(at) = self.0.binary_search_by_key(&holder, |&(id, _)| id) else { return false };
-        self.0.remove(at);
+        let Ok(at) = self.all.binary_search_by_key(&holder, |&(id, _)| id) else { return false };
+        self.all.remove(at);
         true
     }
 
     /// Ends every grab that `actor` is in, as who holds or who's held: it has fallen, is gone or is somewhere else.
     pub(crate) fn end(&mut self, actor: ActorId) {
-        self.0.retain(|(holder, seizes)| *holder != actor && seizes.whom != actor);
+        self.all.retain(|(holder, seizes)| *holder != actor && seizes.whom != actor);
     }
 
-    /// Ends them all: the run starts over.
+    /// Ends every grab that `actor` is in, and nobody of their party is spared any more: they've been stood at a
+    /// checkpoint or in a zone, and go on from there as whoever loads a save of it does.
+    pub(crate) fn start_over(&mut self, actor: ActorId, party: &Party) {
+        self.end(actor);
+        self.spared.retain(|&(id, _)| !party.are_together(id, actor));
+    }
+
+    /// Ends them all, and spares nobody: the run starts over.
     pub(crate) fn clear(&mut self) {
-        self.0.clear();
+        self.all.clear();
+        self.spared.clear();
     }
 
-    /// Writes nothing while nobody has hold of anybody, which is every run recorded before anyone could: their
-    /// checksums stay what they were. The tag is there so that no other state ends in the same bytes.
+    /// Writes nothing while nobody has hold of anybody and nobody's spared, which is every run recorded before anyone
+    /// could be caught: their checksums stay what they were. The tags are there so that no other state ends in the same
+    /// bytes.
     pub(crate) fn write_canonical(&self, hasher: &mut StateHasher) {
-        if self.0.is_empty() {
+        if !self.spared.is_empty() {
+            hasher.bytes(b"sapphire.spared.v1");
+            hasher.u32(self.spared.len() as u32);
+            for &(id, until) in &self.spared {
+                hasher.u32(id.raw());
+                hasher.u64(until);
+            }
+        }
+        if self.all.is_empty() {
             return;
         }
-        hasher.bytes(b"sapphire.grabs.v1");
-        hasher.u32(self.0.len() as u32);
-        for &(holder, Seizes { whom, since, by }) in &self.0 {
+        hasher.bytes(b"sapphire.grabs.v2");
+        hasher.u32(self.all.len() as u32);
+        for &(holder, Seizes { whom, since, by, until }) in &self.all {
             hasher.u32(holder.raw());
             hasher.u32(whom.raw());
             hasher.u64(since);
             hasher.u64(by.as_u64());
+            hasher.u8(u8::from(until.is_some()));
+            hasher.u64(until.unwrap_or(0));
         }
     }
 }
@@ -143,7 +229,7 @@ mod tests {
                              actors: Res<'_, ActorTable>,
                              party: Res<'_, Party>,
                              fighters: Query<'_, '_, &Fighter>| {
-                let seizes = Seizes { whom, since: clock.0.ticks(), by: Name::new("seize") };
+                let seizes = Seizes { whom, since: clock.0.ticks(), by: Name::new("seize"), until: None };
                 grabs.begin(holder, seizes, (&actors, &party), |entity| fighters.get(entity).ok());
             };
             sim.add_combat_system(CombatSet::TimeScale, rule);

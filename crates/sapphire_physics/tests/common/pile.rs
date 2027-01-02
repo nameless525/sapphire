@@ -44,6 +44,7 @@ impl Pile {
         // What the simulation gives a zone with as many props.
         let limits = RigidLimits {
             bodies: MAX_RIGID_BODIES,
+            parts: 0,
             pairs: 32 * MAX_RIGID_BODIES,
             contacts: 16 * MAX_RIGID_BODIES,
             characters: 1,
@@ -60,7 +61,7 @@ impl Pile {
             };
             let position = Vec3::new(0.63 * (column - 2.5), 0.4 + 0.62 * layer, 0.63 * (row - 2.5));
             let desc = RigidDesc {
-                shape,
+                parts: shape.into(),
                 pose: Pose::new(position, quat_from_axis_angle(Vec3::Y, 0.7 * number as f32)),
                 groups: CollisionGroups::new(Group::Prop.mask(), Group::World | Group::Prop),
                 mass: MASS,

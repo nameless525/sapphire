@@ -14,7 +14,7 @@ use sapphire_contact::{
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Problem, Report, Room, Scratch, Solid, Solution, Start, check_target, solve,
 };
-use sapphire_math::Vec3;
+use sapphire_math::{Vec3, det};
 
 use crate::approach::{Approaches, ramp_ticks};
 use crate::counts::{GroupCounts, SolveCounts, SolveFor};
@@ -62,7 +62,7 @@ pub struct Work {
     /// By place in the group: each pose that goes into the solve, as the solver takes it, and where its segments are in
     /// the group's frame.
     pub(crate) poses: Vec<Pose>,
-    segments: Vec<Pose>,
+    pub(crate) segments: Vec<Pose>,
     pub(crate) goals: Vec<Goal>,
     /// The contacts of the first goals.
     pub(crate) asked: Vec<Asked>,
@@ -251,8 +251,8 @@ pub struct Group {
     world: u64,
     /// What stands around, in the world's space.
     around: Vec<Obstacle>,
-    /// Whether that's new since the last solve.
-    is_around_new: bool,
+    /// What of that is new since the last solve.
+    news_around: Around,
     /// Whether anybody gave a pose this frame, moved, or had time go by.
     pub(crate) has_news: bool,
     /// Whether a solve could come out otherwise than the last one did, or has something to count.
@@ -269,6 +269,17 @@ pub struct Group {
     /// What happened since the last frame ended.
     pub(crate) events: Vec<GroupEvent>,
     pub(crate) news: Vec<HoldEvent>,
+}
+
+/// What's new of what stands around since the last solve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Around {
+    #[default]
+    Same,
+    New,
+    /// Something that stood there is somewhere else. It may push an arm, which then has to go as fast as it does, so no arm
+    /// is held back in that solve (`sapphire_contact_solver`'s `swing`).
+    Moved,
 }
 
 /// Who went into a solve, and what it came to.
@@ -333,7 +344,7 @@ fn is_readable(Obstacle { shape, at, .. }: &Obstacle) -> bool {
         Solid::Box { half } => half,
     };
     let is_sized = size.cmpge(Vec3::ZERO).all() && size.max_element() <= FARTHEST;
-    is_sized && at.translation.is_finite() && at.rotation.is_normalized()
+    is_sized && at.translation.is_finite() && det::quat_is_normalized(at.rotation)
 }
 
 /// Which of the solve's members each place is.
@@ -345,7 +356,7 @@ impl Group {
     /// they stay as they are nothing else does. While somebody who was struck isn't home their bodies run, by the world's
     /// clock if no member's moves. A second call in a frame has no time left to go by, and changes nothing.
     pub fn solve(&mut self, work: &mut Work) {
-        let has_news = std::mem::take(&mut self.has_news) || self.is_around_new;
+        let has_news = std::mem::take(&mut self.has_news) || self.news_around != Around::Same;
         let Some(pushes) = &mut self.pushes else {
             if has_news {
                 self.answer(work);
@@ -375,8 +386,9 @@ impl Group {
         // way of what moves around them.
         let is_moved =
             |seat: &Seat| seat.given == Given::Now || !is_same(&seat.given_clip.root, &seat.target.root);
-        let is_around_new = std::mem::take(&mut self.is_around_new);
-        let moves_out_of_time = self.span == 0 && (is_around_new || self.living().any(is_moved));
+        let news_around = std::mem::take(&mut self.news_around);
+        let moves_out_of_time =
+            self.span == 0 && (news_around != Around::Same || self.living().any(is_moved));
         let span = if moves_out_of_time { GroupClock::SUBTICKS.into() } else { self.span.min(MOST_SPAN) };
         let ticks = span as f32 / GroupClock::SUBTICKS as f32;
         let lost = self.place(work);
@@ -387,12 +399,12 @@ impl Group {
         let waiting = |seat: &&Seat| seat.is_new() && seat.has_place;
         let waiting = self.living().filter(waiting).fold(0, |places, seat| places | 1 << seat.key.slot());
         let tried = self.tries.pick(self.clock.tick(), waiting);
-        let mut solved = self.pose_all(work, tried, ticks);
+        let mut solved = self.pose_all(work, tried, ticks, news_around);
         if solved.is_bad_for(tried) {
             work.counts.solved(SolveFor::BadTry, &solved.counts);
             // The others were moved for those who don't come in, so nothing of that is shown.
             self.wait(work, tried);
-            solved = self.pose_all(work, 0, ticks);
+            solved = self.pose_all(work, 0, ticks, news_around);
         }
         work.counts.solved(SolveFor::Answer, &solved.counts);
         // Whatever comes from here on is for the next solve.
@@ -564,7 +576,7 @@ impl Group {
 
     /// Step 3: one solve for everybody, as firm as the contacts are at the moment drawn. Each goes on from where the last
     /// solve left them, and no farther than they may in `ticks`. Of those who are new only the `tried` are in it.
-    fn pose_all(&mut self, work: &mut Work, tried: u8, ticks: f32) -> Solved {
+    fn pose_all(&mut self, work: &mut Work, tried: u8, ticks: f32, around: Around) -> Solved {
         let goes_in = |seat: &Seat| !seat.is_new() || tried >> seat.key.slot() & 1 != 0;
 
         let Work { scratch, solution, poses, segments, goals, asked, .. } = work;
@@ -589,6 +601,7 @@ impl Group {
                 solid: !seat.is_ghost(),
                 start: seat.start.as_ref(),
                 pace: (!is_beside_who_is_tried(seat)).then_some(Offset::MOST_WAY * ticks),
+                drawn: seat.drawn.as_ref().filter(|_| around != Around::Moved).map(|pose| &pose[..]),
             });
         }
         let count = members.iter().flatten().count();
@@ -983,9 +996,17 @@ impl Group {
     pub fn stand_among(&mut self, around: &[Obstacle]) {
         let around = around.iter().filter(|obstacle| is_readable(obstacle)).take(GroupSize::MOST_AROUND);
         if !around.clone().eq(&self.around) {
+            // One in another size isn't where it was either, as its middle is elsewhere, but its sides may be: a caller that
+            // makes a wall thicker behind, or cuts it shorter, moves nothing. The same size somewhere else still counts as
+            // moved: another piece of a very long wall, or a thin post that everybody has passed.
+            let has_moved = |now: &Obstacle| {
+                let is_it = |was: &Obstacle| (was.key, was.shape) == (now.key, now.shape);
+                self.around.iter().any(|was| is_it(was) && was.at != now.at)
+            };
+            let news = if around.clone().any(has_moved) { Around::Moved } else { Around::New };
+            (self.news_around, self.is_stale) = (self.news_around.max(news), true);
             self.around.clear();
             self.around.extend(around);
-            (self.is_around_new, self.is_stale) = (true, true);
         }
     }
 
@@ -1042,7 +1063,7 @@ impl Group {
             span: 0,
             world: 0,
             around: Vec::with_capacity(GroupSize::MOST_AROUND),
-            is_around_new: false,
+            news_around: Around::Same,
             has_news: false,
             is_stale: true,
             is_drawn_anew: false,

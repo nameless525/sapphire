@@ -77,7 +77,8 @@ fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
     work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
-        work.go(0, false, &[Began::default(); MEMBERS], &mut ended, &mut went).expect("a step");
+        work.go(0, false, &[Began::default(); MEMBERS], &mut Default::default(), &mut ended, &mut went)
+            .expect("a step");
         assert!(ended.gave_up == 0, "{ended:?}");
     }
     longest(work, SETTLED_ARM)
@@ -237,7 +238,7 @@ fn the_matrix_solves_its_rows() {
     for (case, scene) in cases_and_more() {
         for iterations in [1, 3, 6] {
             let mut work = after(&scene, iterations);
-            work.set_out();
+            work.set_out(&[Began::default(); MEMBERS], &mut Default::default());
             // Every row in force, pressed or not.
             work.rows.list.iter_mut().for_each(|row| row.on = row.can_change());
             work.rows.make_fit();
@@ -376,7 +377,7 @@ fn a_limit_only_pushes() {
 #[test]
 fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     let mut work = after(&handshake(0.75, 1.0), 0);
-    work.set_out();
+    work.set_out(&[Began::default(); MEMBERS], &mut Default::default());
     assert_eq!(work.press(), 0);
     let first = work.step.clone();
     let scaled = |by: f64| {
@@ -420,7 +421,7 @@ fn a_final_step_stops_at_what_it_would_pass() {
     for (scene, steps) in scenes.flat_map(|scene| [1, 2, 3].map(|steps| (scene.clone(), steps))) {
         let mut work = after(&scene, steps);
         work.list();
-        work.set_out();
+        work.set_out(&[Began::default(); MEMBERS], &mut Default::default());
         if work.press() != 0 {
             continue;
         }
@@ -517,12 +518,12 @@ fn a_first_step_taken_back_leaves_who_goes_on_as_stiff() {
         let starts = (0..4).map(|m| Some(work.start(m))).collect();
         // Clips that go so far in one tick make for a long step.
         Scene { starts, ..playing(&scene, tick) }.problem(1, |problem| {
-            work.take(problem).expect("it's taken in");
+            let swings = work.take(problem).expect("it's taken in");
             let before = stiff(&work);
-            work.run(0);
+            work.run(0, swings);
             let listed = work.rows.list.len();
-            work.take(problem).expect("it's taken in");
-            work.run(1);
+            let swings = work.take(problem).expect("it's taken in");
+            work.run(1, swings);
             assert_eq!(stiff(&work), before, "{tick}");
             // What it would take through each other got rows, and what those want was then worked out as well. The list
             // of rows itself is made anew after the step.
@@ -612,15 +613,15 @@ fn the_rows_that_push_are_found() {
         let scene = drawn(&mut dice);
         for iterations in [1, 4] {
             let mut single = Work::<f32>::new(Room::EIGHT);
-            scene.problem(iterations, |problem| single.take(problem)).expect("it's taken in");
+            let swings = scene.problem(iterations, |problem| single.take(problem)).expect("it's taken in");
             single.spare = 2000;
-            let ended = single.run(iterations);
+            let ended = single.run(iterations, swings);
             assert!(ended.gave_up == 0, "{k}");
             assert!(ended.settled || ended.iterations == iterations, "{k}: {ended:?}");
             let mut double = Work::<f64>::new(Room::EIGHT);
-            scene.problem(iterations, |problem| double.take(problem)).expect("it's taken in");
+            let swings = scene.problem(iterations, |problem| double.take(problem)).expect("it's taken in");
             double.spare = 2000;
-            double.run(iterations);
+            double.run(iterations, swings);
             let joints = |a: &Figure<f32>, b: &Figure<f64>| {
                 let off = |(a, b): (&Vector<f32>, &Vector<f64>)| {
                     (0..3).map(|i| (a.0[i] - b.0[i].get()).abs()).fold(0.0, f32::max)

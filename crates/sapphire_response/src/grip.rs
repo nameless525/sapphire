@@ -24,6 +24,12 @@ const GONE: f32 = 3.0;
 
 /// How far a hand turns on what it's on against how the pose has it, in radians: 10°. Nothing else keeps its fingers out of
 /// that, as the two don't meet.
+///
+/// It stays the same from a blow until all are home, and a palm on a shoulder or a breastbone is the last to be. In 4 of 72
+/// shipped cases its turn is back 1 to 6 ticks after the 24 and 30 that a light and a medium blow may take. Letting this shrink
+/// as the recoil ages was tried. By 8% a tick from the blow on, all 72 are in time. But hands open by up to 0.4 mm more, the joint
+/// catches some with nearly twice the jolt, and made-up people slip by up to 4.7 mm more. By 0.35° a tick from the fifth on, no
+/// shipped hold is any worse, but three of the four stay late, and in a crowd of made-up people a hand slips by 1 mm more.
 const TURNS: f32 = 0.175;
 
 /// A contact between two people, or between two parts of one.
@@ -210,9 +216,13 @@ impl Grips {
         }
     }
 
-    /// Whether the part in this place of the figure is a hand that holds something.
-    pub fn is_hand(&self, part: usize) -> bool {
-        self.0.iter().flatten().any(|grip| grip.ends[1].part == part)
+    /// Whether the part in this place of the figure holds something. Of two hands in each other both do, whichever of them the
+    /// hold names first.
+    pub fn holds(&self, part: usize) -> bool {
+        self.0.iter().flatten().any(|grip| {
+            let [held, hand] = grip.ends.map(|end| end.part);
+            hand == part || held == part && SEGMENTS[part % PARTS].is_hand()
+        })
     }
 
     /// Their joints, each in its grip's place.
@@ -226,6 +236,30 @@ mod tests {
     use sapphire_contact::{ContactId, GroupKey};
 
     use super::*;
+
+    /// Who's named first in a handshake decides nothing. Of a hand on a chest or a wrist only the hand holds.
+    #[test]
+    fn both_hands_of_a_handshake_hold() {
+        let place = |id| SEGMENTS.iter().position(|&it| it == id).expect("a part");
+        let holding = |ends: [usize; 2]| {
+            let key = ContactKey {
+                group: GroupKey { run: 1, slot: 0, generation: 1 },
+                contact: ContactId::new(0).expect("a number"),
+                generation: 0,
+            };
+            let ends = ends.map(|part| End { part, point: Vec3::ZERO });
+            let mut grips = Grips::default();
+            grips.0[0] = Some(Grip { key, ends, tolerance: 0.02, slip: Vec3::ZERO, apart: 0 });
+            (0..2 * PARTS).filter(|&part| grips.holds(part)).collect::<Vec<_>>()
+        };
+        let (one, other) = (place(SegmentId::LeftHand), PARTS + place(SegmentId::RightHand));
+        for ends in [[one, other], [other, one]] {
+            assert_eq!(holding(ends), [one, other]);
+        }
+        for held in [SegmentId::Chest, SegmentId::LeftForearm] {
+            assert_eq!(holding([place(held), other]), [other]);
+        }
+    }
 
     /// A hand on an arm, and a hand on a trunk, of the second person on the first.
     #[test]

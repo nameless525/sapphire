@@ -156,7 +156,7 @@ def engineering(index, days, active, previous, checks, full=False):
             require((lead,a/2,b/2)==(prev["lead"],prev["start"],prev["end"]) and
                     [s for s in (side,third) if s]==[x["slot"] for x in prev["helpers"]],
                     "Rebase active jobs")
-    # With 27 days something else than content is longest, a day and a half longer than the formula gives.
+    # With 27 days something else than content is longest, two days longer than the formula gives.
     require(plan["production_start"]==103.5 and plan["production_ready"]==jobs["LC8"][1]/2 and
             plan["floor"]==plan["path"]==plan["days"]==max(195,166+days),
             "Schedule no longer hits the precedence bound")

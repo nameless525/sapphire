@@ -5,6 +5,11 @@
 //! understand RON's values. It only has to find where one ends, and to keep one bad line from
 //! taking the lines after it. A new top-level name ends an entry even without a comma. Only an
 //! unclosed group needs indentation to guess where the next field starts.
+//!
+//! The same scan tells two documents apart for a launch that couldn't read its settings: what it changed
+//! ([`note_changes`]), and that alone over what the file holds ([`lay_over`]).
+
+use std::collections::BTreeSet;
 
 /// One `name: value` found in a file. The value is the raw text, and may be nonsense.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +78,100 @@ fn entries(body: &str) -> Vec<Entry<'_>> {
         }
     }
     found
+}
+
+/// Adds to `changed` where the documents `defaults` and `ours` differ: a field by its name, and in a field that
+/// has [`rows`] in both, each row that differs or that only one of them has, as `subtitles/size` or
+/// `remapped/"jump.keyboard"`.
+pub(crate) fn note_changes(defaults: &str, ours: &str, changed: &mut BTreeSet<String>) {
+    let (defaults, ours) = (data_entries(defaults), data_entries(ours));
+    for field in differing(&defaults, &ours) {
+        match distinct_rows(&defaults, field).zip(distinct_rows(&ours, field)) {
+            Some((was, now)) => changed.extend(differing(&was, &now).map(|row| format!("{field}/{row}"))),
+            None => _ = changed.insert(field.to_owned()),
+        }
+    }
+}
+
+/// The fields of the document `found`, with what's `changed` as the document `ours` has it. The changed rows of a
+/// list come last, where a player's newest binding goes, and one that `ours` no longer has is gone.
+pub(crate) fn lay_over(found: &str, ours: &str, changed: &BTreeSet<String>) -> Vec<(String, String)> {
+    let (found, ours) = (data_entries(found), data_entries(ours));
+    let touched = |field: &Entry<'_>| changed.iter().any(|path| path.split('/').next() == Some(field.name));
+    let mut laid: Vec<_> = found
+        .iter()
+        .filter(|field| !touched(field))
+        .map(|field| (field.name.to_owned(), field.value.to_owned()))
+        .collect();
+    for field in ours.iter().filter(|field| touched(field)) {
+        let whole = changed.contains(field.name);
+        let parts = rows_of(&found, field.name).zip(rows(field.value)).filter(|_| !whole);
+        let value = parts.map_or_else(
+            || field.value.to_owned(),
+            |(theirs, ours)| {
+                let is_changed = |row: &&Entry<'_>| changed.contains(&format!("{}/{}", field.name, row.name));
+                let kept = theirs.iter().filter(|row| !is_changed(row));
+                let laid = kept.chain(ours.iter().filter(is_changed));
+                if field.value.starts_with('(') {
+                    let laid: Vec<_> = laid.map(|row| format!("{}: {}", row.name, row.value)).collect();
+                    format!("({})", laid.join(",\n"))
+                } else {
+                    let laid: Vec<_> = laid.map(|row| row.value).collect();
+                    format!("[{}]", laid.join(",\n"))
+                }
+            },
+        );
+        laid.push((field.name.to_owned(), value));
+    }
+    laid
+}
+
+/// The names of the entries that only one of the two has, or that each has with a value of its own.
+fn differing<'a>(a: &[Entry<'a>], b: &[Entry<'a>]) -> impl Iterator<Item = &'a str> {
+    let only = |these: &[Entry<'a>], those: &[Entry<'a>]| -> Vec<&'a str> {
+        these.iter().filter(|entry| !those.contains(entry)).map(|entry| entry.name).collect()
+    };
+    only(a, b).into_iter().chain(only(b, a))
+}
+
+/// [`rows_of`], if no two go by one name.
+fn distinct_rows<'a>(entries: &[Entry<'a>], field: &str) -> Option<Vec<Entry<'a>>> {
+    let rows = rows_of(entries, field)?;
+    let names: BTreeSet<_> = rows.iter().map(|row| row.name).collect();
+    (names.len() == rows.len()).then_some(rows)
+}
+
+/// The [`rows`] of the field of that name.
+fn rows_of<'a>(entries: &[Entry<'a>], field: &str) -> Option<Vec<Entry<'a>>> {
+    rows(entries.iter().find(|entry| entry.name == field)?.value)
+}
+
+/// What a value is made of, as the serializer writes it: a group's fields by their names, or a list's structs,
+/// each by what its first field holds, as a binding goes by its name. `None` for a value that only goes whole.
+fn rows(value: &str) -> Option<Vec<Entry<'_>>> {
+    fields(value).or_else(|| {
+        let mut rest = value.strip_prefix('[')?.strip_suffix(']')?.trim_start();
+        let mut items = Vec::new();
+        while !rest.is_empty() {
+            let (item, after) = rest.split_at(value_len(rest, || 0));
+            items.push(Entry { name: fields(item)?.first()?.value, value: item.trim() });
+            rest = after.trim_start_matches(',').trim_start();
+        }
+        Some(items)
+    })
+}
+
+/// The fields of a group, and nothing but those: a tuple has none.
+fn fields(value: &str) -> Option<Vec<Entry<'_>>> {
+    let mut rest = value.trim().strip_prefix('(')?.strip_suffix(')')?.trim_start();
+    let mut fields = Vec::new();
+    while !rest.is_empty() {
+        let (name, colon) = name_and_colon(rest)?;
+        let (value, after) = rest[colon..].split_at(value_len(&rest[colon..], || 0));
+        fields.push(Entry { name, value: value.trim() });
+        rest = after.trim_start_matches(',').trim_start();
+    }
+    Some(fields)
 }
 
 /// The length of what's left of the line, past its newline.
@@ -272,6 +371,62 @@ mod tests {
                 ("list", "[\n            1,\n            2,\n        ]"),
             ]
         );
+    }
+
+    /// What's changed between `(data: (field: was))` and the same with `now`, and that over `found`.
+    fn laid_over(was: &str, now: &str, found: &str) -> (Vec<String>, String) {
+        let document = |value: &str| format!("(data: (field: {value}))");
+        let mut changed = BTreeSet::new();
+        note_changes(&document(was), &document(now), &mut changed);
+        let mut laid = lay_over(&document(found), &document(now), &changed);
+        assert_eq!(laid.len(), 1, "{laid:?}");
+        (changed.into_iter().collect(), laid.remove(0).1.replace('\n', " "))
+    }
+
+    #[test]
+    fn a_group_or_a_list_of_structs_changes_row_by_row() {
+        for (was, now, found, changed, laid) in [
+            ("(a: 1, b: 2)", "(a: 1, b: 3)", "(a: 7, b: 8)", vec!["field/b"], "(a: 7, b: 3)"),
+            (
+                "[(n: 1, v: 1)]",
+                "[(n: 1, v: 2)]",
+                "[(n: 3), (n: 1)]",
+                vec!["field/1"],
+                "[(n: 3), (n: 1, v: 2)]",
+            ),
+            // One that was there and is gone, among the player's own of the same name.
+            ("[(n: 1)]", "[]", "[(n: 1, v: 5), (n: 2), (n: 1)]", vec!["field/1"], "[(n: 2)]"),
+            ("[]", "[(n: 1)]", "[]", vec!["field/1"], "[(n: 1)]"),
+            ("(a: 1)", "(a: 1)", "(a: 2)", vec![], "(a: 2)"),
+        ] {
+            let changed = changed.into_iter().map(str::to_owned).collect();
+            assert_eq!(laid_over(was, now, found), (changed, laid.to_owned()), "{was} to {now} over {found}");
+        }
+    }
+
+    /// A tuple, a list of anything but structs, one with two structs of one name, a variant's fields: nothing tells
+    /// what of those the player meant, so all of it goes.
+    #[test]
+    fn what_has_no_rows_changes_whole() {
+        for (was, now, found) in [
+            ("1", "2", "3"),
+            ("(1, 2)", "(1, 3)", "(4, 5)"),
+            ("((a: 1), 2)", "((a: 1), 3)", "((a: 4), 5)"),
+            ("[1, 2]", "[1]", "[3]"),
+            ("[(1, 2)]", "[(1, 3)]", "[(4, 2)]"),
+            ("[[(a: 1)]]", "[[(a: 2)]]", "[[(a: 3)]]"),
+            ("[]", "[(a: 1, b: 1), (a: 1, b: 2)]", "[(a: 3)]"),
+            ("Sized(w: 1)", "Sized(w: 2)", "Sized(w: 3)"),
+            ("None", "Some((a: 1))", "Some((a: 2))"),
+            ("{\"a\": 1}", "{\"a\": 2}", "{\"b\": 1}"),
+        ] {
+            assert_eq!(laid_over(was, now, found), (vec!["field".to_owned()], now.to_owned()), "{was}");
+        }
+        // A field whose name begins as a changed one's does is another field.
+        let changed = BTreeSet::from(["size".to_owned(), "text/size".to_owned()]);
+        let laid =
+            lay_over("(data: (size_of: 1, text_size: 1))", "(data: (size_of: 2, text_size: 2))", &changed);
+        assert!(laid.iter().all(|(_, value)| value == "1"), "{laid:?}");
     }
 
     #[test]

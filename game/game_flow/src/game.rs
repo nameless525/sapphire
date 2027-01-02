@@ -29,7 +29,7 @@ use sapphire_serialize::AssetId;
 use crate::LOG_TARGET;
 use crate::document::{FlowDocument, Then, When};
 use crate::flow::{Flow, FlowAction, FlowCommand, FlowState, FlowView, Run};
-use crate::kept::{Kept, KeptStats};
+use crate::kept::{Kept, KeptStats, READ_PAUSE, tried};
 use crate::progress::Progress;
 
 /// What a game's content says of its flow, as its manifest names it: the flow, and the flags its registry
@@ -701,8 +701,19 @@ struct Loads {
     encounters: Vec<AssetId>,
 }
 
+/// The save to continue from, and what to tell the player of it. A slot that the disk won't give is tried for a
+/// tenth of a second: a run started without it is never saved, since it may hold the newer save.
 fn load_progress(store: &ProgressStore<Progress>) -> (Option<Progress>, SaveStatus) {
-    match store.load() {
+    load_progress_with(store, || std::thread::sleep(READ_PAUSE))
+}
+
+/// [`load_progress`], calling `pause` between tries.
+fn load_progress_with(
+    store: &ProgressStore<Progress>,
+    pause: impl FnMut(),
+) -> (Option<Progress>, SaveStatus) {
+    let unread = |loaded: &Result<_, LoadError>| matches!(loaded, Err(LoadError::Unreadable(_)));
+    match tried(|| store.load(), unread, pause) {
         Ok(Some(save)) if save.fell_back() => {
             tracing::warn!(target: LOG_TARGET, slot = %save.slot, "using the previous save");
             (Some(save.value), SaveStatus::Recovered)
@@ -856,6 +867,49 @@ mod tests {
         game.finish();
         assert_eq!(game.stats().saves.asked, 0);
         assert_eq!(slots(), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A slot that something else has open for a moment doesn't cost the player their save, nor the session its
+    /// saves. One that can't be read at all still does both, after a few tries.
+    #[test]
+    fn a_save_held_for_a_moment_is_read() {
+        use crate::kept::READ_TRIES;
+        use sapphire_save::Slot;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("game_flow-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = progress::progress_store(&dir, |path, bytes| fs::write(path, bytes));
+        let saved = Progress::new_game(GROUND);
+        store.write(&store.snapshot(&saved).unwrap()).unwrap();
+        for slot in [Slot::A, Slot::B] {
+            // No system reads a folder as a file.
+            let (path, aside) = (store.slot_path(slot), dir.join("aside"));
+            let there = fs::rename(&path, &aside).is_ok();
+            fs::create_dir(&path).unwrap();
+
+            let mut pauses = 0;
+            let loaded = load_progress_with(&store, || pauses += 1);
+            assert_eq!((loaded, pauses), ((None, SaveStatus::Unreadable), READ_TRIES - 1), "{slot}");
+
+            let mut pauses = 0;
+            let loaded = load_progress_with(&store, || {
+                pauses += 1;
+                fs::remove_dir(&path).unwrap();
+                if there {
+                    fs::rename(&aside, &path).unwrap();
+                }
+            });
+            assert_eq!((loaded, pauses), ((Some(saved.clone()), SaveStatus::Ready), 1), "{slot}");
+        }
+        // Trying again is for what the disk won't give, not for what it gives and is no good.
+        for slot in [Slot::A, Slot::B] {
+            fs::write(store.slot_path(slot), "ruined").unwrap();
+        }
+        let loaded = load_progress_with(&store, || panic!("nothing to wait for"));
+        assert_eq!(loaded, (None, SaveStatus::Damaged));
         fs::remove_dir_all(dir).unwrap();
     }
 

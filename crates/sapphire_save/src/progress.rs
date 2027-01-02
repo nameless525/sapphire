@@ -9,7 +9,7 @@ use sapphire_serialize::{SaveError, from_save, to_save};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::aside::keep_aside;
+use crate::aside::{Aside, keep_aside};
 use crate::lock::WriteLock;
 use crate::slot::{self, FORMAT, Frame, Slot, SlotFault, SlotRead};
 use crate::{LOG_TARGET, Replace, Snapshot, check_name};
@@ -278,7 +278,7 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
         }
         let path = self.slot_path(target);
         if let Some(reason) = reason {
-            keep_aside(&path, &reason);
+            keep_aside(&path, Aside::Damaged, &reason);
         }
 
         let file = slot::encode(generation, T::VERSION, &snapshot.bytes);

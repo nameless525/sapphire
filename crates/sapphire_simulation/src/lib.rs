@@ -228,6 +228,7 @@ pub use zone::{
 
 #[doc(hidden)]
 pub use hits::overhead::{
-    OverheadAppliedContact, OverheadShadowBracket, OverheadShadowFailure, OverheadShadowResult,
-    OverheadShadowShape, OverheadShadowUncertainty, OverheadShadowWitness, ShadowCapsule, ShadowEndpoint,
+    OverheadAppliedContact, OverheadBindError, OverheadShadowBracket, OverheadShadowFailure,
+    OverheadShadowResult, OverheadShadowShape, OverheadShadowUncertainty, OverheadShadowWitness,
+    ShadowCapsule, ShadowEndpoint,
 };

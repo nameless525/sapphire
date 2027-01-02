@@ -46,10 +46,15 @@ tracing.workspace = true
 embed-resource.workspace = true
 toml.workspace = true
 
+# Nothing here may bring in Luau's compiler, as `sapphire_pipeline` does: `shipping_scripts` is built with these, and
+# has none, as a shipping game has none.
 [dev-dependencies]
 # A step's sound and where it plays, for `reaches_the_fight`'s footsteps (M6 A6).
 sapphire_audio.workspace = true
 sapphire_cues.workspace = true
+# The guide's conversation and the host its conditions are asked of, for `shipping_scripts` (M7 ED12).
+sapphire_dialogue.workspace = true
+sapphire_script.workspace = true
 # The conversation's IDs, for `opens_the_guide`, and a save's place for `plays_the_ward`.
 sapphire_gameplay.workspace = true
 # A debug line's ends, for `zero_hitches` to draw one nothing declares.

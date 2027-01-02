@@ -184,7 +184,7 @@ fn bind_test_shadow(sim: &mut Simulation, actors: [ActorId; 2]) {
         let profile = BodyProfile::bind(test_assets_with_joint(name), options).unwrap();
         sim.attach_body(actors[index], Some(actors[1 - index]), profile).unwrap();
     }
-    let point = |local| ShadowEndpoint { joint: 0, name: Name::new("root"), local };
+    let point = |local| ShadowEndpoint { name: "root", local };
     let shape = OverheadShadowShape {
         socket: 0,
         bracket: crate::OverheadShadowBracket::Strict,
@@ -194,7 +194,7 @@ fn bind_test_shadow(sim: &mut Simulation, actors: [ActorId; 2]) {
         steel_triangles: vec![[0, 1, 2]],
         anatomy: vec![ShadowCapsule { ends: [point(Vec3::ZERO), point(Vec3::Y)], radius: 0.1 }],
     };
-    assert!(sim.attach_overhead_shadow(actors[1], actors[0], shape));
+    sim.attach_overhead_shadow(actors[1], actors[0], shape).unwrap();
 }
 
 #[test]

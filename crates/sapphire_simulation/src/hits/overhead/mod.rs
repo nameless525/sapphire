@@ -1,6 +1,7 @@
 //! Damage-off observation of the overhead against the two authoritative body pairs.
 //! The ordinary hit query and its records remain the sole writers.
 
+mod anatomy;
 mod delivery;
 mod search;
 mod socket;
@@ -16,6 +17,7 @@ use sapphire_physics::{
 };
 use sapphire_time::{SUBTICKS_PER_TICK, SimDuration};
 
+use anatomy::{Capsule, Endpoint};
 pub(crate) use delivery::AttackSource;
 pub use delivery::OverheadAppliedContact;
 pub(super) use delivery::{Candidate, Delivery, HIT};
@@ -36,11 +38,11 @@ pub(super) const OVERHEAD: Name = Name::new("overhead");
 const FIRST: u64 = 45 * SUBTICKS_PER_TICK as u64;
 const END: u64 = 56 * SUBTICKS_PER_TICK as u64;
 
-/// One anatomical capsule endpoint in a named, protected joint's local space.
+/// One anatomical capsule endpoint in a named, protected joint's local space. A joint has no number here: that's the
+/// cook's, which cuts joints from a phone's skeleton.
 #[derive(Clone, Copy, Debug)]
 pub struct ShadowEndpoint {
-    pub joint: u16,
-    pub name: Name,
+    pub name: &'static str,
     pub local: Vec3,
 }
 
@@ -78,6 +80,25 @@ pub struct OverheadShadowShape {
     pub steel_vertices: Vec<Vec3>,
     pub steel_triangles: Vec<[u32; 3]>,
     pub anatomy: Vec<ShadowCapsule>,
+}
+
+/// Why an overhead couldn't be bound. Nothing is attached then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OverheadBindError {
+    #[error("an overhead binds once, before the first step, between two actors whose bodies the step owns")]
+    Setup,
+    #[error(
+        "the attack, its blade or the target's hurtbox isn't the one the overhead's contact route is for"
+    )]
+    Route,
+    #[error(
+        "the overhead's hand socket, scales, steel or capsules aren't what it binds to, or are out of range"
+    )]
+    Shape,
+    #[error("the target's joint {0:?} is absent or ambiguous")]
+    Joint(&'static str),
+    #[error("the target's joint {0:?} isn't protected from secondary motion")]
+    Unprotected(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -267,7 +288,7 @@ pub(crate) struct Shadow {
     heroine_scale: f32,
     steel_radius: f32,
     steel_bounds: [DVec3; 2],
-    anatomy: Vec<ShadowCapsule>,
+    anatomy: Vec<Capsule>,
     pub(crate) result: OverheadShadowResult,
     delivery: Option<delivery::Route>,
 }
@@ -279,24 +300,13 @@ impl Shadow {
         warrior: BodySample,
         heroine: BodySample,
         shape: OverheadShadowShape,
+        anatomy: Vec<Capsule>,
     ) -> Option<Self> {
         let socket = usize::from(shape.socket);
         if warrior.joint_names().get(socket).map(String::as_str) != Some("handslot.r")
             || warrior.protected_joints().get(socket) != Some(&true)
             || !(0.25..=4.0).contains(&shape.warrior_scale)
             || !(0.25..=4.0).contains(&shape.heroine_scale)
-            || shape.anatomy.is_empty()
-            || shape.anatomy.len() > CAPACITY
-            || shape.anatomy.iter().any(|capsule| {
-                !(0.001..=0.5).contains(&capsule.radius)
-                    || capsule.ends.iter().any(|end| {
-                        let joint = usize::from(end.joint);
-                        heroine.protected_joints().get(joint) != Some(&true)
-                            || heroine.joint_names().get(joint).is_none_or(|name| Name::new(name) != end.name)
-                            || !end.local.is_finite()
-                            || end.local.length() > 2.0
-                    })
-            })
         {
             return None;
         }
@@ -332,7 +342,7 @@ impl Shadow {
             heroine_scale: shape.heroine_scale,
             steel_radius,
             steel_bounds,
-            anatomy: shape.anatomy,
+            anatomy,
             result: OverheadShadowResult::Inactive,
             delivery: None,
         })
@@ -343,7 +353,7 @@ impl Shadow {
         let mut regions = [Travel::ZERO; CAPACITY];
         let mut overall = Travel::ZERO;
         for (capsule, region) in self.anatomy.iter().zip(&mut regions) {
-            let endpoint = |end: ShadowEndpoint| {
+            let endpoint = |end: Endpoint| {
                 bodies
                     .motion_bound(self.target, usize::from(end.joint), attached_radius(end.local))
                     .ok()
@@ -604,7 +614,7 @@ impl Simulation {
         attacker: ActorId,
         target: ActorId,
         shape: OverheadShadowShape,
-    ) -> bool {
+    ) -> Result<(), OverheadBindError> {
         self.attach_overhead(attacker, target, shape, None)
     }
 
@@ -616,7 +626,7 @@ impl Simulation {
         target: ActorId,
         shape: OverheadShadowShape,
         mesh_identities: [[u8; 32]; 2],
-    ) -> bool {
+    ) -> Result<(), OverheadBindError> {
         self.attach_overhead(attacker, target, shape, Some(mesh_identities))
     }
 
@@ -626,28 +636,28 @@ impl Simulation {
         target: ActorId,
         shape: OverheadShadowShape,
         mesh_identities: Option<[[u8; 32]; 2]>,
-    ) -> bool {
+    ) -> Result<(), OverheadBindError> {
         if self.tick() != 0 || attacker == target || self.world().contains_resource::<Shadow>() {
-            return false;
+            return Err(OverheadBindError::Setup);
         }
         let (Some(warrior), Some(heroine)) =
             (self.body_sample_buffer(attacker), self.body_sample_buffer(target))
         else {
-            return false;
+            return Err(OverheadBindError::Setup);
         };
-        let route = if let Some(meshes) = mesh_identities {
-            let Some(route) = delivery::Route::bind(self, attacker, target, &shape, meshes) else {
-                return false;
-            };
-            Some(route)
-        } else {
-            None
-        };
-        let Some(mut shadow) = Shadow::bind(attacker, target, warrior, heroine, shape) else { return false };
+        let anatomy = anatomy::bind(&shape.anatomy, heroine.joint_names(), heroine.protected_joints())?;
+        let route = mesh_identities
+            .map(|meshes| {
+                delivery::Route::bind(self, attacker, target, &shape, &anatomy, meshes)
+                    .ok_or(OverheadBindError::Route)
+            })
+            .transpose()?;
+        let mut shadow = Shadow::bind(attacker, target, warrior, heroine, shape, anatomy)
+            .ok_or(OverheadBindError::Shape)?;
         shadow.delivery = route;
         self.insert_resource(shadow);
         self.add_combat_system(CombatSet::Hits, advance.before(sweep_hits));
-        true
+        Ok(())
     }
 
     #[doc(hidden)]

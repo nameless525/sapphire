@@ -2,11 +2,11 @@
 //!
 //! **The player's body is the arena's, not a kind's (M5 Z3).** The simulation binds the heroine's body by
 //! numbers compiled in here, beside [`HERO_HEAD`] and the overhead's geometry: her mesh, rig and graph
-//! ([`BODY_MESH`], [`BODY_RIG`], [`BODY_GRAPH`]), her graph's seed, the joints her body touches by and the face
-//! it rests on ([`BODY`]). Her playable kind's document (`heroine.playable.ron`) draws her, and a patch may
-//! change it, so it supplies none of them: a stand only checks that the kind it draws the player as names these
-//! assets, so what's drawn is the body the simulation solved. The assets' own bytes still come from the packs
-//! (protected by the release tool's fixed-body record).
+//! ([`BODY_MESH`], [`BODY_RIG`], [`BODY_GRAPH`]), her graph's seed, the floor her feet stand on, the joints her
+//! body touches by and the face it rests on ([`BODY`]). Her playable kind's document (`heroine.playable.ron`) draws
+//! her, and a patch may change it, so it supplies none of them: a stand only checks that the kind it draws the
+//! player as names these assets, so what's drawn is the body the simulation solved. The assets' own bytes still come
+//! from the packs (protected by the release tool's fixed-body record).
 
 use std::time::Duration;
 
@@ -33,6 +33,7 @@ const BODY_GRAPH: AssetId = AssetId::from_text("b7f2c9a4-6e13-4d8a-a5c0-1e94d7b2
 /// The rest of what her body binds by: the numbers every committed run was recorded with.
 const BODY: ArenaBody<'static> = ArenaBody {
     seed: 1,
+    floor: 0.0,
     contacts: &[
         "J_Bip_C_Hips",
         "J_Bip_C_Spine",
@@ -132,12 +133,9 @@ impl StockArenaAssets {
         let (shape, meshes) = overhead_profile::bind(socket, [&self.heroine_mesh, &self.weapon])?;
         simulation.attach_body(hero, Some(warrior), heroine).map_err(|error| error.to_string())?;
         simulation.attach_body(warrior, Some(hero), enemy).map_err(|error| error.to_string())?;
-        if !simulation.attach_overhead_application(warrior, hero, shape, meshes) {
-            return Err(
-                "the stock overhead could not bind its authored attack or the protected bodies".into()
-            );
-        }
-        Ok(())
+        simulation
+            .attach_overhead_application(warrior, hero, shape, meshes)
+            .map_err(|error| format!("the stock overhead could not bind: {error}"))
     }
 }
 
@@ -148,3 +146,6 @@ fn skin_skeleton(mesh: &CpuResident<Mesh>, actor: &str) -> Result<AssetId, Strin
         .and_then(|skin| skin.skeleton.as_ref().copied())
         .ok_or_else(|| format!("{actor} needs a cooked skin skeleton for overhead binding"))
 }
+
+#[cfg(test)]
+mod tests;

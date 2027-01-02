@@ -32,9 +32,14 @@ struct Fight {
 
 impl Fight {
     fn new() -> Self {
+        Self::with(1, 60)
+    }
+
+    fn with(health: u32, poise: u32) -> Self {
         let mut sim = Simulation::new(SimConfig::default());
         let frail = |mut document: MoveSetDocument| {
-            document.fighter.as_mut().expect("it fights").health = 1;
+            let fighter = document.fighter.as_mut().expect("it fights");
+            (fighter.health, fighter.poise) = (health, poise);
             Some(document.compile().expect("compiles"))
         };
         let members = frail(replay::party_document(0).expect("reads")).map(|set| sim.add_move_set(set));
@@ -235,6 +240,64 @@ fn a_restart_ends_a_grab() {
             assert_eq!(fight.checksum(), fresh.checksum());
             fight.step(&TickActions::NEUTRAL);
             fresh.step(&TickActions::NEUTRAL);
+        }
+    }
+}
+
+/// Somebody in more than one grab is out of all of them at once, and everybody else's go on. What's left is what would
+/// have been without theirs, so none is left of somebody who's gone and whom no view would show.
+#[test]
+fn whoever_is_in_several_grabs_is_out_of_them_all() {
+    type End = fn(&mut Simulation, ActorId);
+    let ends: [(&str, End); 2] = [
+        ("a teleport", |sim, actor| {
+            sim.teleport(actor, Place { position: Vec3::X * 5.0, yaw: 0.0 }).expect("it can");
+        }),
+        ("a despawn", |sim, actor| assert!(sim.despawn(actor))),
+    ];
+    // The first holds the second, who holds the third; the fourth holds the second too, and the fifth the first.
+    let all = [(0, 1), (1, 2), (3, 1), (4, 0)];
+    for (what, end) in ends {
+        for ended in 0..5 {
+            let run = |begun: &[(usize, usize)]| {
+                let mut sim = Simulation::new(SimConfig::default());
+                let actors = [(); 5].map(|()| sim.spawn(ActorSpawn::default()).expect("room"));
+                for &(holder, whom) in begun {
+                    assert!(sim.seize(actors[holder], actors[whom], SEIZE));
+                }
+                sim.step(&TickActions::NEUTRAL);
+                end(&mut sim, actors[ended]);
+                let place = |id| actors.iter().position(|&actor| actor == id).expect("one of them");
+                let left: Vec<_> =
+                    grabs(&sim).into_iter().map(|(holder, whom)| (place(holder), place(whom))).collect();
+                (left, sim.checksum())
+            };
+            let others: Vec<_> =
+                all.into_iter().filter(|&(holder, whom)| holder != ended && whom != ended).collect();
+            let (left, checksum) = run(&all);
+            assert_eq!(left, others, "{what} of {ended}");
+            assert_eq!(checksum, run(&others).1, "{what} of {ended}");
+        }
+    }
+}
+
+/// Only what fells somebody ends a grab: whoever is struck still holds or is held, with their poise broken too.
+#[test]
+fn a_blow_ends_no_grab() {
+    for (poise, breaks) in [(60, 0), (1, 1)] {
+        for struck_holds in [true, false] {
+            let mut fight = Fight::with(300, poise);
+            let [hero, foe] = [fight.hero, fight.foe];
+            let (holder, whom) = if struck_holds { (foe, hero) } else { (hero, foe) };
+            assert!(fight.sim.seize(holder, whom, SEIZE));
+            let seizes = fight.sim.actor(holder).expect("there").seizes;
+            fight.press(hero, Buttons::LIGHT);
+            for _ in 0..120 {
+                assert_eq!(fight.sim.actor(holder).expect("there").seizes, seizes, "{poise}, {struck_holds}");
+                fight.sim.step(&TickActions::NEUTRAL);
+            }
+            let stats = fight.sim.stats();
+            assert_eq!((stats.hits_applied, stats.poise_breaks), (1, breaks), "{poise}, {struck_holds}");
         }
     }
 }

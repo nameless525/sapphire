@@ -11,8 +11,10 @@
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 
-use crate::actors::ActorId;
+use crate::actors::{ActorId, ActorTable};
 use crate::checksum::StateHasher;
+use crate::party::Party;
+use crate::resolve::Fighter;
 
 /// Whom an actor has hold of, since when and by what: [`crate::ActorView::seizes`], on whoever holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,10 +44,25 @@ impl Grabs {
         Some(self.0[at].1)
     }
 
-    /// Begins one, unless it's of oneself or `holder` has one already, and says whether it did. Whether both are there
-    /// to grab and be grabbed is the caller's to ask.
-    pub(crate) fn begin(&mut self, holder: ActorId, seizes: Seizes) -> bool {
-        if holder == seizes.whom {
+    /// Begins one, and says whether it did: not of oneself, not if `holder` has one already, and not unless both are
+    /// there, which is to say alive, not defeated and on the field.
+    ///
+    /// It asks whether they're there **as things are at this moment**, and a rule inside a step that decided who
+    /// catches whom by how things were before it leaves that to this. What ends a grab acts once, as it happens. One
+    /// begun on somebody that this very step has felled or swapped out would have missed its end, and never have
+    /// another. `fighter` reads an entity's own.
+    pub(crate) fn begin<'a>(
+        &mut self,
+        holder: ActorId,
+        seizes: Seizes,
+        (actors, party): (&ActorTable, &Party),
+        fighter: impl Fn(Entity) -> Option<&'a Fighter>,
+    ) -> bool {
+        let is_there = |id| {
+            actors.entity(id).and_then(&fighter).is_some_and(|fighter| !fighter.is_defeated())
+                && !party.is_off_field(id)
+        };
+        if holder == seizes.whom || !is_there(holder) || !is_there(seizes.whom) {
             return false;
         }
         let Err(at) = self.0.binary_search_by_key(&holder, |&(id, _)| id) else { return false };
@@ -83,6 +100,68 @@ impl Grabs {
             hasher.u32(whom.raw());
             hasher.u64(since);
             hasher.u64(by.as_u64());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_math::Vec3;
+
+    use super::*;
+    use crate::{
+        ActorActions, ActorSpawn, Buttons, CombatSet, PartyTuning, SimConfig, Simulation, Stick, TickActions,
+        fixtures,
+    };
+
+    /// Somebody is felled or swapped out early in a step, which ends their grab, and later in that step a rule begins
+    /// it again: it's refused, or it would never end.
+    #[test]
+    fn nobody_takes_hold_of_whoever_has_just_fallen_or_left() {
+        for (button, holds) in
+            [Buttons::LIGHT, Buttons::SWAP].into_iter().flat_map(|b| [(b, true), (b, false)])
+        {
+            let mut sim = Simulation::new(SimConfig::default());
+            let [members, others] = [fixtures::party(1), fixtures::slice()].map(|mut document| {
+                document.fighter.as_mut().unwrap().health = 1;
+                Some(sim.add_move_set(document.compile().unwrap()))
+            });
+            let mut spawn = |moves, x, z, yaw| {
+                let position = Vec3::new(x, 0.0, z);
+                sim.spawn(ActorSpawn { position, yaw, moves, ..ActorSpawn::default() }).unwrap()
+            };
+            let [hero, second] = [(); 2].map(|()| spawn(members, 0.0, 0.0, 0.0));
+            let foe = spawn(others, 0.0, 1.0, std::f32::consts::PI);
+            let far = spawn(others, 50.0, 0.0, 0.0);
+            sim.form_party(&[hero, second], PartyTuning { swap_cooldown: 0, rest: 0 }).unwrap();
+            // The hero's blow fells the foe, or the hero swaps out.
+            let ends = if button == Buttons::LIGHT { foe } else { hero };
+            let (holder, whom) = if holds { (ends, far) } else { (far, ends) };
+            // Late in every step, one takes hold of the other if it can.
+            let rule = move |mut grabs: ResMut<'_, Grabs>,
+                             clock: Res<'_, WorldClock>,
+                             actors: Res<'_, ActorTable>,
+                             party: Res<'_, Party>,
+                             fighters: Query<'_, '_, &Fighter>| {
+                let seizes = Seizes { whom, since: clock.0.ticks(), by: Name::new("seize") };
+                grabs.begin(holder, seizes, (&actors, &party), |entity| fighters.get(entity).ok());
+            };
+            sim.add_combat_system(CombatSet::TimeScale, rule);
+
+            let holding = |sim: &Simulation| sim.actor(holder).unwrap().seizes.is_some();
+            let is_over = |sim: &Simulation| {
+                sim.actor(ends).unwrap().fighter.is_defeated() || sim.party().active() == Some(second)
+            };
+            sim.step(&TickActions::NEUTRAL);
+            let mut press = TickActions::NEUTRAL;
+            press.set(hero, ActorActions { buttons: button, stick: Stick::CENTER }).unwrap();
+            let mut over = 0;
+            for tick in 0..60 {
+                assert_eq!(holding(&sim), !is_over(&sim), "{button:?}, {holds}, {tick} steps on");
+                over += u32::from(is_over(&sim));
+                sim.step(if tick == 0 { &press } else { &TickActions::NEUTRAL });
+            }
+            assert!(over > 20, "{button:?}, {holds}: it was over for {over} steps");
         }
     }
 }

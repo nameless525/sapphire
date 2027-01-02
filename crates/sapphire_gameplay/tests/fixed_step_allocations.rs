@@ -134,7 +134,7 @@ fn a_moves_cinematic_does_not_allocate_from_the_first_tick() {
 }
 
 /// Everyone in a full pool has hold of somebody (M7 I6), each grab begun, ended and begun again between steps, and two
-/// ended inside one: by a defeat, and by a despawn that a system asks for.
+/// fighters' ended inside one: by a defeat, and by a despawn that a system asks for.
 #[test]
 fn grabs_do_not_allocate() {
     if !PER_THREAD_COUNTS {
@@ -150,22 +150,23 @@ fn grabs_do_not_allocate() {
         let position = Vec3::Z * z;
         sim.spawn(ActorSpawn { position, yaw, moves, ..ActorSpawn::default() }).expect("room")
     });
-    let last = actors[5];
+    let goes = actors[2];
     sim.add_combat_system(
         CombatSet::Commands,
         move |mut requests: ResMut<'_, ActorRequests>,
               table: Res<'_, ActorTable>,
               clock: Res<'_, WorldClock>| {
             if clock.0.ticks() == 40 {
-                requests.despawn(last, &table);
+                requests.despawn(goes, &table);
             }
         },
     );
     let blow = press(actors[0], Buttons::LIGHT);
     let by = Name::new("seize");
 
-    let (held, counts) = alloc::count_in_scope(|| {
-        let round = || (0..6).map(|index| (actors[index], actors[(index + 2) % 6]));
+    // So that whichever of the two grabs that somebody is in were left over, its holder would be there to show it.
+    let round = || (0..6).map(|index| (actors[index], actors[(index + 4) % 6]));
+    let ((), counts) = alloc::count_in_scope(|| {
         for _ in 0..2 {
             for (holder, whom) in round() {
                 sim.release(holder);
@@ -176,12 +177,15 @@ fn grabs_do_not_allocate() {
         for _ in 0..60 {
             sim.step(&TickActions::NEUTRAL);
         }
-        sim.actors().filter(|actor| actor.seizes.is_some()).count()
     });
 
-    assert!(sim.actor(actors[1]).expect("there").fighter.is_defeated() && sim.actor(last).is_none());
-    // The fallen had hold of one and the one now gone had hold of them, and was held itself: three are over.
-    assert_eq!(held, 3);
+    let fell = actors[1];
+    assert!(sim.actor(fell).expect("there").fighter.is_defeated() && sim.actor(goes).is_none());
+    let held: Vec<_> = sim.actors().filter_map(|actor| Some((actor.id, actor.seizes?.whom))).collect();
+    let others: Vec<_> = round()
+        .filter(|&(holder, whom)| ![fell, goes].iter().any(|&end| holder == end || whom == end))
+        .collect();
+    assert_eq!((held.len(), held), (2, others), "each of the two was in two grabs of the six");
     assert_eq!(counts.allocations, 0, "grabs allocated {} times", counts.allocations);
 }
 

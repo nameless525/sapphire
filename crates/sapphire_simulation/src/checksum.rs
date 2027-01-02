@@ -994,11 +994,13 @@ mod sensitivity_tests {
         let without = sim.checksum();
         let seizes = Seizes { whom: dodging, since: sim.tick(), by: Name::new("seize") };
         let with = |sim: &mut Simulation, grabs: &[(ActorId, Seizes)]| {
-            let mut held = sim.ecs_mut().world_mut().resource_mut::<Grabs>();
-            held.clear();
-            for &(holder, seizes) in grabs {
-                assert!(held.begin(holder, seizes));
-            }
+            sim.ecs_mut().world_mut().resource_scope(|world, mut held: Mut<'_, Grabs>| {
+                held.clear();
+                let there = (world.resource::<ActorTable>(), world.resource::<Party>());
+                for &(holder, seizes) in grabs {
+                    assert!(held.begin(holder, seizes, there, |entity| world.get(entity)));
+                }
+            });
             sim.checksum()
         };
         let one = with(&mut sim, &[(swinging, seizes)]);

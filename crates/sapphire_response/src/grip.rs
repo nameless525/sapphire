@@ -24,6 +24,12 @@ const GONE: f32 = 3.0;
 
 /// How far a hand turns on what it's on against how the pose has it, in radians: 10°. Nothing else keeps its fingers out of
 /// that, as the two don't meet.
+///
+/// It stays the same from a blow until all are home, and a palm on a shoulder or a breastbone is the last to be. In 4 of 72
+/// shipped cases its turn is back 1 to 6 ticks after the 24 and 30 that a light and a medium blow may take. Letting this shrink
+/// as the recoil ages was tried. By 8% a tick from the blow on, all 72 are in time. But hands open by up to 0.4 mm more, the joint
+/// catches some with nearly twice the jolt, and made-up people slip by up to 4.7 mm more. By 0.35° a tick from the fifth on, no
+/// shipped hold is any worse, but three of the four stay late, and in a crowd of made-up people a hand slips by 1 mm more.
 const TURNS: f32 = 0.175;
 
 /// A contact between two people, or between two parts of one.

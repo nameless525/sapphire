@@ -25,7 +25,7 @@ class Qualification(unittest.TestCase):
         self.assertEqual((m7.D/"m7-qualification.md").read_text(encoding="utf-8"),
                          q.render(self.delivery,self.plan))
         self.assertEqual((len(self.index.packages),len(self.delivery["jobs"])),(411,486))
-        self.assertEqual((self.delivery["days"], self.delivery["effort"]),(200,3321))
+        self.assertEqual((self.delivery["days"], self.delivery["effort"]),(200,3321.5))
 
     def test_coverage_and_reachability(self):
         gates = self.plan["gates"]

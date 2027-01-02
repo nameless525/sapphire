@@ -507,7 +507,8 @@ class DeliveryGraphTests(unittest.TestCase):
 
     def test_inherited_input_reaches_only_dependent_interfaces(self):
         mobile = m7.impact_report(["A8"], self.edges, self.packages, self.scenarios, self.exits)
-        self.assertEqual(mobile["roots"], ["AN5", "R3", "R3.mobile"])
+        self.assertEqual(mobile["roots"], ["AN5", "R3"])
+        # The early part of R3 doesn't need it, and it's looked at again with R3 all the same.
         self.assertEqual(mobile["retest_producers_first"][:4], ["R3.mobile", "I20.capture", "I11", "A.receipt"])
         self.assertTrue(mobile["protected_foundation"])
         self.assertIn("A", mobile["scenario_phases"]["S14"])

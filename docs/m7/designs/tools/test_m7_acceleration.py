@@ -34,7 +34,7 @@ class AccelerationTests(unittest.TestCase):
         self.assertEqual((live["days"], live["path"], live["engineering_path"]), (200, 200, 200))
         self.assertEqual((live["strategy"], live["content_days"]), ("8/30/4", 34))
         self.assertEqual((live["booked_days"], live["slot_days"], live["coordination_days"],
-                          live["effort"], live["envelope_days"]), (3620.5, 4633, 19.5, 3321, 3985.2))
+                          live["effort"], live["envelope_days"]), (3652.5, 4633, 19.5, 3321.5, 3985.8))
         self.assertEqual(live["jobs"].keys(), self.index.phase.keys())
         # The approved work splits are the smallest set that reaches the shortest path, and O5's. Its helper shortens
         # nothing, since what lies between O10 and FM1 is a day shorter: Q8 in place of Q17. That split is left to
@@ -72,7 +72,7 @@ class AccelerationTests(unittest.TestCase):
         self.assertEqual(jobs["LC8"]["start"], live["production_ready"])
         self.assertEqual(live["chains"]["B"][-3:], ["Signed content", "LC8", "LC9"])
         self.assertEqual([live["receipts"][p]["receipt_ready_day"] for p in "AFLPQRSH"],
-                         [32, 111, 112, 112, 133, 164, 174.5, 200])
+                         [32, 108, 114, 115, 130, 164, 174.5, 200])
         for key in ("LC9", "AK20"):
             self.assertTrue(jobs[key]["critical"])
             self.assertEqual(jobs[key]["end"], 174.5)
@@ -99,7 +99,7 @@ class AccelerationTests(unittest.TestCase):
             self.assertEqual(sum(case["middle_counts"]), slots)
             study = model.Study(case["days"], self.index)
             trial = study.solve(model.paired(case["middle_counts"]), "pilot", custom=model.approved(study))
-            self.assertEqual((trial["days"], trial["path"], trial["effort"]), (finish, finish, 3321))
+            self.assertEqual((trial["days"], trial["path"], trial["effort"]), (finish, finish, 3321.5))
             self.assertEqual(trial["receipts"]["S"]["receipt_ready_day"], finish - 25.5)
             for p, receipt in legacy["receipts"].items():
                 for key in ("integration_finish_day", "receipt_ready_day"):
@@ -133,9 +133,9 @@ class AccelerationTests(unittest.TestCase):
             self.assertEqual(busy, old)
 
     def test_reproduce_both_official_calendars(self):
-        for mode, days, path, rehearsed in (("parent", 703, 232.5, 669.5), ("priced", 704, 233, 670)):
+        for mode, days, path, rehearsed in (("parent", 703, 232.5, 669.5), ("priced", 703, 232, 669)):
             a = self.base.solve(model.roster(5), mode)
-            self.assertEqual((a["days"], a["path"], a["effort"]), (days, path, 3301.5))
+            self.assertEqual((a["days"], a["path"], a["effort"]), (days, path, 3302))
             self.assertEqual(len(a["jobs"]), 486)
             self.assertEqual(a["receipts"]["S"]["receipt_ready_day"], rehearsed)
 
@@ -155,9 +155,9 @@ class AccelerationTests(unittest.TestCase):
 
     def test_batched_content_wait_and_every_booking(self):
         a = self.pilot.solve(self.team, "focus")
-        self.assertEqual((a["effort"], a["slot_days"], a["days"], a["floor"]), (3320.5, 4390, 225.5, 225))
+        self.assertEqual((a["effort"], a["slot_days"], a["days"], a["floor"]), (3321, 4390, 225.5, 225))
         self.assertEqual([a["receipts"][p]["receipt_ready_day"] for p in "AFLPQRS"],
-                         [32, 162, 165.5, 177.5, 180, 189.5, 200])
+                         [32, 162, 163.5, 172.5, 179, 189.5, 200])
         self.assertEqual(a["production_start"], 104)
         self.assertEqual(a["production_ready"], a["jobs"]["LC8"][1] / 2)
         self.assertEqual(self.base.solve(self.team, "pilot", custom=self.plan)["path"], 200)

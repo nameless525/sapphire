@@ -231,9 +231,9 @@ class WorkLookupTests(unittest.TestCase):
         catalog = {r["id"]: r for r in m7_fieldbook.work_catalog()}
         jobs = self.index.delivery["jobs"]
         self.assertEqual(catalog.keys(), jobs.keys())
-        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3301.5)
-        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3321)
-        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3321)
+        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3302)
+        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3321.5)
+        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3321.5)
         self.assertEqual(sum(j["coordination_days"] for j in jobs.values()), 19.5)
         self.assertEqual(sum(bool(j["split"]) for j in jobs.values()), 28)
         for key, job in jobs.items():
@@ -269,7 +269,9 @@ class WorkLookupTests(unittest.TestCase):
         lookup = self.index.lookup
         mobile = lookup("R3.mobile")
         self.assertEqual((mobile["phase"], mobile["package"]["phase"]), ("A", "B1"))
-        self.assertEqual(mobile["requires"]["external_m6"], ["A8"])
+        # A trial behind a flag needs nothing of M6. R3's own springs do.
+        self.assertEqual(mobile["requires"]["external_m6"], [])
+        self.assertIn("A8", lookup("R3")["requires"]["external_m6"])
         self.assertIn("I11", mobile["consumers"])
         # The early piece asks whether a phone can have one response. Mobile-Low's springs come with R3 itself.
         self.assertIn("Mobile-High", mobile["provides"])

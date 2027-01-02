@@ -156,7 +156,7 @@ class CalendarChecks:
         # Replay earliest finishes with the private D3 start and a final
         # half-day for integration. No owner queues in this model.
         order = list(TopologicalSorter(m7.completion_dependencies(self.joined)).static_order())
-        parent, priced = (136, 135.5) if self.original else (232.5, 233)
+        parent, priced = (136, 135.5) if self.original else (232.5, 232)
         for report, jobs, days in ((m7.global_critical_path, self.jobs, parent),
                                    (m7.priced_critical_path, self.priced_jobs, priced)):
             end = {}
@@ -304,7 +304,7 @@ class StaffingTests(CalendarChecks, unittest.TestCase):
         keys = {k for k, p in self.phase.items() if p not in ("A", "H")} | {"H.ready"}
         local = {k: self.joined[k] & keys for k in keys}
         prior = staffing.dispatch(local, self.ticks, self.jobs["A.receipt"].end, None)
-        self.assertEqual(prior["H.ready"].end - self.jobs["H.ready"].end, 12)
+        self.assertEqual(prior["H.ready"].end - self.jobs["H.ready"].end, 8)
         self.assertEqual(self.summary["intervals"]["B1-S"]["policy"], "windows")
         seed, _ = staffing.receipt_schedule(local, self.ticks, self.jobs["A.receipt"].end, self.phase)
         opening = staffing.opening_swaps(local, self.ticks, self.phase, seed)
@@ -322,16 +322,17 @@ class StaffingTests(CalendarChecks, unittest.TestCase):
         self.assertLess(*([receipts[p]["receipt_ready_day"] for p in opening_rows] for receipts in (rows, opening_rows)))
         median = staffing.dispatch(local, self.ticks, self.jobs["A.receipt"].end, None, receipt_phase=self.phase)
         previous = staffing.phase_receipts(median, self.phase)
-        # The median calendar finishes a day later, which decides before any receipt does.
-        self.assertEqual(self.jobs["H.ready"].end + 2, median["H.ready"].end)
+        # The median calendar finishes half a day later, which decides before any receipt does.
+        self.assertEqual(self.jobs["H.ready"].end + 1, median["H.ready"].end)
         self.assertLess(staffing.schedule_score(opening, self.phase), staffing.schedule_score(median, self.phase))
         self.assertEqual(next(p for p in rows if p in previous and rows[p]["receipt_ready_day"]
                               != previous[p]["receipt_ready_day"]), "B1")
-        for p in ("B1", "B2", "C", "D", "F", "I", "J", "K", "L", "M", "O", "P", "Q", "R", "S"):
+        for p in ("B1", "B2", "D", "F", "I", "J", "O", "P", "Q", "R", "S"):
             self.assertLess(rows[p]["receipt_ready_day"], previous[p]["receipt_ready_day"])
-        self.assertEqual(rows["E"]["receipt_ready_day"], previous["E"]["receipt_ready_day"])
-        # The median calendar brings G and N forward by a day and a half.
-        for p in ("G", "N"):
+        for p in ("C", "E", "N"):
+            self.assertEqual(rows[p]["receipt_ready_day"], previous[p]["receipt_ready_day"])
+        # The median calendar brings G forward by a day and a half, and K, L and M by half a day.
+        for p in ("G", "K", "L", "M"):
             self.assertLess(previous[p]["receipt_ready_day"], rows[p]["receipt_ready_day"])
 
     def test_local_path_before_rehearsal_keeps_the_late_join_on_time(self):
@@ -836,7 +837,7 @@ class StaffingTests(CalendarChecks, unittest.TestCase):
 
 class LiveStaffingTests(CalendarChecks, unittest.TestCase):
     original = False
-    owner_days = 3301.5
+    owner_days = 3302
 
     def test_live_package_costs(self):
         self.assertEqual(len(self.packages), 411)
@@ -845,7 +846,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
                              row["original_days"] + row["build_days"] + row["verification_days"], key)
         self.assertEqual([sum(row[field] for row in self.packages.values())
                           for field in ("original_days", "build_days", "verification_days")],
-                         [2007.5, 712.5, 581.5])
+                         [2007.5, 713, 581.5])
         self.assertEqual(self.priced_summary["interface_owner_days"], 38.5)
         self.assertEqual(self.priced_summary["owner_days"], self.owner_days)
 
@@ -854,7 +855,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         # every tick that I20 moves into A, and the third by what R3 and I20 move. What Q7 moves lies beside them.
         fixed = ["D0", "I0", "D1", "D3", "D4", "I11"]
         capture = ["D0", "I0", "I1", "I4", "I5", "D5", "D6", "I20.capture", "I11"]
-        mobile = ["D0", "I0", "D1", "D3", "I9", "R2", "R3.mobile", "I20.capture", "I11"]
+        mobile = ["D0", "I0", "I1", "I4", "I5", "D5", "R3.mobile", "I20.capture", "I11"]
         h = ["L32", "L33.stet_schema", "L34", "L35", "L36"]
         for path in (fixed, capture, mobile, h):
             for before, after in zip(path, path[1:]):
@@ -871,7 +872,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         self.assertFalse(any(self.phase[k] == "A" for k in parents))
         a, beside, serial, tail = (sum(self.ticks[k] for k in path) for path in (fixed, capture, mobile, h))
         middle = sum(self.ticks[k] for k, p in self.phase.items() if p not in ("A", "H"))
-        self.assertEqual((a, beside, serial, middle, tail), (82, 75, 82, 6281, 67))
+        self.assertEqual((a, beside, serial, middle, tail), (82, 75, 71, 6282, 67))
 
         def foundation(r, i):
             return max(a, beside + i, serial + r + i)
@@ -882,15 +883,15 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         # Keep a positive tick on each residual and each early piece.
         # The H schema independently needs at least one more tick.
         most = [self.ticks[k] for k in ("R3", "I20", "Q7")]
-        self.assertEqual(most, [21, 18, 5])
+        self.assertEqual(most, [21, 19, 5])
         best = min(prefix(*moved) for moved in product(*(range(1, n) for n in most)))
-        self.assertEqual(best, 1339)
+        self.assertEqual(best, 1336)
         self.assertEqual(self.priced_summary["positive_split_prefix_lower_bound_days"], best / 2)
         self.assertEqual(self.priced_summary["positive_split_lower_bound_days"], (best + tail + 1) / 2)
         self.assertFalse(self.priced_summary["positive_split_optimum_proven"])
         # The two fixed alternatives move nothing, and 1 + 1 + 3.
         for moved, schema, total, summary in (((0, 0, 0), 0, 703, self.summary),
-                                              ((1, 1, 3), 1, 704, self.priced_summary)):
+                                              ((1, 1, 3), 1, 703, self.priced_summary)):
             start = foundation(*moved[:2])
             floors = [summary["intervals"][p]["lower_bound_days"] for p in ("A", "B1-S", "H")]
             self.assertEqual(floors, [start / 2, (prefix(*moved) - start) / 2, (tail + schema) / 2])
@@ -903,8 +904,8 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
 
     def test_live_elapsed_times_and_receipt_windows(self):
         for summary, jobs, fifo, days, a_end, h_ready, policy in (
-                (self.summary, self.jobs, 722.5, 703, 82, 1339, ("receipt", 28)),
-                (self.priced_summary, self.priced_jobs, 723, 704, 84, 1340, ("windows", 28))):
+                (self.summary, self.jobs, 720.5, 703, 82, 1339, ("opening", 25)),
+                (self.priced_summary, self.priced_jobs, 723, 703, 82, 1338, ("windows", 28))):
             with self.subTest(fifo=fifo):
                 self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (a_end, h_ready))
                 self.assertEqual(max(job.end for job in jobs.values()), 2 * days)
@@ -919,9 +920,9 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
                 self.assertEqual(summary["receipt_wait_days"], 0)
                 floors = summary["receipt_lower_bound_days"]
                 self.assertEqual(list(floors), m7.PHASES[1:-1])
-                # Q is as early as it can be with interfaces priced, and S in both.
+                # Q and S are as early as they can be.
                 self.assertEqual({p for p in floors if summary["phase_receipts"][p]["receipt_ready_day"] == floors[p]},
-                                 {"S"} if summary is self.summary else {"Q", "S"})
+                                 {"Q", "S"})
                 ready = work = 0
                 for p in m7.PHASES:
                     row = summary["phase_receipts"][p]

@@ -24,6 +24,7 @@ use crate::rows::{MEMBERS, Row, Rows};
 use crate::start::Start;
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
+use crate::swing::Swings;
 use crate::tuning::{
     FARTHEST, LET_GO, MAY_PASS, MOST_CROSSINGS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_A_MEMBER,
     ROUNDS_A_STEP, ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, SPARE_ROUNDS, STEP_ABSURD,
@@ -39,6 +40,8 @@ pub(crate) struct Ended {
     pub gave_up: u8,
     /// Who has gone as far as they may, or as somebody of their part may.
     pub held_back: u8,
+    /// Who has a free arm that's held back and isn't there yet.
+    pub swings: u8,
     /// Who is of a part that took a step which still took something through something else.
     pub crossing: u8,
     pub left_out: usize,
@@ -82,6 +85,11 @@ pub(crate) struct Work<R> {
     /// The poses that a step went from, to take it back, and how deep anybody was in anybody there.
     before: Vec<Pose<R>>,
     deepest: R,
+    /// Solves as if there were no [`Swings`], for a test to tell what they do, and those that the last solve began with.
+    #[cfg(test)]
+    pub lets_arms_jump: bool,
+    #[cfg(test)]
+    pub swings: [Swings<R>; MEMBERS],
     /// How far anything of each may be in the end from where it began, if there's a bound.
     pace: [Option<R>; MEMBERS],
 }
@@ -108,6 +116,10 @@ impl<R: Real> Work<R> {
             before: Vec::with_capacity(members),
             deepest: R::ZERO,
             pace: [None; MEMBERS],
+            #[cfg(test)]
+            lets_arms_jump: false,
+            #[cfg(test)]
+            swings: [Swings::default(); MEMBERS],
         }
     }
 
@@ -124,8 +136,9 @@ impl<R: Real> Work<R> {
         own + Rows::<R>::bytes(room) + Pairs::<R>::bytes(room) + matrix
     }
 
-    /// Takes a problem in, with everybody where their start has them, or as their target does.
-    fn take(&mut self, problem: &Problem<'_>) -> Result<(), Unsolved> {
+    /// Takes a problem in, with everybody where their start has them, or as their target does. Gives the arms of each that may
+    /// not go round their body at the pace of the rest.
+    fn take(&mut self, problem: &Problem<'_>) -> Result<[Swings<R>; MEMBERS], Unsolved> {
         let Problem { members, goals, .. } = *problem;
         if members.len() > self.room.members.min(MEMBERS)
             || goals.len() > self.room.goals.min(usize::from(u16::MAX))
@@ -161,7 +174,21 @@ impl<R: Real> Work<R> {
         self.work = self.room.work.saturating_mul(usize::from(problem.iterations.div_ceil(8)));
         self.pace = std::array::from_fn(|m| members.get(m)?.pace.map(R::of));
         self.go_on(members);
-        Ok(())
+        let mut swings = [Swings::default(); MEMBERS];
+        for (m, swings) in swings.iter_mut().enumerate().take(count).filter(|&(m, _)| self.goes_on(m)) {
+            #[cfg(test)]
+            if self.lets_arms_jump {
+                continue;
+            }
+            let drawn = members[m].drawn.filter(|drawn| check_target(drawn).is_ok());
+            if let (Some(Ok(drawn)), Some(_)) = (drawn.map(TryInto::try_into), self.pace[m]) {
+                let pushed = self.rows.pushed().map(|(pair, ..)| pair);
+                *swings = Swings::of(m, pushed, goals, &self.figures[m], drawn);
+            }
+        }
+        #[cfg(test)]
+        self.swings.clone_from(&swings);
+        Ok(swings)
     }
 
     /// Whether member `m` goes on from an earlier solve and hasn't taken a step yet.
@@ -195,12 +222,22 @@ impl<R: Real> Work<R> {
     /// Solves `problem` and leaves the answer in [`Self::figures`] and [`Self::rows`].
     pub fn solve(&mut self, problem: &Problem<'_>) -> Result<Ended, Unsolved> {
         // Of a problem that's refused midway nobody should go on.
-        self.take(problem).inspect_err(|_| self.figures.clear())?;
-        Ok(self.run(problem.iterations))
+        let swings = self.take(problem).inspect_err(|_| self.figures.clear())?;
+        Ok(self.run(problem.iterations, swings))
     }
 
-    /// Solves the problem that was taken in.
-    fn run(&mut self, iterations: u8) -> Ended {
+    /// Solves the problem that was taken in, with the arms that [`Self::take`] gave.
+    fn run(&mut self, iterations: u8, mut swings: [Swings<R>; MEMBERS]) -> Ended {
+        let mut ended = self.take_steps(iterations, &mut swings);
+        if ended.held_back != 0 {
+            // No step asks for that while somebody is held back, as none settles then.
+            ended.swings = self.swinging(&swings);
+        }
+        ended
+    }
+
+    /// As many steps as it takes, `iterations` at most.
+    fn take_steps(&mut self, iterations: u8, swings: &mut [Swings<R>; MEMBERS]) -> Ended {
         let began = std::array::from_fn(|m| self.figures.get(m).map(Began::of).unwrap_or_default());
         if iterations > 0 {
             unlock(&mut self.figures, &self.limits, &self.rows.aims, &self.pace);
@@ -221,17 +258,21 @@ impl<R: Real> Work<R> {
                 if self.going_on == 0 {
                     self.press_touched();
                 }
-            } else if ended.held_back == 0 {
-                ended.settled = stands && self.rows.met();
-            } else if stands {
-                return ended;
+            } else {
+                if ended.held_back == 0 {
+                    ended.swings = self.swinging(swings);
+                    ended.settled = ended.swings == 0 && stands && self.rows.met();
+                }
+                if stands && (ended.held_back | ended.swings) != 0 {
+                    return ended;
+                }
             }
             if ended.settled || ended.gave_up != 0 || ended.iterations == iterations || self.has_spent_all() {
                 return ended;
             }
             self.deepest = self.pairs.deepest;
             let is_final = ended.iterations + 1 == iterations;
-            let Some(still) = self.go(left_out, is_final, &began, &mut ended, &mut went) else {
+            let Some(still) = self.go(left_out, is_final, &began, swings, &mut ended, &mut went) else {
                 return ended;
             };
             stands = still;
@@ -259,6 +300,7 @@ impl<R: Real> Work<R> {
         mut left_out: usize,
         is_final: bool,
         began: &[Began<R>; MEMBERS],
+        swings: &mut [Swings<R>; MEMBERS],
         ended: &mut Ended,
         lengths: &mut [R; MEMBERS],
     ) -> Option<bool> {
@@ -266,7 +308,7 @@ impl<R: Real> Work<R> {
         self.before.extend(self.figures.iter().map(Figure::pose));
         // Who comes from their clip, a bit each. How stiff what pulls at them makes them is known after this step.
         let new = if ended.iterations == 0 { !self.going_on } else { 0 };
-        self.set_out();
+        self.set_out(began, swings);
         let mut tries = MOST_CROSSINGS;
         let (parts, taken, own) = loop {
             ended.gave_up = self.press();
@@ -321,7 +363,7 @@ impl<R: Real> Work<R> {
                 self.want();
             } else {
                 self.going_on = !again;
-                self.set_out();
+                self.set_out(began, swings);
             }
         };
         self.pairs.arrive();
@@ -381,10 +423,19 @@ impl<R: Real> Work<R> {
         }
     }
 
+    /// Who has an arm that gets no farther in this solve and isn't there yet, a bit each.
+    fn swinging(&self, swings: &[Swings<R>; MEMBERS]) -> u8 {
+        let all = self.figures.iter().zip(swings.iter().zip(&self.pace)).enumerate();
+        all.fold(0, |who, (m, (figure, (swings, pace)))| {
+            who | u8::from(pace.is_some_and(|pace| swings.go_on(figure, pace))) << m
+        })
+    }
+
     /// Works out how stiff each joint is this time, and what each row wants.
-    fn set_out(&mut self) {
+    fn set_out(&mut self, began: &[Began<R>; MEMBERS], swings: &mut [Swings<R>; MEMBERS]) {
         for (m, figure) in self.figures.iter().enumerate() {
-            let eases = if self.goes_on(m) { self.eases[m] } else { stiffened(figure, m, &self.rows.list) };
+            let mut eases =
+                if self.goes_on(m) { self.eases[m] } else { stiffened(figure, m, &self.rows.list) };
             let offset = figure.offset();
             let back = &mut self.back[m];
             // What's stiffened goes the smaller part of its way back.
@@ -395,6 +446,9 @@ impl<R: Real> Work<R> {
                 if figure.turning >> s & 1 != 0 {
                     back.turns[s] = offset.turns[s].times(-(eases.turns[s] / figure.eases.turns[s]));
                 }
+            }
+            if let Some(pace) = self.pace[m] {
+                swings[m].hold_back(figure, &began[m], pace, &offset, &mut eases, back);
             }
             self.eases[m] = eases;
         }

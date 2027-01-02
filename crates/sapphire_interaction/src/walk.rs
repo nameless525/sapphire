@@ -173,6 +173,7 @@ impl Group {
                 solid: false,
                 start: starts[slot].as_ref(),
                 pace,
+                drawn: None,
             });
         }
         let first = members[0]?;

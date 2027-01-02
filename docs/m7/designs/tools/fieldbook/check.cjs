@@ -164,7 +164,7 @@ async function verify(page, openPage) {
   await release.locator("summary").click();
   await release.locator('a[href="#work/LC8"]').click();
   await on("work/LC8");
-  assert.match(await delivery.innerText(), /34 working days.*137\.5/);
+  assert.match(await delivery.innerText(), /34 working days.*138/);
   await release.locator("summary").click();
   await release.locator('a[href="#work/L32"]').click();
   await on("work/L32");

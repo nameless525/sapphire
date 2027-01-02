@@ -147,6 +147,11 @@ class Study(unittest.TestCase):
         for text in (f'historical {early}–{late}-week',f'vs {early}–{late}<',f'({early}-z.release[0])',
                      "['20 h reference',[%s]]" % ','.join(f'{n:g}' for n in parts)):
             self.assertEqual(page.count(text),1,text)
+        # So is what engineering has left after signed S, with early physics and without.
+        left=[{round(r['release'][0]-r['pre_S']-2*r['play_weeks']-sum(self.data['rosters'][r['readers']]['read_days'])/5-2,1)
+               for r in self.data['comparisons'] if r['advanced'] is moved} for moved in (True,False)]
+        self.assertEqual([len(weeks) for weeks in left],[1,1])
+        self.assertEqual(page.count('(m?{:g}:{:g})'.format(*(weeks.pop() for weeks in left))),1)
 
     def test_published(self):
         self.assertEqual(render.render(self.data),(study.ROOT/'explorer.html').read_text())

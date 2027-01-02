@@ -17,12 +17,16 @@ use sapphire_gameplay::{About, CueEvent, CueFrom, HitCue, Simulation, StateHashe
 use sapphire_playtest::write_artifact;
 
 /// The first line of a kept fight. A new layout is a new number, and then what was kept counts as nothing.
-const HEADER: &str = "fight 2";
+pub const HEADER: &str = "fight 3";
 
 /// How far from where they stood somebody may stand and still be in the same fight, and a prop from where it lay. The
 /// walks need this: nine of them have no cue at all, so by cues alone one that stops at a wall it used to climb would
 /// pass.
 const NEAR: f32 = 0.05;
+
+/// How far a prop may be turned from how it lay, in degrees: about as far as a barrel 20 cm in radius turns while it
+/// rolls [`NEAR`]. A crate that was spun and kept its place lies another way.
+const TURNED: f32 = 15.0;
 
 /// Where an actor stood.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,13 +37,14 @@ struct Stand {
     position: [f32; 3],
 }
 
-/// Where a prop's middle was, in the zone the run was in.
+/// Where a prop's middle was and how it was turned, in the zone the run was in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lay {
     tick: u32,
     /// Its [`serial`](sapphire_gameplay::PropId::serial).
     prop: u32,
     position: [f32; 3],
+    rotation: [f32; 4],
 }
 
 /// A run as a fight.
@@ -107,6 +112,7 @@ impl Fight {
                 tick,
                 prop: prop.id.serial(),
                 position: prop.now.position.to_array(),
+                rotation: prop.now.rotation.to_array(),
             }));
         }
     }
@@ -131,7 +137,13 @@ impl Fight {
         let lay = first_other(&self.lays, &new.lays, Lay::is_near).map(|(old, new)| {
             let tick = [old, new].into_iter().flatten().map(|lay| lay.tick).min();
             let say = |lay: Option<&Lay>| lay.map_or("no prop".to_owned(), Lay::say);
-            (tick.expect("one has a prop here"), format!("it was {}, and is {}", say(old), say(new)))
+            let turn = match (old, new) {
+                (Some(old), Some(new)) if (old.tick, old.prop) == (new.tick, new.prop) => old.turn_to(new),
+                _ => 0.0,
+            };
+            let turned =
+                if is_small(turn) { String::new() } else { format!(", turned by {turn:.0} degrees") };
+            (tick.expect("one has a prop here"), format!("it was {}, and is {}{turned}", say(old), say(new)))
         });
         // Of two at one tick it's the first here: a cue is the clearest, and somebody elsewhere says more than a prop.
         let first = [cue, stand, lay].into_iter().flatten().min_by_key(|&(tick, _)| tick);
@@ -152,8 +164,8 @@ impl Fight {
         for Stand { tick, actor, health, position: [x, y, z] } in &self.stands {
             let _ = writeln!(text, "stand {tick} {actor} {health} {x} {y} {z}");
         }
-        for Lay { tick, prop, position: [x, y, z] } in &self.lays {
-            let _ = writeln!(text, "lay {tick} {prop} {x} {y} {z}");
+        for Lay { tick, prop, position: [x, y, z], rotation: [i, j, k, w] } in &self.lays {
+            let _ = writeln!(text, "lay {tick} {prop} {x} {y} {z} {i} {j} {k} {w}");
         }
         text
     }
@@ -177,11 +189,14 @@ impl Fight {
             let mut number = || fields.next()?.parse().ok();
             let (tick, id) = (number()?, number()?);
             let health = if kind == "stand" { Some(number()?) } else { None };
-            let mut length = || fields.next()?.parse().ok();
+            let mut length = || fields.next()?.parse::<f32>().ok();
             let position = [length()?, length()?, length()?];
             match (kind, health) {
                 ("stand", Some(health)) => fight.stands.push(Stand { tick, actor: id, health, position }),
-                ("lay", _) => fight.lays.push(Lay { tick, prop: id, position }),
+                ("lay", _) => {
+                    let rotation = [length()?, length()?, length()?, length()?];
+                    fight.lays.push(Lay { tick, prop: id, position, rotation });
+                }
                 _ => return None,
             }
         }
@@ -192,6 +207,11 @@ impl Fight {
 /// Whether two places are within [`NEAR`].
 fn are_near(a: [f32; 3], b: [f32; 3]) -> bool {
     a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() <= NEAR * NEAR
+}
+
+/// Whether a turn in degrees is within [`TURNED`]. One that isn't a number is not.
+fn is_small(turn: f32) -> bool {
+    turn <= TURNED
 }
 
 impl Stand {
@@ -208,7 +228,16 @@ impl Stand {
 
 impl Lay {
     fn is_near(&self, other: &Self) -> bool {
-        (self.tick, self.prop) == (other.tick, other.prop) && are_near(self.position, other.position)
+        (self.tick, self.prop) == (other.tick, other.prop)
+            && are_near(self.position, other.position)
+            && is_small(self.turn_to(other))
+    }
+
+    /// How far it was turned to lie as `other` does, in degrees, about whatever axis. A rotation and its negative are
+    /// the same one.
+    fn turn_to(&self, other: &Self) -> f32 {
+        let dot = self.rotation.iter().zip(other.rotation).map(|(a, b)| a * b).sum::<f32>();
+        2.0 * dot.abs().clamp(0.0, 1.0).acos().to_degrees()
     }
 
     fn say(&self) -> String {
@@ -292,7 +321,13 @@ mod tests {
     }
 
     fn lay(tick: u32, prop: u32) -> Lay {
-        Lay { tick, prop, position: [-3.0, 0.4, 6.0] }
+        Lay { tick, prop, position: [-3.0, 0.4, 6.0], rotation: [0.0, 0.0, 0.0, 1.0] }
+    }
+
+    /// `degrees` about the vertical.
+    fn about_y(degrees: f32) -> [f32; 4] {
+        let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
+        [0.0, sin, 0.0, cos]
     }
 
     /// Two cues, and two people and two props for a second.
@@ -368,6 +403,14 @@ mod tests {
         differs(|new| new.lays[0].position[1] = f32::NAN, &["prop 0", "NaN"]);
         differs(|new| new.lays[0].prop = 3, &["was prop 0", "is prop 3"]);
         differs(|new| new.lays.truncate(1), &["was prop 7", "is no prop"]);
+        // One that has only rolled a little is the same, whichever of its two signs the rotation has.
+        assert_eq!(difference(|new| new.lays[1].rotation = about_y(-14.0)), None);
+        assert_eq!(difference(|new| new.lays[1].rotation = about_y(374.0)), None);
+        let on_the_spot =
+            "it was prop 7 at (-3.00, 0.40, 6.00), and is prop 7 at (-3.00, 0.40, 6.00), turned by";
+        differs(|new| new.lays[1].rotation = about_y(16.0), &[on_the_spot, "by 16 degrees"]);
+        differs(|new| new.lays[1].rotation = about_y(300.0), &[on_the_spot, "by 60 degrees"]);
+        differs(|new| new.lays[1].rotation[2] = f32::NAN, &[on_the_spot]);
         // At one tick, somebody elsewhere is said first.
         differs(
             |new| {
@@ -383,7 +426,7 @@ mod tests {
         let text = fight().to_text("of 1");
         assert_eq!(Fight::parse(&text, "of 1"), Some(fight()));
         assert_eq!(Fight::parse(&text, "of 2"), None);
-        assert_eq!(Fight::parse(&text.replace("fight 2", "fight 1"), "of 1"), None);
+        assert_eq!(Fight::parse(&text.replace("fight 3", "fight 2"), "of 1"), None);
         assert_eq!(Fight::parse(&text[..text.len() - 6], "of 1"), None, "cut short");
     }
 }

@@ -227,9 +227,10 @@ fn other_fight(
     let Some(old) = fight::kept(suite.out, name, run.recorded_tables, &run.file, recorded) else {
         return Ok(Some(format!(
             "its tables changed, and so did its checksums, and {} has no fight of it on the old ones to hold it to. \
-             Run the suite where it still passes, on the build from before the change, with the same output \
-             directory, and then this again",
-            suite.out.display()
+             Run the suite where it still passes, on the build from before the change (one whose kept fights \
+             begin with `{}`), with the same output directory, and then this again",
+            suite.out.display(),
+            fight::HEADER
         )));
     };
     let Some(difference) = old.first_difference(&run.fight) else { return Ok(None) };

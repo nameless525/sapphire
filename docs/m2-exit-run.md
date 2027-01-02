@@ -236,7 +236,7 @@ Each review should end with its session kept: Z2 asks for them, because a sessio
 
 ## A touch fight on a phone
 
-What follows was rehearsed on a headless Android emulator and an iOS simulator (I3, [m2-plan.md](m2-plan.md)). No phone has run it. Everything that needed a person's hands was played by real multi-touch events on the emulator, and the list at the end is what only a phone can show.
+What follows was rehearsed on a headless Android emulator and an iOS simulator (I3, [m2-plan.md](m2-plan.md)). No phone has run it. Everything that needed a person's hands was played by real multi-touch events on the emulator, and the list at the end is what only a phone can show. The commands are as they were run then: a phone refuses `--arena --fight` without `--party`, and a recording of `arena-fight`, since M6 C8 and until [C046](m7/designs/m7-m6-carryover.md#c046).
 
 ### Android
 

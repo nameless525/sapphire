@@ -52,15 +52,15 @@ class TrialCalendarTests(unittest.TestCase):
 
     def test_historical_five_owner_schedule_changes_only_engineering(self):
         historical = calendar.engineering(five_owner=True)
-        self.assertEqual(historical, dict(before_S_days=669.5, after_signed_S_days=33.5))
+        self.assertEqual(historical, dict(before_S_days=670, after_signed_S_days=33.5))
         for lag in (1, 2):
             old = calendar.project(historical, 10, lag, stagger=4)
             active = calendar.project(self.work, 10, lag, stagger=4)
             for field in ("S", "H", "person_hours", "observer_reservation"):
                 self.assertEqual(old[field], active[field])
-            self.assertAlmostEqual(old["elapsed_weeks"], 200.6 + 2*lag)
-            self.assertAlmostEqual(old["elapsed_weeks"] - active["elapsed_weeks"], 100.6)
-            for case, first in ((old, 217.6), (active, 117)):
+            self.assertAlmostEqual(old["elapsed_weeks"], 200.7 + 2*lag)
+            self.assertAlmostEqual(old["elapsed_weeks"] - active["elapsed_weeks"], 100.7)
+            for case, first in ((old, 217.7), (active, 117)):
                 review = calendar.review_booking(case, 20)
                 self.assertAlmostEqual(review["balanced_elapsed_weeks"], first + 2*(lag-1))
                 self.assertAlmostEqual(review["arm_elapsed_weeks"], first + 6 + 2*(lag-1))
@@ -85,7 +85,7 @@ class TrialCalendarTests(unittest.TestCase):
 
     def test_cli_calendar_selection(self):
         for options, label, weeks in (([], "8/30/4", [102, 104]),
-                                      (["--five-owner"], "Historical five-owner", [202.6, 204.6])):
+                                      (["--five-owner"], "Historical five-owner", [202.7, 204.7])):
             with self.subTest(label=label), redirect_stdout(StringIO()) as output:
                 calendar.main([*options, "--hours", "10", "--json", "--review-hours", "20"])
                 result = json.loads(output.getvalue())

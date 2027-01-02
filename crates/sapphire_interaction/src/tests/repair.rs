@@ -1,5 +1,7 @@
 //! What a push opens is closed again: as it sets in, while it lasts and as it ends, at any frame rate, and for nobody else.
 
+use sapphire_body::Body;
+
 use super::common::people::{apart, between};
 use super::pushes::{blow, is_same};
 use super::*;
@@ -9,19 +11,34 @@ use crate::leave::Pose;
 /// How far apart the two stand, in metres.
 const FAR: f32 = 0.55;
 
+/// The second's palm on a place of the first one's.
+fn palm(from: &str, to: &str) -> HoldContact {
+    HoldContact { kind: ContactKind::Touch, facing: true, ..grip((1, from), (0, to), 0) }
+}
+
 /// The second's palms on the first one's shoulders, which a heavy push opens by more than it may, and whoever else stands at
 /// `others` in the same group. Nobody gives way if there are no `responses`.
 fn holding(responses: u8, others: &[(f32, f32, f32)]) -> Stage {
-    let mut stage = Stage::new(&[&[(0.0, 0.0, 0.0), (0.0, FAR, PI)], others].concat());
-    stage.groups = Groups::new(7, Caps { responses, ..CAPS });
-    stage.together(&(0..stage.actors.len()).collect::<Vec<_>>());
-    stage.frame(TICK);
-    let palm =
-        |from, to| HoldContact { kind: ContactKind::Touch, facing: true, ..grip((1, from), (0, to), 0) };
-    let hold = stage.hold(&[palm("palm_r", "shoulder_top_l"), palm("palm_l", "shoulder_top_r")]);
+    let palms = [palm("palm_r", "shoulder_top_l"), palm("palm_l", "shoulder_top_r")];
+    let (mut stage, hold) = touching(responses, &palms, FAR, others);
     stage.frames(60);
     assert!(stage.is_held(hold));
     stage
+}
+
+/// Two who stand `far` from each other and have just been told to touch by `contacts`.
+fn touching(
+    responses: u8,
+    contacts: &[HoldContact],
+    far: f32,
+    others: &[(f32, f32, f32)],
+) -> (Stage, HoldKey) {
+    let mut stage = Stage::new(&[&[(0.0, 0.0, 0.0), (0.0, far, PI)], others].concat());
+    stage.groups = Groups::new(7, Caps { responses, ..CAPS });
+    stage.together(&(0..stage.actors.len()).collect::<Vec<_>>());
+    stage.frame(TICK);
+    let hold = stage.hold(contacts);
+    (stage, hold)
 }
 
 /// How the two are drawn, and how the push alone would have them.
@@ -166,4 +183,105 @@ fn whoever_leaves_takes_the_repair_along() {
             stage.frame(TICK);
         }
     }
+}
+
+/// Hands that may lie up to 5 cm from their place, and do by more than 1. In a recoil each stays where the answer has it on the
+/// other, and neither goes to its place nor lies wherever in those 5 cm the push takes it.
+#[test]
+fn a_hand_goes_back_to_where_the_answer_has_it() {
+    let palms = [palm("palm_r", "shoulder_top_l"), palm("palm_l", "shoulder_top_r")]
+        .map(|palm| HoldContact { slide: 0.05, ..palm });
+    for (struck, way) in (0..2).flat_map(|struck| (0..3).map(move |way| (struck, way))) {
+        let [mut stage, mut quiet] = [1, 0].map(|responses| {
+            let (mut stage, _) = touching(responses, &palms, FAR, &[]);
+            stage.frames(61);
+            stage
+        });
+        // Where a palm is from its place, by whoever has the place.
+        let lies = |stage: &Stage, palm: &HoldContact| {
+            let [(hand, on_hand), (held, place)] = [palm.from, palm.to].map(|(number, anchor)| {
+                let Actor { body, drawn, root, .. } = &stage.actors[number];
+                let anchor = body.anchor(anchor).expect("a standard anchor");
+                let segment = Body::in_model(drawn)[anchor.segment.index()];
+                (root.then(segment), Vec3::from_array(anchor.point))
+            });
+            held.inverse().point(hand.point(on_hand)) - place
+        };
+        assert!(palms.iter().any(|palm| lies(&quiet, palm).length() > 0.01), "or this shows less");
+        assert!(stage.groups.strike(who(struck), blow(2, way)));
+        for tick in 1..=60 {
+            stage.frame(TICK);
+            quiet.frame(TICK);
+            for palm in &palms {
+                let off = lies(&stage, palm).distance(lies(&quiet, palm));
+                assert!(off < 0.0015, "{struck} from {way}, tick {tick}: {off} m off");
+            }
+        }
+    }
+}
+
+/// While a hold comes in, over 105 ticks, the repair is laid on by as much as the hold weighs: all at once, somebody would go
+/// 8 mm farther in a tick than the push takes them. And where a mend finds a way that's 35 mm long, it goes only so far along it.
+#[test]
+fn a_repair_comes_in_with_the_hold() {
+    let palms = [palm("palm_r", "shoulder_top_l"), palm("palm_l", "shoulder_top_r")];
+    let chest = [palm("palm_r", "sternum")];
+    // How far apart they stand, after how many ticks one is hit, how much farther in a tick than with the push alone anybody may
+    // go, and how far from there they may be taken.
+    for (contacts, far, after, jumps, takes) in
+        [(&palms[..], FAR, 61, 0.005, 0.014), (&chest[..], 0.45, 80, 0.015, 0.02)]
+    {
+        let contacts: Vec<_> = contacts.iter().map(|palm| HoldContact { comes: 105, ..*palm }).collect();
+        let (mut jumped, mut taken) = (0.0_f32, 0.0_f32);
+        for (struck, way) in (0..2).flat_map(|struck| (0..3).map(move |way| (struck, way))) {
+            let (mut stage, _) = touching(1, &contacts, far, &[]);
+            stage.frames(after);
+            assert!(stage.groups.strike(who(struck), blow(2, way)));
+            let mut before = with_and_without(&mut stage);
+            for _ in 0..60 {
+                stage.frame(TICK);
+                let now = with_and_without(&mut stage);
+                for number in 0..2 {
+                    let [with, alone] = [0, 1].map(|of| apart(&now[of][number], &before[of][number]));
+                    jumped = jumped.max(with - alone);
+                    taken = taken.max(apart(&now[0][number], &now[1][number]));
+                }
+                before = now;
+            }
+        }
+        assert!(
+            jumped < jumps && (0.005..takes).contains(&taken),
+            "after {after}: {jumped} m, and {taken} m"
+        );
+    }
+}
+
+/// Somebody else begins to take hold of whoever is struck, in the middle of it. That hold weighs next to nothing, and the repair
+/// of the two who hold each other goes on all the same.
+#[test]
+fn a_repair_stays_when_somebody_else_takes_hold() {
+    let run = |takes: bool| {
+        let mut stage = holding(1, &[(0.0, -0.5, 0.0)]);
+        assert!(stage.groups.strike(who(0), blow(2, 0)));
+        stage.frames(3);
+        if takes {
+            stage.hold(&[HoldContact {
+                from: (2, named("palm_r")),
+                comes: 40,
+                ..palm("palm_r", "scapula_r")
+            }]);
+        }
+        let mut taken = Vec::new();
+        for _ in 0..6 {
+            stage.frame(TICK);
+            let [drawn, alone] = with_and_without(&mut stage);
+            taken.push(apart(&drawn[1], &alone[1]));
+        }
+        taken
+    };
+    let (two, three) = (run(false), run(true));
+    assert!(
+        two[0] > 0.01 && three.iter().zip(&two).all(|(three, two)| *three > 0.5 * two),
+        "{three:?} of {two:?}"
+    );
 }

@@ -12,11 +12,15 @@
 //! 2 mm, and all from 5 on. Setting in at a bound would be a jump of that bound, or something to remember, and this has nothing
 //! to keep from one frame to the next.
 //!
+//! **While a hold comes in or goes it's laid on by as much as the hold weighs.** At a part weight a contact may have two poses, and
+//! this would go from the one to the other in a tick. It's the contact that weighs most that counts: when a third one begins to
+//! take hold, the two who hold each other already go on as they were.
+//!
 //! **Nothing but what's drawn knows of it:** neither the push's own next tick nor the next answer.
 
 use sapphire_body::{Body, Offset, SegmentId};
 use sapphire_contact::{GroupClock, MemberKey};
-use sapphire_contact_solver::{Free, Member, Problem, solve};
+use sapphire_contact_solver::{Free, Goal, Member, Problem, Site, solve};
 
 use crate::counts::{SolveCounts, SolveFor};
 use crate::goals;
@@ -78,6 +82,8 @@ impl Group {
         let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
         goals::list([&self.before, self.contacts.rows()], share, &self.approaches, &figures, goals, asked);
         goals::as_they_are(&figures, goals);
+        let is_between = |goal: &&Goal| matches!(goal.ends, [Site::On { .. }, Site::On { .. }]);
+        let weighs = goals.iter().filter(is_between).map(|goal| goal.weight.share()).fold(0.0, f32::max);
 
         let mut members = [None; MemberKey::SLOTS];
         for (figure, seat) in figures.iter().zip(&self.seats) {
@@ -121,7 +127,7 @@ impl Group {
             *mended = Some(pose);
         }
         let [none, all] = NOTICED;
-        let part = ((farthest - none) / (all - none)).clamp(0.0, 1.0) * (off / WHOLE).min(1.0);
+        let part = ((farthest - none) / (all - none)).clamp(0.0, 1.0) * (off / WHOLE).min(1.0) * weighs;
         if part == 0.0 {
             return;
         }

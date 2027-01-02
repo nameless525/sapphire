@@ -97,6 +97,8 @@ pub mod garments;
 #[cfg(feature = "samples")]
 pub mod glass;
 mod grass_ring;
+#[cfg(feature = "dev")]
+pub mod hold_views;
 pub mod ik;
 #[cfg(feature = "samples")]
 pub mod layers;

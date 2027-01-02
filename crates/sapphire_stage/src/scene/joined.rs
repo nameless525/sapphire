@@ -19,7 +19,7 @@ use super::Scene;
 use crate::bodies::{Joins, assert_settled};
 
 pub use sapphire_contact::Source;
-pub use sapphire_interaction::{Ending, HoldEvent, HoldKey, HoldNews};
+pub use sapphire_interaction::{Ending, GroupCounts, HoldEvent, HoldKey, HoldNews, SolveCounts, SolveFor};
 
 pub use self::keeper::{HoldKeeper, WantedHold, Wish, Wishes};
 pub use super::book::{BookFault, HANDSHAKE, HoldBook, HoldBookError};
@@ -128,6 +128,27 @@ impl Scene {
     pub fn hold_events(&self) -> &[HoldEvent] {
         match &self.joined {
             Joined::Here(joins) => joins.groups().hold_events(),
+            Joined::None | Joined::InAFrame => &[],
+        }
+    }
+
+    /// What the last frame did for everybody who's in a hold, in numbers, with what was refused in the calls before it: this
+    /// frame's from [`SceneShow::posed`](crate::SceneShow::posed) on, as with [`Self::hold_events`]. All 0 while nobody is in
+    /// one, and while everybody is being posed. How deep a push has somebody in a wall
+    /// ([`GroupCounts::pushed_in_um`]) is measured in `dev` builds alone, and 0 in others.
+    #[must_use]
+    pub fn hold_counts(&self) -> GroupCounts {
+        match &self.joined {
+            Joined::Here(joins) => joins.counts(),
+            Joined::None | Joined::InAFrame => GroupCounts::default(),
+        }
+    }
+
+    /// Those who hold each other, as the last frame has them, and nobody while others are posed.
+    #[cfg(feature = "dev")]
+    pub(crate) fn groups(&self) -> &[sapphire_interaction::Group] {
+        match &self.joined {
+            Joined::Here(joins) => joins.groups().all(),
             Joined::None | Joined::InAFrame => &[],
         }
     }

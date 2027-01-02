@@ -16,6 +16,8 @@
 //!   of `judge`.
 //! - **What's drawn** of each member ([`Group::drawn`]), how fast that may change, and what somebody who leaves takes along
 //!   ([`Kept`]).
+//! - **What a frame did,** in numbers ([`GroupCounts`]), and where its contacts are drawn ([`Group::touches`]). It logs and
+//!   draws none of it.
 //!
 //! # Does not own
 //!
@@ -44,6 +46,7 @@
 //!                          5 show    each member's pose against their own root
 //!                          6 respond what blows add to that, for whoever isn't home from one
 //!              finish    Group::drawn to the joints
+//!              count     Groups::take_counts, if anybody reads them
 //!              close     who has let go leaves; events
 //! ```
 //!
@@ -157,6 +160,7 @@
 #![forbid(unsafe_code)]
 
 mod approach;
+mod counts;
 mod event;
 mod goals;
 mod group;
@@ -166,14 +170,17 @@ mod holds;
 mod judge;
 mod leave;
 mod push;
+mod touch;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
+pub use counts::{GroupCounts, SolveCounts, SolveFor};
 pub use event::{Ending, GroupEvent, HoldEvent, HoldNews, NoHold, What, Who, Why};
 pub use group::{Group, Whereabouts, Work};
 pub use groups::{Caps, GroupSize, Groups};
 pub use hold::{Hold, HoldContact, HoldFault, HoldKey};
 pub use leave::{Kept, Torn};
 pub use sapphire_contact_solver::{Obstacle, Solid};
+pub use touch::{Touch, TouchState};

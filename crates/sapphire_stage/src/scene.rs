@@ -4839,6 +4839,8 @@ impl Scene {
             demo.draw_in_frame();
         }
         show.draw_debug(self);
+        #[cfg(feature = "dev")]
+        crate::hold_views::draw(self);
         let now = self.ecs.world().resource::<WorldClock>().0.now().as_secs_f64();
         let mut extract = self.ecs.world_mut().resource_mut::<RenderExtract>();
         self.debug_draw.collect(now, &mut extract.packet_mut().debug);

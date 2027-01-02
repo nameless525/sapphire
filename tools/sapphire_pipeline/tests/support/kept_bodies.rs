@@ -1,12 +1,15 @@
-//! Bodies as text, with a pose each: no more of them than the contact solver reads. So a record of what it makes of
-//! them hangs on no clip, mesh or cook that changes later.
+//! Bodies as text, with a pose each: no more of them than the contact solver reads and what a push makes of them hangs on. So a
+//! record of either hangs on no clip, mesh or cook that changes later.
 //!
-//! A line is a word and its numbers, and `f32`s read back as the bits they were:
+//! A line is a word and its numbers, and `f32`s read back as the bits they were. Only how it rests is put together again from
+//! joints, which costs the last bits:
 //!
 //! | Line | Numbers |
 //! |---|---|
 //! | `body <name>` | what follows is this one's |
 //! | `segment <weight> <limit> …` | 19, by [`SegmentId`]. The limit by its kind, its fields in order. Seven more for one that has no joint: where it stays on its parent, the place and then the turn |
+//! | `weighs …` | 19: the mass, the three inertias and the turn of their axes, the middle of mass, then its strength: hertz and damping. Five more for one that's drawn to a place: the turn and how stiffly |
+//! | `rests …` | 19: each segment's frame in its parent's as the skeleton rests, the place and then the turn |
 //! | `capsule …` | 18, by [`ProxyId`]: both ends, both radii, how deep it gives |
 //! | `place <capsule> …` | 67, by [`AnchorId`]: the point, out of the skin, along it |
 //! | `stands …` | 19: each segment's frame in its parent's, the place and then the turn |
@@ -16,16 +19,13 @@ use std::str::SplitWhitespace;
 
 use sapphire_assets::AssetId;
 use sapphire_body::{
-    AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, Joints, Physique,
-    ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, SoftRegion, Span,
+    AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, JointRest, Joints,
+    Physique, ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, SoftRegion, Span,
 };
-use sapphire_math::{Quat, Transform};
+use sapphire_math::{Quat, Transform, Vec3};
 
 /// Each segment's frame in its parent's.
 pub type Pose = [Frame; SegmentId::COUNT];
-
-/// A mass for every segment. No solve reads it.
-const MASS: f32 = 3.0;
 
 pub fn write(text: &mut String, name: &str, body: &Body, stands: &Pose) {
     writeln!(text, "body {name}").unwrap();
@@ -54,6 +54,22 @@ pub fn write(text: &mut String, name: &str, body: &Body, stands: &Pose) {
                 line(start("wrist"), &[twist_axis, swing_axis, reference, swing, twist, &[*margin], &rides]);
             }
         }
+    }
+    for &id in SegmentId::ALL {
+        let Segment { mass, inertia, inertia_turn, com_offset, strength, rest, .. } = body.segment(id);
+        let strength = [strength.frequency_hz, strength.damping_ratio];
+        let rest = rest.map(|JointRest { turn: [x, y, z, w], stiffness }| [x, y, z, w, stiffness]);
+        line(
+            "weighs".into(),
+            &[&[*mass], inertia, inertia_turn, com_offset, &strength, rest.as_slice().as_flattened()],
+        );
+    }
+    let rest = body.rest();
+    for &id in SegmentId::ALL {
+        let own = rest[id.index()];
+        let Frame { translation, rotation } =
+            id.parent().map_or(own, |above| rest[above.index()].inverse().then(own));
+        line("rests".into(), &[&translation.to_array(), &rotation.to_array()]);
     }
     for &id in ProxyId::ALL {
         let BodyProxy { a, b, radius_a, radius_b, .. } = body.proxy(id);
@@ -105,27 +121,50 @@ fn body<'a>(next: &mut impl FnMut(&str) -> SplitWhitespace<'a>) -> (Body, Pose) 
             parents.push(above);
             SegmentBinding::Joint { joint, helpers: Span::default() }
         };
-        use SegmentId as S;
-        let is_leg = matches!(
-            id,
-            S::LeftThigh | S::RightThigh | S::LeftShin | S::RightShin | S::LeftFoot | S::RightFoot
-        );
         Segment {
             id,
             parent: id.parent(),
             binding,
             has_solved_translation: id == SegmentId::Pelvis,
-            strength: SegmentStrength { frequency_hz: if is_leg { 6.0 } else { 4.0 }, damping_ratio: 1.0 },
-            mass: MASS,
-            inertia: [0.02; 3],
-            inertia_turn: Quat::IDENTITY.to_array(),
+            strength: SegmentStrength { frequency_hz: 0.0, damping_ratio: 0.0 },
+            mass: 0.0,
+            inertia: [0.0; 3],
+            inertia_turn: [0.0; 4],
             com_offset: [0.0; 3],
             limit,
             rest: None,
             pose_weight,
         }
     });
-    let segments: Vec<_> = segments.collect();
+    let mut segments: Vec<_> = segments.collect();
+    for segment in &mut segments {
+        let mut line = next("weighs");
+        [segment.mass] = numbers(&mut line);
+        segment.inertia = numbers(&mut line);
+        segment.inertia_turn = numbers(&mut line);
+        segment.com_offset = numbers(&mut line);
+        let [frequency_hz, damping_ratio] = numbers(&mut line);
+        segment.strength = SegmentStrength { frequency_hz, damping_ratio };
+        segment.rest = line.clone().next().is_some().then(|| {
+            let (turn, [stiffness]) = (numbers(&mut line), numbers(&mut line));
+            JointRest { turn, stiffness }
+        });
+    }
+    // In the model first, as a joint may hang from another than its segment's parent.
+    let mut rests = [Frame::IDENTITY; SegmentId::COUNT];
+    for segment in &segments {
+        let own = frame(&mut next("rests"));
+        rests[segment.id.index()] = segment.parent.map_or(own, |above| rests[above.index()].then(own));
+    }
+    let moves = segments.iter().filter(|segment| matches!(segment.binding, SegmentBinding::Joint { .. }));
+    let moves: Vec<_> = moves.map(|segment| rests[segment.id.index()]).collect();
+    let rest = moves.iter().zip(&parents).map(|(own, above)| {
+        let Frame { translation, rotation } =
+            above.map_or(*own, |above| moves[usize::from(above)].inverse().then(*own));
+        Transform { translation, rotation, scale: Vec3::ONE }
+    });
+    let rest: Vec<_> = rest.collect();
+    let mass = segments.iter().map(|segment| segment.mass).sum();
     let mut soft = Vec::new();
     let proxies = ProxyId::ALL.iter().map(|&id| {
         let mut line = next("capsule");
@@ -163,11 +202,7 @@ fn body<'a>(next: &mut impl FnMut(&str) -> SplitWhitespace<'a>) -> (Body, Pose) 
         }
     });
     let anchors = anchors.collect();
-    let stands = SegmentId::ALL.iter().map(|_| {
-        let mut line = next("stands");
-        let translation = numbers::<3>(&mut line).into();
-        Frame { translation, rotation: Quat::from_array(numbers(&mut line)) }
-    });
+    let stands = SegmentId::ALL.iter().map(|_| frame(&mut next("stands")));
     let stands: Vec<_> = stands.collect();
     let rig = AssetId::from_bytes([7; 16]);
     let physique = Physique {
@@ -188,14 +223,17 @@ fn body<'a>(next: &mut impl FnMut(&str) -> SplitWhitespace<'a>) -> (Body, Pose) 
             thigh: 0.4,
             shin: 0.4,
             foot: 0.2,
-            mass: MASS * SegmentId::COUNT as f32,
+            mass,
         },
         ..Physique::none(rig)
     };
-    // How its skeleton rests is asked by no solve.
-    let rest = vec![Transform::IDENTITY; parents.len()];
     let body = Body::new(physique, rig, Joints { parents: &parents, rest: &rest }).unwrap().expect("a body");
     (body, stands.try_into().expect("a frame a segment"))
+}
+
+fn frame(line: &mut SplitWhitespace<'_>) -> Frame {
+    let translation = numbers::<3>(line).into();
+    Frame { translation, rotation: Quat::from_array(numbers(line)) }
 }
 
 fn numbers<const COUNT: usize>(line: &mut SplitWhitespace<'_>) -> [f32; COUNT] {

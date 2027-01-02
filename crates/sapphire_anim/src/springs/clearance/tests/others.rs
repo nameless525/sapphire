@@ -350,3 +350,25 @@ fn a_strand_goes_straight_out_of_somebody() {
     assert!(none > CLEAR, "the small turns leave it {none} in");
     assert!(solve(|held, free| Some(free * held.conjugate())) < 0.0002);
 }
+
+/// One that hangs clear of somebody, far off its route, stays there, though with its route's cost the place would lose to one that
+/// lies in them.
+#[test]
+fn a_strand_thats_clear_isnt_drawn_back_in_by_its_route() {
+    let along = Vec3::NEG_Y;
+    let route = Vec3::new(1.0, 0.0, 0.8);
+    let held =
+        Relief { direction: -route, rotation: Relief::rotation(along, Vec3::new(-1.0, 0.0, -0.8), 6.0) };
+    // Clear in the place it hangs in alone.
+    let deep = |rotation: Quat, _: Loses<'_>| {
+        Some(((degrees_between(rotation, held.rotation) * 0.004).clamp(0.0, 0.005), 0.0))
+    };
+    for bounded in [false, true] {
+        let solve = |way_out: Option<fn(Quat) -> Option<Quat>>| {
+            let since = Since::Ticks(2.0);
+            super::super::choose(held, since, along, 1.0, 1.0, Some(route), bounded, deep, way_out).rotation
+        };
+        assert!(deep(solve(None), None).expect("whole").0 > 0.004, "alone it follows its route");
+        assert!(deep(solve(Some(|_| None)), None).expect("whole").0 < CLEAR);
+    }
+}

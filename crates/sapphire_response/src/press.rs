@@ -48,7 +48,8 @@ pub(crate) const LEAST_RADIUS: f32 = 0.01;
 /// Two bodies that are nearer than this touch, in metres: the figure's solver leaves them some of it.
 const TOUCH: f32 = 0.002;
 
-/// An arm that has farther to go than this is caught on what it touches even if it doesn't have to go through it, in metres.
+/// An arm that has farther to go than this is caught on what it touches even if it doesn't have to go through it, unless that
+/// pushes it home, in metres.
 const FAR: f32 = 0.05;
 
 /// Pairs of a figure's parts.
@@ -293,6 +294,8 @@ mod tests {
         let place = |id| SEGMENTS.iter().position(|&it| it == id).expect("a part");
         let (arm, hand) = (place(SegmentId::LeftUpperArm), PARTS + place(SegmentId::RightHand));
         let trunk = place(SegmentId::Chest);
+        let are_arms = (0..PARTS).filter(|&part| upright(part, 0.0, [0.05; 2], 0.0).is_of_an_arm());
+        assert_eq!(are_arms.count(), 6, "two upper arms, two forearms and two hands");
         let goes = |on: usize, x: f32, lost: f32, way: Vec3| {
             let mut apart = Pairs::with_room(2);
             let skins = [upright(on, 0.0, [0.05; 2], lost), upright(hand, x, [0.03; 2], 0.0)];
@@ -336,6 +339,11 @@ mod tests {
             &mut apart,
         );
         assert!(apart.has(hand - PARTS, PARTS + trunk));
+        // And what pushes it home stays, too.
+        let mut apart = Pairs::with_room(2);
+        let way = Vec3::new(0.006, 0.0, 0.06);
+        let_home(&skins, 0.005, |part, _| if part < PARTS { way } else { Vec3::ZERO }, &mut apart);
+        assert_eq!(apart.iter().count(), 0);
     }
 
     #[test]

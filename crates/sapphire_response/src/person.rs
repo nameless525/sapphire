@@ -542,11 +542,11 @@ mod tests {
         let way = person.way_home(PELVIS, &turned, to.position + Vec3::X * 0.1);
         assert!((way - Vec3::new(-0.1, -0.1, 0.0)).length() < 1e-5, "{way}");
         // Nobody is on their way there while a blow still takes them.
-        for _ in 0..RECOIL {
+        for _ in 0..RECOIL + 1 {
             person.go_on(false, false);
             assert!(person.has_bodies() && !person.is_going_home());
         }
-        (0..2).for_each(|_| person.go_on(false, false));
+        person.go_on(false, false);
         assert!(person.is_going_home());
     }
 }

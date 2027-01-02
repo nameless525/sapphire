@@ -127,10 +127,24 @@ pub(crate) fn is_there(written: &io::Result<()>, file: &Path, new: &[u8]) -> boo
     written.is_ok() || fs::read(file).is_ok_and(|there| there == new)
 }
 
-/// Whether both are names of one file, by its length and its time. In doubt they aren't.
+/// Whether both are names of one file. In doubt they aren't.
 fn is_same(a: &Path, b: &Path) -> bool {
-    let stamp = |path| fs::symlink_metadata(path).and_then(|data| Ok((data.len(), data.modified()?)));
-    matches!((stamp(a), stamp(b)), (Ok(a), Ok(b)) if a == b)
+    let id = |path| fs::symlink_metadata(path).and_then(|data| file_id(&data));
+    matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// What a file has to itself: its volume and its number there.
+#[cfg(unix)]
+fn file_id(data: &fs::Metadata) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    Ok((data.dev(), data.ino()))
+}
+
+/// Its length and its time: std's file number for Windows isn't stable yet, and NTFS counts time in steps of 100 ns.
+#[cfg(not(unix))]
+fn file_id(data: &fs::Metadata) -> io::Result<(u64, std::time::SystemTime)> {
+    Ok((data.len(), data.modified()?))
 }
 
 fn copy_aside(file: &Path, aside: Aside) -> io::Result<PathBuf> {
@@ -415,6 +429,25 @@ mod tests {
             // No system reads a folder as a file.
             fs::remove_file(file)?;
             fs::create_dir(file)?;
+            Err(io::Error::other("injected"))
+        };
+        replace_unreadable(&file, &why, b"new", fails).expect_err("injected");
+        assert_eq!(newest(&dir).as_deref(), Some("old"));
+    }
+
+    /// The new file can have the old one's length and time, where a volume counts whole seconds. It isn't the old one.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_with_the_old_ones_length_and_time_isnt_taken_for_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TestDir::new("aside_same_stamp");
+        let (file, why) = unreadable(&dir);
+        let fails = |file: &Path, bytes: &[u8]| {
+            let time = fs::metadata(file)?.modified()?;
+            durable_replace(file, bytes)?;
+            File::options().write(true).open(file)?.set_modified(time)?;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o000))?;
             Err(io::Error::other("injected"))
         };
         replace_unreadable(&file, &why, b"new", fails).expect_err("injected");

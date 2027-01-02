@@ -1,24 +1,27 @@
 //! One group: who sits in it, its clock, and what a frame does to it. [`Group::solve`] is that frame, a call a step.
 //!
-//! **To come:** *what stands around* is one more argument of [`Group::solve`], handed on to the problem.
+//! **What stands around is told in the world's space** ([`Group::stand_among`]) and kept until it's told otherwise. A solve takes
+//! the group's origin from it. So an origin that moves asks for nothing new, and nobody who tells it has to know where
+//! that is.
 
 use std::sync::Arc;
 
-use sapphire_body::{Blow, Body, Frame, Offset, SegmentId};
+use sapphire_body::{AnchorId, Blow, Body, Frame, Offset, SegmentId};
 use sapphire_contact::{
     ContactEnd, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS, Draft, GroupClock,
     GroupKey, GroupTick, MemberKey, Row,
 };
 use sapphire_contact_solver::{
-    Free, Goal, Member, Problem, Report, Room, Scratch, Solution, Start, check_target, solve,
+    Free, Goal, Member, Obstacle, Problem, Report, Room, Scratch, Solid, Solution, Start, check_target, solve,
 };
 use sapphire_math::Vec3;
 
 use crate::approach::{Approaches, ramp_ticks};
+use crate::counts::{GroupCounts, SolveCounts, SolveFor};
 use crate::event::{GroupEvent, HoldEvent, What, Who, Why};
 use crate::goals::{self, Asked, Figure, Figures, names};
 use crate::groups::GroupSize;
-use crate::holds::{Asks, Holds, Present};
+use crate::holds::{Asks, Holds, Present, without_room};
 use crate::judge::{Answer, Finding, Notes, Patience, Tries};
 use crate::leave::{Pose, Torn};
 use crate::push::Pushes;
@@ -37,6 +40,9 @@ pub(crate) const ELSEWHERE: f32 = 0.10;
 /// The most iterations a solve has, for any number of members. Whoever has just come in begins at their clip. With four, a
 /// hand that could reach a neighbour's shoulder from there stops so far short that the hold is let go as open.
 pub(crate) const STEPS: u8 = 8;
+/// How far anything may be from the group's origin along an axis for a solve to read it, in metres. It's the solver's own
+/// limit, and it refuses a whole problem for one place past it.
+pub(crate) const FARTHEST: f32 = 256.0;
 /// The most time a frame may owe, in subticks.
 pub(crate) const MOST_SPAN: u64 = GroupClock::MAX_OWED as u64 * GroupClock::SUBTICKS as u64;
 /// How much farther than its pace an answer may be from what's drawn and still be drawn as it is: the solver adds up its
@@ -47,7 +53,8 @@ const NEARLY: f32 = 1.02;
 /// hand go home at some 25 mm a tick, and from farther away faster.
 pub(crate) const LONGEST_GHOST: u16 = 18;
 
-/// The memory that solving takes, one a job. Groups may take turns in it: it holds nothing from one solve to the next.
+/// The memory that solving takes, one a job. Groups may take turns in it: it holds nothing from one solve to the next but what
+/// it counts.
 #[derive(Debug)]
 pub struct Work {
     pub(crate) scratch: Scratch,
@@ -62,6 +69,10 @@ pub struct Work {
     /// What a frame's ticks ask for, and what one of them makes of it.
     asks: Asks,
     draft: Draft,
+    /// What was done in it since [`crate::Groups::take_counts`] took this last. No solve reads it.
+    pub(crate) counts: GroupCounts,
+    /// Whether it's measured how deep a push has anybody in what stands around.
+    pub(crate) measures_depth: bool,
 }
 
 impl Work {
@@ -82,7 +93,15 @@ impl Work {
             asked: Vec::with_capacity(ContactSet::MAX_ROWS * 2),
             asks: Asks::new(),
             draft: Draft::new(),
+            counts: GroupCounts::default(),
+            measures_depth: false,
         }
+    }
+
+    /// From here on it's measured how deep a push has anybody in what stands around ([`GroupCounts::pushed_in_um`]), which costs
+    /// about a seventh of each of its ticks. So it's for a view, a test or a bench, and nobody else asks.
+    pub fn measure_depth(&mut self) {
+        self.measures_depth = true;
     }
 }
 
@@ -230,6 +249,10 @@ pub struct Group {
     /// How far the group's clock is to move this frame, in subticks, and how far the world's did.
     pub(crate) span: u64,
     world: u64,
+    /// What stands around, in the world's space.
+    around: Vec<Obstacle>,
+    /// Whether that's new since the last solve.
+    is_around_new: bool,
     /// Whether anybody gave a pose this frame, moved, or had time go by.
     pub(crate) has_news: bool,
     /// Whether a solve could come out otherwise than the last one did, or has something to count.
@@ -259,6 +282,7 @@ struct Solved {
     /// The places of those who were tried, a bit each.
     tried: u8,
     lanes: Lanes,
+    counts: SolveCounts,
 }
 
 impl Solved {
@@ -274,6 +298,44 @@ impl Solved {
     }
 }
 
+/// Where somebody in a group is, in the world.
+#[derive(Clone, Copy, Debug)]
+pub struct Whereabouts<'a> {
+    pub pelvis: Vec3,
+    /// Their root, which their soles are level with.
+    pub stands: Vec3,
+    pub body: &'a Body,
+    pose: &'a Pose,
+}
+
+impl Whereabouts<'_> {
+    /// How high the top of their head is when they sit up: as far over their pelvis as it's from there in the pose they gave. So
+    /// it's the same for whoever bends over or lies down.
+    #[must_use]
+    pub fn sits_up_to(&self) -> f32 {
+        let crown = AnchorId::named("crown").and_then(|crown| self.body.anchor(crown));
+        let from_pelvis = crown.map_or(Vec3::ZERO, |crown| {
+            let (mut point, mut segment) = (crown.point.into(), crown.segment);
+            while let Some(parent) = segment.parent() {
+                point = self.pose[segment.index()].point(point);
+                segment = parent;
+            }
+            point
+        });
+        self.pelvis.y + from_pelvis.length()
+    }
+}
+
+/// Whether a solve could read it if it were near.
+fn is_readable(Obstacle { shape, at, .. }: &Obstacle) -> bool {
+    let size = match *shape {
+        Solid::Capsule { half, radius } => Vec3::new(half, radius, 0.0),
+        Solid::Box { half } => half,
+    };
+    let is_sized = size.cmpge(Vec3::ZERO).all() && size.max_element() <= FARTHEST;
+    is_sized && at.translation.is_finite() && at.rotation.is_normalized()
+}
+
 /// Which of the solve's members each place is.
 pub(crate) type Lanes = [Option<u8>; MemberKey::SLOTS];
 
@@ -283,7 +345,7 @@ impl Group {
     /// they stay as they are nothing else does. While somebody who was struck isn't home their bodies run, by the world's
     /// clock if no member's moves. A second call in a frame has no time left to go by, and changes nothing.
     pub fn solve(&mut self, work: &mut Work) {
-        let has_news = std::mem::take(&mut self.has_news);
+        let has_news = std::mem::take(&mut self.has_news) || self.is_around_new;
         let Some(pushes) = &mut self.pushes else {
             if has_news {
                 self.answer(work);
@@ -301,7 +363,7 @@ impl Group {
         }
         let moved = origin - self.origin.unwrap_or_default();
         was.iter_mut().flatten().for_each(|pose| pose[0].translation += moved);
-        self.respond(&was, span);
+        self.respond(&was, span, work);
     }
 
     /// Steps 1 to 5: how everybody would be drawn if nobody were struck.
@@ -309,10 +371,12 @@ impl Group {
         if !self.living().any(|seat| seat.given != Given::Never) {
             return;
         }
-        // Where somebody moves and nobody's clock does, the hands on them still have to follow.
+        // Where somebody moves and nobody's clock does, the hands on them still have to follow. So has everybody who's in the
+        // way of what moves around them.
         let is_moved =
             |seat: &Seat| seat.given == Given::Now || !is_same(&seat.given_clip.root, &seat.target.root);
-        let moves_out_of_time = self.span == 0 && self.living().any(is_moved);
+        let is_around_new = std::mem::take(&mut self.is_around_new);
+        let moves_out_of_time = self.span == 0 && (is_around_new || self.living().any(is_moved));
         let span = if moves_out_of_time { GroupClock::SUBTICKS.into() } else { self.span.min(MOST_SPAN) };
         let ticks = span as f32 / GroupClock::SUBTICKS as f32;
         let lost = self.place(work);
@@ -325,10 +389,12 @@ impl Group {
         let tried = self.tries.pick(self.clock.tick(), waiting);
         let mut solved = self.pose_all(work, tried, ticks);
         if solved.is_bad_for(tried) {
+            work.counts.solved(SolveFor::BadTry, &solved.counts);
             // The others were moved for those who don't come in, so nothing of that is shown.
             self.wait(work, tried);
             solved = self.pose_all(work, 0, ticks);
         }
+        work.counts.solved(SolveFor::Answer, &solved.counts);
         // Whatever comes from here on is for the next solve.
         self.is_stale = false;
         self.judge(work, &solved);
@@ -429,6 +495,7 @@ impl Group {
         }
         let Ok(interval) = self.clock.advance(&[span.min(MOST_SPAN)]) else { return };
         let ticks = interval.ticks().len() as u64;
+        work.counts.ticks += ticks as u32;
         for seat in self.seats.iter_mut().flatten() {
             if !seat.is_judged {
                 seat.astray.pause(ticks);
@@ -457,7 +524,7 @@ impl Group {
     /// One tick's contacts. What some hold can't do without may be out of its reach or another's. Then that hold has none,
     /// and the tick is decided anew.
     fn tick(&mut self, work: &mut Work, tick: GroupTick) {
-        let Work { poses, segments, asks, draft, .. } = work;
+        let Work { poses, segments, asks, draft, counts, .. } = work;
         let Self { key, contacts, before, holds, notes, events, news, seats, is_stale, .. } = self;
         let number = tick.number();
         let mut say = |what| events.push(GroupEvent { group: *key, tick: number, what });
@@ -469,9 +536,11 @@ impl Group {
             // The clock is the group's, no hold's contact is mandatory, and each source has room for all that it asks for.
             let proposal =
                 contacts.propose(tick, &asks.batch(), draft).expect("a batch that can't be refused");
-            if holds.take_back(proposal.left_out(), asks) {
+            if let Some(had_no_room) = holds.take_back(proposal.left_out(), asks) {
+                counts.contacts_without_room += had_no_room;
                 continue;
             }
+            counts.contacts_without_room += without_room(proposal.left_out(), |_| true);
             for former in before.iter().filter(|row| !has_let_go(row)) {
                 let ended = former.key();
                 if proposal.rows().iter().any(|row| row.key() == ended && !has_let_go(row)) {
@@ -523,17 +592,21 @@ impl Group {
             });
         }
         let count = members.iter().flatten().count();
+        let (around, obstacles) = self.around_origin();
         let lanes = figures.map(|figure| figure.map(|figure| figure.lane));
+        let mut counts = SolveCounts::default();
         let report = members[0].map(|first| {
             let members = members.map(|member| member.unwrap_or(first));
             let problem = Problem {
                 members: &members[..count],
                 goals,
-                obstacles: &[],
+                obstacles: &around[..obstacles],
                 keep_out: true,
                 iterations: STEPS,
             };
-            solve(&problem, scratch, solution)
+            let report = solve(&problem, scratch, solution);
+            counts = SolveCounts::of(&problem, &report);
+            report
         });
         let is_settled = matches!(report, None | Some(Ok(Report { settled: true, .. })));
         let answers = lanes.map(|lane| {
@@ -543,11 +616,28 @@ impl Group {
         let stopped = report.and_then(Result::ok).map_or(0, |report| report.held_back);
         let is_stopped = |lane: &Option<u8>| lane.is_some_and(|lane| stopped >> lane & 1 != 0);
         let held_back = lanes.iter().rev().fold(0, |places, lane| places << 1 | u8::from(is_stopped(lane)));
-        let solved = Solved { answers, is_settled, held_back, tried, lanes };
+        let solved = Solved { answers, is_settled, held_back, tried, lanes, counts };
         if let Some(Ok(report)) = report {
             self.keep_starts(scratch, &lanes, [report.crossing, report.gave_up], solved.is_bad_for(tried));
         }
         solved
+    }
+
+    /// What stands around in the group's own frame, and how much of it there is. What a solve couldn't read isn't in it, or one
+    /// box would leave everybody without a pose.
+    pub(crate) fn around_origin(&self) -> ([Obstacle; GroupSize::MOST_AROUND], usize) {
+        const NOTHING: Obstacle =
+            Obstacle { shape: Solid::Capsule { half: 0.0, radius: 0.0 }, at: Frame::IDENTITY, key: 0 };
+        let origin = self.origin.unwrap_or_default();
+        let (mut around, mut count) = ([NOTHING; GroupSize::MOST_AROUND], 0);
+        for obstacle in &self.around {
+            let at = Frame { translation: obstacle.at.translation - origin, ..obstacle.at };
+            if at.translation.abs().max_element() <= FARTHEST {
+                around[count] = Obstacle { at, ..*obstacle };
+                count += 1;
+            }
+        }
+        (around, count)
     }
 
     /// Takes out where the next solve goes on from. `crossing` has whose limbs may have gone through somebody in this one, a
@@ -883,6 +973,40 @@ impl Group {
         self.span = self.span.max(span);
     }
 
+    /// Says what stands in everybody's way, in the world's space: scenery and heavy props, of which the first
+    /// [`GroupSize::MOST_AROUND`] are taken. It holds until it's told otherwise, so it's only to be told when it has changed. What's
+    /// the same to the bit, in the same order, changes nothing, and anything else has the next [`Self::solve`] pose
+    /// everybody again, however still they stand. A group is made with nothing around it.
+    ///
+    /// Bodies keep out of it as they do of each other. What a hold lays on one, and a sole that stands on it, joins it. Each
+    /// has a key of its own, which stays its own from frame to frame.
+    pub fn stand_among(&mut self, around: &[Obstacle]) {
+        let around = around.iter().filter(|obstacle| is_readable(obstacle)).take(GroupSize::MOST_AROUND);
+        if !around.clone().eq(&self.around) {
+            self.around.clear();
+            self.around.extend(around);
+            (self.is_around_new, self.is_stale) = (true, true);
+        }
+    }
+
+    /// What [`Self::stand_among`] was told last.
+    #[must_use]
+    pub fn around(&self) -> &[Obstacle] {
+        &self.around
+    }
+
+    /// Where everybody is who's in the group, told for this frame or before: their pelvis in the world, where they stand, and
+    /// their body. Whoever never gave a pose isn't among them, and neither is one that nobody can read.
+    pub fn whereabouts(&self) -> impl Iterator<Item = Whereabouts<'_>> {
+        let given = self.living().filter(|seat| seat.given != Given::Never);
+        given.filter_map(|seat| {
+            let Clip { root, pose, .. } = &seat.given_clip;
+            let pelvis = root.then(pose[0]).translation;
+            let can_tell = pelvis.is_finite() && root.translation.is_finite();
+            can_tell.then_some(Whereabouts { pelvis, stands: root.translation, body: &seat.body, pose })
+        })
+    }
+
     /// A member's segments as they're to be drawn, against the root it gave last. A group at rest still has them, and
     /// [`Self::is_drawn_anew`] says whether they're this frame's. None for whoever has never given a pose, and for whoever is
     /// out.
@@ -917,6 +1041,8 @@ impl Group {
             origin: None,
             span: 0,
             world: 0,
+            around: Vec::with_capacity(GroupSize::MOST_AROUND),
+            is_around_new: false,
             has_news: false,
             is_stale: true,
             is_drawn_anew: false,
@@ -937,6 +1063,22 @@ impl Group {
             if seat.given == Given::Now {
                 seat.given = Given::Before;
             }
+        }
+    }
+
+    /// What there is of it as a frame ends, at rest too. What was done for it is 0 here: its solves are counted with those of
+    /// all others ([`Groups::take_counts`](crate::Groups::take_counts)).
+    #[must_use]
+    pub fn counts(&self) -> GroupCounts {
+        let (_, obstacles) = self.around_origin();
+        GroupCounts {
+            groups: 1,
+            members: self.living().count() as u32,
+            holds: self.holds.len() as u32,
+            responses: u32::from(self.pushes.is_some()),
+            obstacles: obstacles as u32,
+            obstacles_left_out: (self.around.len() - obstacles) as u32,
+            ..GroupCounts::default()
         }
     }
 

@@ -6,6 +6,7 @@ mod support;
 
 use std::alloc::System;
 use std::cell::Cell;
+use std::f32::consts::PI;
 
 use sapphire_core::Name;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -16,10 +17,10 @@ use sapphire_gameplay::replay::{
 };
 use sapphire_gameplay::zone::zone_statics;
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, ActorTransform, Buttons, CharacterController, CharacterWorld,
-    CombatSet, ControllerProfile, Faction, HitQuery, HurtboxId, INTENT_RING_LEN, MAX_HIT_RECORDS, OwnerStep,
-    PropDesc, SceneryFloor, SimConfig, Simulation, TickActions, TraversalMode, VolumeSweep, WarpTarget,
-    ZoneCast, remove_hurtboxes,
+    ActorActions, ActorId, ActorRequests, ActorSpawn, ActorTable, ActorTransform, Buttons,
+    CharacterController, CharacterWorld, CombatSet, ControllerProfile, Faction, HitQuery, HurtboxId,
+    INTENT_RING_LEN, MAX_HIT_RECORDS, OwnerStep, PropDesc, SceneryFloor, SimConfig, Simulation, TickActions,
+    TraversalMode, VolumeSweep, WarpTarget, ZoneCast, remove_hurtboxes,
 };
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{BakedPath, MoveSet, MoveSetDocument, PathSample};
@@ -130,6 +131,62 @@ fn a_moves_cinematic_does_not_allocate_from_the_first_tick() {
 
     assert_eq!(counts.allocations, 0, "a move's cinematic allocated {} times", counts.allocations);
     assert_eq!((sim.timelines_played(), sim.cinematics_refused()), (2, 0));
+}
+
+/// Everyone in a full pool has hold of somebody (M7 I6), each grab begun, ended and begun again between steps, and two
+/// fighters' ended inside one: by a defeat, and by a despawn that a system asks for.
+#[test]
+fn grabs_do_not_allocate() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut document = MoveSetDocument::parse(SLICE).expect("parses");
+    document.fighter.as_mut().expect("it fights").health = 1;
+    let mut sim = Simulation::new(SimConfig { max_actors: 6, ..SimConfig::default() });
+    let moves = Some(sim.add_move_set(document.compile().expect("compiles")));
+    // The first two in reach of each other, and the rest of nobody.
+    let places = [(0.0, 0.0), (1.0, PI), (50.0, 0.0), (60.0, 0.0), (70.0, 0.0), (80.0, 0.0)];
+    let actors = places.map(|(z, yaw)| {
+        let position = Vec3::Z * z;
+        sim.spawn(ActorSpawn { position, yaw, moves, ..ActorSpawn::default() }).expect("room")
+    });
+    let goes = actors[2];
+    sim.add_combat_system(
+        CombatSet::Commands,
+        move |mut requests: ResMut<'_, ActorRequests>,
+              table: Res<'_, ActorTable>,
+              clock: Res<'_, WorldClock>| {
+            if clock.0.ticks() == 40 {
+                requests.despawn(goes, &table);
+            }
+        },
+    );
+    let blow = press(actors[0], Buttons::LIGHT);
+    let by = Name::new("seize");
+
+    // So that whichever of the two grabs that somebody is in were left over, its holder would be there to show it.
+    let round = || (0..6).map(|index| (actors[index], actors[(index + 4) % 6]));
+    let ((), counts) = alloc::count_in_scope(|| {
+        for _ in 0..2 {
+            for (holder, whom) in round() {
+                sim.release(holder);
+                assert!(sim.seize(holder, whom, by));
+            }
+        }
+        sim.step(&blow);
+        for _ in 0..60 {
+            sim.step(&TickActions::NEUTRAL);
+        }
+    });
+
+    let fell = actors[1];
+    assert!(sim.actor(fell).expect("there").fighter.is_defeated() && sim.actor(goes).is_none());
+    let held: Vec<_> = sim.actors().filter_map(|actor| Some((actor.id, actor.seizes?.whom))).collect();
+    let others: Vec<_> = round()
+        .filter(|&(holder, whom)| ![fell, goes].iter().any(|&end| holder == end || whom == end))
+        .collect();
+    assert_eq!((held.len(), held), (2, others), "each of the two was in two grabs of the six");
+    assert_eq!(counts.allocations, 0, "grabs allocated {} times", counts.allocations);
 }
 
 /// 64 props, kicked, pushed, swung at and falling out of the world, among eight characters (M7 D3b).

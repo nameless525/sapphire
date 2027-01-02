@@ -27,6 +27,11 @@ const WORLDS: MayHaveOne = &[
 const GROUNDS: MayHaveOne = &[
     ("crates/sapphire_stage/src/scene.rs", 2, "owns it, and borrows it whole to change it"),
     ("crates/sapphire_stage/src/bodies/list.rs", 2, "a frame's list, to which the scene lends it"),
+    (
+        "crates/sapphire_stage/src/bodies/joined/around/tests.rs",
+        1,
+        "tests, whose groups stand on it with no scene",
+    ),
     ("game/game_combat/src/arena.rs", 1, "a test's, for actors presented with no scene"),
 ];
 

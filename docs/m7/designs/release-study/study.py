@@ -144,7 +144,7 @@ def timing(data, plan, rates, lag, machines=24, throughput=1, ballot_minutes=3,
 
 
 def comparison(delivery, legacy):
-    """Hold 32 package splits and all checks fixed, vary only content lag and paired seats."""
+    """Hold the active package splits and all checks fixed, vary only content lag and paired seats."""
     study = model.Study(51)
     options = []
     for seats in (model.LEGACY_PAIRS, (6,7,7,2,4), (6,8,7,1,4)):
@@ -165,7 +165,7 @@ def build():
     report = reviews.report(tuple(range(1,27)), (20,25,28,30,35))
     work = report["engineering_days"]
     delivery = m7_delivery.build()
-    require(work == dict(before_S_days=180.5, after_signed_S_days=25.5)
+    require(work == dict(before_S_days=174.5, after_signed_S_days=25.5)
             and report["review_person_hours"] == 1012, "rebase study")
     calendars = {model.CONTENT_DAYS: work}
     for days, seats in model.FALLBACK_PAIRS.items():

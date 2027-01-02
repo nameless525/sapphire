@@ -23,13 +23,14 @@ DEVELOPMENT = {"Zone": 33, "Enemy": 2, "Foliage": 8, "Material": 20, "Mesh": 19,
 NEW_NAMES = (
     "AmbientField ObjectArchetype AuthoredDocument BiomeSpec MacroStamp ProgressionSpec DiscourseRules "
     "StoryletDeck MorphologySpec ModManifest UiTheme CartographyTile SecondLifeCatalog CultureSpec "
-    "ClinicalSpec QuestDef LootTable ContraptionBp SignedUgc Physique InteractProfile "
+    "ClinicalSpec QuestDef LootTable ContraptionBp SignedUgc Physique "
     "SoftProp PropColliders Destructible SoftTissueTet InteriorCell HeightPatch TacticalPolicy "
     "CharacterDna WorldTopology EpisodicRag RetargetMap BoneSdfAtlas PrefabCompiled"
 ).split()
-# A number that was given out and isn't used any more. It stays free, so that the kinds after it keep theirs.
-# 85 was for a scene of several people, which is a timeline now.
-FREE = {85}
+# Numbers that were given out and aren't used any more. They stay free, so that the kinds after them keep theirs.
+# 84 was for a document beside a prop's, which has its seats and holds itself now. 85 was for a scene of several
+# people, which is a timeline now.
+FREE = {84, 85}
 NEW_VERSIONS = {73: "2", 82: "2", 88: "2", 92: "3.1", 95: "2"}
 
 # Architecture and D25 list named descriptors. Physique has a separate

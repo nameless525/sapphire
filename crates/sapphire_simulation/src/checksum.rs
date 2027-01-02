@@ -25,6 +25,7 @@ use crate::dialogue::DialogueLibrary;
 use crate::encounter::SimZone;
 use crate::faction::Faction;
 use crate::flags::Flags;
+use crate::grabs::Grabs;
 use crate::hits::HitQuery;
 use crate::intents::IntentRing;
 use crate::movement::ActorTransform;
@@ -46,8 +47,9 @@ use crate::zone::ZoneShelf;
 /// 8: M2 G7's party, which writes nothing without one. M3 P2's paths write nothing without a navmesh
 /// either, and none of what's recorded before them has one, so they left this where it was. So with M3
 /// L2's scripts, which write nothing in a world with no [`ScriptWorld`], and Q2's flags, which write
-/// nothing until one is set. 9: M3 S3b, a brain's `on`, `encounter` and `mind` each written in full, with a
-/// presence byte for the encounter (Z3c). 10: M6 A14, a controller's traversal mode, written in every state,
+/// nothing until one is set, and M7 I6's grabs, which write nothing while nobody has hold of anybody.
+/// 9: M3 S3b, a brain's `on`, `encounter` and `mind` each written in full, with a presence byte for the
+/// encounter (Z3c). 10: M6 A14, a controller's traversal mode, written in every state,
 /// with every recorded replay re-recorded in the same change. In this layout, a phase cue's times
 /// are those of the impact that triggered it. Its presentation times are derived from the target's
 /// clock and running move at resolution, both already written on that actor.
@@ -607,6 +609,7 @@ pub(crate) fn legacy_state(world: &World) -> StateHasher {
     if !flags.is_empty() {
         flags.write_canonical(&mut hasher);
     }
+    world.resource::<Grabs>().write_canonical(&mut hasher);
     hasher
 }
 
@@ -692,6 +695,7 @@ mod sensitivity_tests {
     use super::*;
     use crate::actions::{ActorActions, Buttons, Stick, TickActions};
     use crate::actors::{ActorId, ActorSpawn};
+    use crate::grabs::Seizes;
     use crate::moves::{ActiveHurtbox, OpenCounter};
     use crate::simulation::{SimConfig, Simulation};
 
@@ -979,6 +983,47 @@ mod sensitivity_tests {
         sim.give_soft_lock(swinging);
         assert_ne!(sim.checksum(), before);
         flips::<SoftLock>(&mut sim, swinging, "who it has", |lock| lock.target = ActorId::from_raw(99));
+    }
+
+    /// A grab writes nothing until there is one, then who holds, whom, since when and by what; and the grabs of one tick
+    /// are the same state in whatever order they began.
+    #[test]
+    fn a_grab_is_in_the_checksum_while_there_is_one() {
+        let (mut sim, swinging, dodging) = world();
+        let third = sim.spawn(ActorSpawn::default()).unwrap();
+        let without = sim.checksum();
+        let seizes = Seizes { whom: dodging, since: sim.tick(), by: Name::new("seize") };
+        let with = |sim: &mut Simulation, grabs: &[(ActorId, Seizes)]| {
+            sim.ecs_mut().world_mut().resource_scope(|world, mut held: Mut<'_, Grabs>| {
+                held.clear();
+                let there = (world.resource::<ActorTable>(), world.resource::<Party>());
+                for &(holder, seizes) in grabs {
+                    assert!(held.begin(holder, seizes, there, |entity| world.get(entity)));
+                }
+            });
+            sim.checksum()
+        };
+        let one = with(&mut sim, &[(swinging, seizes)]);
+        let back = (third, Seizes { whom: swinging, ..seizes });
+        let states = [
+            ("nobody's", without),
+            ("one", one),
+            ("another holder's", with(&mut sim, &[(third, seizes)])),
+            ("of another", with(&mut sim, &[(swinging, Seizes { whom: third, ..seizes })])),
+            (
+                "since another tick",
+                with(&mut sim, &[(swinging, Seizes { since: seizes.since + 1, ..seizes })]),
+            ),
+            ("by another move", with(&mut sim, &[(swinging, Seizes { by: Name::new("x"), ..seizes })])),
+            ("a second", with(&mut sim, &[(swinging, seizes), back])),
+        ];
+        for (index, (what, sum)) in states.iter().enumerate() {
+            for (other, other_sum) in &states[index + 1..] {
+                assert_ne!(sum, other_sum, "{what} and {other}");
+            }
+        }
+        assert_eq!(with(&mut sim, &[back, (swinging, seizes)]), states[6].1, "the other way round");
+        assert_eq!(with(&mut sim, &[]), without, "and nothing's left of them");
     }
 
     /// Being on, the encounter that spawned it and which brain it fights with are written each in full, so no

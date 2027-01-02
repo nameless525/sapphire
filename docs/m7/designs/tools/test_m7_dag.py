@@ -137,7 +137,7 @@ class DeliveryGraphTests(unittest.TestCase):
         self.assertIn("D3", self.packages["I9"]["requires"])
         self.assertEqual({"D4", "D5", "D6", "D7"}, set(self.gates["D2"]["consumers"]))
         for key, inputs in {
-            "I2": {"I0"}, "R1": {"R0"}, "FM5": {"FM4.delivery_manifest"},
+            "I2": {"I0"}, "R1": {"I5"}, "R3.mobile": {"R0"}, "I19": {"R4"}, "L13": {"R4"}, "O16": {"R4"}, "FM5": {"FM4.delivery_manifest"},
             "UX5": {"FM5"}, "ED3": {"UX5", "L22"}, "ED5": {"ED3"},
             "WK0.contracts": {"SO6.legality_schema", "ED3.schema", "D3", "FM4.delivery_manifest"},
             "WK0": {"ED3", "WS1", "FM5"}, "IM5.morph_schema": {"WK0.contracts"},
@@ -507,7 +507,8 @@ class DeliveryGraphTests(unittest.TestCase):
 
     def test_inherited_input_reaches_only_dependent_interfaces(self):
         mobile = m7.impact_report(["A8"], self.edges, self.packages, self.scenarios, self.exits)
-        self.assertEqual(mobile["roots"], ["AN5", "R3", "R3.mobile"])
+        self.assertEqual(mobile["roots"], ["AN5", "R3"])
+        # The early part of R3 doesn't need it, and it's looked at again with R3 all the same.
         self.assertEqual(mobile["retest_producers_first"][:4], ["R3.mobile", "I20.capture", "I11", "A.receipt"])
         self.assertTrue(mobile["protected_foundation"])
         self.assertIn("A", mobile["scenario_phases"]["S14"])
@@ -870,7 +871,7 @@ class DeliveryGraphTests(unittest.TestCase):
                                  ("BT1", "IS4"), ("PR4", "FD1"),
                                  ("BS4", "CR0"), ("BS4", "M5"), ("BS5", "CR0"),
                                  ("L22", "L6"), ("L18", "L22.bands"), ("O15", "L6"),
-                                 ("O15", "L22.bands"), ("I18", "R1"), ("VX2", "FM1"), ("FD4", "M2"), ("FD4", "VX2"),
+                                 ("O15", "L22.bands"), ("I18", "D5"), ("I19", "I18"), ("VX2", "FM1"), ("FD4", "M2"), ("FD4", "VX2"),
                                  ("CG3", "WL2.crowd_flow_api"), ("ST5", "CC3"), ("UX8", "CG4"),
                                  ("UX8", "BI3"), ("BI9", "ED3.schema"),
                                  ("CB1", "BI6.sim_weather"), ("CB1", "M2"), ("CB1", "FD2"),
@@ -945,9 +946,12 @@ class DeliveryGraphTests(unittest.TestCase):
         self.assertEqual(set(checks["B1"]), {"S12", "S15", "S16"})
         self.assertTrue(set(checks["B1"]) <= set(checks["B2"]))
         modified = {key: dict(row) for key, row in self.exits.items()}
-        modified["9"]["due"] = "B2"
-        with self.assertRaisesRegex(SystemExit, "No linked exit covers S12 at B1"):
-            m7.index_exit_checkpoints(self.scenarios, modified)
+        # Exit 7 has S12 at B1 too: R3's springs on phones.
+        self.assertEqual(self.exits["7"]["checkpoints"]["B1"], ["S12"])
+        for key, due, lost in (("9", "B2", "S15"), ("7", "A", "S12")):
+            modified[key]["due"] = due
+            with self.assertRaisesRegex(SystemExit, f"No linked exit covers {lost} at B1"):
+                m7.index_exit_checkpoints(self.scenarios, modified)
 
     def test_unavailable_or_cyclic_rerun_fails_closed(self):
         for reruns, error in [({"S13": {"B2": ["S21"]}}, "Unavailable S21"),

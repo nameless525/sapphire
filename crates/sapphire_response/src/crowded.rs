@@ -10,7 +10,7 @@ use sapphire_contact_solver::{
 };
 use sapphire_math::Vec3;
 
-use crate::{Pose, Response, Tick};
+use crate::{Lost, Pose, Response, Tick, Went};
 
 #[path = "../../sapphire_contact_solver/tests/common/mod.rs"]
 mod people;
@@ -25,8 +25,8 @@ fn apart(one: &Pose, other: &Pose) -> f32 {
 }
 
 /// Three who stand far from each other, of whom `strikes` says who is struck in which tick. How far each is drawn off their pose
-/// after each tick, how far that went in it, and whether anybody has bodies.
-fn run(contacts: usize, strikes: &[(usize, usize)]) -> Vec<([[f32; 2]; 3], bool)> {
+/// after each tick, how far that went in it, whether anybody has bodies, and whether it was lost for want of room.
+fn run(contacts: usize, strikes: &[(usize, usize)]) -> Vec<([[f32; 2]; 3], [bool; 2])> {
     let body = Arc::new(people::person(1.0));
     let stands = [0.0, 3.0, 6.0].map(|x| people::moved(&people::standing(1.0), x, 0.0, 0.0));
     let key = |slot: usize| MemberKey::new(slot as u8, 1).expect("a slot");
@@ -47,13 +47,20 @@ fn run(contacts: usize, strikes: &[(usize, usize)]) -> Vec<([[f32; 2]; 3], bool)
                     .then(|| Blow { velocity: Vec3::Z * 5.0, ..Blow::default() }),
             })
         });
-        response.step(&Tick { share: 1.0, epoch: 0, origin: Vec3::ZERO, members: &members, ties: &[] });
+        let Went { lost } = response.step(&Tick {
+            share: 1.0,
+            epoch: 0,
+            origin: Vec3::ZERO,
+            members: &members,
+            ties: &[],
+            ground: &[],
+        });
         let went = std::array::from_fn(|slot| {
             let now = response.pushed(key(slot), 1.0, &stands[slot]).unwrap_or(stands[slot]);
             let before = std::mem::replace(&mut drawn[slot], now);
             [apart(&now, &stands[slot]), apart(&now, &before)]
         });
-        (went, response.people.iter().flatten().any(crate::Person::has_bodies))
+        (went, [response.people.iter().flatten().any(crate::Person::has_bodies), lost == Some(Lost::NoRoom)])
     });
     let ticks = ticks.collect();
     assert!(!response.is_awake() && drawn == stands);
@@ -72,7 +79,7 @@ fn one_contact_too_many_fades() {
     assert!(full[..FULL] == ample[..FULL], "there's room for two");
     let from = full[FULL - 1].0;
     for tick in FULL..60 {
-        let (went, has_bodies) = full[tick];
+        let (went, [has_bodies, _]) = full[tick];
         assert!(!has_bodies && went[2] == [0.0; 2], "tick {tick}: {went:?}");
         for ((from, before), [off, moved]) in from.iter().zip(&full[tick - 1].0).zip(went).take(2) {
             // A fifth of the way is more than any tick of a fade goes.
@@ -80,6 +87,11 @@ fn one_contact_too_many_fades() {
             assert!(off <= before[0], "tick {tick}: {off} m off, after {}", before[0]);
         }
     }
+    let lost = |ticks: &[([[f32; 2]; 3], [bool; 2])]| {
+        let is_lost = ticks.iter().enumerate().filter(|(_, (_, [_, is_lost]))| *is_lost);
+        is_lost.map(|(tick, _)| tick).collect::<Vec<_>>()
+    };
+    assert_eq!((lost(&ample), lost(&full)), (vec![], vec![FULL]), "it's said of that tick alone");
     let again = run(ROOM, &[both[0], both[1], (FULL, 2), (NEXT, 2)]);
     for (tick, (late, early)) in again[NEXT..].iter().zip(&ample).enumerate().take(20) {
         let [late, early] = [late.0[2][0], early.0[0][0]];

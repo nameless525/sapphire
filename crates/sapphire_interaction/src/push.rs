@@ -5,6 +5,8 @@
 //! holds it stay together wherever the blow takes them. A foot that stands and a hand on a wall or a prop stay where the answer
 //! has them, and the leg or the arm gives way. Each has one of the two in a tick, and never both.
 //!
+//! **What the group keeps out of holds them up too:** whoever is pushed against a wall stays in front of it.
+//!
 //! **Whose clock stands is held as they are,** against the answer. If everybody's does, as when somebody hits whom they hold,
 //! the world's clock has the ticks go on that a blow needs.
 
@@ -12,11 +14,15 @@ use std::ops::Range;
 
 use sapphire_body::{Blow, Frame, Offset, SegmentId, Segments};
 use sapphire_contact::{ContactEnd, ContactKind, ContactLoad, GroupClock, MemberKey, Row};
+use sapphire_contact_solver::{Obstacle, Solid};
 use sapphire_math::Vec3;
-use sapphire_response::{MAX_TIES, Member, Response, Tick, Tie};
+use sapphire_math::det::quat_rotate;
+use sapphire_response::{GroundPiece, Lost, MAX_GROUND, MAX_TIES, Member, Response, Tick, Tie};
 
+use crate::counts::micrometres;
 use crate::goals::{anchored, in_order};
-use crate::group::{Group, Seat, Standing};
+use crate::group::{Group, Seat, Standing, Work};
+use crate::groups::GroupSize;
 use crate::judge;
 use crate::leave::Pose;
 
@@ -67,8 +73,7 @@ impl Group {
     /// or the group doesn't pose them yet.
     pub(crate) fn strike(&mut self, member: MemberKey, blow: Blow, spare: &mut Vec<Pushes>) -> bool {
         let fraction = self.clock.fraction();
-        let is_posed = |seat: &&mut Seat| seat.standing == Standing::In;
-        if self.seat_mut(member).filter(is_posed).is_none() {
+        if !self.poses(member) {
             return false;
         }
         if self.pushes.is_none() {
@@ -80,6 +85,11 @@ impl Group {
             seat.blow = Some(Blow { velocity: sum.velocity + blow.velocity, spin: sum.spin + blow.spin });
         }
         is_answered
+    }
+
+    /// Whether a member is posed with the others by now.
+    pub(crate) fn poses(&self, member: MemberKey) -> bool {
+        self.living().any(|seat| seat.key == member && seat.standing == Standing::In)
     }
 
     /// Its bodies back, once nothing is left of any push and no blow waits.
@@ -105,8 +115,12 @@ impl Group {
 
     /// Step 6: the ticks that bodies are owed, each between the answers `was` before this frame and is now, and what they add.
     /// `span` is how many subticks go by for them.
-    pub(crate) fn respond(&mut self, was: &Answers, span: u64) {
+    pub(crate) fn respond(&mut self, was: &Answers, span: u64, work: &mut Work) {
+        let Work { counts, measures_depth, .. } = work;
         let answers = self.answers();
+        let (around, count) = self.around_origin();
+        let ground = around.map(|obstacle| piece(&obstacle));
+        let ground = &ground[..count];
         let Self { pushes, seats, clock, origin, is_drawn_anew, .. } = self;
         let Some(Pushes { response, leads, fraction }) = pushes else { return };
         let gone = u64::from(*fraction) + span;
@@ -128,7 +142,16 @@ impl Group {
             });
             let share = at as f32 / span as f32;
             let origin = origin.unwrap_or_default();
-            response.step(&Tick { share, epoch: clock.epoch(), origin, members: &members, ties });
+            let went =
+                response.step(&Tick { share, epoch: clock.epoch(), origin, members: &members, ties, ground });
+            match went.lost {
+                Some(Lost::NoRoom) => counts.ticks_without_room += 1,
+                Some(Lost::Refused) => counts.ticks_refused += 1,
+                None => {}
+            }
+            if *measures_depth {
+                counts.pushed_in_um = counts.pushed_in_um.max(micrometres(response.in_ground()));
+            }
         }
         *fraction = (gone % TICK) as u32;
         let share = *fraction as f32 / TICK as f32;
@@ -146,6 +169,21 @@ impl Group {
             });
             *is_drawn_anew |= pushed.is_some() || seat.pushed.is_some();
             seat.pushed = pushed;
+        }
+    }
+}
+
+const _: () = assert!(GroupSize::MOST_AROUND <= MAX_GROUND);
+
+/// What stands around as bodies meet it.
+fn piece(Obstacle { shape, at, .. }: &Obstacle) -> GroundPiece {
+    let center = at.translation;
+    match *shape {
+        Solid::Box { half } => GroundPiece::Box { center, rotation: at.rotation, half_extents: half },
+        Solid::Capsule { half: 0.0, radius } => GroundPiece::Sphere { center, radius },
+        Solid::Capsule { half, radius } => {
+            let up = quat_rotate(at.rotation, Vec3::Y * half);
+            GroundPiece::Capsule { a: center - up, b: center + up, radius }
         }
     }
 }

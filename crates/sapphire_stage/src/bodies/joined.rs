@@ -11,6 +11,8 @@
 //! - **[`Joins::finish`]**, once everyone's posed: a group is solved, and then its members are written and finished. Groups
 //!   take turns in the memory for that ([`Work`]), of which a tier has few. Each is a job with the groups that fall to it.
 //!   So members wait for the groups of their own job alone, and nobody else waits for any.
+//!   Before its solve a group is told of the walls, the furniture and the heavy props around it, if they aren't what they were
+//!   (`around`).
 //!
 //! **A group's pace is one member's:** whoever shows, moves and is in the nearest band, of equals the first. If each kept
 //! their own, two of one band would be posed in turns, and the group solved twice as often as either is seen to move.
@@ -29,7 +31,9 @@ use sapphire_body::{Blow, Body};
 use sapphire_contact::{MemberKey, Source};
 use sapphire_ecs::prelude::*;
 use sapphire_ground::Ground;
-use sapphire_interaction::{Caps, Group, GroupSize, Groups, Hold, HoldKey, NoHold, Torn, Who, Work};
+use sapphire_interaction::{
+    Caps, Group, GroupCounts, GroupSize, Groups, Hold, HoldKey, NoHold, Torn, Who, Work,
+};
 use sapphire_math::Mat4;
 use sapphire_render::quality::TierId;
 use sapphire_world::light_rig::CharacterLightRig;
@@ -40,14 +44,17 @@ use super::finish::FinishWork;
 use super::graph::GraphDriver;
 use super::list::{List, Listed, line_of, line_of_mut};
 use super::read::Finished;
+use crate::LOG_TARGET;
 use crate::anim_levels::AnimPace;
 use crate::extract::RenderMesh;
 use crate::scene::Figure;
 
+mod around;
 mod member;
 #[cfg(test)]
 pub(super) mod tests;
 
+use around::Around;
 pub(super) use member::Membership;
 
 /// What a tier has for groups.
@@ -164,6 +171,8 @@ struct GroupsJob<'a, 'w> {
     work: &'a mut Work,
     /// Those from the place `first` on, and the members of all of them, by group.
     groups: &'a mut [Group],
+    /// By group.
+    around: &'a mut [Around],
     first: usize,
     parts: &'a mut [Part<'w>],
 }
@@ -185,10 +194,16 @@ pub(crate) struct Joins {
     world_at: Option<u64>,
     /// As many as there have been jobs at once.
     works: Vec<Work>,
+    /// What each group was told of what stands in its way, by the group's place.
+    around: Vec<Around>,
     seats: Vec<Seat>,
     members: Option<Members>,
     parts: Vec<Part<'static>>,
     jobs: Vec<GroupsJob<'static, 'static>>,
+    /// What the last frame did for them.
+    counts: GroupCounts,
+    /// Whether it's been said since these began that a push came to nothing for want of room, and that one was refused.
+    are_losses_said: [bool; 2],
 }
 
 impl Joins {
@@ -204,15 +219,23 @@ impl Joins {
             groups: Groups::new(run, caps.groups),
             world_at: None,
             works: Vec::new(),
+            around: Vec::new(),
             seats: Vec::new(),
             members: None,
             parts: Vec::new(),
             jobs: Vec::new(),
+            counts: GroupCounts::default(),
+            are_losses_said: [false; 2],
         }
     }
 
     pub(crate) fn groups(&self) -> &Groups {
         &self.groups
+    }
+
+    /// What the last frame did for them, with what was refused since the one before.
+    pub(crate) fn counts(&self) -> GroupCounts {
+        self.counts
     }
 
     #[cfg(test)]
@@ -225,14 +248,15 @@ impl Joins {
         let has_said_all = self.groups.events().is_empty() && self.groups.hold_events().is_empty();
         if self.caps != caps(tier) && self.groups.groups().is_empty() && has_said_all {
             // Whoever was in a group learns by their seat that they're out, as the next frame begins.
-            let (seats, world_at) = (std::mem::take(&mut self.seats), self.world_at);
-            *self = Self { seats, world_at, ..Self::of_run(self.run + 1, tier) };
+            let (seats, world_at, counts) = (std::mem::take(&mut self.seats), self.world_at, self.counts);
+            *self = Self { seats, world_at, counts, ..Self::of_run(self.run + 1, tier) };
         }
     }
 
     /// Ends every group at once, and tells nobody: everything starts over. Allocates nothing.
     pub(crate) fn start_over(&mut self) {
         self.groups.restart(self.run);
+        (self.counts, self.are_losses_said) = (GroupCounts::default(), [false; 2]);
     }
 
     /// Has `who` take hold of each other as `hold` says, with as many groups as `tier` has. `last` is the frame that's
@@ -354,19 +378,51 @@ impl Joins {
                 seat.key = None;
             }
         }
+        let mut left_out = 0;
         if !self.seats.is_empty() {
             self.run_jobs(world, lines, ground, jobs);
+            left_out = self.around.iter().map(|around| around.left_out).sum();
         }
+        let mut counts = self.groups.take_counts(&mut self.works);
+        counts.obstacles_left_out += left_out;
         self.groups.close();
+        self.note(counts);
+    }
+
+    /// Keeps what a frame did, and says it when a push was lost, or nobody would see why somebody gives way no more. Each of the
+    /// two ways once, until all this starts over: with a run, a zone or a tier.
+    fn note(&mut self, counts: GroupCounts) {
+        self.counts = counts;
+        let [no_room, refused] = &mut self.are_losses_said;
+        if counts.ticks_without_room > 0 && !std::mem::replace(no_room, true) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                ticks = counts.ticks_without_room,
+                "a push on people who hold each other is lost: more met than there's room for"
+            );
+        }
+        if counts.ticks_refused > 0 && !std::mem::replace(refused, true) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                ticks = counts.ticks_refused,
+                "a push on people who hold each other is refused: a blow or a wall is no number, or past what the solver takes"
+            );
+        }
     }
 
     fn run_jobs(&mut self, world: &mut World, lines: &mut [Listed], ground: &Ground, on_jobs: bool) {
-        let Self { groups, works, seats, members, caps, .. } = self;
+        let Self { groups, works, around, seats, members, caps, .. } = self;
         let groups = groups.groups();
+        seat_around(around, groups);
         // By place, as even as they go.
         let each = groups.len().div_ceil(caps.works).max(1);
         while works.len() < groups.len().div_ceil(each) {
-            works.push(Work::new(caps.groups.size));
+            let mut work = Work::new(caps.groups.size);
+            // Only the view of holds and tests read it.
+            if cfg!(any(test, feature = "dev")) {
+                work.measure_depth();
+            }
+            works.push(work);
         }
         let mut parts: Vec<Part<'_>> = reuse_list(std::mem::take(&mut self.parts));
         let members = members.get_or_insert_with(|| world.query());
@@ -390,12 +446,13 @@ impl Joins {
 
         let mut jobs: Vec<GroupsJob<'_, '_>> = reuse_list(std::mem::take(&mut self.jobs));
         let mut rest = &mut parts[..];
-        for (place, (groups, work)) in groups.chunks_mut(each).zip(works).enumerate() {
+        let chunks = groups.chunks_mut(each).zip(around.chunks_mut(each)).zip(works);
+        for (place, ((groups, around), work)) in chunks.enumerate() {
             let first = place * each;
             let end = first + groups.len();
             let (parts, others) = rest.split_at_mut(rest.partition_point(|part| part.seat.group < end));
             rest = others;
-            jobs.push(GroupsJob { work, groups, first, parts });
+            jobs.push(GroupsJob { work, groups, around, first, parts });
         }
         let run = |job: &mut GroupsJob<'_, '_>| job.run(ground);
         if on_jobs && jobs.len() > 1 {
@@ -416,16 +473,30 @@ impl Joins {
 impl GroupsJob<'_, '_> {
     fn run(&mut self, ground: &Ground) {
         let mut rest = &mut self.parts[..];
-        for (place, group) in (self.first..).zip(&mut *self.groups) {
+        for (place, (group, around)) in (self.first..).zip(self.groups.iter_mut().zip(&mut *self.around)) {
             let (parts, others) = rest.split_at_mut(rest.partition_point(|part| part.seat.group == place));
             rest = others;
-            solve(group, self.work, parts, ground);
+            solve(group, around, self.work, parts, ground);
         }
     }
 }
 
+/// Has each group's surroundings at the group's own place, wherever groups before it have gone. A new one's have yet to be
+/// looked for.
+fn seat_around(around: &mut Vec<Around>, groups: &[Group]) {
+    for (place, group) in groups.iter().enumerate() {
+        let is_its = |around: &Around| around.group == Some(group.key());
+        match around[place.min(around.len())..].iter().position(is_its) {
+            Some(after) => around.swap(place, place + after),
+            // It may have come before others that stay.
+            None => around.insert(place, Around::of(group.key())),
+        }
+    }
+    around.truncate(groups.len());
+}
+
 /// Solves a group and finishes its members. Allocates nothing.
-fn solve(group: &mut Group, work: &mut Work, parts: &mut [Part<'_>], ground: &Ground) {
+fn solve(group: &mut Group, around: &mut Around, work: &mut Work, parts: &mut [Part<'_>], ground: &Ground) {
     for part in &mut *parts {
         // Everybody every frame, also whoever has nothing new: they still go where their root goes.
         if let Some(key) = part.seat.key
@@ -435,6 +506,8 @@ fn solve(group: &mut Group, work: &mut Work, parts: &mut [Part<'_>], ground: &Gr
             group.pose(key, place, clip, span);
         }
     }
+    // By now everything that moves lies where this frame draws it.
+    around.tell(group, ground);
     group.solve(work);
     // Everybody's joints before anybody's finish, so that one may read the others where they're drawn. None does yet.
     // At rest nobody was given anything new, and what's in their joints holds.

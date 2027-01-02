@@ -54,7 +54,8 @@ class SoakWindowTests(unittest.TestCase):
                 self.assertEqual(job, seed[k], k)
             if not result["cross_trained"] or seed[k].start < result["r_cut_day"] * 2:
                 self.assertEqual(job.owner, seed[k].owner, k)
-            if seed[k].start < result["r_cut_day"] * 2 and self.phase.get(k) != "Q":
+            # A handoff that costs nothing is no work. Below it's held to the end of what it comes from, which may be Q's.
+            if ticks[k] and seed[k].start < result["r_cut_day"] * 2 and self.phase.get(k) != "Q":
                 self.assertEqual(job, seed[k], k)
             if not ticks[k]:
                 self.assertIsNone(job.owner)
@@ -67,8 +68,8 @@ class SoakWindowTests(unittest.TestCase):
             occupied[job.owner].update(slots)
             totals[k.split(".")[0]] += len(slots)
         self.assertEqual(totals, {k: 2 * v["baseline_days"] for k, v in self.packages.items()})
-        self.assertEqual(sum(totals.values()), 6628)
-        self.assertEqual(result["owner_days"], 3314)
+        self.assertEqual(sum(totals.values()), 6604)
+        self.assertEqual(result["owner_days"], 3302)
         self.assertLess(max(jobs[k].end for k in ("ED12", "ED13", "ED14")), jobs["D3"].end)
         self.assertLessEqual(max(jobs[k].end for k in ("LC0", "ED7", "GK0")),
                              min(jobs[f"LC{i}"].start for i in range(1, 18)))
@@ -95,7 +96,7 @@ class SoakWindowTests(unittest.TestCase):
         cut = int(2*row["r_cut_day"])
         self.assertLessEqual(cut, seed["BS0"].start)
         self.assertGreaterEqual(jobs["BS0"].start, cut)
-        self.assertEqual(row["r_cut_day"], {"parent": 384, "priced": 384.5, "positive": 383}[row["model"]])
+        self.assertEqual(row["r_cut_day"], {"parent": 383, "priced": 383.5, "positive": 381}[row["model"]])
         self.assertEqual(sum(ticks[k] for k in chain), 119)
         floor = cut + 119
         self.assertGreaterEqual(jobs["NW2"].end, floor)
@@ -107,7 +108,8 @@ class SoakWindowTests(unittest.TestCase):
         # sides. Simulate time off as a competing reservation. All five
         # are busy at this cut even when no assignment straddles it.
         crossing = {k for k, j in seed.items() if j.start < cut < j.end}
-        self.assertEqual(crossing, {"CB4", "IS0", "PX0"} | {"ST0" if row["model"] == "parent" else "IM1"})
+        self.assertEqual(crossing, {"parent": {"CB4", "IS0", "PX0", "ST0"}, "priced": {"CB4", "IM1", "PX0"},
+                                    "positive": {"CB4", "IM1", "IS0"}}[row["model"]])
         for k in crossing:
             self.assertEqual(jobs[k], seed[k])
         for owner in range(1, 6):
@@ -115,12 +117,12 @@ class SoakWindowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "overlaps"):
                 staffing.verify(dict(jobs, leave=leave), dict(self.deps, leave=set()), dict(ticks, leave=1))
 
-        # LC9 precedes the last S125 input by half a day to one and a half, in each model whoever is reassigned.
+        # LC9 ends with the last S125 input, except with all effort on the parents: then a day before it.
         # No calendar reserves S trials or recalls before L32.
         h = jobs["H.ready"].end
         self.assertEqual(h, jobs["L32"].start)
         self.assertEqual(h, jobs["CR5"].end)
-        self.assertEqual(jobs["LC9"].end, h - {"parent": 3, "priced": 2, "positive": 1}[row["model"]])
+        self.assertEqual(jobs["LC9"].end, h - (2 if row["model"] == "parent" else 0))
         for sid, last in (("S108", "LC9"), ("S123", "LC9"), ("S125", "CR5")):
             providers = {k for k, row in self.checks[sid].items() if "S" in row["roles"]}
             self.assertIn("LC9", providers)
@@ -141,14 +143,14 @@ class SoakWindowTests(unittest.TestCase):
         self.assertEqual(result["stage_slots"], {"A": 8, "B": 30, "H": 4})
         self.assertEqual(result["middle_skills"], {"12": 7, "23": 9, "34": 8, "45": 2, "51": 4})
         self.assertEqual((result["content_days"], result["after_signed_S_days"]), (34, 25.5))
-        self.assertEqual((result["a_day"], result["s_day"], result["finish_day"]), (38, 180.5, 206))
+        self.assertEqual((result["a_day"], result["s_day"], result["finish_day"]), (32, 174.5, 200))
         jobs = {j["id"]: j for j in result["assignments"]}
         self.assertEqual(len(jobs), len(result["assignments"]))
         self.assertEqual(jobs.keys(), self.phase.keys())
         self.assertEqual(result["owner_days"], sum(j["effort"] for j in jobs.values()))
-        self.assertEqual(result["owner_days"], 3334.5)
-        self.assertEqual(result["coordination_days"], 20.5)
-        self.assertEqual(sum(len(j["helpers"]) for j in jobs.values()), 41)
+        self.assertEqual(result["owner_days"], 3321.5)
+        self.assertEqual(result["coordination_days"], 19.5)
+        self.assertEqual(sum(len(j["helpers"]) for j in jobs.values()), 39)
         self.assertEqual(jobs["LC8"]["start"] - max(jobs[k]["end"] for k in ("LC0", "ED7", "GK0")), 34)
         for key in ("LC9", "AK20"):
             self.assertEqual(jobs[key]["end"], jobs["L32"]["start"])
@@ -156,12 +158,12 @@ class SoakWindowTests(unittest.TestCase):
         self.assertEqual(result["inputs"], {"S47": sorted(R47), "S86": sorted(R86)})
         self.assertEqual(result["q_input_finish_days"], {k: jobs[k]["end"] for k in Q})
         self.assertEqual(result["input_finish_days"], {k: jobs[k]["end"] for k in R86})
-        self.assertEqual(max((jobs[k]["end"], k) for k in Q), (113, "WS4"))
-        self.assertEqual(max((jobs[k]["end"], k) for k in R86), (132.5, "NW2"))
-        self.assertEqual((result["q_input_day"], result["input_day"]), (113, 132.5))
-        self.assertEqual((result["q_day"], result["r_day"]), (132.5, 170))
-        self.assertEqual((result["workdays_until_q"], result["workdays_until_r"]), (19.5, 37.5))
-        self.assertEqual(result["workdays_after_q_and_inputs_until_r"], 37.5)
+        self.assertEqual(max((jobs[k]["end"], k) for k in Q), (115, "WS4"))
+        self.assertEqual(max((jobs[k]["end"], k) for k in R86), (126.5, "NW2"))
+        self.assertEqual((result["q_input_day"], result["input_day"]), (115, 126.5))
+        self.assertEqual((result["q_day"], result["r_day"]), (130, 164))
+        self.assertEqual((result["workdays_until_q"], result["workdays_until_r"]), (15, 37.5))
+        self.assertEqual(result["workdays_after_q_and_inputs_until_r"], 34)
         for key in Q | R86:
             job = jobs[key]
             self.assertEqual(job["phase"], self.phase[key])
@@ -178,7 +180,7 @@ class SoakWindowTests(unittest.TestCase):
             import m7_delivery
         delivery = m7_delivery.build()
         for record, key, value in ((delivery["jobs"]["NW4"], "phase", "Q"),
-                                   (delivery["jobs"]["L32"], "start", 180),
+                                   (delivery["jobs"]["L32"], "start", 174),
                                    (delivery, "content_days", 33),
                                    (delivery["receipts"]["Q"], "receipt_ready_day", 140),
                                    (delivery["receipts"]["R"], "integration_finish_day", 146.5),
@@ -193,13 +195,13 @@ class SoakWindowTests(unittest.TestCase):
         result = json.loads(out.getvalue())
         self.assertEqual((result["model"], result["assignment_time_unit"]), ("parent", "half-day"))
         self.assertEqual({j["id"] for j in result["assignments"]}, self.deps.keys())
-        self.assertEqual(max(j["end"] for j in result["assignments"]), 1408)
+        self.assertEqual(max(j["end"] for j in result["assignments"]), 1406)
 
     def test_calendars(self):
         for model, before_q, after_q, before, fixed, cross, changes, end in (
-                ("parent", 356.0, 332.5, 509.5, 467.5, 443.5, 104, 704.0),
-                ("priced", 357.5, 331.5, 527.5, 471.5, 444.0, 120, 705.5),
-                ("positive", 357.5, 335.5, 509.0, 450.5, 442.5, 106, 703.5)):
+                ("parent", 356.5, 335.5, 525.5, 469.0, 442.5, 89, 703.0),
+                ("priced", 355.5, 330.0, 508.5, 443.5, 443.0, 80, 703.0),
+                ("positive", 354.5, 329.0, 507.5, 443.0, 440.5, 107, 702.0)):
             if model == "positive":
                 ticks, seed = witness(self.packages, self.deps, self.phase)
             elif model == "priced":
@@ -304,7 +306,7 @@ class SoakWindowTests(unittest.TestCase):
         # A permutation of owner numbers after H.ready preserves every time and dependency.
         changed = {k: replace(j, owner=1+j.owner % 5) if j.owner and self.phase[k] == "H" else j
                    for k, j in self.seed.items()}
-        self.assertEqual(staffing.verify(changed, self.deps, self.ticks), 1408)
+        self.assertEqual(staffing.verify(changed, self.deps, self.ticks), 1406)
         with patch.object(window, "_fixed", return_value=changed), self.assertRaises(ValueError):
             window.fit(self.seed, self.deps, self.phase, self.ticks, R86)
 

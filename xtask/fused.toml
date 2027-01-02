@@ -130,4 +130,6 @@ fmaf = "naga's too, for the same in `f32` and `f16`"
 # What isn't an instruction, by the symbol it lies under (`*` for the version).
 [data]
 "ring_core_*__bn_mul4x_mont" = "its name and its authors', as text after the code"
+# On x86-64, where Xcode's LLVM 17 can't read all of the text and CI's 23 can.
+"ring_core_*__bn_mulx4x_mont" = "its name and its authors', as text after the code"
 "ring_core_*__gcm_gmult_clmul" = "its name and its authors', as text after the code"

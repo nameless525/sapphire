@@ -1,8 +1,12 @@
 //! A game with no script compiler plays its scripts and its conversations as every build does (M7 ED12), and
-//! says so of one it wasn't made with. `cargo test -p game_combat --test shipping_scripts` builds this as a
+//! says so of one it wasn't made with. `cargo test -p game_app --test shipping_scripts` builds this as a
 //! shipping game is built, with no compiler in reach of the VM; a run of the whole workspace's tests turns
 //! `sapphire_script`'s `compile` on for all of it, where the same results hold and only an edit differs.
-//! With `SAPPHIRE_NO_COMPILER` set, as in CI's step for it, a build that has one fails.
+//! With `SAPPHIRE_NO_COMPILER` set, as in CI's step for it, a build with that feature fails.
+//!
+//! It's in this package because Cargo turns on what any dev-dependency of the tested one asks for. The pipeline, which
+//! some of the game's crates test with, brings the compiler in under `sapphire_script`, where `COMPILES` can't see it,
+//! so CI also reads this test's executable with `cargo xtask check-shipped`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

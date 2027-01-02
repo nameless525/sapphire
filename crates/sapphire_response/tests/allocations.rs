@@ -1,11 +1,13 @@
 //! Once a response is made, no tick allocates: blows, bodies that come and go, hands that take hold and let go, hitstop, a cut,
-//! and reading what's drawn.
+//! walls that come up, and reading what's drawn.
 //! Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
 use std::sync::Arc;
 
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
+use sapphire_math::Vec3;
+use sapphire_response::{GroundPiece, MAX_GROUND};
 
 mod common;
 use common::*;
@@ -36,6 +38,9 @@ fn allocates_nothing(mut stage: Stage) {
     let mut away = Vec::with_capacity(1);
     stage.ticks.reserve(400);
     stage.offs.reserve(400);
+    stage.went.reserve(400);
+    stage.in_ground.reserve(400);
+    stage.ground.reserve(MAX_GROUND);
     let solver = sapphire_physics::dynamics::solver_allocations();
     let (_, counts) = alloc::count_in_scope(|| {
         for frame in 0..300_usize {
@@ -57,6 +62,11 @@ fn allocates_nothing(mut stage: Stage) {
             if frame % 80 == 22 {
                 stage.actors.extend(away.pop());
             }
+            // A wall comes up behind them, and others stand behind it, one more in each frame till there's no room.
+            let wall =
+                |far: f32| GroundPiece::Plane { normal: Vec3::Z, offset: -0.15 + 5e-4 * frame as f32 - far };
+            stage.ground.clear();
+            stage.ground.extend((0..=frame % MAX_GROUND).map(|place| wall(place as f32)));
             if frame == 130 {
                 stage.clock = stage.clock.cut().expect("a number");
             }

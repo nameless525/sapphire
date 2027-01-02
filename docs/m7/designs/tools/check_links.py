@@ -305,7 +305,7 @@ M7_EXP_EXTS = (
     ".squest", ".sloot", ".scontraption", ".sapphireugc",
 )
 M7_CORE_EXTS = (
-    ".sphysique", ".sinteract", ".ssoft", ".spcol", ".sdestruct", ".stet", ".icell",
+    ".sphysique", ".ssoft", ".spcol", ".sdestruct", ".stet", ".icell",
     ".sheight", ".spolicy", ".schar", ".wtopo", ".srag", ".sretarget", ".sbonesdf", ".sprefab",
 )
 NON_PACK_EXTS = (
@@ -314,10 +314,10 @@ NON_PACK_EXTS = (
 )
 H1_EXTS = M6_PACKED_EXTS + M7_EXP_EXTS + M7_CORE_EXTS + NON_PACK_EXTS
 H1_EXP_REQUIRED_EXTS = M7_EXP_EXTS + (".srdelta",)
-if not (len(M6_PACKED_EXTS) == 42 and len(M7_EXP_EXTS) == 19 and len(M7_CORE_EXTS) == 15 and len(NON_PACK_EXTS) == 13):
+if not (len(M6_PACKED_EXTS) == 42 and len(M7_EXP_EXTS) == 19 and len(M7_CORE_EXTS) == 14 and len(NON_PACK_EXTS) == 13):
     raise RuntimeError("Extension registry tier counts violated")
-if not (len(H1_EXTS) == len(set(H1_EXTS)) == 89):
-    raise RuntimeError("Extension registry collision or count mismatch (expected 89 unique extensions)")
+if not (len(H1_EXTS) == len(set(H1_EXTS)) == 88):
+    raise RuntimeError("Extension registry collision or count mismatch (expected 88 unique extensions)")
 
 
 def source_files(root):

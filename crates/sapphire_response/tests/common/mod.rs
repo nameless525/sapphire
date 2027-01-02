@@ -12,7 +12,7 @@ use sapphire_contact_solver::{
 };
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_angle_between, sin_cos};
-use sapphire_response::{Response, Tick, Tie};
+use sapphire_response::{GroundPiece, Response, Tick, Tie};
 
 #[path = "../../../sapphire_contact_solver/tests/common/mod.rs"]
 pub mod people;
@@ -152,10 +152,16 @@ pub struct Stage {
     pub clock: GroupClock,
     pub origin: Vec3,
     pub ties: Vec<Tie>,
+    /// In the world.
+    pub ground: Vec<GroundPiece>,
     /// How far the first one's push has them from the pose of the frame as each tick ended ([`apart`]).
     pub offs: Vec<(f32, f32)>,
     /// The same push on somebody who stands: so two runs can be compared whose clips are elsewhere.
     pub ticks: Vec<Pose>,
+    /// What the response said of each.
+    pub went: Vec<sapphire_response::Went>,
+    /// How deep each tick left anybody in what stands around.
+    pub in_ground: Vec<f32>,
     stands: Pose,
 }
 
@@ -167,8 +173,11 @@ impl Stage {
             clock: GroupClock::start(GROUP),
             origin: Vec3::ZERO,
             ties: Vec::new(),
+            ground: Vec::new(),
             offs: Vec::new(),
             ticks: Vec::new(),
+            went: Vec::new(),
+            in_ground: Vec::new(),
             stands: people::standing(1.0),
         }
     }
@@ -197,7 +206,8 @@ impl Stage {
 
     /// A frame of `span` subticks. Whoever has a blow takes it with its first tick.
     pub fn frame(&mut self, span: u64) {
-        let Self { response, actors, clock, origin, ties, offs, ticks, stands } = self;
+        let Self { response, actors, clock, origin, ties, ground, offs, ticks, went, in_ground, stands } =
+            self;
         for actor in &mut *actors {
             actor.time += if actor.is_frozen { 0 } else { span };
             actor.was = actor.is;
@@ -218,13 +228,15 @@ impl Stage {
                 });
             }
             let crossing = tick.crossing();
-            response.step(&Tick {
+            went.push(response.step(&Tick {
                 share: crossing.numerator as f32 / crossing.denominator as f32,
                 epoch: tick.epoch(),
                 origin: *origin,
                 members: &members,
                 ties,
-            });
+                ground,
+            }));
+            in_ground.push(response.in_ground());
             let first = &actors[0];
             let on = |pose: &Pose| response.pushed(first.key, 1.0, pose).unwrap_or(*pose);
             offs.push(apart(&first.body, &first.is, &on(&first.is)));

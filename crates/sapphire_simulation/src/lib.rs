@@ -32,6 +32,8 @@
 //!   motion. The `resolve` module's docs say how a hit lands.
 //! - Props (M7 D3b): crates and barrels that characters push and hits knock, a zone's own and those a caller adds
 //!   ([`Simulation::add_prop`]), each found by its [`PropId`], in the `props` module.
+//! - Who has hold of whom ([`Seizes`], M7 I6): begun and ended by [`Simulation::seize`] and
+//!   [`Simulation::release`], and ended by whatever takes either of them out of it, in the `grabs` module.
 //! - Perfect dodges and counters (M2 G4), through [`HitQuery::dodged`], the `resolve` module and the
 //!   `moves` module's counter window, and [`assist`] (M4 A6), the player's setting that widens both.
 //! - [`brain`] (M2 G6): what presses an enemy's intents and tilts its stick, on the same paths as a
@@ -150,6 +152,7 @@ pub mod fight;
 #[cfg(test)]
 mod fixtures;
 mod flags;
+mod grabs;
 mod hits;
 mod intents;
 mod movement;
@@ -192,6 +195,7 @@ pub use encounter::{
 };
 pub use faction::Faction;
 pub use flags::{FlagValues, Flags, MAX_FLAGS, StartingFlags};
+pub use grabs::Seizes;
 pub use hits::{
     DodgedSwing, HitEvent, HitQuery, HitStats, HurtboxId, MAX_CAST_RESULTS, MAX_CONTACTS, MAX_DODGED_SWINGS,
     MAX_HIT_EVENTS, MAX_HIT_RECORDS, MAX_HURTBOXES, MAX_SAG, MAX_STOPPED_VOLUMES, MAX_SUB_STEPS,
@@ -228,6 +232,7 @@ pub use zone::{
 
 #[doc(hidden)]
 pub use hits::overhead::{
-    OverheadAppliedContact, OverheadShadowBracket, OverheadShadowFailure, OverheadShadowResult,
-    OverheadShadowShape, OverheadShadowUncertainty, OverheadShadowWitness, ShadowCapsule, ShadowEndpoint,
+    OverheadAppliedContact, OverheadBindError, OverheadShadowBracket, OverheadShadowFailure,
+    OverheadShadowResult, OverheadShadowShape, OverheadShadowUncertainty, OverheadShadowWitness,
+    ShadowCapsule, ShadowEndpoint,
 };

@@ -6,8 +6,8 @@ use std::f32::consts::PI;
 
 use sapphire_body::Offset;
 use sapphire_interaction::{
-    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
-    NoHold, What, Who, Work,
+    Caps, Group, GroupCounts, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews,
+    Kept, NoHold, What, Who, Work,
 };
 
 mod common;

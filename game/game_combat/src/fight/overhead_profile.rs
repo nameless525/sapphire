@@ -1,7 +1,6 @@
 //! The exact reviewed whole-steel and anatomical shape for the stock arena.
 
 use sapphire_assets::{CpuResident, mesh::Mesh};
-use sapphire_core::Name;
 use sapphire_gameplay::{OverheadShadowBracket, OverheadShadowShape, ShadowCapsule, ShadowEndpoint};
 use sapphire_math::Vec3;
 
@@ -395,13 +394,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 22,
-                        name: Name::new("J_Bip_C_Head"),
+                        name: "J_Bip_C_Head",
                         local: Vec3::new(1.800000828e-02, 7.999986619e-03, 4.529955091e-09),
                     },
                     ShadowEndpoint {
-                        joint: 22,
-                        name: Name::new("J_Bip_C_Head"),
+                        name: "J_Bip_C_Head",
                         local: Vec3::new(8.100001579e-02, 7.999933109e-03, 1.955032756e-08),
                     },
                 ],
@@ -410,13 +407,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 21,
-                        name: Name::new("J_Bip_C_Neck"),
+                        name: "J_Bip_C_Neck",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                     ShadowEndpoint {
-                        joint: 22,
-                        name: Name::new("J_Bip_C_Head"),
+                        name: "J_Bip_C_Head",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                 ],
@@ -425,13 +420,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 18,
-                        name: Name::new("J_Bip_C_Spine"),
+                        name: "J_Bip_C_Spine",
                         local: Vec3::new(-4.210513675e-32, -3.498727140e-02, 9.440195329e-04),
                     },
                     ShadowEndpoint {
-                        joint: 20,
-                        name: Name::new("J_Bip_C_UpperChest"),
+                        name: "J_Bip_C_UpperChest",
                         local: Vec3::new(7.658488421e-18, 1.152532167e-02, 3.341703802e-03),
                     },
                 ],
@@ -440,13 +433,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 1,
-                        name: Name::new("J_Bip_C_Hips"),
+                        name: "J_Bip_C_Hips",
                         local: Vec3::new(-6.000000000e-02, -3.403052775e-02, 8.180660890e-03),
                     },
                     ShadowEndpoint {
-                        joint: 1,
-                        name: Name::new("J_Bip_C_Hips"),
+                        name: "J_Bip_C_Hips",
                         local: Vec3::new(6.000000000e-02, -3.403052775e-02, 8.180660890e-03),
                     },
                 ],
@@ -455,13 +446,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 146,
-                        name: Name::new("J_Bip_L_UpperLeg"),
+                        name: "J_Bip_L_UpperLeg",
                         local: Vec3::new(-2.138559445e-10, -3.882826581e-02, -7.415857939e-08),
                     },
                     ShadowEndpoint {
-                        joint: 147,
-                        name: Name::new("J_Bip_L_LowerLeg"),
+                        name: "J_Bip_L_LowerLeg",
                         local: Vec3::new(1.639000022e-09, 3.879854166e-02, -1.518992156e-03),
                     },
                 ],
@@ -470,13 +459,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 147,
-                        name: Name::new("J_Bip_L_LowerLeg"),
+                        name: "J_Bip_L_LowerLeg",
                         local: Vec3::new(-9.963979550e-17, -3.739444462e-02, -1.722819305e-08),
                     },
                     ShadowEndpoint {
-                        joint: 148,
-                        name: Name::new("J_Bip_L_Foot"),
+                        name: "J_Bip_L_Foot",
                         local: Vec3::new(1.600800357e-16, 3.732702881e-02, 2.244387176e-03),
                     },
                 ],
@@ -485,13 +472,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 92,
-                        name: Name::new("J_Bip_L_UpperArm"),
+                        name: "J_Bip_L_UpperArm",
                         local: Vec3::new(4.673174269e-02, 1.413568632e-03, -1.371308135e-03),
                     },
                     ShadowEndpoint {
-                        joint: 92,
-                        name: Name::new("J_Bip_L_UpperArm"),
+                        name: "J_Bip_L_UpperArm",
                         local: Vec3::new(1.945930697e-01, -2.379283334e-03, -3.841584718e-03),
                     },
                 ],
@@ -500,13 +485,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 93,
-                        name: Name::new("J_Bip_L_LowerArm"),
+                        name: "J_Bip_L_LowerArm",
                         local: Vec3::new(4.000000000e-03, 1.343840111e-03, 4.017743406e-04),
                     },
                     ShadowEndpoint {
-                        joint: 93,
-                        name: Name::new("J_Bip_L_LowerArm"),
+                        name: "J_Bip_L_LowerArm",
                         local: Vec3::new(1.780092354e-01, 1.517389339e-03, 9.207505867e-04),
                     },
                 ],
@@ -515,13 +498,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 148,
-                        name: Name::new("J_Bip_L_Foot"),
+                        name: "J_Bip_L_Foot",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                     ShadowEndpoint {
-                        joint: 149,
-                        name: Name::new("J_Bip_L_ToeBase"),
+                        name: "J_Bip_L_ToeBase",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                 ],
@@ -530,13 +511,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 94,
-                        name: Name::new("J_Bip_L_Hand"),
+                        name: "J_Bip_L_Hand",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                     ShadowEndpoint {
-                        joint: 94,
-                        name: Name::new("J_Bip_L_Hand"),
+                        name: "J_Bip_L_Hand",
                         local: Vec3::new(-6.106604322e-05, 8.518847864e-04, 3.498958247e-02),
                     },
                 ],
@@ -545,13 +524,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 151,
-                        name: Name::new("J_Bip_R_UpperLeg"),
+                        name: "J_Bip_R_UpperLeg",
                         local: Vec3::new(2.138559445e-10, -3.882826581e-02, -7.415857939e-08),
                     },
                     ShadowEndpoint {
-                        joint: 152,
-                        name: Name::new("J_Bip_R_LowerLeg"),
+                        name: "J_Bip_R_LowerLeg",
                         local: Vec3::new(-1.639000022e-09, 3.879854166e-02, -1.518992156e-03),
                     },
                 ],
@@ -560,13 +537,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 152,
-                        name: Name::new("J_Bip_R_LowerLeg"),
+                        name: "J_Bip_R_LowerLeg",
                         local: Vec3::new(9.963979550e-17, -3.739444462e-02, -1.722819305e-08),
                     },
                     ShadowEndpoint {
-                        joint: 153,
-                        name: Name::new("J_Bip_R_Foot"),
+                        name: "J_Bip_R_Foot",
                         local: Vec3::new(-1.600800357e-16, 3.732702881e-02, 2.244387176e-03),
                     },
                 ],
@@ -575,13 +550,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 121,
-                        name: Name::new("J_Bip_R_UpperArm"),
+                        name: "J_Bip_R_UpperArm",
                         local: Vec3::new(-4.673174269e-02, 1.413568632e-03, -1.371308135e-03),
                     },
                     ShadowEndpoint {
-                        joint: 121,
-                        name: Name::new("J_Bip_R_UpperArm"),
+                        name: "J_Bip_R_UpperArm",
                         local: Vec3::new(-1.945930697e-01, -2.379283334e-03, -3.841584718e-03),
                     },
                 ],
@@ -590,13 +563,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 122,
-                        name: Name::new("J_Bip_R_LowerArm"),
+                        name: "J_Bip_R_LowerArm",
                         local: Vec3::new(-4.001512549e-03, 1.344962864e-03, 3.877329086e-04),
                     },
                     ShadowEndpoint {
-                        joint: 122,
-                        name: Name::new("J_Bip_R_LowerArm"),
+                        name: "J_Bip_R_LowerArm",
                         local: Vec3::new(-1.780115126e-01, 1.504859091e-03, 2.996155231e-04),
                     },
                 ],
@@ -605,13 +576,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 153,
-                        name: Name::new("J_Bip_R_Foot"),
+                        name: "J_Bip_R_Foot",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                     ShadowEndpoint {
-                        joint: 154,
-                        name: Name::new("J_Bip_R_ToeBase"),
+                        name: "J_Bip_R_ToeBase",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                 ],
@@ -620,13 +589,11 @@ fn shape(socket: u16) -> OverheadShadowShape {
             ShadowCapsule {
                 ends: [
                     ShadowEndpoint {
-                        joint: 123,
-                        name: Name::new("J_Bip_R_Hand"),
+                        name: "J_Bip_R_Hand",
                         local: Vec3::new(0.000000000e+00, 0.000000000e+00, 0.000000000e+00),
                     },
                     ShadowEndpoint {
-                        joint: 123,
-                        name: Name::new("J_Bip_R_Hand"),
+                        name: "J_Bip_R_Hand",
                         local: Vec3::new(-6.107361577e-05, 8.525693072e-04, 3.498956579e-02),
                     },
                 ],

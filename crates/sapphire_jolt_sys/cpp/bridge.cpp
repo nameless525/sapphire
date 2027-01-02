@@ -545,6 +545,7 @@ SjStatus sj_build_info(SjBuildInfo *out) noexcept
     info.size_velocity = sizeof(SjVelocity);
     info.size_body_desc = sizeof(SjBodyDesc);
     info.size_step_report = sizeof(SjStepReport);
+    info.size_world_counts = sizeof(SjWorldCounts);
     info.size_convex = sizeof(SjConvex);
     info.size_place = sizeof(SjPlace);
     info.size_field = sizeof(SjField);
@@ -657,6 +658,19 @@ SjStatus sj_world_step(uint64_t world, float seconds, SjStepReport *out) noexcep
         return in.status;
     in.world->Step(seconds, *out);
     return out->overflow == 0 ? SJ_OK : SJ_STEP_OVERFLOW;
+}
+
+SjStatus sj_world_counts(uint64_t world, SjWorldCounts *out) noexcept
+{
+    if (out == nullptr)
+        return SJ_NULL_POINTER;
+    Entered in(world);
+    if (in.status != SJ_OK)
+        return in.status;
+    PhysicsSystem &system = in.world->System();
+    *out = { system.GetNumActiveBodies(EBodyType::RigidBody), 0, 0 };
+    SapphireStateVisitor::sCount(system, out->pairs, out->contacts);
+    return SJ_OK;
 }
 
 SjStatus sj_world_state(uint64_t world, uint8_t *buffer, uint64_t capacity, uint64_t *out_size) noexcept

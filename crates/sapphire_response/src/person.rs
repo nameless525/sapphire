@@ -244,13 +244,27 @@ impl Person {
 
     /// Each capsule of theirs, as thick as the skin, where the pose has it as this tick ends. `first` is as in [`Self::joints`].
     pub fn skins(&self, first: usize) -> impl Iterator<Item = Skin> + '_ {
+        self.skins_at(first, &self.to)
+    }
+
+    /// The same where `states` have it.
+    pub fn skins_at<'a>(
+        &'a self,
+        first: usize,
+        states: &'a [PartState; PARTS],
+    ) -> impl Iterator<Item = Skin> + 'a {
         self.parts().flat_map(move |place| {
             let skin = self.pieces[place].map_or([None; 2], |piece| piece.skin);
             skin.into_iter().enumerate().filter_map(move |(which, limb)| {
                 let lost = self.lost[place][which];
-                Some(Skin::new([first + place, which], &limb?, &self.to[place], lost, self.is_free))
+                Some(Skin::new([first + place, which], &limb?, &states[place], lost, self.is_free))
             })
         })
+    }
+
+    /// Whether the pose keeps a part where it is, so that no wall does anything to it.
+    pub fn is_led(&self, place: usize) -> bool {
+        !self.is_free || self.led.has(SEGMENTS[place])
     }
 
     /// Has a capsule of theirs thinner than the skin by `over`, if that's more than it is.

@@ -38,8 +38,8 @@ commit = "d9cc22781655dfe904a2d585c67b2d18e9d0a630"
 "tests/saves" = "a42bbbe06b274760615aad15f4677a367038e990"
 
 # M7's own asset kinds, from `first_new` up in this order (docs/m7/designs/m7-architecture.md). M6's 1 to 42
-# are the formats below with a `kind`, and 43 to 63 stay free. So does 85: it was for a scene of several people,
-# which is a timeline, and those after it keep their numbers.
+# are the formats below with a `kind`, and 43 to 63 stay free. So do 84 and 85: what a prop offers to
+# hold is in its own document, and a scene of several people is a timeline. Those after them keep their numbers.
 [kinds]
 file = "crates/sapphire_assets/src/kind.rs"
 first_new = 64
@@ -48,7 +48,7 @@ new = [
     "ProgressionSpec", "DiscourseRules", "StoryletDeck", "MorphologySpec", "ModManifest",
     "UiTheme", "CartographyTile", "SecondLifeCatalog", "CultureSpec", "ClinicalSpec",
     "QuestDef", "LootTable", "ContraptionBp", "SignedUgc", "Physique",
-    "InteractProfile", "Free85", "SoftProp", "PropColliders", "Destructible",
+    "Free84", "Free85", "SoftProp", "PropColliders", "Destructible",
     "SoftTissueTet", "InteriorCell", "HeightPatch", "TacticalPolicy", "CharacterDna",
     "WorldTopology", "EpisodicRag", "RetargetMap", "BoneSdfAtlas", "PrefabCompiled",
 ]

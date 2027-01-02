@@ -296,7 +296,8 @@ impl FightWorld {
     /// Loads the world and cast into a new simulation, then applies starting overrides.
     /// The setup callback must leave the cast and party in place at tick zero. Navigation
     /// belongs to a zone, and scripts to a simulation that never restarts, since nothing here starts
-    /// them over. Custom systems and resources must manage their own reset state.
+    /// them over. Custom systems and resources must manage their own reset state. A restart doesn't run
+    /// the callback again, so a grab it makes ([`Simulation::seize`]) is there in the first run only.
     pub fn start(
         config: SimConfig,
         fight: FightSetup<'_>,

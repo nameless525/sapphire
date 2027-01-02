@@ -286,7 +286,7 @@ LC7’s **29.5 engineering days** include the qualification tools. LC8 requires 
 
 **Prove the 34-day schedule before committing.** Pilot a playable route and its neighboring content, two locale handoffs and a full recording cycle on separate material. Verify the split of words, assets and lines, key stability, specialist throughput, retakes, alignment and changes across deliveries. Reserve 17 writers, 17 art and sound staff, 32 translators, one English studio and nine independent text reviewers separately from engineering and qualification. Reprice any missed assumption, including a longer schedule if needed. Pilot work earns no production or qualification credit.
 
-Start [production for both arms](m7-acceleration.md#deliver-content-in-parallel) only after LC0, ED7 and GK0 sign the local S107.Q receipt, projected on day 109.5. Deliver complete sets at +6, +10, +15 and +19 working days. Finish translation and English recording by +23 and keep all eleven working days of final review. LC8 waits for signatures on all four deliveries and all nine locale reviews, including dependent corrections and recooks. With timely approvals LC8 starts on day 143.5, LC9 on day 170 and rehearsal readiness falls on day 180.5. A late signature moves dependent work.
+Start [production for both arms](m7-acceleration.md#deliver-content-in-parallel) only after LC0, ED7 and GK0 sign the local S107.Q receipt, projected on day 103.5. Deliver complete sets at +6, +10, +15 and +19 working days. Finish translation and English recording by +23 and keep all eleven working days of final review. LC8 waits for signatures on all four deliveries and all nine locale reviews, including dependent corrections and recooks. With timely approvals LC8 starts on day 137.5, LC9 on day 164 and rehearsal readiness falls on day 174.5. A late signature moves dependent work.
 
 The following estimates cover the original arm only and assume the base world and D44 systems exist. Reconcile reuse once across both arms. Missing staff, content, device time, storage or review keeps qualification open.
 
@@ -309,15 +309,15 @@ The 48 verification traces cover **4,800 scripted hours** before branch probes o
 
 **Both arms.** The [qualification schedule](m7-qualification.md) reserves **1,280 reader-hours**. The four review periods span 13 working days with 1,056 hours of capacity. Keep the remaining 224 hours available separately for coverage and extensions. The **1,012 hours** of required S108 work already count in the [9,650.0 person-hours of active work](m7-life-trials.md#additional-production-and-elapsed-time). Add only 44 hours of unused scheduled capacity and 224 hours of reserve, then price calibration, breaks, replacement reads, adjudication and animation separately.
 
-The comparisons assume a common lock, timely signatures and first attempts. Only the three 300-hour histories can exceed ten hours per week. Of the 206 engineering days, the last 25.5 begin only after signed S and all non-H approvals.
+The comparisons assume a common lock, timely signatures and first attempts. Only the three 300-hour histories can exceed ten hours per week. Of the 200 engineering days, the last 25.5 begin only after signed S and all non-H approvals.
 
-| Continuity cap in S and H | Play and recall over both waves | Comparable finish from verified M6 handoff, including 41.2 engineering weeks and 2.6 review weeks |
+| Continuity cap in S and H | Play and recall over both waves | Comparable finish from verified M6 handoff, including 40 engineering weeks and 2.6 review weeks |
 |---|---:|---:|
-| 10 h/week · default | 62–64 weeks | 105.8–107.8 weeks |
-| 15 h/week · test first | 42–44 weeks | 85.8–87.8 weeks |
-| 20 h/week · four weekday starts | 32–34 weeks | 75.8–77.8 weeks |
-| 24 h/week · four starts Monday–Saturday | 28–30 weeks | 71.8–73.8 weeks |
-| 25 h/week · five weekday starts | 26–28 weeks | 69.8–71.8 weeks |
+| 10 h/week · default | 62–64 weeks | 104.6–106.6 weeks |
+| 15 h/week · test first | 42–44 weeks | 84.6–86.6 weeks |
+| 20 h/week · four weekday starts | 32–34 weeks | 74.6–76.6 weeks |
+| 24 h/week · four starts Monday–Saturday | 28–30 weeks | 70.6–72.6 weeks |
+| 25 h/week · five weekday starts | 26–28 weeks | 68.6–70.6 weeks |
 
 These ranges vary only the delay to recall. Each faster calendar needs its own [independent approval](m7-life-trials.md#continuity-pace). No staff or faster pace is confirmed here. At 20 and 25 hours reserve a contingency week per wave beyond the comparison. Charge the actual critical wait for validation, script execution, extra controls, enrollment, excluded time, admission, independent animation, other gates, approvals, fixes and repeats. Even 24 dedicated real-time reference machines need 100 hours per seal before script review.
 

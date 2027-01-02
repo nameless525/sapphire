@@ -17,7 +17,7 @@ use sapphire_physics::dynamics::{Limb, PartState};
 use crate::rig::PARTS;
 
 /// The thinnest that a capsule gets, in metres. Two of which one would have to be thinner don't meet instead.
-const LEAST_RADIUS: f32 = 0.01;
+pub(crate) const LEAST_RADIUS: f32 = 0.01;
 
 /// Pairs of a figure's parts.
 #[derive(Clone, Debug)]
@@ -70,8 +70,8 @@ pub(crate) struct Skin {
     is_free: bool,
     capsule: Capsule,
     /// The middle and the size of a ball that holds all of it.
-    middle: Vec3,
-    reach: f32,
+    pub middle: Vec3,
+    pub reach: f32,
     /// By how much its body is thinner by now, and by how much it has to be, in metres.
     lost: f32,
     pub over: f32,
@@ -97,6 +97,17 @@ impl Skin {
             lost,
             over: 0.0,
         }
+    }
+
+    /// Both of its balls.
+    pub fn ends(&self) -> [(Vec3, f32); 2] {
+        let Capsule { a, b, radius_a, radius_b } = self.capsule;
+        [(a.as_vec3(), radius_a as f32), (b.as_vec3(), radius_b as f32)]
+    }
+
+    /// The radius of the smaller one.
+    pub fn thinnest(&self) -> f32 {
+        self.capsule.radius_a.min(self.capsule.radius_b) as f32
     }
 
     /// Whether it's worth to look closely.

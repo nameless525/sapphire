@@ -5,8 +5,8 @@ use std::f32::consts::PI;
 
 use sapphire_body::{Body, Frame, Offset, SegmentId};
 use sapphire_interaction::{
-    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
-    NoHold, What, Who, Why, Work,
+    Caps, Group, GroupCounts, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews,
+    Kept, NoHold, What, Who, Why, Work,
 };
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate};
 use sapphire_math::{Quat, Vec3};

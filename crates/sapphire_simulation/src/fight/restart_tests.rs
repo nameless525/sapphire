@@ -117,6 +117,7 @@ const TABLE: &[Row] = &[
     ),
     anew::<crate::CueQueue>("the last step's cues were the last fight's"),
     anew::<crate::HitQuery>("no swing is under way"),
+    anew::<crate::grabs::Grabs>("nobody has hold of anybody"),
     anew::<AppliedHits>("nothing has landed"),
     anew::<ResolveStats>("counts of one fight"),
     anew::<crate::SlowMotion>("the world runs at its own speed"),
@@ -268,6 +269,9 @@ impl Everything {
         // It holds the player's input and refuses a trip, so it only starts now.
         self.fight.simulation.play_timeline(self.timeline).unwrap();
         assert!(self.fight.simulation.press_intent(hero, sapphire_core::Name::new("light")));
+
+        let foe = encounter(&self.fight.simulation).fighters().next().unwrap();
+        assert!(self.fight.simulation.seize(foe, hero, sapphire_core::Name::new("seize")));
 
         // Away from the set and back is two revisions, on the moves it began with.
         let set = self.fight.actors.player;

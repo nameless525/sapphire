@@ -7,14 +7,17 @@ ED14	0	-	-	-	The two commands that have something to read run in CI, each with i
 I1	0	-	-	-	The kernel is chosen, by operations and by what it leaves open. Its time isn't measured.
 I2	0	-	-	-	Every shipped character has a cooked body. Short of its row: 9 of 11 bodies fit less closely than the 5 mm median, and two raw characters to try it on are owed.
 I3	0	-	-	-	All of it is in sapphire_contact.
-I4	0	-	-	-	All of it is in sapphire_contact_solver, with the calls of I8 and AK13 as tests. Its time isn't measured.
-I5	1	-	-	-	Members, clock, order and events are in. What stands around isn't: a group hands the solver no obstacles. Nobody has priced that, and a day is a guess.
-D1	3	-	-	-	What's open is the bench that steps bodies, which is in the last 3 days of its split.
-D2	0.5	D1: the library and its bridge	-	-	The world, its stop lines and the ten minutes are in. Nothing times a group of six yet, and half a day is the least that's counted.
-D3	8.5	D1: the library and its bridge	-	-	Open are props of several parts, in the 4.5 days of its lead's main job, and the joined build, in the last 4. Both helpers' jobs are done.
-D4	3	D1: the library and its bridge; D2: the figure that a ragdoll is one of; D3: the props that a ragdoll falls on	-	-	Limits and masses come from the body's profile. Nothing says how much of its price that was, so all of it counts.
-D5	3	D1: the library and its bridge; D2: the world it steps; I5: the groups it answers for	I6	-	Three of its six pull requests are open, a day each. Two of them need somebody who is held in a fight. The ground under a group comes from I5's list and isn't in the three days.
-I6	2	I5: the groups that its holds are in	-	-	Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. Both say what they want each frame through Q5's keeper.
-Q1	0	I5: the groups, whose rules its checks keep	-	-	The lane, its checks, what's wanted at the playhead and the editor's lanes are in.
+I4	0	-	-	-	All of it is in sapphire_contact_solver, with the calls of D5's repair and AK13 as tests. Its time isn't measured.
+I8	0	-	-	-	The root's reach, its facing, wrists, ankles and limits are rows of I4's solve, and surfaces are found anew at each step. What a push leaves open is in D5's days.
+I5	0	-	-	-	Members, clock, order, events and what stands around are in. Its time isn't measured. Windows' and Linux's pictures of a handshake at a wall come from CI.
+I7	0	-	-	-	The counts are in every build, and the view in a dev build. Each touch's push waits for what plays it. I20.capture's test is in as well: 24 rings of four and of six, of which seven don't hold and one never comes to rest. It keeps its half day, since D6 and a phone's response move those counts.
+D1	0	-	-	-	The bench that steps bodies is in, and CI holds its counts. Its times wait for their machine.
+D2	0	-	-	-	The world, its stop lines and the ten minutes are in, and D1's bench steps a group of six. Its times wait for their machine.
+R0	0	-	-	-	Each of the twelve says what's built, and what of it waits and for whom.
+D3	6	-	-	-	Open are props of several parts, four days: a cook, one body of several shapes, queries against one body, and a version of the zone. The phones' fight is two days by itself: one skeleton for her on both cooks, its joints found by name. C042's test, that the release tool lists all that a fight binds, is hours on top. ED12 to ED14 and the new recordings are in, so the joined build's checks are run with I11's.
+D4	2.5	D3: the props that a ragdoll falls on	-	-	Open are a start from each body's speed, legs lifted out of the floor before the first step, falls that lie on each other and take the speed of a prop they meet, and limits that are read up to 1.7 times too far.
+D5	4	-	I6	-	Three of its six pull requests are open. The repair takes two days, with a palm that turns back late, an allowance for a thin chest and what was I8's, and the others a day each. Two of them need somebody who is held in a fight. The walls round a group are in, from I5's list. The floor under it isn't, and isn't in the four days.
+I6	2	-	-	-	Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. Both say what they want each frame through Q5's keeper.
+Q1	0	-	-	-	The lane, its checks, what's wanted at the playhead and the editor's lanes are in.
 Q5	0	I6: the holds that it asks for	-	-	The keeper, its three callers, the cut, the blend and the blades are in, and a picture of a cutscene's handshake. Windows' and Linux's pictures of it come from CI.
-L0	0.5	-	-	-	Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't, and its price is the least that's counted.
+L0	0.5	-	I11	-	Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't. They come with the clothes, in M7-B1, and half a day is the least that's counted.

@@ -8,11 +8,11 @@ use std::iter::{empty, once};
 use glam::{Quat, Vec3};
 use people::{Crowd, FLOOR, JOINTS, PERSON, step};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_rotate};
-use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureError, FigureRoom, FigureStep, GroundPiece, Joint, JointLimit, Led, MAX_JOINTS,
     MAX_PARTS, Met, Part, PartState, Push, REACH,
 };
+use sapphire_physics::{Shape, SolverCounts};
 
 /// Parts of a person. The other hand is 3 on, and so is the other foot.
 const PELVIS: usize = 0;
@@ -812,6 +812,11 @@ fn as_many_contacts_as_there_is_room_for_and_one_more() {
             let work = figure.step(&step(&[]), &mut states, Some(&mut pushes)).unwrap();
             assert_eq!(work.overflowed, !fits, "{count} contacts: {work:?}");
             assert_eq!(pushes.len(), if fits { count } else { 0 });
+            if fits {
+                let each = count as u32;
+                let counts = SolverCounts { awake: each, pairs: each, contacts: each };
+                assert_eq!((figure.solver_counts(), work.contacts), (counts, each));
+            }
         }
     }
 }

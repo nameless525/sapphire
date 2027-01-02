@@ -16,6 +16,8 @@
 //!   of `judge`.
 //! - **What's drawn** of each member ([`Group::drawn`]), how fast that may change, and what somebody who leaves takes along
 //!   ([`Kept`]).
+//! - **What a frame did,** in numbers ([`GroupCounts`]), and where its contacts are drawn ([`Group::touches`]). It logs and
+//!   draws none of it.
 //!
 //! # Does not own
 //!
@@ -24,6 +26,8 @@
 //!   out it came.
 //! - **Poses from clips, roots, joints and the ground:** the stage's. It gives each member's segments
 //!   ([`Group::pose`]) and writes what's drawn back to the joints.
+//! - **Which walls and things are in the way:** the stage's too. It looks for them where everybody is ([`Group::whereabouts`])
+//!   and tells the group ([`Group::stand_among`]), which keeps everybody out of them.
 //! - **Why people hold each other,** and which holds there are by name. The game and scenes ask for them.
 //! - **What a hit is worth as a blow:** the game's. How somebody gives way to one: `sapphire_response`'s ([`Groups::strike`]).
 //!
@@ -33,6 +37,7 @@
 //!  the game and scenes   Groups::hold, let_go, tear, strike
 //!  the stage   settle    who has left is drawn on from where they were (Kept)
 //!              pose      each member's clip, then Group::pose
+//!              look      what's in the way, if that's new: Group::stand_among
 //!              solve     Group::solve, in jobs or one after the other:
 //!                          1 place   everybody in the group's own frame
 //!                          2 run     the ticks owed: what the holds ask for, which contacts hold, and how firm
@@ -41,6 +46,7 @@
 //!                          5 show    each member's pose against their own root
 //!                          6 respond what blows add to that, for whoever isn't home from one
 //!              finish    Group::drawn to the joints
+//!              count     Groups::take_counts, if anybody reads them
 //!              close     who has let go leaves; events
 //! ```
 //!
@@ -49,7 +55,8 @@
 //! frame and counted in ticks. The simulation reads none of it ([`HoldEvent`] says what that means for a writer).
 //!
 //! **If nobody has a new pose, moves or has time go by, nothing runs:** a paused game's group stays as it is, to the bit.
-//! If only time goes by, there's no solve either once every weight is where it's going and nobody waits.
+//! If only time goes by, there's no solve either once every weight is where it's going and nobody waits. What comes to stand
+//! in somebody's way has everybody posed again.
 //! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
 //! them still moves their arms, so they're to be drawn as well.
 //!
@@ -148,12 +155,12 @@
 //!
 //! # Not built yet
 //!
-//! Nothing in the world is in anybody's way. The page of `group` says where that goes. No grip breaks from a pull, and nobody
-//! goes limp.
+//! No grip breaks from a pull, and nobody goes limp.
 
 #![forbid(unsafe_code)]
 
 mod approach;
+mod counts;
 mod event;
 mod goals;
 mod group;
@@ -163,13 +170,17 @@ mod holds;
 mod judge;
 mod leave;
 mod push;
+mod touch;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
+pub use counts::{GroupCounts, SolveCounts, SolveFor};
 pub use event::{Ending, GroupEvent, HoldEvent, HoldNews, NoHold, What, Who, Why};
-pub use group::{Group, Work};
+pub use group::{Group, Whereabouts, Work};
 pub use groups::{Caps, GroupSize, Groups};
 pub use hold::{Hold, HoldContact, HoldFault, HoldKey};
 pub use leave::{Kept, Torn};
+pub use sapphire_contact_solver::{Obstacle, Solid};
+pub use touch::{Touch, TouchState};

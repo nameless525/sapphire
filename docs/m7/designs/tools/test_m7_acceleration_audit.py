@@ -110,7 +110,9 @@ class AccelerationAuditTests(unittest.TestCase):
         # Any of the five can do any job, so the one who has D3 becomes slot 1, which every row below names.
         swap = {1: self.jobs["D3"][0], self.jobs["D3"][0]: 1}
         jobs = {k: (swap.get(slot, slot), *row) for k, (slot, *row) in self.jobs.items()}
-        jobs = dict(jobs, D3=(1, 28, 53, 6, 7))
+        # ED12 and ED14 a day earlier, so that D3's shortest case keeps its last half-day after them.
+        early = {k: (slot, a - 2, b - 2, *row) for k, (slot, a, b, *row) in jobs.items() if k in ("ED12", "ED14")}
+        jobs = dict(jobs, D3=(1, 28, 53, 6, 7), **early)
         audit(self.index, jobs, split, self.helpers, 1)
         # Slot 6 is free at the end of the side work, before D3 finishes.
         audit(self.index, dict(jobs, ED13=(6, 36, 47, 0, 0)), split, self.helpers, 1)
@@ -123,7 +125,7 @@ class AccelerationAuditTests(unittest.TestCase):
             with self.subTest(pieces=pieces), self.assertRaises(ValueError):
                 audit(self.index, jobs, {"D3": pieces}, self.helpers, 1)
         for row in ((1, 28, 52, 6, 7), (1, 28, 53, 6, 0), (1, 28, 53, 6, 6),
-                    (1, 28, 53, 1, 7), (1, 28, 53, 2, 7), (1, 28, 53, 6, 8),
+                    (1, 28, 53, 1, 7), (1, 28, 53, 3, 7), (1, 28, 53, 6, 8),
                     (True, 28, 53, 6, 7), (1, 28.0, 53, 6, 7)):
             with self.subTest(row=row), self.assertRaises(ValueError):
                 audit(self.index, dict(jobs, D3=row), split, self.helpers, 1)

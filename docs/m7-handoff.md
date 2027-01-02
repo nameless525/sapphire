@@ -213,7 +213,7 @@ Each was made to close M6, and each can be turned back.
 - **The Adreno findings come from one phone.** Its driver had five faults in its shader compiler and one in building pipelines on several threads. Tests refuse the three shader forms that a test can see, and the one-at-a-time rule covers every Adreno 6xx by caution. New shaders in M7 need a run on such a phone.
 - **Every timed figure is a Mac's.** Both Macs are far faster than either phone tier's reference device.
 - **The benchmark flatters.** Generated shapes and textures lack an artist's overdraw and variety, so a real zone will cost more.
-- **The stock arena's simulated bodies read their animation from packs that a patch may change** ([m6-handoff.md](m6-handoff.md#known-limits-and-risks)). A patch to that animation would move the simulation with no app build.
+- **The stock arena's simulated bodies read their animation from packs,** and a patch that changes it is refused: by the release tool, the updater and the installer. Nothing tests yet that the release tool's list of it is all that the arena binds ([C042](m7/designs/m7-m6-carryover.md#c042)).
 - **Cooks differ across architectures** in textures, so where a release is cooked decides what a patch moves.
 - **A player's recording from before 0.3.0** may play differently or be refused.
 - **The fight's flashes and the ultimate's sit at the limit** of WCAG 2.3.1, six transitions in the worst second. A flash added to either fails its test.

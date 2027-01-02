@@ -193,7 +193,7 @@ class WorkLookupTests(unittest.TestCase):
                 self.assertEqual((row["phase"], row["parent"]), (phase, parent))
                 start, ready = jobs[key]["start"], jobs[key]["end"]
                 self.assertEqual((row["start_day"], row["lead"]), (start, jobs[key]["lead"]))
-                self.assertEqual(ready - start, {"R3.mobile": 1.5, "I20.capture": 2, "Q7.first_pair": 1.5}.get(key, 0.5))
+                self.assertEqual(ready - start, {"Q7.first_pair": 1.5}.get(key, 0.5))
                 self.assertEqual(row["planned_days"], ready - start)
                 for dep in index._edges[key]:
                     self.assertLessEqual(jobs[dep]["end"], start)
@@ -231,11 +231,11 @@ class WorkLookupTests(unittest.TestCase):
         catalog = {r["id"]: r for r in m7_fieldbook.work_catalog()}
         jobs = self.index.delivery["jobs"]
         self.assertEqual(catalog.keys(), jobs.keys())
-        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3314)
-        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3334.5)
-        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3334.5)
-        self.assertEqual(sum(j["coordination_days"] for j in jobs.values()), 20.5)
-        self.assertEqual(sum(bool(j["split"]) for j in jobs.values()), 30)
+        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3302)
+        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3321.5)
+        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3321.5)
+        self.assertEqual(sum(j["coordination_days"] for j in jobs.values()), 19.5)
+        self.assertEqual(sum(bool(j["split"]) for j in jobs.values()), 28)
         for key, job in jobs.items():
             with self.subTest(key=key):
                 brief = self.index.lookup(key)
@@ -269,10 +269,14 @@ class WorkLookupTests(unittest.TestCase):
         lookup = self.index.lookup
         mobile = lookup("R3.mobile")
         self.assertEqual((mobile["phase"], mobile["package"]["phase"]), ("A", "B1"))
-        self.assertEqual(mobile["requires"]["external_m6"], ["A8"])
+        # A trial behind a flag needs nothing of M6. R3's own springs do.
+        self.assertEqual(mobile["requires"]["external_m6"], [])
+        self.assertIn("A8", lookup("R3")["requires"]["external_m6"])
         self.assertIn("I11", mobile["consumers"])
-        for tier in ("Mobile-Low", "Mobile-High"):
-            self.assertIn(tier, mobile["provides"])
+        # The early piece asks whether a phone can have one response. Mobile-Low's springs come with R3 itself.
+        self.assertIn("Mobile-High", mobile["provides"])
+        self.assertIn("The springs follow with R3", mobile["provides"])
+        self.assertIn("basic ML/ungated-MH recoil", lookup("R3")["package"]["specification"])
         self.assertIn("m7-d7-", lookup("D1")["package"]["design"]["path"])
         self.assertIn("m7-d11-", lookup("I20.capture")["package"]["design"]["path"])
         self.assertEqual(lookup("WS5")["node"], "WS3")
@@ -304,10 +308,14 @@ class WorkLookupTests(unittest.TestCase):
 
     def test_receipt_and_rerun_boundaries(self):
         lookup = self.index.lookup
-        self.assertIn("A", lookup("I11")["exits"]["4"]["checkpoints"])
-        self.assertEqual(lookup("I11")["receipts"]["S16"]["phases"], ["A", "B1", "B2"])
+        # Clothes start at B1. I11's receipt has none, and it repeats its poses for S16 when they arrive.
+        self.assertNotIn("A", lookup("I11")["exits"]["4"]["checkpoints"])
+        self.assertIn("B1", lookup("L4")["exits"]["9"]["checkpoints"])
+        self.assertEqual(lookup("I11")["receipts"]["S16"]["phases"], ["B1", "B2"])
         self.assertIn("S14", lookup("I18")["exits"]["7"]["checkpoints"]["A"])
         self.assertNotIn("7", lookup("I19")["exits"])
+        # Phones have no springs before R3 brings them, so Exit 7 comes again with it.
+        self.assertEqual(lookup("R3")["exits"]["7"]["checkpoints"], {"B1": ["S12"]})
         self.assertNotIn("59", lookup("CR2")["exits"])
         self.assertEqual(lookup("R15")["receipts"]["S16"]["phases"], ["B2"])
         self.assertEqual(lookup("D10")["receipts"]["S20"]["phases"], ["C", "F"])
@@ -425,7 +433,7 @@ class WorkLookupTests(unittest.TestCase):
         self.assertEqual(work("D10")["receipts"]["S20"]["via"], {"C": ["S18"], "F": ["S28"]})
         self.assertIn("C rerun via S18 (repeat S18 S19)", m7_work.render(work("D10")))
         self.assertEqual(work("I11")["receipts"]["S16"]["roles"],
-                         {"A": "harness", "B1": "rerun", "B2": "rerun"})
+                         {"B1": "rerun", "B2": "rerun"})
         self.assertEqual(work("O2")["receipts"]["S15"]["phases"], ["B1", "B2"])
         self.assertEqual(work("O12")["receipts"]["S15"]["owner_source"], "extension")
         self.assertEqual(work("O13")["receipts"]["S15"]["phases"], ["B2"])

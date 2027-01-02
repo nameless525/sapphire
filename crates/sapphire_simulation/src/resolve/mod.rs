@@ -39,8 +39,8 @@
 //! 1. Its damage comes off health, and its poise off the meter, whatever else happens. An invulnerable
 //!    target has no hurtboxes to touch, so it never gets this far.
 //! 2. If that took the last of its health, it's **defeated:** its `defeat` reaction plays, its hurtboxes
-//!    leave the world, its capsule stops meeting anyone (`CharacterWorld::fell`), it starts nothing more
-//!    and hits nothing more.
+//!    leave the world, its capsule stops meeting anyone (`CharacterWorld::fell`), it has hold of nobody and
+//!    nobody of it, it starts nothing more and hits nothing more.
 //! 3. If that took the last of its poise, its **poise breaks:** its `poise_break` reaction plays, whatever
 //!    armour says, and the meter fills again.
 //! 4. If the hit's poise is below the threshold of an armour window open on its running move, its armour
@@ -160,6 +160,7 @@ use crate::actors::ActorTable;
 use crate::brain::Brain;
 use crate::controller::CharacterWorld;
 use crate::cues::{About, CueEvent, CueFrom, CueQueue, DEFEATED, HitCue, POISE_BROKEN};
+use crate::grabs::Grabs;
 use crate::hits::{HitEvent, HitQuery};
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, MoveSetId};
@@ -281,6 +282,7 @@ pub(crate) fn apply_hits(
         (&EntityClock, &mut Fighter, &mut MoveRunner, &MoveOutput, &ActorTransform, &mut Brain),
     >,
     mut characters: ResMut<'_, CharacterWorld>,
+    mut grabs: ResMut<'_, Grabs>,
 ) {
     applied.0.clear();
     for (_, entity) in table.iter() {
@@ -328,6 +330,7 @@ pub(crate) fn apply_hits(
         stats.defeats += u64::from(outcome == HitOutcome::Defeated);
         if outcome == HitOutcome::Defeated {
             characters.fell(event.target);
+            grabs.end(event.target);
         }
         applied.0.push(AppliedHit { event: *event, attack, outcome, move_started_at, phases, push });
         // The attacker's meter fills for it (M3 Q3c), as the target's did as it took it.

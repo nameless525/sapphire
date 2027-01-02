@@ -182,7 +182,7 @@ mod tests {
     }
 
     /// Conditions no row holds are an edit to a build with a compiler. One without refuses them, which
-    /// `game_combat`'s `shipping_scripts` test holds, since this crate's own tests need the compiler.
+    /// `game_app`'s `shipping_scripts` test holds, since this crate's own tests need the compiler.
     #[cfg(feature = "compile")]
     #[test]
     fn conditions_this_build_wasnt_made_with_are_an_edit() {

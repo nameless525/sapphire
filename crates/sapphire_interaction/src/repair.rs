@@ -28,8 +28,8 @@ use crate::group::{Group, Lanes, Seat, Standing, Work, in_solve};
 use crate::leave::Pose;
 use crate::push::Answers;
 
-/// The most steps it takes. Two or three are what it mostly takes.
-const STEPS: u8 = 12;
+/// The most steps it takes, as many as an answer has for the work of one. Two or three are what it mostly takes.
+const STEPS: u8 = 8;
 
 /// How far it may take anybody from where the push has them, in metres. With what ships it takes them up to 26 mm. Where two
 /// have hardly any room it may find another way for an arm, and then it goes only so far along it.

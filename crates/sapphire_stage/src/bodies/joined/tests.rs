@@ -41,6 +41,7 @@ use crate::scene::joined::{Ending, HANDSHAKE, HoldBook, HoldEvent, HoldKey, Hold
 mod met;
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
 mod people;
+mod stairs;
 mod struck;
 mod told;
 #[cfg(feature = "dev")]

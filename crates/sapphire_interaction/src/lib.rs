@@ -76,7 +76,8 @@
 //!
 //! **A blow is laid on the answer and never in it** (`push`): what's solved, judged and gone on from is how everybody would
 //! stand if nobody had been hit. So contacts are the same with blows as without, and once a blow is over what's drawn is the
-//! answer again, to the bit. Meanwhile a contact between two members holds their bodies together too.
+//! answer again, to the bit. Meanwhile a contact between two members holds their bodies together too, and what's left open is
+//! closed by a solve of its own (`repair`).
 //!
 //! # Coming and going
 //!
@@ -170,6 +171,7 @@ mod holds;
 mod judge;
 mod leave;
 mod push;
+mod repair;
 mod touch;
 mod walk;
 

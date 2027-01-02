@@ -62,7 +62,7 @@ pub struct Work {
     /// By place in the group: each pose that goes into the solve, as the solver takes it, and where its segments are in
     /// the group's frame.
     pub(crate) poses: Vec<Pose>,
-    segments: Vec<Pose>,
+    pub(crate) segments: Vec<Pose>,
     pub(crate) goals: Vec<Goal>,
     /// The contacts of the first goals.
     pub(crate) asked: Vec<Asked>,

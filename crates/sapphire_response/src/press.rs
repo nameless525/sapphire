@@ -7,6 +7,19 @@
 //!   be pressed out of it.
 //!
 //! Neither changes back until all bodies go: what got thicker again would throw whoever lies in it.
+//!
+//! # Known limit: a capsule gets thinner all round
+//!
+//! What a hand on somebody's back takes off it, their front loses too, and there may be somebody in front. A hold that's firm
+//! hides this, since its hand doesn't meet what it's on (`grip`). Where one isn't firm it shows: after a heavy blow trunks go up to
+//! 38.9 mm deeper into each other on shipped people with their hands on each other's backs at 0.32 m, and up to 24.9 mm on
+//! made-up people in an embrace.
+//!
+//! Four rules were tried, and none is kept. That only the hand gets thinner, or that it does as far as it can and then the other,
+//! takes arms and hands deeper in a shipped embrace. That a firm hand meets nothing of whom it holds changes nothing there. That
+//! a hand that isn't firm doesn't meet what it's on either leaves those trunks 12.0 and 1.0 mm. But no joint keeps such a hand
+//! out: in shipped embraces whose hands are still coming they go deeper by 8.9 mm instead of 5.7 at 0.32 m, and by 6.3 instead of
+//! 3.7 at 0.26 m, on average. What it takes is an allowance for each pair of capsules, where this has one radius for each capsule.
 
 use sapphire_body::{Capsule, Nearest};
 use sapphire_contact::MemberKey;

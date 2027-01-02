@@ -21,6 +21,7 @@ mod common;
 mod counts;
 mod groups;
 mod pushes;
+mod repair;
 mod touches;
 use common::*;
 

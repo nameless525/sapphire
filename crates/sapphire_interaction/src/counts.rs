@@ -11,7 +11,7 @@
 //! nothing.
 //!
 //! **No number here is how deep anybody is drawn in anybody.** An answer's depth is the solver's, and a walk and a push come
-//! after it.
+//! after it. That of a [mend](SolveFor::Mend) is the nearest to it, but only a part of one is laid on as a push ends.
 
 use sapphire_contact_solver::{Problem, Report, Unsolved};
 
@@ -26,6 +26,8 @@ pub enum SolveFor {
     Look,
     /// That way itself, for those whose hands would be.
     Walk,
+    /// What a push has opened, closed again. A group has one a frame for as long as anybody is off their answer.
+    Mend,
 }
 
 /// What solves for one purpose came to.
@@ -119,14 +121,16 @@ pub(crate) struct Solves {
     bad_try: SolveCounts,
     look: SolveCounts,
     walk: SolveCounts,
+    mend: SolveCounts,
 }
 
 impl Solves {
-    fn add(&mut self, Self { answer, bad_try, look, walk }: &Self) {
+    fn add(&mut self, Self { answer, bad_try, look, walk, mend }: &Self) {
         self.answer.add(answer);
         self.bad_try.add(bad_try);
         self.look.add(look);
         self.walk.add(walk);
+        self.mend.add(mend);
     }
 }
 
@@ -173,23 +177,25 @@ pub struct GroupCounts {
 impl GroupCounts {
     #[must_use]
     pub fn solves(&self, purpose: SolveFor) -> &SolveCounts {
-        let Solves { answer, bad_try, look, walk } = &self.solves;
+        let Solves { answer, bad_try, look, walk, mend } = &self.solves;
         match purpose {
             SolveFor::Answer => answer,
             SolveFor::BadTry => bad_try,
             SolveFor::Look => look,
             SolveFor::Walk => walk,
+            SolveFor::Mend => mend,
         }
     }
 
     /// Notes a solve.
     pub(crate) fn solved(&mut self, purpose: SolveFor, one: &SolveCounts) {
-        let Solves { answer, bad_try, look, walk } = &mut self.solves;
+        let Solves { answer, bad_try, look, walk, mend } = &mut self.solves;
         let all = match purpose {
             SolveFor::Answer => answer,
             SolveFor::BadTry => bad_try,
             SolveFor::Look => look,
             SolveFor::Walk => walk,
+            SolveFor::Mend => mend,
         };
         all.add(one);
     }
@@ -249,7 +255,13 @@ mod tests {
                 members: 2 * by,
                 holds: 3 * by,
                 ticks: 4 * by,
-                solves: Solves { answer: solves(1), bad_try: solves(2), look: solves(3), walk: solves(4) },
+                solves: Solves {
+                    answer: solves(1),
+                    bad_try: solves(2),
+                    look: solves(3),
+                    walk: solves(4),
+                    mend: solves(13),
+                },
                 contacts_without_room: 5 * by,
                 holds_without_room: 6 * by,
                 responses: 7 * by,
@@ -266,14 +278,14 @@ mod tests {
             order.iter().for_each(|&by| all.add(&of(by)));
             assert_eq!(all, GroupCounts { pushed_in_um: 2_000, ..of(3) });
         }
-        let purposes = [SolveFor::Answer, SolveFor::BadTry, SolveFor::Look, SolveFor::Walk];
+        let purposes = [SolveFor::Answer, SolveFor::BadTry, SolveFor::Look, SolveFor::Walk, SolveFor::Mend];
         let mut all = of(1);
         for purpose in purposes {
             all.solved(purpose, &SolveCounts { steps: 7, ..SolveCounts::default() });
         }
         assert_eq!(
             purposes.map(|purpose| (all.solves(purpose).solves, all.solves(purpose).steps)),
-            [(1, 7), (2, 7), (3, 7), (4, 7)]
+            [(1, 7), (2, 7), (3, 7), (4, 7), (13, 7)]
         );
     }
 

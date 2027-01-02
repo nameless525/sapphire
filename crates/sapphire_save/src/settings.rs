@@ -218,8 +218,8 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     /// Later writes lay the changes over the same fields, without another look and with no more copies, of which
     /// the newest [`KEPT_UNREAD`](crate::KEPT_UNREAD) stay. They're for the player or a bug report: nothing reads them.
     ///
-    /// The one moment with no file is when an unreadable one is replaced on a volume without hard links, where it has
-    /// to be renamed first.
+    /// The one moment with no file is when an unreadable one is replaced where there can be no hard link, and it has to
+    /// be renamed first: on a volume without them, on Android, and on Linux for a file that's another user's.
     pub fn write(&self, snapshot: &Snapshot<Self>) -> io::Result<()> {
         let _lock = WriteLock::take(&self.lock_path);
         let unread = self.unread().clone();

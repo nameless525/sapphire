@@ -10,8 +10,8 @@
 //!   mm in where it was 70.
 //! - Nobody who came to rest untold stays awake for being told. Aster's skirt trembles by up to 0.9 mm a tick in most of them, as
 //!   it does alone.
-//! - **The heroine's clearance turns strands back:** what it draws is up to 39 mm in the other where the springs had it out, and was
-//!   35 untold. It keeps her hair off her own clothes and knows nobody else.
+//! - The heroine's clearance, which turns her strands off her own clothes after that, is told too ([`clearance`]). Until it was,
+//!   it turned some of them back into the other.
 //! - Everybody else's is drawn within a millimetre and a half of where it's solved, though that's a step behind. So nobody needs to
 //!   be told where the others are going to be.
 
@@ -22,7 +22,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use sapphire_anim::{
-    CharacterMotion, CharacterPose, Clip, Skeleton, SpringBones, SpringFrame, SpringQuality, SpringTuning,
+    Bind, CharacterMotion, CharacterPose, Clip, Outside, Skeleton, SpringBones, SpringFrame, SpringQuality,
+    SpringTuning,
 };
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::physique::body_on;
@@ -41,6 +42,8 @@ use crate::scene::joined::{EMBRACE, HoldBook};
 #[path = "../../../../../../tools/sapphire_pipeline/tests/support/characters.rs"]
 mod characters;
 use characters::{TestDir, aligned, content, cook_tree, copy_source};
+
+mod clearance;
 
 const TICK: u64 = GroupClock::SUBTICKS as u64;
 
@@ -124,6 +127,8 @@ struct Scene {
     work: Work,
     who: Vec<Someone>,
     ticks: f64,
+    /// Ticks in a frame.
+    step: u32,
     /// Whether they're told of each other, and whether their clips stand still.
     is_told: bool,
     is_still: bool,
@@ -161,6 +166,16 @@ impl Someone {
         let springs = springs.with_heroine_clearance(&made.mesh, skeleton, rig);
         Self { made, clip: Clip::read(&made.clip).expect("a clip"), at, pose, springs }
     }
+
+    fn draw(&mut self, ticks: f64, pose_moved: bool) {
+        let world_from_model = Affine3A::from_rotation_translation(self.at.rotation, self.at.translation);
+        let frame = SpringFrame { world_from_model, ticks, pose_moved, active: true, wind: Vec3::ZERO };
+        let update = || self.springs.update(&mut self.pose, &frame).clearance_measures;
+        let (_, heap) = sapphire_core::alloc::count_in_scope(update);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(heap.allocations, 0, "a frame of anybody's hair takes nothing from the heap");
+        }
+    }
 }
 
 impl Scene {
@@ -184,6 +199,7 @@ impl Scene {
             work: Work::new(size),
             who,
             ticks: 0.0,
+            step: 1,
             is_told: true,
             is_still: false,
             keeps_keys: false,
@@ -207,9 +223,10 @@ impl Scene {
     }
 
     fn frame(&mut self) {
-        self.ticks += 1.0;
-        let Self { groups, work, who, ticks, is_told, is_still, keeps_keys, .. } = self;
-        groups.settle(TICK, |_, _| ());
+        self.ticks += f64::from(self.step);
+        let Self { groups, work, who, ticks, step, is_told, is_still, keeps_keys, .. } = self;
+        let passed = TICK * u64::from(*step);
+        groups.settle(passed, |_, _| ());
         let group = &mut groups.groups()[0];
         let mut keys = [None; 2];
         group.members().for_each(|(key, who)| keys[who.number as usize] = Some(key));
@@ -218,7 +235,7 @@ impl Scene {
                 one.pose.sample(one.clip, one.clip.position((*ticks as f32 / 60.0) % one.clip.duration()));
             }
             let clip = one.made.body.segments_from_joints(one.pose.locals());
-            group.pose(key.expect("in"), one.at, (!*is_still).then_some((&clip, [1.0; 4])), TICK);
+            group.pose(key.expect("in"), one.at, (!*is_still).then_some((&clip, [1.0; 4])), passed);
         }
         group.solve(work);
         let shown: Vec<_> = (who.iter().zip(keys))
@@ -247,17 +264,7 @@ impl Scene {
                     tell_of(group, own, shown.iter(), &mut one.springs);
                 }
             }
-            let world_from_model = Affine3A::from_rotation_translation(one.at.rotation, one.at.translation);
-            one.springs.update(
-                &mut one.pose,
-                &SpringFrame {
-                    world_from_model,
-                    ticks: *ticks,
-                    pose_moved: is_new,
-                    active: true,
-                    wind: Vec3::ZERO,
-                },
-            );
+            one.draw(*ticks, is_new);
         }
         groups.close();
     }
@@ -273,14 +280,22 @@ impl Scene {
         shown.collect()
     }
 
+    /// Everybody but `who` as the last frame drew them, in the space of `who`, and whoever they're told of.
+    fn outside(&mut self, who: usize) -> Vec<Outside> {
+        let shown = self.shown();
+        let own = &shown.iter().find(|(number, _)| *number == who).expect("in").1;
+        let others = shown.iter().filter(|(number, _)| *number != who).map(|(_, shown)| shown);
+        let nearest = Nearest::of(KEY, Some(own), others, &[]);
+        nearest.others[..nearest.count].to_vec()
+    }
+
     /// How deep each of the tails of `who` is in the other and how deep the same one's drawn, in metres. Below zero they're
     /// clear. Nothing says where the last of a strand is drawn, and its tail stands for that.
     fn depths(&mut self, who: usize) -> Vec<Depth> {
         let shown = self.shown();
         let own = &shown.iter().find(|(number, _)| *number == who).expect("in").1;
-        let others = shown.iter().filter(|(number, _)| *number != who).map(|(_, shown)| shown);
-        let nearest = Nearest::of(KEY, Some(own), others, &[]);
-        let near = |at: Vec3| nearest.others.iter().map(|one| one.distance(at)).fold(f32::MAX, f32::min);
+        let others = self.outside(who);
+        let near = |at: Vec3| others.iter().map(|one| one.distance(at)).fold(f32::MAX, f32::min);
         let one = &self.who[who];
         let skeleton = Skeleton::read(&one.made.skeleton).expect("a skeleton");
         let back = own.at.inverse();

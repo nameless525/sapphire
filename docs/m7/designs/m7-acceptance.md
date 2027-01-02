@@ -123,7 +123,7 @@ Register the calendar model, acceleration, exact start and end, control and emit
 | A frame's passes on the GPU | Each pass's ceiling in the table | `I11` | G9, [the same section](m7-capacity.md#frame-and-stage-limits) |
 | A fight that starts over | `1 ms` at its worst, on every tier | `I11` | M6, [the same section](m7-capacity.md#frame-and-stage-limits) |
 | A load screen's worst frame | Two of the tier's own: `33.3 ms`, and `66.7 ms` on ML | `I11` | [M4](../../m4-exit-run.md), which M6 kept |
-| A phone's power and heat while it plays the four scenes of the [sign-off](#a-sign-off), and at 15 and at 30 minutes of the tour and of the fight, with [C130's session](m7-m6-carryover.md#c130), which has the look-dev town in the tour's place | Skin at most `45.0 °C`. The watts have no limit before S98 | `I20` | Exits 5 and 6, [power](m7-capacity.md#power-and-thermal), [the half hour](m7-capacity.md#phone-half-hour) |
+| A phone's power and heat while it plays the four scenes of the [sign-off](#a-sign-off), and at 15 and at 30 minutes of the tour and of the fight. [C130's session](m7-m6-carryover.md#c130) gives the fight's half hour. Its town isn't the tour, whose half hour comes on top | Skin at most `45.0 °C`. The watts have no limit before S98 | `I20` | Exits 5 and 6, [power](m7-capacity.md#power-and-thermal), [the half hour](m7-capacity.md#phone-half-hour) |
 
 `L2`'s `0.10 ms` and `I20`'s own gates aren't in it. They are M7-B1's, as their packages are. Nor is G9's [launch](m7-capacity.md#launch-qualification). Its limits judge [`ED3`](m7-plan.md#pkg-ed3)'s format, which comes at `M7-L`. What M6 itself left to be timed has [its own rows](m7-m6-carryover.md#deferred).
 

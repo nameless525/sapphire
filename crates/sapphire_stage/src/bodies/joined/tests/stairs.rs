@@ -10,7 +10,7 @@ const RISE: f32 = 0.15;
 const TREAD: f32 = 0.3;
 
 /// A floor, and from `z` 0 eight treads that go up toward +Z.
-fn flight() -> PhysicsWorld {
+fn flight() -> Vec<StaticCollider> {
     let block = |id: u32, half_extents: Vec3, middle: Vec3| StaticCollider {
         id: ColliderId(id),
         shape: StaticShape::Convex(Shape::Box { half_extents }),
@@ -23,7 +23,7 @@ fn flight() -> PhysicsWorld {
         let middle = Vec3::new(0.0, half, TREAD * (tread as f32 + 0.5));
         block(tread + 1, Vec3::new(2.0, half, TREAD * 0.5), middle)
     }));
-    PhysicsWorld::new(colliders, 0).expect("a world")
+    colliders
 }
 
 /// How high the flight is at `z`.
@@ -35,7 +35,7 @@ fn height(z: f32) -> f32 {
 /// by side with each foot on a tread of its own.
 fn holding(hold: Name, is_across: bool, turns: Turns<'_>) -> Stage {
     let mut stage = Stage::pairs(turns, 0);
-    stage.scene.stand_on(&flight());
+    stage.scene.stand_on(&PhysicsWorld::new(flight(), 0).expect("a world"));
     let places = if is_across {
         let apart = if hold == HANDSHAKE { APART } else { 0.55 };
         [(-0.5 * apart, 0.6, 0.5 * PI), (0.5 * apart, 0.6, -0.5 * PI)]

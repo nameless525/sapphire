@@ -80,6 +80,8 @@ struct Case {
     hands: Hands,
     /// How far the wall is from their pelvises, on the first's right and the second's left. None is told of nothing.
     wall: Option<f32>,
+    /// How fast a heavy box comes that goes 20 cm into the second's left arm, in millimetres a tick. None does at 0.
+    push: f32,
     /// How far their upper arms swing along the wall, in radians: a sixth of it at the chest besides.
     swing: f32,
     /// How far the second's left upper arm is spread toward the wall and drawn in again, once a second, in radians.
@@ -91,7 +93,16 @@ struct Case {
 
 /// A handshake at 60 frames a second.
 fn shake(pair: usize, wall: impl Into<Option<f32>>, swing: f32) -> Case {
-    Case { pair, hands: Hands::Shake, wall: wall.into(), swing, waves: 0.0, rate: 60.0, then: Then::Nothing }
+    Case {
+        pair,
+        hands: Hands::Shake,
+        wall: wall.into(),
+        push: 0.0,
+        swing,
+        waves: 0.0,
+        rate: 60.0,
+        then: Then::Nothing,
+    }
 }
 
 /// What was seen from the end of [`STILL`] on, lengths in millimetres.
@@ -102,6 +113,8 @@ struct Seen {
     jumps: usize,
     /// The most that one was seen to go in such a tick.
     went: f32,
+    /// How far a chest was off where its clip has it.
+    chest: f32,
     /// How deep anything but a foot was in the wall past what its flesh gives, and in how many frames over 1 mm.
     in_wall: f32,
     in_it: usize,
@@ -191,7 +204,7 @@ fn is_foot(id: ProxyId) -> bool {
 }
 
 fn run(case: Case) -> Seen {
-    let Case { pair, hands, wall, swing, waves, rate, then } = case;
+    let Case { pair, hands, wall, push, swing, waves, rate, then } = case;
     let bodies = kept_bodies::read(BODIES);
     let (bodies, clips): (Vec<_>, Vec<_>) =
         bodies.into_iter().skip(2 * pair).take(2).map(|(_, body, stands)| (Arc::new(body), stands)).unzip();
@@ -200,7 +213,7 @@ fn run(case: Case) -> Seen {
         translation: Vec3::Z * hands.apart() * n,
         rotation: quat_from_axis_angle(Vec3::Y, PI * n),
     });
-    let obstacle = wall.map(|wall| Obstacle {
+    let wall_there = wall.map(|wall| Obstacle {
         shape: Solid::Box { half: Vec3::new(0.5, 1.5, 3.0) },
         at: Frame { translation: Vec3::new(-wall - 0.5, 1.5, 0.3), rotation: Quat::IDENTITY },
         key: 4,
@@ -216,6 +229,7 @@ fn run(case: Case) -> Seen {
         most: 0.0,
         jumps: 0,
         went: 0.0,
+        chest: 0.0,
         in_wall: f32::MIN,
         in_it: 0,
         in_other: f32::MIN,
@@ -261,8 +275,16 @@ fn run(case: Case) -> Seen {
             for &(key, n) in &members {
                 group.pose(key, moved.then(stands[n]), (span > 0).then_some((&now[n], [1.0; 4])), span);
             }
-            if let Some(obstacle) = obstacle {
-                group.stand_among(&[Obstacle { at: moved.then(obstacle.at), ..obstacle }]);
+            let gone = (push * 1e-3 * 60.0 * seconds.max(0.0)).min(0.2);
+            let comes = (push > 0.0).then_some(Obstacle {
+                shape: Solid::Box { half: Vec3::new(0.3, 1.5, 0.3) },
+                at: Frame { translation: Vec3::new(gone - 0.75, 1.5, 0.75), rotation: Quat::IDENTITY },
+                key: 9,
+            });
+            let there = wall_there.into_iter().chain(comes);
+            let there: Vec<_> = there.map(|one| Obstacle { at: moved.then(one.at), ..one }).collect();
+            if !there.is_empty() {
+                group.stand_among(&there);
             }
             group.solve(&mut work);
             for &(key, n) in &members {
@@ -276,7 +298,11 @@ fn run(case: Case) -> Seen {
             [t.x, t.y, t.z, r.x, r.y, r.z, r.w].map(f32::to_bits)
         };
         seen.bits.extend(drawn.iter().flatten().flat_map(numbers));
-        let hand = |pose: &Pose| Body::in_model(pose)[SegmentId::LeftHand.index()].translation;
+        let place = |pose: &Pose, id: SegmentId| Body::in_model(pose)[id.index()].translation;
+        let off =
+            [0, 1].map(|n| place(&drawn[n], SegmentId::Chest).distance(place(&now[n], SegmentId::Chest)));
+        seen.chest = seen.chest.max(off[0].max(off[1]) * 1e3);
+        let hand = |pose: &Pose| place(pose, SegmentId::LeftHand);
         let hands = [0, 1].map(|n| hand(&drawn[n]));
         let beyond = [0, 1].map(|n| hands[n] - hand(&now[n]));
         // The clips stand still in a pause.
@@ -393,6 +419,18 @@ fn a_hand_waved_at_the_wall_lies_still() {
     }
 }
 
+/// A heavy box pushes the arm aside. Were the arm held back against it, the chest would give way, by 46 to 83 mm.
+#[test]
+fn what_comes_at_an_arm_moves_the_arm() {
+    for push in [10.0, 20.0, 30.0] {
+        let case = Case { push, ..shake(0, None, 0.0) };
+        let Seen { chest, open, lost, .. } = run(case);
+        eprintln!("{case:?}: the chest {chest:.1} mm off, {open:.2} mm open");
+        assert!(chest < 40.0, "{case:?}: a chest was {chest} mm off its clip");
+        assert_eq!(lost, 0, "{case:?}: they let go");
+    }
+}
+
 /// How often they're drawn changes nothing about it, nor does what breaks the clips off: none of it is kept.
 #[test]
 fn at_any_rate_and_after_any_break() {
@@ -429,7 +467,16 @@ fn figures() {
                 let walls = [0.18, 0.20, 0.22, 0.25, 0.28, 0.30, 0.32, 0.35, 0.40].map(Some);
                 for wall in std::iter::once(None).chain(walls) {
                     let swing = f32::to_radians(degrees);
-                    let seen = run(Case { pair, hands, wall, swing, waves: 0.0, rate, then: Then::Nothing });
+                    let seen = run(Case {
+                        pair,
+                        hands,
+                        wall,
+                        push: 0.0,
+                        swing,
+                        waves: 0.0,
+                        rate,
+                        then: Then::Nothing,
+                    });
                     let Seen { most, jumps, in_wall, in_it, in_other, in_self, .. } = seen;
                     let Seen { past_limit, past_it, open, open_for, lost, bits, .. } = seen;
                     let bits = bits

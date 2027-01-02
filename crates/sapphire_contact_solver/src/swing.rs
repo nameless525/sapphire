@@ -31,6 +31,10 @@
 //! deeper in somebody else. An arm that ends its tick slower than the limits may still have gone over them in a step on the
 //! way: of 100 quiet handshakes beside a wall one has other bits, and its hand goes 14.5 mm at most for 14.9.
 //!
+//! **A group leaves everybody's alone in a tick in which something around it moved,** by not saying how they were drawn. A
+//! heavy box that's pushed into an arm takes it along, and one that's held back gives no more than the trunk does: the chest
+//! went 46 to 83 mm off its clip where it's 26 to 37.
+//!
 //! # What stays
 //!
 //! Counted in 189 handshakes of three pairs of shipped bodies, 10 s each, with arms that swing by 4° to 26° and a wall 0.18 to
@@ -50,6 +54,7 @@
 //!   than 0.25 m, its worst tick is deeper than without, by 0.4 to 3.8 mm, and 6.1 mm deep at most. In three of them the hands
 //!   that hold are farther apart for a few ticks, by 1.4 to 2.6 mm. Two who walk hand in hand between walls 0.22 m away, their
 //!   free arms swinging by 40° and 1.3 times a second, had one up to 14 mm deep where it was 5.
+//! - **Jumps beside what moves.** That's one at a box or a post that goes by, and all on a mover whose walls go along with it.
 //! - **Embraces.** Nothing of this is for arms that hold, and in one all four do. Two of the three pairs jump in one with no wall
 //!   near, too. An arm that has let go, or never held, is free as any other.
 

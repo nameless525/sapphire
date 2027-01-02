@@ -648,3 +648,100 @@ fn a_closed_sheet_links_round_and_an_open_one_across() {
     // Round three chains, two along is a neighbour the other way: three pairs at each depth.
     assert_eq!(links(&springs), 3 * 4);
 }
+
+/// Somebody else's thigh beside the skirt's first chain, which hangs at +x, its skin `away` from where that chain's first
+/// tail hangs: 8 cm thick at the hip and 5.5 at the knee.
+fn thigh(away: f32) -> Outside {
+    let x = 0.195 + 0.02 + 0.08 + away;
+    Outside { key: 3, ends: [Vec3::new(x, 1.05, 0.0), Vec3::new(x, 0.62, 0.0)], radii: [0.08, 0.055] }
+}
+
+/// How far the deepest tail is in `outside`, its hit radius included, on a character that stands where it began.
+fn depth_in(character: &Character, outside: &Outside) -> f32 {
+    character
+        .springs
+        .tails()
+        .map(|tail| tail.hit_radius - outside.distance(tail.position))
+        .fold(f32::MIN, f32::max)
+}
+
+/// A skirt gives way to somebody's thigh that leans on it, as a sheet, and lies against it (M7 R1). Nothing is in the
+/// thigh while the skirt's bones can turn that far; the links stay near their length.
+#[test]
+fn a_skirt_keeps_out_of_somebody_elses_thigh() {
+    for substeps in [Substeps::One, Substeps::Two] {
+        for iterations in [1, 2, 4] {
+            let mut character = Character::new(&Skirt::SMALL, substeps, Some(iterations));
+            let mut before = Vec::new();
+            for tick in 0..240 {
+                // From 5 cm off to 2 cm in, over a second.
+                let thigh = thigh(0.05 - 0.07 * (tick as f32 / 60.0).min(1.0));
+                character.springs.set_others(&[thigh]);
+                character.frame(still, f64::from(tick));
+                let depth = depth_in(&character, &thigh);
+                assert!(depth < 1e-3, "{substeps:?} at {iterations}: {depth} m in it at {tick}");
+                assert!(character.springs.cloth_strain() < 0.05, "{substeps:?} at {iterations}, {tick}");
+                if tick == 0 {
+                    before = character.tails();
+                }
+            }
+            // Its hem by the thigh's thin end, and no further off than that is thick.
+            let depth = depth_in(&character, &thigh(-0.02));
+            assert!(depth > -1e-3, "{substeps:?} at {iterations}: {depth} m in it at rest");
+            let went = character.tails()[3].x - before[3].x;
+            assert!(went < -0.01, "{substeps:?} at {iterations}: the hem went {went} m");
+        }
+    }
+}
+
+/// A thigh that goes out through the skirt between two steps takes the chain it met along with it, whatever the links
+/// pull: they see it only where it ended.
+#[test]
+fn a_thigh_that_goes_through_a_skirt_takes_it_along() {
+    for substeps in [Substeps::One, Substeps::Two] {
+        let mut character = Character::new(&Skirt::SMALL, substeps, Some(4));
+        for tick in 0..30 {
+            character.springs.set_others(&[thigh(-0.3)]);
+            character.frame(still, f64::from(tick));
+        }
+        let before = character.tails();
+        character.springs.set_others(&[thigh(0.1)]);
+        character.frame(still, 30.0);
+        let after = character.tails();
+        for joint in 0..4 {
+            let went = after[joint].x - before[joint].x;
+            assert!(went > 0.005, "{substeps:?}: tail {joint} went {went} m");
+        }
+    }
+}
+
+/// A skirt that somebody's thigh leans into further than it has room for before her own leg comes to rest all the same. It
+/// didn't if the leg had the last word, as the links would pull it back out of there with each iteration.
+#[test]
+fn a_skirt_pinched_between_two_thighs_comes_to_rest() {
+    for substeps in [Substeps::One, Substeps::Two] {
+        for iterations in [1, 2, 4] {
+            for into in [0.03, 0.04, 0.05] {
+                let mut character = Character::new(&Skirt::SMALL, substeps, Some(iterations));
+                let theirs = [thigh(-into)];
+                character.springs.set_others(&theirs);
+                character.frame(still, 0.0);
+                let rests = (1..300).any(|tick| {
+                    character.springs.set_others(&theirs);
+                    let frame = character.frame_at(f64::from(tick), false, true);
+                    !character.springs.update(&mut character.pose, &frame).wrote_pose
+                });
+                assert!(rests, "{substeps:?} at {iterations}, {into} m in");
+                // What she has of it in her own leg for that.
+                let own = character.springs.tails().flat_map(|tail| {
+                    character
+                        .springs
+                        .colliders()
+                        .map(move |own| tail.hit_radius - own.distance(tail.position))
+                });
+                let own = own.fold(f32::MIN, f32::max);
+                assert!(own < 0.012, "{substeps:?} at {iterations}, {into} m in: {own} m in her own leg");
+            }
+        }
+    }
+}

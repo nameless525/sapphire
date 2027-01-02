@@ -6,6 +6,8 @@ use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
 
 use super::*;
 
+mod others;
+
 const STRAND: [u16; 5] = [3, 4, 5, 6, 7];
 const ARM: usize = 8;
 const TIP: usize = 7;
@@ -315,10 +317,15 @@ fn springs_take_turns_at_30_20_and_15_hz() {
 }
 
 /// A turn every `n`th frame steps exactly as a frame every `n`th would: waiting changes nothing the
-/// solver keeps.
+/// solver keeps, and that goes for somebody's arm it's told of every frame too, slow or quick.
 #[test]
 fn a_turn_every_few_frames_is_a_frame_every_few() {
-    for substeps in [Substeps::One, Substeps::Two] {
+    let arms: [Option<f32>; 3] = [None, Some(0.002), Some(0.02)];
+    for (substeps, arm) in [Substeps::One, Substeps::Two].into_iter().flat_map(|s| arms.map(|arm| (s, arm))) {
+        let others = |frame: u32| -> Vec<Outside> {
+            let at = |speed: f32| others::arm_at(1.2, -0.25 + speed * frame as f32);
+            arm.map(at).into_iter().collect()
+        };
         for every in [2_u32, 3, 4] {
             let mut turns = Character::new(&hair(), substeps);
             let mut slow = Character::new(&hair(), substeps);
@@ -329,12 +336,14 @@ fn a_turn_every_few_frames_is_a_frame_every_few() {
                 } else {
                     SpringPace::Wait
                 });
+                turns.springs.set_others(&others(frame));
                 turns.frame(strike, f64::from(frame));
                 if frame.is_multiple_of(every) {
+                    slow.springs.set_others(&others(frame));
                     slow.frame(strike, f64::from(frame));
                     assert_eq!(
                         turns.springs.tails, slow.springs.tails,
-                        "{substeps:?} every {every} at {frame}"
+                        "{substeps:?} every {every} at {frame}, {arm:?}"
                     );
                     assert_eq!(turns.bits(), slow.bits(), "the step's frame draws the same");
                 }

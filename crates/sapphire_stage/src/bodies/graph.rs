@@ -405,8 +405,14 @@ impl GraphDriver {
         Figure { binds: self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds), ..figure }
     }
 
-    /// The parts of it that [`finish()`](super::finish::finish) works on.
+    /// The parts of it that [`finish()`](super::finish::finish) works on. Whoever is in no group has nobody that its hair keeps
+    /// out of, and may have been in one until now.
     pub(super) fn body(&mut self) -> BodyParts<'_> {
+        if !self.membership.is_in()
+            && let Some(springs) = &mut self.springs
+        {
+            springs.set_others(&[]);
+        }
         BodyParts {
             pose: self.player.pose_mut(),
             joints: &self.joints,

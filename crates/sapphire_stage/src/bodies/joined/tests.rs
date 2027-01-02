@@ -42,6 +42,7 @@ mod met;
 #[path = "../../../../sapphire_contact_solver/tests/common/mod.rs"]
 mod people;
 mod struck;
+mod told;
 #[cfg(feature = "dev")]
 mod view;
 mod wanted;

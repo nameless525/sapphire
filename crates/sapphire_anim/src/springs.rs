@@ -132,6 +132,17 @@
 //! pressed in, so hair lying on paving comes to rest rather than buzzing or creeping down a slope. No
 //! floor, or one nothing reaches, changes nothing to the bit.
 //!
+//! # Other people
+//!
+//! [`SpringBones::set_others`] gives the springs and the cloth up to [`MAX_OUTSIDE`] capsules that aren't the character's
+//! own (M7 R1): the arm round its shoulders, the chest it leans on. A tail keeps out of them as out of the rig's colliders,
+//! and before the limits, so where an arm leans on a strand harder than its bones may bend, the rest of the arm is in it.
+//! Between the two its own body has the last word over hair, and somebody else's over cloth. Nobody near changes nothing to
+//! the bit. The `others` module's docs have the whole of it.
+//!
+//! The heroine's clearance, which runs after all of this, keeps her hair off her own skin and clothes and doesn't know
+//! about anybody else: it can turn a strand back into somebody.
+//!
 //! # Cloth
 //!
 //! [`SpringBones::set_cloth`] wears sheets of neighbouring chains as cloth: XPBD links across the
@@ -154,7 +165,7 @@
 //! parts land on their ticks as they would on any interval, eased as ever past the first.
 //!
 //! Once a chain has stopped moving and the pose and the character stand still, updates do nothing
-//! until one of them moves, so a settled character skins nothing.
+//! until one of them moves, or somebody else moves within reach of a tail, so a settled character skins nothing.
 //!
 //! # Limits
 //!
@@ -169,6 +180,7 @@ use std::sync::Arc;
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::rig::{ArchivedCharacterRig, ArchivedColliderShape, ArchivedSpringTip, HumanBone};
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
+use sapphire_math::glam::BVec4A;
 use sapphire_math::{Affine3A, Quat, Vec3, Vec4};
 
 use sapphire_body_pose::{CharacterPose, JointLayout, model_of};
@@ -176,9 +188,11 @@ use sapphire_body_pose::{CharacterPose, JointLayout, model_of};
 mod clearance;
 pub use clearance::ClearanceProfile;
 mod cloth;
+mod others;
 mod wind;
 
 pub use cloth::{CLOTH_EASE_SECONDS, ClothError, ClothSheet, MAX_CLOTH_ITERATIONS};
+pub use others::{MAX_OUTSIDE, Outside};
 pub use wind::{MAX_WIND_RESPONSE, WindError, WindResponse};
 
 /// Ticks a second on the clocks springs run on (`sapphire_time::TICK_HZ`), and the rate VRM's
@@ -973,19 +987,23 @@ impl Sweep {
     #[inline]
     fn clear(&self, from: Vec3, to: Vec3, hit_radius: f32, fixed: bool) -> bool {
         let reach = self.radius + hit_radius;
-        let square = reach * reach;
         let start = if fixed { &self.now } else { &self.was }.offset(from);
-        let end = self.now.offset(to);
-        let path = std::array::from_fn(|i| end[i] - start[i]);
-        let start_square = dot4(start, start);
-        let toward = dot4(start, path);
-        let along = dot4(path, path);
-        let discriminant = toward * toward - along * (start_square - square);
-        let first = (-toward - discriminant.sqrt()) / along;
-        (start_square.cmpge(square)
-            & (toward.cmpge(Vec4::ZERO) | discriminant.cmplt(Vec4::ZERO) | first.cmpgt(Vec4::ONE)))
-        .all()
+        misses(start, self.now.offset(to), reach * reach).all()
     }
+}
+
+/// Which of four paths from `start` to `end`, each from a collider's axis, stay out of a reach whose square is `square`,
+/// as [`touch`] has it.
+#[inline]
+fn misses(start: [Vec4; 3], end: [Vec4; 3], square: Vec4) -> BVec4A {
+    let path = std::array::from_fn(|i| end[i] - start[i]);
+    let start_square = dot4(start, start);
+    let toward = dot4(start, path);
+    let along = dot4(path, path);
+    let discriminant = toward * toward - along * (start_square - square);
+    let first = (-toward - discriminant.sqrt()) / along;
+    start_square.cmpge(square)
+        & (toward.cmpge(Vec4::ZERO) | discriminant.cmplt(Vec4::ZERO) | first.cmpgt(Vec4::ONE))
 }
 
 /// A sub-step's chains often share the same collider lists. Keep about 1 KiB of
@@ -995,6 +1013,8 @@ struct Sweeps {
     groups: [Option<Sweep>; 4],
     /// The springs saw the colliders move. Cloth sees both ends at their final places.
     fixed: bool,
+    /// Everybody else, lent for a sub-step that anybody is there for ([`SpringBones::set_others`]).
+    others: Option<Box<others::Others>>,
 }
 
 impl Sweeps {
@@ -1028,11 +1048,16 @@ fn contact(from: Vec3, to: Vec3, was: &Placed, now: &Placed, hit_radius: f32) ->
     if reach <= 0.0 {
         return None;
     }
-    let square = reach * reach;
     let nearest = now.nearest(to);
-    let end = to - nearest;
+    touch(from - was.nearest(from), to - nearest, reach).map(|out| nearest + out * reach)
+}
+
+/// [`contact`] on the path from `start` to `end`, each from the nearest point of a collider's axis: which way out of it
+/// the tail belongs, or `None` if it stayed clear.
+#[inline]
+fn touch(start: Vec3, end: Vec3, reach: f32) -> Option<Vec3> {
+    let square = reach * reach;
     let end_square = end.length_squared();
-    let start = from - was.nearest(from);
     let start_square = start.length_squared();
     let path = end - start;
     let toward = start.dot(path);
@@ -1059,7 +1084,7 @@ fn contact(from: Vec3, to: Vec3, was: &Placed, now: &Placed, hit_radius: f32) ->
         return None;
     }
     let out = if same_side { end } else { side };
-    Some(nearest + out.try_normalize().or_else(|| side.try_normalize()).unwrap_or(Vec3::Y) * reach)
+    Some(out.try_normalize().or_else(|| side.try_normalize()).unwrap_or(Vec3::Y))
 }
 
 /// How hard a collider pushes a tail that began a sub-step `share` of the way out from its axis to its
@@ -1075,10 +1100,22 @@ fn overrun_give(share: f32) -> f32 {
 /// point that it doesn't: a bone can only clear a collider that has moved a long way by swinging
 /// around it, on `out`'s side. With `head` so deep in that no point clears it, the furthest out.
 fn clear_of(head: Vec3, length: f32, out: Vec3, placed: &Placed, reach: f32, fallback: Vec3) -> Vec3 {
+    clear_around(head, length, out, fallback, |point| (placed.nearest(point), reach))
+}
+
+/// [`clear_of`], around what `near` says of a point: the nearest point of the middle of it, and the reach there.
+#[inline]
+fn clear_around(
+    head: Vec3,
+    length: f32,
+    out: Vec3,
+    fallback: Vec3,
+    near: impl Fn(Vec3) -> (Vec3, f32),
+) -> Vec3 {
     let mut point = head + (out - head).try_normalize().unwrap_or(fallback) * length;
     // A sphere takes one pass. Around a capsule the nearest point moves with the tail.
     for _ in 0..CLEARING_PASSES {
-        let center = placed.nearest(point);
+        let (center, reach) = near(point);
         if (point - center).length_squared() >= reach * reach {
             break;
         }
@@ -1241,6 +1278,8 @@ pub struct SpringBones {
     floor: Option<SpringFloor>,
     /// That floor this frame, in the simulation's space: up, and how far up it is along that.
     plane: Option<(Vec3, f32)>,
+    /// Who else its tails stay out of ([`Self::set_others`]), once there was anybody.
+    others: Option<Box<others::Others>>,
     /// Each swing's wind response, 0 for none ([`Self::set_wind`]), and the chains with one.
     wind_responses: Vec<f32>,
     wind_chains: u32,
@@ -1542,6 +1581,7 @@ impl SpringBones {
             moved_waiting: false,
             floor: None,
             plane: None,
+            others: None,
             wind_responses: vec![0.0; swing_count],
             wind_chains: 0,
             air: Vec3::ZERO,
@@ -1784,6 +1824,7 @@ impl SpringBones {
             && self.centers.iter().map(|c| (c.slot, c.whole)).eq(other.centers.iter().map(|c| (c.slot, c.whole)));
         if !same || other.settling {
             self.set_substeps(other.substeps);
+            self.take_others_from(other);
             self.reset();
             if same && let (Some(clearance), Some(old)) = (&mut self.clearance, &other.clearance) {
                 self.drawn_at = other.drawn_at;
@@ -1817,6 +1858,7 @@ impl SpringBones {
         self.shown_at = other.shown_at;
         self.pace = other.pace;
         self.floor = other.floor;
+        self.take_others_from(other);
         self.air = other.air;
         self.still_for = 0;
         self.settling = false;
@@ -1834,7 +1876,8 @@ impl SpringBones {
     }
 
     /// Whether an update at `ticks`, with the character at `world` in air `wind` and a pose that didn't
-    /// move, would do anything. A frame that evaluated nothing asks this before giving the character a job.
+    /// move, would do anything, with the others it was last told of ([`Self::set_others`]). A frame that evaluated
+    /// nothing asks this before giving the character a job.
     #[must_use]
     pub fn is_due(&self, ticks: f64, world: &Affine3A, wind: Vec3) -> bool {
         if self.pace == SpringPace::Wait {
@@ -1845,7 +1888,8 @@ impl SpringBones {
         self.settling
             || self.targets_stale
             || self.moved_waiting
-            || (ticks > self.drawn_at && (!self.resting || *world != self.world || stirred))
+            || (ticks > self.drawn_at
+                && (!self.resting || *world != self.world || stirred || self.others_stir(ticks)))
     }
 
     /// Checks an active frame whose pose didn't move. When no job is needed, advance
@@ -1854,6 +1898,7 @@ impl SpringBones {
     pub fn schedule(&mut self, ticks: f64, world: &Affine3A, wind: Vec3) -> bool {
         let due = self.is_due(ticks, world, wind);
         if !due && self.pace != SpringPace::Wait && ticks > self.drawn_at {
+            self.leave_others();
             self.index = self.index_at(ticks);
             self.drawn_at = ticks;
         }
@@ -1970,7 +2015,11 @@ impl SpringBones {
         let moved_waiting = std::mem::take(&mut self.moved_waiting);
         let pose_moved = read || moved_waiting;
         let last = self.index_at(ticks);
+        let stirred = stirred || (!pose_moved && !world_moved && self.others_stir(ticks));
         if !pose_moved && !world_moved && ((self.resting && !stirred) || ticks == self.drawn_at) {
+            if ticks > self.drawn_at {
+                self.leave_others();
+            }
             self.index = last;
             self.drawn_at = ticks;
             return SpringWork::default();
@@ -1979,6 +2028,7 @@ impl SpringBones {
         self.air = air;
         self.place_anchors(frame, world_moved, pose_moved);
         self.place_floor(&frame.world_from_model);
+        self.place_others(pose.locals());
 
         let due = (last - self.index).clamp(0, MAX_SUBSTEPS_PER_FRAME);
         let span = ticks - self.drawn_at;
@@ -2011,6 +2061,9 @@ impl SpringBones {
         self.index = last;
         self.drawn_at = ticks;
         self.anchors_was.copy_from_slice(&self.anchors_now);
+        if let Some(others) = &mut self.others {
+            others.end_frame();
+        }
         if let Some(cloth) = &mut self.cloth {
             cloth.end_frame();
         }
@@ -2160,6 +2213,9 @@ impl SpringBones {
                 placed.start = carry(placed.start);
                 placed.axis = carried * placed.axis;
             }
+            if let Some(others) = &mut self.others {
+                others.carry(carry);
+            }
             self.origin = world.position;
             self.world_rotation = world.rotation;
             self.world = frame.world_from_model;
@@ -2221,12 +2277,34 @@ impl SpringBones {
             };
             self.slots[anchors + index] = Frame { rotation, position, scale };
         }
+        if let Some(others) = &mut self.others {
+            others.forget();
+        }
+        self.place_others(pose.locals());
+        if let Some(others) = &mut self.others {
+            others.end_frame();
+        }
         self.take_off(pose);
     }
 
     /// One sub-step, `between` of the way from the last frame's pose and place to this frame's.
     /// Returns the square of the fastest tail's motion.
     fn substep(&mut self, pose: &CharacterPose, between: f32, torso_contact: f32) -> f32 {
+        // Twice the code, so that a character nobody else is near asks after nobody at each of its tails.
+        if self.step_others(between) {
+            self.substep_among::<true>(pose, between, torso_contact)
+        } else {
+            self.substep_among::<false>(pose, between, torso_contact)
+        }
+    }
+
+    /// [`Self::substep`], with `OTHERS` if somebody else is where a tail may be.
+    fn substep_among<const OTHERS: bool>(
+        &mut self,
+        pose: &CharacterPose,
+        between: f32,
+        torso_contact: f32,
+    ) -> f32 {
         let anchors = self.anchors.len();
         // Out of the way while the springs step, so they can read it.
         let mut cloth = self.cloth.take();
@@ -2259,6 +2337,9 @@ impl SpringBones {
         }
 
         let mut sweeps = Sweeps::default();
+        if OTHERS {
+            sweeps.others = self.others.take();
+        }
         let mut fastest = 0.0_f32;
         let locals = pose.locals();
         for (index, step) in self.steps.iter().enumerate() {
@@ -2277,6 +2358,8 @@ impl SpringBones {
                 let swing = &self.swings[at];
                 let Rate { keep, force, carry, keep_end, force_end } = self.rate(at);
                 let mut tail = self.tails[at];
+                // Before what it hangs from takes it along, which nobody else comes along with.
+                let mut left = tail.now;
                 let center = usize::from(swing.center);
                 if self.centers[center].carried > 0.0 {
                     let Carry { turn, from, to } = self.center_turns[center];
@@ -2291,6 +2374,7 @@ impl SpringBones {
                 if !tail.now.is_finite() || !tail.before.is_finite() {
                     let posed = position + toward_pose * length;
                     tail = Tail { now: posed, before: posed };
+                    left = posed;
                 }
                 let velocity = tail.now - tail.before;
                 let mut push = toward_pose * swing.stiffness + swing.gravity;
@@ -2305,6 +2389,7 @@ impl SpringBones {
                 let (first, end) = swing.colliders;
                 let hit_radius = swing.hit_radius * scale;
                 let bone = Bone { head: position, length, hit_radius, fallback: toward_pose };
+                let next = if OTHERS { sweeps.keep_out(self, &bone, left, next) } else { next };
                 let next = self.collide(swing.colliders, &mut sweeps, &bone, tail.now, next);
                 // Bound the dynamics before the final pose's surface contact. The swing goes first
                 // and the bend last to protect the curve of the strand.
@@ -2379,9 +2464,12 @@ impl SpringBones {
         if let Some(mut cloth) = cloth {
             if solving {
                 sweeps.fixed = true;
-                fastest = fastest.max(self.solve_cloth(&mut cloth, locals, between, &mut sweeps));
+                fastest = fastest.max(self.solve_cloth::<OTHERS>(&mut cloth, locals, between, &mut sweeps));
             }
             self.cloth = Some(cloth);
+        }
+        if OTHERS {
+            self.others = sweeps.others;
         }
         fastest
     }

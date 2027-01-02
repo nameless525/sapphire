@@ -220,8 +220,10 @@ impl Solution {
 /// How a solve went.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Report {
-    /// How many steps it took. Fewer than asked, and neither settled nor given up, is one that had spent its work
-    /// ([`Room::work`]) when a step was done: its pose is as good as one that was asked for so many.
+    /// How many steps it took. Fewer than asked, and neither settled nor given up, is one in which those whom their pace
+    /// [held back](Self::held_back) got no farther and all others stood still, or one that had spent its work ([`Room::work`])
+    /// when a step was done. Of one with somebody held back nothing says which of the two it was. Its pose is as good as one
+    /// that was asked for so many.
     pub iterations: u8,
     /// Whether the pose stands still with every row met within 0.05 mm and 0.05°: the last step was under 0.2 mm, and
     /// the way that's left is under a millimetre if the next ones go on shrinking as that one did. A contact that pulls

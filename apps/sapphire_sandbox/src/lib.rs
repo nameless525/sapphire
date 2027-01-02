@@ -497,7 +497,7 @@
 //! - `--color-vision off|protanopia|deuteranopia|tritanopia`: show the finished frame, the HUD
 //!   included, as a dichromat sees it (`r.color_vision`, M4 A5, Machado et al. 2009), for checking
 //!   that a fight's cues stay apart by shape. With any debug view, in every build.
-//! - `--debug-draw shapes|lines:<count>|volumes|colliders|combat|traversal`: turn debug draw on and draw a
+//! - `--debug-draw shapes|lines:<count>|volumes|colliders|combat|traversal|holds`: turn debug draw on and draw a
 //!   fixed set of shapes around the character, one of each kind and each way of lasting and facing
 //!   a surface (the golden scene `debugdraw-shapes`), or that many lines a frame, for benches; or,
 //!   with `--replay` or `--record`, the views of that fight (`combat_views.rs`): its hit and hurt
@@ -506,6 +506,9 @@
 //!   (`debug.draw`), and the overlay's combat panel switches the views; other builds only with this
 //!   flag. `traversal` (`dev` builds alone, M6 A20) draws that fight's traversal probes, ledge
 //!   candidates and climbing holds (`game_combat::traversal_views`); a shipping build refuses it.
+//!   `holds` (`dev` builds alone, M7 I7) draws who holds whom, with a fight or without one: how far
+//!   apart two places that touch are drawn, what people in a hold keep out of, and the holds that
+//!   somebody wants ([`sapphire_stage::hold_views`]).
 //! - `--fov <degrees>`: the camera's vertical field of view (default 43°), keeping the framing:
 //!   a narrow lens from farther away.
 //! - `--zoom <factor>`: start the orbit camera this factor of the framing's distance away.

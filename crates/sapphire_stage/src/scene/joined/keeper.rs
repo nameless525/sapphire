@@ -164,6 +164,8 @@ impl HoldKeeper {
                 Stands::Never(why) => Wish::Never(why),
                 Stands::Ended(how) => Wish::Ended(how),
             };
+            #[cfg(feature = "dev")]
+            crate::hold_views::draw_wish(scene, wanted.hold, wanted.who, *wish);
         }
         wishes
     }

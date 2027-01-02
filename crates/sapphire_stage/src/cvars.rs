@@ -37,7 +37,8 @@ static LOSE_DEVICE: Cvar<bool> = Cvar::new(
 
 /// Every sandbox cvar, for the app's registry.
 #[cfg(feature = "dev")]
-pub static CVARS: [&dyn sapphire_core::cvar::AnyCvar; 3] = [&FILTER_STRENGTH, &SHARPENING, &LOSE_DEVICE];
+pub static CVARS: [&dyn sapphire_core::cvar::AnyCvar; 4] =
+    [&FILTER_STRENGTH, &SHARPENING, &LOSE_DEVICE, &crate::hold_views::HOLDS];
 
 /// Whether the device is to be lost now, once for each time it's asked.
 #[cfg(feature = "dev")]

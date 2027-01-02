@@ -534,13 +534,19 @@ mod tests {
         // With new bodies it's all there again.
         person.wake();
         assert_eq!(radius(&person), whole);
-        // A part that only turned has its ends to bring home, and nobody is on their way as they're struck.
+        // A part that only turned has its ends to bring home.
         let to = person.to[PELVIS];
         let turn =
             Quat::from_xyzw(0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
         let turned = PartState { rotation: quat_mul(turn, to.rotation), ..to };
         let way = person.way_home(PELVIS, &turned, to.position + Vec3::X * 0.1);
         assert!((way - Vec3::new(-0.1, -0.1, 0.0)).length() < 1e-5, "{way}");
-        assert!(person.has_bodies() && !person.is_going_home());
+        // Nobody is on their way there while a blow still takes them.
+        for _ in 0..RECOIL {
+            person.go_on(false, false);
+            assert!(person.has_bodies() && !person.is_going_home());
+        }
+        (0..2).for_each(|_| person.go_on(false, false));
+        assert!(person.is_going_home());
     }
 }

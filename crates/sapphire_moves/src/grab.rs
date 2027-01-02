@@ -23,9 +23,10 @@ use std::collections::BTreeSet;
 
 use bevy_reflect::Reflect;
 use sapphire_core::Name;
+use sapphire_reflect::SerdeName;
 use serde::{Deserialize, Serialize};
 
-use crate::document::{MoveDocument, MoveSetDocument};
+use crate::document::{MoveDocument, MoveSetDocument, ReactionsDocument};
 use crate::enemy::{EnemyError, invalid};
 
 /// Most moves of one kind that catch.
@@ -37,6 +38,7 @@ pub const MAX_GRABS: usize = 8;
 pub struct GrabDocument {
     /// The move whose touch catches.
     #[serde(rename = "move")]
+    #[reflect(@SerdeName("move"))]
     pub catches: String,
     /// The move that plays while it holds.
     pub holds: String,
@@ -66,8 +68,8 @@ pub struct GrabDef {
 
 /// Checks `rows` against `moves`, naming the field that's wrong.
 ///
-/// What plays while it holds means that somebody is held, so it's no other row's and nothing else of any row: a rule
-/// that finds it playing with nobody held knows which move lets go. It lasts longer than the grab can, or it would end
+/// What plays while it holds means that somebody is held, so it's no other row's and nothing else of any row, and no
+/// blow, press or ledge starts it: a rule that finds it playing with nobody held knows which move lets go. It lasts longer than the grab can, or it would end
 /// first and whoever holds would stand there with somebody by the wrist.
 pub(crate) fn compile(rows: &[GrabDocument], moves: &MoveSetDocument) -> Result<Vec<GrabDef>, EnemyError> {
     if rows.len() > MAX_GRABS {
@@ -101,6 +103,14 @@ pub(crate) fn compile(rows: &[GrabDocument], moves: &MoveSetDocument) -> Result<
             if holds.contains(wanted.as_str()) {
                 return Err(invalid(field(name), format!("`{wanted}` is what plays while a row holds")));
             }
+        }
+        if catches.contains(row.lets_go.as_str()) {
+            let problem = format!("`{}` catches, so whoever let go would swing again", row.lets_go);
+            return Err(invalid(field("lets_go"), problem));
+        }
+        if let Some(what) = starts_otherwise(moves, &row.holds) {
+            let problem = format!("{what} starts `{}` too, with nobody held", row.holds);
+            return Err(invalid(field("holds"), problem));
         }
         if caught.hitboxes.iter().all(|hitbox| hitbox.attack.is_some()) {
             let problem =
@@ -139,9 +149,32 @@ pub(crate) fn compile(rows: &[GrabDocument], moves: &MoveSetDocument) -> Result<
     defs.collect()
 }
 
+/// What but a grab starts the move `name`, if anything does.
+fn starts_otherwise(moves: &MoveSetDocument, name: &str) -> Option<&'static str> {
+    let is = |other: &Option<String>| other.as_deref() == Some(name);
+    let reacts = moves.fighter.as_ref().is_some_and(|fighter| {
+        let ReactionsDocument { light, medium, heavy, poise_break, defeat } = &fighter.reactions;
+        [light, medium, heavy, poise_break, defeat].into_iter().any(is)
+    });
+    let cancels = moves.moves.iter().flat_map(|mv| &mv.cancels).flat_map(|cancel| &cancel.allow);
+    let counters =
+        moves.moves.iter().flat_map(|mv| &mv.perfect_dodge).filter_map(|dodge| dodge.counter.as_ref());
+    let counters = counters.flat_map(|counter| &counter.allow);
+    let pressed = moves.neutral.iter().chain(cancels).chain(counters).any(|allow| allow.target == name);
+    let climbs = moves.traversal.as_ref().is_some_and(|traversal| {
+        is(&traversal.vault)
+            || is(&traversal.grapple)
+            || traversal.mantles.iter().any(|mantle| mantle.target == name)
+    });
+    [(reacts, "a blow"), (pressed, "a press"), (climbs, "a ledge or an anchor")]
+        .into_iter()
+        .find_map(|(starts, what)| starts.then_some(what))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::{AllowDocument, CounterDocument, TraversalDocument};
     use crate::enemy::EnemyDocument;
 
     const SLICE: &str = include_str!("../test_content/slice.moves.ron");
@@ -204,6 +237,21 @@ mod tests {
             ("`grabs[0].holds`", |rows, _| rows[0].holds = "ghost".to_owned()),
             ("`grabs[0].lets_go`", |rows, _| rows[0].lets_go = "ghost".to_owned()),
             ("`grabs[0].lets_go`", |rows, _| rows[0].lets_go = rows[0].holds.clone()),
+            ("`grabs[0].lets_go`", |rows, _| rows[0].lets_go = rows[0].catches.clone()),
+            // Each lasts longer than that.
+            ("`grabs[0].holds`", |rows, _| (rows[0].holds, rows[0].ticks) = ("dazed".to_owned(), 1)),
+            ("`grabs[0].holds`", |rows, _| (rows[0].holds, rows[0].ticks) = ("heavy".to_owned(), 1)),
+            ("`grabs[0].holds`", |rows, _| (rows[0].holds, rows[0].ticks) = ("light_2".to_owned(), 1)),
+            ("`grabs[0].holds`", |_, moves| {
+                let allow =
+                    vec![AllowDocument { target: "seize_hold".to_owned(), ..moves.neutral[0].clone() }];
+                let dodges = moves.moves.iter_mut().flat_map(|mv| &mut mv.perfect_dodge);
+                dodges.last().unwrap().counter = Some(CounterDocument { ticks: 1, allow });
+            }),
+            ("`grabs[0].holds`", |_, moves| {
+                let vault = Some("seize_hold".to_owned());
+                moves.traversal = Some(TraversalDocument { vault, ..TraversalDocument::default() });
+            }),
             ("`grabs[0].move`", |rows, _| rows[0].holds = rows[0].catches.clone()),
             ("`grabs[1].move`", |rows, _| {
                 let again = GrabDocument { holds: "dazed".to_owned(), ..rows[0].clone() };

@@ -10,33 +10,31 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 
 ## What comes next
 
-[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. What only waits for its machine isn't counted there. M7-A has at most **39.5 days** left: 38 until [`I11`](m7-plan.md#pkg-i11) signs its receipt, and 1.5 after that for [the times that wait for their machine](m7-acceptance.md#timed-later). Three engineers need 18.
+[progress.tsv](tools/integration/progress.tsv) has a row for whatever has begun, with the days it has left at most. What only waits for its machine isn't counted there. M7-A has at most **32.5 days** left: 31 until [`I11`](m7-plan.md#pkg-i11) signs its receipt, and 1.5 after that for [the times that wait for their machine](m7-acceptance.md#timed-later). Three engineers need 15.5.
 
 **One builder on one machine** takes it in this order. It's [written by hand](tools/integration/order.tsv), and the tools hold it to the graph and to the days left. A finding can make something else more urgent.
 
 | Step | Work | Days | From day | What it gives |
 |---:|---|---:|---:|---|
-| 4 | [`D5`](m7-plan.md#pkg-d5) | 2 | 0 | The repair after a push, with a pair on a stair, one of them struck. |
-| 5 | [`I6`](m7-plan.md#pkg-i6) | 1 | 2 | The hold that the simulation asks for. Two who ask with two holds each mustn't wait for each other. |
-| 5 | [`D5`](m7-plan.md#pkg-d5) | 1 | 3 | A blow in a fight reaches the group of whoever is held. |
-| 5 | [`I6`](m7-plan.md#pkg-i6) | 1 | 4 | The hero and the warrior. |
-| 5 | [`I6`](m7-plan.md#pkg-i6) | 1 | 5 | No group rests too soon. [`I11`](m7-plan.md#pkg-i11) plays the scripts that showed it again. |
-| 5 | [`D5`](m7-plan.md#pkg-d5) | 1.5 | 6 | Its last pull request, with a flat floor and who goes limp. From here on a fight shows all of it. |
-| 6 | [`D3`](m7-plan.md#pkg-d3) | 2 | 7.5 | The arena's fight starts on phones ([C046](m7-m6-carryover.md#c046)), and a desktop replays it alike. It needs no phone to build, and [`I11`](m7-plan.md#pkg-i11) plays that fight. |
-| 7 | [`I10`](m7-plan.md#pkg-i10) | 2 | 9.5 | A hand on a ledge and on a crate. It waits for no furniture. |
-| 8 | [`R1`](m7-plan.md#pkg-r1) | 3 | 11.5 | Hair, cloth and springs meet a partner. |
-| 8 | [`D6`](m7-plan.md#pkg-d6) | 2 | 14.5 | Grips that open. |
-| 9 | [`D3`](m7-plan.md#pkg-d3) | 4 | 16.5 | Props of several parts, and the zone's next version. |
-| 9 | [`I9`](m7-plan.md#pkg-i9) | 2 | 20.5 | What they offer to hold and to sit on, in the version after that. |
-| 9 | [`I10`](m7-plan.md#pkg-i10) | 1.5 | 22.5 | Somebody sits down. |
-| 9 | [`R2`](m7-plan.md#pkg-r2) | 1 | 24 | Hair and cloth meet props and walls. |
-| 10 | [`D4`](m7-plan.md#pkg-d4) | 2.5 | 25 | Falls that start at the speed a body had, and limits that hold where they should. |
-| 11 | [`Q7.first_pair`](m7-plan.md#pkg-q7) | 1.5 | 27.5 | Two who dance. It may come any time after the first step, and sooner if somebody wants a picture. |
-| 12 | [`I18`](m7-plan.md#pkg-i18) | 3 | 29 | Fingers that close. If anything has to go to M7-B1, this goes first, and the receipt changes with it: [`I11`](m7-plan.md#pkg-i11) needs it, and Exit 7 and S14 ask for fingers at M7-A. |
-| 13 | [`R3.mobile`](m7-plan.md#pkg-r3) | 0.5 | 32 | One response on a phone. |
-| 13 | [`I20.capture`](m7-plan.md#pkg-i20) | 0.5 | 32.5 | The groups of four and of six, whose counts are held from here on. |
-| 13 | [`I11`](m7-plan.md#pkg-i11) | 5 | 33 | The acceptance: what works, on every host and on phones. Its receipt lets M7-B1 in. |
-| 14 | [`I11`](m7-plan.md#pkg-i11) | 1.5 | 38 | [The times that M7-A left](m7-acceptance.md#timed-later), when their machine is back. No receipt waits for them. |
+| 5 | [`I6`](m7-plan.md#pkg-i6) | 1 | 0 | The hold that the simulation asks for. Two who ask with two holds each mustn't wait for each other. |
+| 5 | [`D5`](m7-plan.md#pkg-d5) | 1 | 1 | A blow in a fight reaches the group of whoever is held. |
+| 5 | [`I6`](m7-plan.md#pkg-i6) | 1 | 2 | The hero and the warrior. |
+| 5 | [`I6`](m7-plan.md#pkg-i6) | 1 | 3 | No group rests too soon. [`I11`](m7-plan.md#pkg-i11) plays the scripts that showed it again. |
+| 5 | [`D5`](m7-plan.md#pkg-d5) | 1.5 | 4 | Its last pull request, with a flat floor and who goes limp. From here on a fight shows all of it. |
+| 6 | [`D3`](m7-plan.md#pkg-d3) | 1.5 | 5.5 | The arena's fight starts on phones ([C046](m7-m6-carryover.md#c046)), and a desktop replays it alike. It needs no phone to build, and [`I11`](m7-plan.md#pkg-i11) plays that fight. |
+| 7 | [`I10`](m7-plan.md#pkg-i10) | 2 | 7 | A hand on a ledge and on a crate. It waits for no furniture. |
+| 8 | [`D6`](m7-plan.md#pkg-d6) | 2 | 9 | Grips that open. |
+| 9 | [`D3`](m7-plan.md#pkg-d3) | 2.5 | 11 | What's left of props of several parts, and the zone's next version. |
+| 9 | [`I9`](m7-plan.md#pkg-i9) | 2 | 13.5 | What they offer to hold and to sit on, in the version after that. |
+| 9 | [`I10`](m7-plan.md#pkg-i10) | 1.5 | 15.5 | Somebody sits down. |
+| 9 | [`R2`](m7-plan.md#pkg-r2) | 1 | 17 | Hair and cloth meet props and walls. |
+| 10 | [`D4`](m7-plan.md#pkg-d4) | 2.5 | 18 | Falls that start at the speed a body had, and limits that hold where they should. |
+| 11 | [`Q7.first_pair`](m7-plan.md#pkg-q7) | 1.5 | 20.5 | Two who dance. It may come any time after the first step, and sooner if somebody wants a picture. |
+| 12 | [`I18`](m7-plan.md#pkg-i18) | 3 | 22 | Fingers that close. If anything has to go to M7-B1, this goes first, and the receipt changes with it: [`I11`](m7-plan.md#pkg-i11) needs it, and Exit 7 and S14 ask for fingers at M7-A. |
+| 13 | [`R3.mobile`](m7-plan.md#pkg-r3) | 0.5 | 25 | One response on a phone. |
+| 13 | [`I20.capture`](m7-plan.md#pkg-i20) | 0.5 | 25.5 | The groups of four and of six, whose counts are held from here on. |
+| 13 | [`I11`](m7-plan.md#pkg-i11) | 5 | 26 | The acceptance: what works, on every host and on phones. Its receipt lets M7-B1 in. |
+| 14 | [`I11`](m7-plan.md#pkg-i11) | 1.5 | 31 | [The times that M7-A left](m7-acceptance.md#timed-later), when their machine is back. No receipt waits for them. |
 
 **Several engineers.** Whoever is free takes what can begin and has the longest chain of days behind it. That's all this order knows.
 
@@ -44,26 +42,26 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 |---:|---|---:|
 | 1 | [`I6`](m7-plan.md#pkg-i6) | 0 |
 | 2 | [`D3`](m7-plan.md#pkg-d3) | 0 |
-| 3 | [`R1`](m7-plan.md#pkg-r1) | 0 |
-| 4 | [`D5`](m7-plan.md#pkg-d5) | 3 |
-| 5 | [`I10`](m7-plan.md#pkg-i10) | 3 |
-| 6 | [`I9`](m7-plan.md#pkg-i9) | 6 |
-| 7 | [`D4`](m7-plan.md#pkg-d4) | 6.5 |
-| 8 | [`I18`](m7-plan.md#pkg-i18) | 7.5 |
-| 9 | [`D6`](m7-plan.md#pkg-d6) | 8 |
-| 10 | [`Q7.first_pair`](m7-plan.md#pkg-q7) | 9 |
+| 3 | [`D4`](m7-plan.md#pkg-d4) | 0 |
+| 4 | [`Q7.first_pair`](m7-plan.md#pkg-q7) | 2.5 |
+| 5 | [`D5`](m7-plan.md#pkg-d5) | 3 |
+| 6 | [`I10`](m7-plan.md#pkg-i10) | 4 |
+| 7 | [`I9`](m7-plan.md#pkg-i9) | 4 |
+| 8 | [`I18`](m7-plan.md#pkg-i18) | 5.5 |
+| 9 | [`D6`](m7-plan.md#pkg-d6) | 6 |
+| 10 | [`R2`](m7-plan.md#pkg-r2) | 7.5 |
 
 Half of [`I10`](m7-plan.md#pkg-i10) waits for [`I9`](m7-plan.md#pkg-i9): the seats that its sitting half needs. This order can't say so until [`I10`](m7-plan.md#pkg-i10) has begun. From then on progress.tsv has it under `after`.
 
 | Begun | Days left | Takes from what isn't built | Its rest waits for | Why |
 |---|---:|---|---|---|
-| [`D3`](m7-plan.md#pkg-d3) | 6 | — | — | Open are props of several parts, four days: a cook, one body of several shapes, queries against one body, and a version of the zone. The phones' fight is two days by itself: one skeleton for her on both cooks, its joints found by name. C042's test, that the release tool lists all that a fight binds, is hours on top. ED12 to ED14 and the new recordings are in, so the joined build's checks are run with I11's. |
+| [`D3`](m7-plan.md#pkg-d3) | 4 | — | — | Open is what's left of props of several parts, two and a half days: their ground, a version of the zone, a cook, and the first tables and chairs. In are one body of several shapes, queries against each, and the simulation's rules for them. The phones' fight takes a day and a half more: one skeleton for her on both cooks. Its joints are found by name. C042's test, that the release tool lists all that a fight binds, is hours on top. ED12 to ED14 and the new recordings are in, so the joined build's checks are run with I11's. |
 | [`D4`](m7-plan.md#pkg-d4) | 2.5 | [`D3`](m7-plan.md#pkg-d3): the props that a ragdoll falls on | — | Open are a start from each body's speed, legs lifted out of the floor before the first step, falls that lie on each other and take the speed of a prop they meet, and limits that are read up to 1.7 times too far. |
-| [`D5`](m7-plan.md#pkg-d5) | 4.5 | — | [`I6`](m7-plan.md#pkg-i6) | Three of its six pull requests are open. The repair takes two days, with a palm that turns back late, an allowance for a thin chest and what was I8's, a blow on somebody who's held in a fight a day, and the last a day and a half. That one brings limp arms, a limp upper body and a flat floor under a group, for somebody struck on their back. Two of them need somebody who is held in a fight. The walls round a group are in, from I5's list. |
+| [`D5`](m7-plan.md#pkg-d5) | 2.5 | — | [`I6`](m7-plan.md#pkg-i6) | Two of its six pull requests are open. A blow on somebody who's held in a fight takes a day, and the last a day and a half. That one brings limp arms, a limp upper body and a flat floor under a group, for somebody struck on their back. Both need somebody who is held in a fight. The repair, an arm that a push leaves caught, and the walls round a group are in. |
 | [`I6`](m7-plan.md#pkg-i6) | 3 | — | — | Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. Both say what they want each frame through Q5's keeper. The third day mends the groups that rest too soon, before I11 plays their scripts again. |
 | [`L0`](m7-plan.md#pkg-l0) | 0.5 | — | [`I11`](m7-plan.md#pkg-i11) | Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't. They come with the clothes, in M7-B1, and half a day is the least that's counted. |
 
-**Built:** [`D0`](m7-plan.md#pkg-d0), [`I0`](m7-plan.md#pkg-i0), [`ED12`](m7-plan.md#pkg-ed12), [`ED13`](m7-plan.md#pkg-ed13), [`ED14`](m7-plan.md#pkg-ed14), [`I1`](m7-plan.md#pkg-i1), [`I2`](m7-plan.md#pkg-i2), [`I3`](m7-plan.md#pkg-i3), [`I4`](m7-plan.md#pkg-i4), [`I8`](m7-plan.md#pkg-i8), [`I5`](m7-plan.md#pkg-i5), [`I7`](m7-plan.md#pkg-i7), [`D1`](m7-plan.md#pkg-d1), [`D2`](m7-plan.md#pkg-d2), [`R0`](m7-plan.md#pkg-r0), [`Q1`](m7-plan.md#pkg-q1), [`Q5`](m7-plan.md#pkg-q5).
+**Built:** [`D0`](m7-plan.md#pkg-d0), [`I0`](m7-plan.md#pkg-i0), [`ED12`](m7-plan.md#pkg-ed12), [`ED13`](m7-plan.md#pkg-ed13), [`ED14`](m7-plan.md#pkg-ed14), [`I1`](m7-plan.md#pkg-i1), [`I2`](m7-plan.md#pkg-i2), [`I3`](m7-plan.md#pkg-i3), [`I4`](m7-plan.md#pkg-i4), [`I8`](m7-plan.md#pkg-i8), [`I5`](m7-plan.md#pkg-i5), [`I7`](m7-plan.md#pkg-i7), [`D1`](m7-plan.md#pkg-d1), [`D2`](m7-plan.md#pkg-d2), [`R0`](m7-plan.md#pkg-r0), [`R1`](m7-plan.md#pkg-r1), [`Q1`](m7-plan.md#pkg-q1), [`Q5`](m7-plan.md#pkg-q5).
 
 <a id="release-sequence"></a>
 ## 1. Release sequence

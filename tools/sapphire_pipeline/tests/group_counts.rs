@@ -235,7 +235,8 @@ struct Case {
     count: usize,
     has_walls: bool,
     /// The rings in which every hand gets to its shoulder and stays there, in each try too. The one from 3 in `six by walls`
-    /// does as well, but missed a bound in 3 of 80 tries.
+    /// does as well, but in 3 of its 20 tries a solve gives up beside a wall while they sway or one is struck, with somebody
+    /// up to 4 mm deep.
     held: &'static [usize],
     /// How many of these may still be solved once they've stood for two seconds. In the tries it was one of a case at most, and
     /// in `six` the one from 3 besides: there two answers take turns, a tick each, so it may never come to rest.

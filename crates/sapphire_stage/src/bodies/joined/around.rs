@@ -14,7 +14,8 @@
 //! - **Neither is what they sit on.** They sink into a cushion, and a sofa or a chair may be one box that goes up to the top of
 //!   its back, with them in it. See [`SEAT`]. Nobody sits in what goes over their head, so a wall is told even with somebody's
 //!   pelvis in it, and they come out if they're a few centimetres in. Whoever stands with theirs in something lower, a counter
-//!   or a garden wall, is taken for sitting in it and stays there. A mover keeps people out of both.
+//!   or a garden wall, is taken for sitting in it and stays there. A mover keeps them off, so only a hit's clip takes a
+//!   pelvis into either, for a moment.
 //!
 //! **A mesh and a terrain aren't told.** The solver has no shape for them, and a box round one would hold people off what
 //! isn't there. So nobody keeps out of a slope, or of a wall that's a mesh. The shipped zones have neither: all of their

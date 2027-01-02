@@ -117,7 +117,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts st
 1. **Contacts,** for each tick owed: `ContactSet::propose` says which are in force and how firm each is, and that's committed, with its events.
 2. **Pose** (`contact_solver`), once: from the targets and the rows to segments. A frame in which no tick fell due is solved too.
 3. **Judge:** what the answer means for the contacts from the next tick on.
-4. **Response** (`response`), for each tick owed, between the last two quiet poses, which are the solver's without the response's part. **Repair and fingers** (`contact_solver`), once: the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit. The response is built for whoever is struck, and passes nothing on to anybody else yet. Repair and fingers aren't built.
+4. **Response** (`response`), for each tick owed, between the last two quiet poses, which are the solver's without the response's part. **Repair and fingers** (`contact_solver`), once: the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit. The response is built: whoever is struck feels a blow, whoever holds them or is held by them, and so on. Repair and fingers aren't built.
 
 **If nobody has a new pose, moves or has time go by, nothing runs,** and what's drawn stays to the bit. If only time goes by, there's no solve once every weight is where it's going and nothing is being counted.
 

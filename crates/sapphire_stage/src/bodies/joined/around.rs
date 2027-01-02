@@ -12,7 +12,8 @@
 //!   side. What people have between them, as a counter or a fence, stays as thick as it is.
 //! - **What people step on isn't in their way.** IK has the soles on it. See [`STEP`].
 //! - **Neither is what they sit on.** They sink into a cushion, and a sofa or a chair may be one box that goes up to the top of
-//!   its back, with them in it. See [`SEAT`].
+//!   its back, with them in it. See [`SEAT`]. Nobody sits in what goes over their head, so a wall that somebody's pelvis is in
+//!   is told, and they come out of it.
 //!
 //! **A mesh and a terrain aren't told.** The solver has no shape for them, and a box round one would hold people off what
 //! isn't there. So nobody keeps out of a slope, or of a wall that's a mesh. The shipped zones have neither: all of their
@@ -138,13 +139,15 @@ fn is_stepped_on(obstacle: &Obstacle, group: &Group) -> bool {
     group.whereabouts().any(|Whereabouts { stands, .. }| top(obstacle, stands) - stands.y <= STEP)
 }
 
-/// Whether anybody's pelvis is in it, or over it by no more than [`SEAT`].
-fn is_sat_on(Obstacle { shape, at, .. }: &Obstacle, group: &Group) -> bool {
+/// Whether anybody's pelvis is in it, or over it by no more than [`SEAT`], and it goes no higher there than their head does as
+/// they sit up.
+fn is_sat_on(obstacle: &Obstacle, group: &Group) -> bool {
+    let Obstacle { shape, at, .. } = obstacle;
     let turn = quat_conjugate(at.rotation);
     let down = quat_rotate(turn, Vec3::NEG_Y * SEAT);
     group.whereabouts().any(|one| {
         let from = quat_rotate(turn, one.pelvis - at.translation);
-        match *shape {
+        let is_over = match *shape {
             Solid::Box { half } => {
                 // Which part of the way down is between each two of its sides, and so between all of them.
                 let (mut first, mut last) = (0.0_f32, 1.0_f32);
@@ -156,7 +159,7 @@ fn is_sat_on(Obstacle { shape, at, .. }: &Obstacle, group: &Group) -> bool {
                         first = first.max(sides[0].min(sides[1]));
                         last = last.min(sides[0].max(sides[1]));
                     } else if from.abs() > half {
-                        return false;
+                        last = -1.0;
                     }
                 }
                 first <= last
@@ -166,7 +169,8 @@ fn is_sat_on(Obstacle { shape, at, .. }: &Obstacle, group: &Group) -> bool {
                 let own = line(Vec3::NEG_Y * half, Vec3::Y * half);
                 line(from, from + down).nearest(&own).gap <= radius.into()
             }
-        }
+        };
+        is_over && top(obstacle, one.pelvis) <= one.sits_up_to()
     })
 }
 

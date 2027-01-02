@@ -3,12 +3,12 @@
 use std::f32::consts::PI;
 use std::sync::Arc;
 
-use sapphire_body::{AnchorId, Body, Capsule, ProxyId, SegmentId};
+use sapphire_body::{AnchorId, Body, Capsule, Offset, ProxyId, SegmentId};
 use sapphire_contact::{ContactKind, GroupClock, Source};
 use sapphire_core::alloc::{self, PER_THREAD_COUNTS};
 use sapphire_ground::{GroundProp, PropNumber, Weight};
 use sapphire_interaction::{Caps, Groups, Hold, HoldContact, HoldNews, Torn, Who, Work};
-use sapphire_math::det::{quat_from_axis_angle, sin};
+use sapphire_math::det::{cos, quat_from_axis_angle, sin};
 use sapphire_physics::{ColliderId, Group as Layer, HeightField, PhysicsWorld, StaticCollider, StaticShape};
 
 use super::super::seat_around;
@@ -90,6 +90,12 @@ fn hand(from: (usize, &str), to: (usize, &str), kind: ContactKind) -> HoldContac
 
 fn handshake() -> Vec<HoldContact> {
     vec![hand((0, "palm_r"), (1, "palm_r"), ContactKind::Grip)]
+}
+
+/// Two who sit next to each other, hand in hand.
+fn side_by_side() -> Vec<HoldContact> {
+    let hands = hand((0, "palm_l"), (1, "palm_r"), ContactKind::Touch);
+    vec![HoldContact { facing: false, slide: 0.05, ..hands }]
 }
 
 /// As the pipeline's tests have it for the same bodies.
@@ -473,11 +479,7 @@ impl Someone {
 /// they're 10 cm in, people were lifted by up to 18, and with a sofa or a chair of one box no hold came about.
 #[test]
 fn what_people_sit_in_isnt_in_their_way() {
-    let contacts = [HoldContact {
-        facing: false,
-        slide: 0.05,
-        ..hand((0, "palm_l"), (1, "palm_r"), ContactKind::Touch)
-    }];
+    let contacts = side_by_side();
     let bench = level(Vec3::new(0.3, 0.225, 0.0), Vec3::new(1.0, 0.225, 0.22));
     let chair = |x: f32| level(Vec3::new(x, 0.45, 0.0), Vec3::new(0.24, 0.45, 0.24));
     let seats: [(&str, f32, Vec<Slab>); 5] = [
@@ -565,6 +567,127 @@ fn a_seat_is_let_go_of_as_somebody_sits_down() {
         scene.who[0].clip[0].translation.y -= 0.04;
         scene.frame();
         assert_eq!(scene.told(), [0; 0], "they sit on it");
+    }
+}
+
+/// How high the top of somebody's head is as they're drawn.
+fn crown(scene: &Scene, who: usize) -> f32 {
+    scene.at((who, AnchorId::named("crown").expect("everybody has it"))).y
+}
+
+impl Scene {
+    /// Runs on, and says how far anything of anybody was drawn elsewhere in a tick at most, beyond what their clip and their way
+    /// did. `steps` is told the frame and moves them.
+    fn fastest(&mut self, frames: usize, mut steps: impl FnMut(&mut Self, usize)) -> f32 {
+        let mut most = 0.0_f32;
+        for frame in 0..frames {
+            let offsets = |scene: &Self| -> Vec<Offset> {
+                scene.who.iter().map(|one| Offset::between(&one.clip, &one.drawn)).collect()
+            };
+            let was = offsets(self);
+            steps(self, frame);
+            self.frame();
+            for ((was, is), one) in was.iter().zip(offsets(self)).zip(&self.who) {
+                most = most.max(was.way_to(&is, &one.body, &one.clip));
+            }
+        }
+        most
+    }
+}
+
+/// The most that [`Scene::fastest`] may say, as `sapphire_interaction`'s tests have it.
+const PACE: f32 = Offset::MOST_WAY * 1.05;
+
+/// A chair of one box whose back ends under the head is a seat, and one that goes over it is a cupboard: nobody sits in that.
+/// It's how high they sit that counts, so whoever bends over in it still sits.
+#[test]
+fn nobody_sits_in_what_is_over_their_head() {
+    for pair in 0..3 {
+        let told = |high: f32, bends: f32| {
+            let mut scene = Scene::standing(pair, &[(Vec3::ZERO, 0.0), (Vec3::X * 0.6, 0.0)]);
+            scene.who.iter_mut().for_each(|one| one.sit(0.45));
+            let chest = &mut scene.who[0].clip[SegmentId::Abdomen.index()].rotation;
+            *chest = quat_from_axis_angle(Vec3::X, bends) * *chest;
+            scene.who[0].drawn = scene.who[0].clip;
+            let head = crown(&scene, 0);
+            scene.stand_by(&[level(Vec3::new(0.0, 0.5 * high, 0.0), Vec3::new(0.24, 0.5 * high, 0.24))]);
+            scene.hold(&handshake());
+            scene.frame();
+            (head, scene.told())
+        };
+        let (head, chair) = told(1.1, 0.0);
+        assert!(head > 1.1 && head < 1.4, "{head}");
+        assert_eq!(chair, [0; 0]);
+        assert_eq!(told(head - 0.01, 0.0).1, [0; 0]);
+        assert_eq!(told(head + 0.05, 0.0).1, [0]);
+        let (low, chair) = told(1.1, 1.2);
+        assert!(low < 1.1, "{low}");
+        assert_eq!(chair, [0; 0]);
+    }
+}
+
+/// Whoever's pelvis is in a wall still has the wall, and comes out of it at the pace of any answer. So they do if they sway
+/// through its face.
+#[test]
+fn a_pelvis_in_a_wall_comes_out_of_it() {
+    for pair in 0..3 {
+        let mut scene = Scene::two(pair, 0.75, &handshake(), &[]);
+        let face = scene.who[0].at.then(scene.who[0].clip[0]).translation.z + 0.02;
+        let wall = level(Vec3::new(0.0, 1.25, face - 0.1), Vec3::new(3.0, 1.25, 0.1));
+        scene.stand_by(&[wall]);
+        let pace = scene.fastest(TICKS, |_, _| ());
+        let (told, deep, open) = (scene.told(), scene.deep(0, &wall), scene.open(&handshake()));
+        eprintln!(
+            "{pair}: {:.1} mm a tick, {:.1} mm in it, {:.1} open, lost {}",
+            pace * 1e3,
+            deep * 1e3,
+            open * 1e3,
+            scene.lost
+        );
+        assert!(
+            told == [0] && deep < DEEP && open < 0.005 && scene.lost == 0,
+            "{pair}: {told:?}, {deep}, {open}"
+        );
+        assert!(pace <= PACE, "{pair}: {pace} m in a tick");
+        let pace = scene.fastest(600, |scene, frame| {
+            scene.who[0].at.translation.z = 0.05 * sin(2.0 * PI * frame as f32 / 120.0);
+            assert_eq!(scene.told(), [0]);
+        });
+        eprintln!("{pair}: {:.1} mm a tick as they sway", pace * 1e3);
+        assert!(pace <= PACE, "{pair}: {pace} m in a tick as they sway");
+    }
+}
+
+/// Somebody slides onto a seat and off it again with another's hand in theirs: as their pelvis comes over its edge it's in their way
+/// no more, and nobody jumps for it.
+#[test]
+fn nobody_jumps_as_somebody_slides_onto_a_seat() {
+    let contacts = side_by_side();
+    for pair in 0..3 {
+        for (name, high) in [("a bench", 0.45), ("a chair of one box", 0.9)] {
+            let mut scene = Scene::standing(pair, &[(Vec3::ZERO, 0.0), (Vec3::X * 0.6, 0.0)]);
+            scene.who.iter_mut().for_each(|one| one.sit(0.45));
+            scene.stand_by(&[level(Vec3::new(-0.45, 0.5 * high, 0.0), Vec3::new(0.24, 0.5 * high, 0.24))]);
+            scene.hold(&contacts);
+            let (mut was_told, mut was_not) = (0, 0);
+            let pace = scene.fastest(600, |scene, frame| {
+                let x = -0.225 + 0.225 * cos(2.0 * PI * frame as f32 / 300.0);
+                scene.who.iter_mut().zip([0.0, 0.6]).for_each(|(one, own)| one.at.translation.x = own + x);
+                if frame > 0 {
+                    *(if scene.told().is_empty() { &mut was_not } else { &mut was_told }) += 1;
+                }
+            });
+            eprintln!(
+                "{name}, {pair}: {:.1} mm a tick, told {was_told}, not {was_not}, lost {}",
+                pace * 1e3,
+                scene.lost
+            );
+            assert!(
+                was_told > 50 && was_not > 50,
+                "{name}, {pair}: told in {was_told}, and not in {was_not}"
+            );
+            assert!(pace <= PACE, "{name}, {pair}: {pace} m in a tick");
+        }
     }
 }
 

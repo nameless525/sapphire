@@ -157,6 +157,33 @@ fn a_wall_stays_when_the_origin_moves() {
     assert!(moves < 0.006 && (moves - stays).abs() < 0.001, "{moves} m in it, and {stays} without a move");
 }
 
+/// Bodies that are another group's now have the wall that the one before was too deep in: it's the same blow to the bit as with
+/// new ones.
+#[test]
+fn a_wall_is_back_for_the_next_group() {
+    let face = back(&still().actors[0], &standing(1.0)) - GAP;
+    let in_it = |_| {
+        let mut pose = standing(1.0);
+        pose[0].translation.z -= 0.15;
+        pose
+    };
+    let run = |is_used: bool| {
+        let mut stage = still();
+        stage.ground.push(behind(face));
+        if is_used {
+            stage.actors = vec![Actor::new(0, 1.0, in_it)];
+            stage.struck(blow(2, 0), 3);
+            assert!(stage.response.is_awake(), "they're home, so nothing is shown");
+            stage.response.clear();
+            stage.ticks.clear();
+            stage.actors = still().actors;
+        }
+        stage.struck(blow(2, 0), 90);
+        stage.ticks
+    };
+    assert!(run(false) == run(true));
+}
+
 /// What nobody gets to changes nothing, to the bit, and neither does the order of what's out of reach.
 #[test]
 fn a_wall_out_of_reach_does_nothing() {

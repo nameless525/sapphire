@@ -149,7 +149,7 @@ Open the ID for the plan, the base price for added checks and the planned price 
 
 | ID | Phase | Prior | Build | Verify | Base | Coordination | Planned | Slots | Float | Reason for added work |
 |---|---|---:|---:|---:|---:|---:|---:|---|---:|---|
-| <a id="estimate-r0"></a>[R0](m7-plan.md#pkg-r0) | A | 0.5 | 0.0 | 0.0 | 0.5 | 0.0 | [0.5](m7-delivery.md#job-r0) | A05 | 18.5 | — |
+| <a id="estimate-r0"></a>[R0](m7-plan.md#pkg-r0) | A | 0.5 | 0.0 | 0.0 | 0.5 | 0.0 | [0.5](m7-delivery.md#job-r0) | A05 | 21.5 | — |
 | <a id="estimate-r1"></a>[R1](m7-plan.md#pkg-r1) | A | 3.0 | 0.0 | 0.0 | 3.0 | 0.0 | [3.0](m7-delivery.md#job-r1) | A06 | 3.0 | — |
 | <a id="estimate-r2"></a>[R2](m7-plan.md#pkg-r2) | A | 1.0 | 0.0 | 0.0 | 1.0 | 0.0 | [1.0](m7-delivery.md#job-r2) | A08 | 2.0 | — |
 | <a id="estimate-r3"></a>[R3](m7-plan.md#pkg-r3) | B1 | 3.0 | 4.5 | 3.0 | [10.5](m7-integration.md#work-r3) | 0.0 | [10.5](m7-delivery.md#job-r3) | B06 | 11.5 | Combine bounded spring kicks with ordered ferry screening and turning-deck load transfer, verifying damping limits, mirrored plants, continuous friction and pin drift. |

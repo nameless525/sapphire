@@ -127,7 +127,7 @@ Sum **job** effort once across this table. **Family** includes the parent, its s
 | <a id="job-i3"></a>[I3](m7-plan.md#pkg-i3) | A | A02 | 3.5 | 4 | 0.5 | 0.5 | 4 | Lead |
 | <a id="job-i2"></a>[I2](m7-plan.md#pkg-i2) | A | A03 | 3.5 | 6.5 | 3 | 3 | 1.5 | Lead |
 | <a id="job-d1"></a>[D1](m7-plan.md#pkg-d1) | A | A04 | 3.5 | 11 | 11.5 | 11.5 | 2 | [Split](#split-d1) |
-| <a id="job-r0"></a>[R0](m7-plan.md#pkg-r0) | A | A05 | 3.5 | 4 | 0.5 | 0.5 | 18.5 | Lead |
+| <a id="job-r0"></a>[R0](m7-plan.md#pkg-r0) | A | A05 | 3.5 | 4 | 0.5 | 0.5 | 21.5 | Lead |
 | <a id="job-i4"></a>[I4](m7-plan.md#pkg-i4) | A | A01 | 8 | 15.5 | 10.5 | 10.5 | **0** | [Split](#split-i4) |
 | <a id="job-d3"></a>[D3](m7-plan.md#pkg-d3) | A | A03 | 11 | 21.5 | 18.5 | 18.5 | 2 | [Split](#split-d3) |
 | <a id="job-d2"></a>[D2](m7-plan.md#pkg-d2) | A | A05 | 11 | 13 | 2 | 2 | 6.5 | Lead |

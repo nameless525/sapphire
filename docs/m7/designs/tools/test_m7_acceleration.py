@@ -157,7 +157,7 @@ class AccelerationTests(unittest.TestCase):
         a = self.pilot.solve(self.team, "focus")
         self.assertEqual((a["effort"], a["slot_days"], a["days"], a["floor"]), (3321, 4390, 225.5, 225))
         self.assertEqual([a["receipts"][p]["receipt_ready_day"] for p in "AFLPQRS"],
-                         [32, 162, 163.5, 172.5, 179, 189.5, 200])
+                         [32, 162, 163.5, 177, 180, 189.5, 200])
         self.assertEqual(a["production_start"], 104)
         self.assertEqual(a["production_ready"], a["jobs"]["LC8"][1] / 2)
         self.assertEqual(self.base.solve(self.team, "pilot", custom=self.plan)["path"], 200)

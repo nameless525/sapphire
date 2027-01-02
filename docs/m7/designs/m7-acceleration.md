@@ -13,7 +13,7 @@
 | Packages / interfaces / graph edges | 411 / 75 / 2,707 | 411 / 75 / 2,707 | 411 / 75 / 2,707 |
 | Engineering effort, owner-days | 3,302 | 3,321.5 | 3,321.5 |
 | Full-stage engineering capacity, person-days | 3,515 | 4,378 | 4,633 |
-| First to last assignment, person-days | 3,351.5 | 3,588 | 3,652.5 |
+| First to last assignment, person-days | 3,351.5 | 3,602.5 | 3,652.5 |
 | Engineering critical path, unlimited staff | 232.5 days | 200 days | 200 days |
 | Constructed schedule, engineering alone | 703 days | 217.5 days | 200 days |
 | Production overlap from signed local S107.Q | 59 days | 59 days | 34 days |
@@ -40,11 +40,11 @@ Compare the [production alternatives](release-study/continuity/README.md#five-we
 
 | Content days | Middle slots | Skill pair counts | V1 | V2 | V3 | V4 | Finish | Full-stage person-days |
 |---:|---:|---|---:|---:|---:|---:|---:|---:|
-| 59 | 24 | 6 / 7 / 6 / 1 / 4 | 126.5 | 136.5 | 136.5 | 199.5 | 225 | 4,378 |
+| 59 | 24 | 6 / 7 / 6 / 1 / 4 | 127 | 137 | 137 | 199.5 | 225 | 4,378 |
 | 40 | 29 | 6 / 9 / 8 / 2 / 4 | 106 | 114 | 114 | 180.5 | 206 | 4,664.5 |
 | **34** | **30** | **7 / 9 / 8 / 2 / 4** | **108** | **114** | **115** | **174.5** | **200** | **4,633** |
 
-If the pilot or specialist bookings fail, replan with **40 days and 29 middle engineers** or **59 days and 24**. The 40-day alternative reaches V1 two days earlier, V2 on the same day and V3 a day earlier, and finishes six days later. The 59-day one reaches V1 eighteen and a half days later, V2 twenty-two and a half and V3 twenty-one and a half. Rebuild the assignments, signature and device calendars together. Neither fallback guarantees enough people for testing. The matching precedence bound establishes the active finish only at the given task lengths and constraints.
+If the pilot or specialist bookings fail, replan with **40 days and 29 middle engineers** or **59 days and 24**. The 40-day alternative reaches V1 two days earlier, V2 on the same day and V3 a day earlier, and finishes six days later. The 59-day one reaches V1 nineteen days later, V2 twenty-three and V3 twenty-two. Rebuild the assignments, signature and device calendars together. Neither fallback guarantees enough people for testing. The matching precedence bound establishes the active finish only at the given task lengths and constraints.
 
 ### Stage the bookings inside each interval
 

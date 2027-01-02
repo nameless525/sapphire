@@ -5713,7 +5713,7 @@
         "effort": 0.5,
         "planned_days": 0.5,
         "coordination_days": 0.0,
-        "total_float": 18.5,
+        "total_float": 21.5,
         "critical": false,
         "helpers": [],
         "split": null
@@ -23825,13 +23825,12 @@
       "requires": [
         "I2",
         "I5",
-        "Y3",
-        "R0"
+        "Y3"
       ],
       "record": "m7-plan.md#pkg-r1",
-      "specification": "**Hair and skirts against others.** `SpringBones` takes up to 16 capsules from outside for each character, where they were and where they are, at the springs' own pace. They hold for cloth as well as for chains, and whoever rests wakes when one of them moves. The stage gives each member the nearest of their partners' ([D3](subsystems/01-character-and-physics/m7-d3-physical-response.md)). `ChainCollision` masks, carried history, per-substep anchors, and `Y1` wind with `Y3`'s response stay. The larger set with its tree and a turning segment's sagitta come with [`R4`](#pkg-r4), and the hands' capsules with [`I19`](#pkg-i19), which follows it. [Active 3.0 owner-days](m7-delivery.md#job-r1).",
-      "done_when": "`S12` spring limits hold, no tail is more than 1 mm inside a partner (`S7`), and `contact-group-6` keeps its secondary timing.",
-      "verification_and_fallback": "Test crossing trajectories with clear sampled endpoints, a partner who starts to move beside a chain at rest, and a prop outside the body mask. Fallback: above `+20 µs/member` DL at 6 colliders/chain, retest 4/chain under identical `S12` guards.",
+      "specification": "**Hair and skirts against others.** `SpringBones` takes up to 16 capsules from outside for each character, where they were and where they are, at the springs' own pace. They hold for cloth as well as for chains, and whoever rests wakes when one of them moves. The stage gives each member the nearest of their partners' ([D3](subsystems/01-character-and-physics/m7-d3-physical-response.md)). The rig's own collider groups, carried history, per-substep anchors, and `Y1` wind with `Y3`'s response stay. The larger set with its tree, its `ChainCollision` masks and a turning segment's sagitta come with [`R4`](#pkg-r4), and the hands' capsules with [`I19`](#pkg-i19), which follows it. [Active 3.0 owner-days](m7-delivery.md#job-r1).",
+      "done_when": "`S12` spring limits hold, no tail as solved is more than 1 mm inside a partner where the strand's own limits let it out (`S7`), and `contact-group-6` keeps its secondary timing.",
+      "verification_and_fallback": "Test crossing trajectories with clear sampled endpoints, a partner who starts to move beside a chain at rest, and one who leans on a strand further than its bones may bend, where the tail is no more than 1 mm deeper than in a collider of the rig's own. Fallback: above `+20 µs/member` DL at 6 colliders/chain, retest 4/chain under identical `S12` guards.",
       "original_days": 3.0,
       "build_days": 0.0,
       "verification_days": 0.0,
@@ -23873,7 +23872,7 @@
       "record": "m7-plan.md#pkg-r2",
       "specification": "**Prop & registered colliders.** Walls and props come in by the same way as `R1`'s capsules, from the list of what stands around a group and for somebody alone beside a thing. Support `set_prop_colliders`, `register_colliders`, rounded boxes, and one-sided patches of a prop's holds with independent last-consumed snapshots, carried history, full activation clearance, and pending/rejected reporting. [Active 1.0 owner-days](m7-delivery.md#job-r2).",
       "done_when": "solo hair rests on a prop within S12.",
-      "verification_and_fallback": "Traverse stationary rounded box, unload slot, settle on one-sided patch <1 mm/s by tick 60 with no stale slot reads.",
+      "verification_and_fallback": "Test a prop outside the body mask. Traverse stationary rounded box, unload slot, settle on one-sided patch <1 mm/s by tick 60 with no stale slot reads.",
       "original_days": 1.0,
       "build_days": 0.0,
       "verification_days": 0.0,
@@ -23941,7 +23940,7 @@
         "R1"
       ],
       "record": "m7-plan.md#pkg-r4",
-      "specification": "**Lattice cloth.** Keep cooked `Motion` v2 intact. Bind sheet extensions from `Physique` by motion ID, digest and sheet ordinal. Add structural/shear links, swept edge/cell contacts with side memory, and squeeze handling. A sheet meets up to 97 colliders, so bring the larger set with it, which [`I19`](#pkg-i19) and [`L13`](#pkg-l13) read: `GroupColliderSet` with `192` swept parent slots and generation-tagged tapered detail refs, 2-level SoA culling (`3 KiB` sphere array) and cumulative FK arc-sagitta crossing checks. [`R1`](#pkg-r1)'s 16 capsules for each character are its first form. Compare conservative row AABBs/enclosing spheres against exhaustive scan, revalidating post-walk with safe overflow streaming. [Active 5.5 owner-days](m7-delivery.md#job-r4). **Integration** Compare persistent integer Morton BVH-8 swept gathering with exhaustive sweep candidates. Keep sampled P9 point masks isolated from continuous coverage and charge retained storage without hidden thread-local scratch.",
+      "specification": "**Lattice cloth.** Keep cooked `Motion` v2 intact. Bind sheet extensions from `Physique` by motion ID, digest and sheet ordinal. Add structural/shear links, swept edge/cell contacts with side memory, and squeeze handling. A sheet meets up to 97 colliders, so bring the larger set with it, which [`I19`](#pkg-i19), [`L13`](#pkg-l13) and [`O16`](#pkg-o16) read: `GroupColliderSet` with `192` swept parent slots, the `ChainCollision` masks that say which of them a chain meets, and generation-tagged tapered detail refs, 2-level SoA culling (`3 KiB` sphere array) and cumulative FK arc-sagitta crossing checks. [`R1`](#pkg-r1)'s 16 capsules for each character are its first form. Compare conservative row AABBs/enclosing spheres against exhaustive scan, revalidating post-walk with safe overflow streaming. [Active 5.5 owner-days](m7-delivery.md#job-r4). **Integration** Compare persistent integer Morton BVH-8 swept gathering with exhaustive sweep candidates. Keep sampled P9 point masks isolated from continuous coverage and charge retained storage without hidden thread-local scratch.",
       "done_when": "S12 lattice bounds hold at ≤20 µs/sheet DL with zero sweep flips. **Regression** Test crossing trajectories with clear sampled endpoints and a prop outside the body mask. Require all true hits in the swept candidate set before timing.",
       "verification_and_fallback": "Test root row 0 and contact 97 at 3.0/1.5 m/s desktop/mobile (zero flips, ≤20 µs/sheet DL), rotating segments, FK arc-sagitta, and 54 distinct leaves with generation tracking. Fallback: exhaustive scan. **Recovery** Keep the full conservative gather on any missed candidate. [S12](m7-integration.md#work-r4)",
       "original_days": 3.0,
@@ -26137,6 +26136,7 @@
       "requires": [
         "I5",
         "R1",
+        "R4",
         "O5",
         "I2",
         "O12"
@@ -38549,7 +38549,7 @@
         "L10",
         "L65",
         "L67",
-        "L321-L340"
+        "L323-L342"
       ],
       "scenarios": {
         "S12": [
@@ -38578,8 +38578,8 @@
       ],
       "groups": [],
       "passages": [
-        "L171",
-        "L190-L191"
+        "L173",
+        "L192-L193"
       ],
       "scenarios": {
         "S12": [
@@ -38605,10 +38605,10 @@
       "groups": [],
       "passages": [
         "L10",
-        "L187-L188",
-        "L190-L198",
-        "L200",
-        "L470"
+        "L189-L190",
+        "L192-L200",
+        "L202",
+        "L472"
       ],
       "scenarios": {
         "S12": [
@@ -38633,10 +38633,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L193-L194",
-        "L197",
-        "L200",
-        "L222"
+        "L195-L196",
+        "L199",
+        "L202",
+        "L224"
       ],
       "scenarios": {
         "S12": [
@@ -38662,13 +38662,13 @@
       "groups": [],
       "passages": [
         "L10",
-        "L187-L188",
-        "L190-L198",
-        "L200",
-        "L205",
+        "L189-L190",
+        "L192-L200",
+        "L202",
         "L207",
-        "L222",
-        "L470"
+        "L209",
+        "L224",
+        "L472"
       ],
       "scenarios": {
         "S12": [
@@ -38688,10 +38688,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L198",
         "L200",
-        "L222",
-        "L470"
+        "L202",
+        "L224",
+        "L472"
       ],
       "scenarios": {
         "S12": [
@@ -38713,11 +38713,11 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L198",
         "L200",
-        "L205",
-        "L222",
-        "L470"
+        "L202",
+        "L207",
+        "L224",
+        "L472"
       ],
       "scenarios": {
         "S3": [
@@ -49030,8 +49030,7 @@
     ],
     "R1": [
       "I2",
-      "I5",
-      "R0"
+      "I5"
     ],
     "R2": [
       "I9",
@@ -49354,7 +49353,8 @@
       "O1",
       "O12",
       "O5",
-      "R1"
+      "R1",
+      "R4"
     ],
     "O17": [
       "D7.interface",
@@ -54837,8 +54837,8 @@
       "R0": {
         "earliest_start": 3.5,
         "earliest_finish": 4.0,
-        "latest_finish": 30.5,
-        "total_float": 26.5
+        "latest_finish": 34.5,
+        "total_float": 30.5
       },
       "R1": {
         "earliest_start": 24.0,
@@ -56175,7 +56175,7 @@
       "owner_delays": {},
       "due": "A, B",
       "fixture": "Side-lying with side-lying",
-      "checks": "No limb beyond limit +2°. Solver accepts no posture class (enforced by test). No hair tail >1 mm inside a partner's collider."
+      "checks": "No limb beyond limit +2°. Solver accepts no posture class (enforced by test). No hair tail, as solved, >1 mm inside a partner's collider where the strand's own limits let it out."
     },
     "S8": {
       "packages": [
@@ -56277,7 +56277,7 @@
       "owner_delays": {},
       "due": "A, B1, B2",
       "fixture": "Secondary motion on",
-      "checks": "Across a gust and a volume change, with each tick's poses pinned, require identical selected fields, samples and secondary histories for four single ticks, a four-tick frame, extra redraws and exchanged cameras. Live groups give the same contacts and weights either way, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. The simulation reads no `GroupEvent`. Repeat at 2×, where a frame that owes more than four ticks drops the rest, and replay after restore at `R1` and `R13`. Use S28 to repeat with live `BI6`. Tail inside masked collider ≤1 mm (3 mm `edge`); lattice ≤3 mm p99 / 6 mm worst, zero side flip up to 3 m/s (1.5 m/s mobile). A 0.5 m sweep leaves no tail on the far side; appearing collider moves tail ≤5 mm/tick; rest `<1 mm/s` within 60 ticks. `D7` blanket–bed enforces passive compliant XPBD (`ΔE ≤ 0`) in `DH`/`DL` runtime. On `MH` verify the two-body kernel in isolation and one live soft prop with `L12` analytic support. `M7-B2` mesh cloth (`R13` Chebyshev-XPBD Cloth v2, `DH`/`DL` only, `0 B` Mobile, `ColorBinSoA8` [`200/300` live, `0` pad], `8×2` Chebyshev-XPBD `γ_ws = 0.0`, `16³` whole-body distance grid, `4 B/vtx` `C_layer`, `ClothBind8V2` Phong proxy in `L6`, `12.18/7.97 KiB` typical `DH`/`DL` store): ≤4 mm p99 / 8 mm worst, `<0.9%` p99 stretch (R11 spike stop `>10%`), `0.000 mm` curved-flank penetration, zero missed crossings, `≤240/120 µs` `DH`/`DL` (unmeasured estimate `28.1/18.7 µs` for structure and bend only, `G2` bitwise). Retain fixed-pin through-sweep and immersed ~160 mm failure controls. Test springs at A, lattice at B1 and mesh at B2. At B1 [`R3`](m7-plan.md#pkg-r3)'s springs also take a blow on a held pair, on physical ML and ungated MH phones, and hold `G6` and `G7`. <a id=\"checks-s12\"></a>**Package checks** [D7](m7-integration.md#work-d7) · [R3](m7-integration.md#work-r3) · [R4](m7-integration.md#work-r4) · [R11](m7-integration.md#work-r11) · [R12](m7-integration.md#work-r12) · [R13](m7-integration.md#work-r13) · [R14](m7-integration.md#work-r14) · [L6](m7-integration.md#work-l6) · [L12](m7-integration.md#work-l12) · [L13](m7-integration.md#work-l13)"
+      "checks": "Across a gust and a volume change, with each tick's poses pinned, require identical selected fields, samples and secondary histories for four single ticks, a four-tick frame, extra redraws and exchanged cameras. Live groups give the same contacts and weights either way, and for a handshake and held hands poses within 2 mm at a contact and 5 mm anywhere else, until something hangs on the pose: a hold that stays open, a bad solve, a newcomer who waits. Those are judged once a frame and counted in ticks. The simulation reads no `GroupEvent`. Repeat at 2×, where a frame that owes more than four ticks drops the rest, and replay after restore at `R1` and `R13`. Use S28 to repeat with live `BI6`. Tail inside masked collider ≤1 mm (3 mm `edge`), as solved and where the strand's own limits let it out. Where they don't, no more than 1 mm deeper than in a collider of the rig's own in the same place; lattice ≤3 mm p99 / 6 mm worst, zero side flip up to 3 m/s (1.5 m/s mobile). A 0.5 m sweep leaves no tail on the far side; a collider that appears round a tail moves that tail ≤5 mm/tick, and the tails below it by their lever; rest `<1 mm/s` within 60 ticks. `D7` blanket–bed enforces passive compliant XPBD (`ΔE ≤ 0`) in `DH`/`DL` runtime. On `MH` verify the two-body kernel in isolation and one live soft prop with `L12` analytic support. `M7-B2` mesh cloth (`R13` Chebyshev-XPBD Cloth v2, `DH`/`DL` only, `0 B` Mobile, `ColorBinSoA8` [`200/300` live, `0` pad], `8×2` Chebyshev-XPBD `γ_ws = 0.0`, `16³` whole-body distance grid, `4 B/vtx` `C_layer`, `ClothBind8V2` Phong proxy in `L6`, `12.18/7.97 KiB` typical `DH`/`DL` store): ≤4 mm p99 / 8 mm worst, `<0.9%` p99 stretch (R11 spike stop `>10%`), `0.000 mm` curved-flank penetration, zero missed crossings, `≤240/120 µs` `DH`/`DL` (unmeasured estimate `28.1/18.7 µs` for structure and bend only, `G2` bitwise). Retain fixed-pin through-sweep and immersed ~160 mm failure controls. Test springs at A, lattice at B1 and mesh at B2. At B1 [`R3`](m7-plan.md#pkg-r3)'s springs also take a blow on a held pair, on physical ML and ungated MH phones, and hold `G6` and `G7`. <a id=\"checks-s12\"></a>**Package checks** [D7](m7-integration.md#work-d7) · [R3](m7-integration.md#work-r3) · [R4](m7-integration.md#work-r4) · [R11](m7-integration.md#work-r11) · [R12](m7-integration.md#work-r12) · [R13](m7-integration.md#work-r13) · [R14](m7-integration.md#work-r14) · [L6](m7-integration.md#work-l6) · [L12](m7-integration.md#work-l12) · [L13](m7-integration.md#work-l13)"
     },
     "S13": {
       "packages": [

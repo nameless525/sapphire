@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import m7_acceleration as model
 
 WEEKEND = (5, 6)
-SHIFT = {f"B{i:02}" for i in (*range(1, 13), *range(20, 24))}
+SHIFT = {f"B{i:02}" for i in (*range(1, 13), *range(20, 25))}
 CONTENT = "production"
 
 

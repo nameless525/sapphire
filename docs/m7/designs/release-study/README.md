@@ -148,7 +148,7 @@ Rebook the whole affected schedule on fallback. See the [batch and staffing anal
 
 | Team A / middle / H | Middle seat distribution in [plan order](../m7-acceleration.md) | Engineering days | Later ordered receipts vs 59-day schedule | AK15 finish → Q receipt |
 |---|---|---:|---:|---|
-| 8 / 24 / 4, 51-day content | 6, 7, 6, 1, 4 | 220.5 | 16 | 132.5 → 173 |
+| 8 / 24 / 4, 51-day content | 6, 7, 6, 1, 4 | 218 | 16 | 136 → 178.5 |
 | 8 / 26 / 4, 51-day content | 6, 7, 7, 2, 4 | 217 | 0 | 130.5 → 135.5 |
 | 8 / 26 / 4, 51-day content | 6, 8, 7, 1, 4 | 217 | 0 | 131.5 → 140 |
 

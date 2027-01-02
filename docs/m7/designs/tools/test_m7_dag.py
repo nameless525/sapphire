@@ -137,7 +137,7 @@ class DeliveryGraphTests(unittest.TestCase):
         self.assertIn("D3", self.packages["I9"]["requires"])
         self.assertEqual({"D4", "D5", "D6", "D7"}, set(self.gates["D2"]["consumers"]))
         for key, inputs in {
-            "I2": {"I0"}, "R1": {"R0"}, "FM5": {"FM4.delivery_manifest"},
+            "I2": {"I0"}, "R1": {"I5"}, "R3.mobile": {"R0"}, "I19": {"R4"}, "L13": {"R4"}, "O16": {"R4"}, "FM5": {"FM4.delivery_manifest"},
             "UX5": {"FM5"}, "ED3": {"UX5", "L22"}, "ED5": {"ED3"},
             "WK0.contracts": {"SO6.legality_schema", "ED3.schema", "D3", "FM4.delivery_manifest"},
             "WK0": {"ED3", "WS1", "FM5"}, "IM5.morph_schema": {"WK0.contracts"},

@@ -49,13 +49,13 @@ Generated from the plan, acceptance register and [package estimates](m7-estimate
 | 1 | [`D3`](m7-plan.md#pkg-d3) | 0 |
 | 2 | [`I6`](m7-plan.md#pkg-i6) | 0 |
 | 3 | [`I5`](m7-plan.md#pkg-i5) | 0 |
-| 4 | [`R0`](m7-plan.md#pkg-r0) | 1 |
-| 5 | [`R1`](m7-plan.md#pkg-r1) | 1.5 |
-| 6 | [`D5`](m7-plan.md#pkg-d5) | 2 |
-| 7 | [`I10`](m7-plan.md#pkg-i10) | 4.5 |
-| 8 | [`D1`](m7-plan.md#pkg-d1) | 6 |
-| 9 | [`D2`](m7-plan.md#pkg-d2) | 6 |
-| 10 | [`I9`](m7-plan.md#pkg-i9) | 6.5 |
+| 4 | [`R1`](m7-plan.md#pkg-r1) | 1 |
+| 5 | [`D5`](m7-plan.md#pkg-d5) | 2 |
+| 6 | [`I10`](m7-plan.md#pkg-i10) | 4 |
+| 7 | [`D1`](m7-plan.md#pkg-d1) | 6 |
+| 8 | [`D2`](m7-plan.md#pkg-d2) | 6 |
+| 9 | [`I9`](m7-plan.md#pkg-i9) | 6.5 |
+| 10 | [`I18`](m7-plan.md#pkg-i18) | 6.5 |
 
 Half of [`I10`](m7-plan.md#pkg-i10) waits for [`I9`](m7-plan.md#pkg-i9): the seats that its sitting half needs. This order can't say so until [`I10`](m7-plan.md#pkg-i10) has begun. From then on progress.tsv has it under `after`.
 

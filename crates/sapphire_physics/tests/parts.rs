@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::f32::consts::FRAC_PI_2;
+
 use common::{DT, Rng};
 use glam::{DVec3, Quat, Vec3};
 use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z, quat_normalize, quat_rotate};
@@ -657,10 +659,13 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
         assert!(matches!(world.add_rigid(RigidId(1), &bad), Err(WorldError::InvalidRigidBody(_))), "{bad:?}");
     }
     let light = CollisionGroups::new(Group::Prop.mask(), Group::World | Group::Prop);
-    let off_centre = RigidParts::new(&[part(cuboid(0.1, 0.1, 0.1), 0.0, 0.1, 0.0)]).unwrap();
-    for (bad, says) in
-        [(RigidDesc { groups: light, ..good }, "light"), (RigidDesc { parts: off_centre, ..good }, "alone")]
-    {
+    let alone = |part: RigidPart| RigidDesc { parts: of(&[part]), ..good };
+    for (bad, says) in [
+        (RigidDesc { groups: light, ..good }, "light"),
+        (alone(part(cuboid(0.1, 0.1, 0.1), 0.0, 0.1, 0.0)), "alone"),
+        (alone(RigidPart { share: f32::NAN, ..block }), "share"),
+        (alone(RigidPart { share: -1.0, ..block }), "share"),
+    ] {
         let refused = world.add_rigid(RigidId(1), &bad).unwrap_err();
         assert!(matches!(refused, WorldError::InvalidRigidParts { id: RigidId(1), .. }), "{refused:?}");
         assert!(refused.to_string().contains(says), "{refused}");
@@ -684,6 +689,63 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
         let bad = RigidLimits { parts, ..limits };
         let refused = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&bad);
         assert!(matches!(refused, Err(WorldError::InvalidRigidLimits(_))));
+    }
+}
+
+/// By the middle of its mass, wherever its own place is.
+#[test]
+fn what_falls_out_of_the_world_goes_by_its_middle() {
+    let mut world = on(slab());
+    for (id, upright) in [(0, 1.0), (1, -1.0)] {
+        // The head under the line and the own place over it, and the other way round.
+        let pose =
+            Pose::new(Vec3::new(3.0 * id as f32, 5.0, 0.0), quat_from_rotation_z(-FRAC_PI_2 * upright));
+        world.add_rigid(RigidId(id), &RigidDesc { pose, ..prop(hammer(), Vec3::ZERO, 5.0) }).unwrap();
+    }
+    assert_eq!(world.remove_rigid_under(4.8), 1);
+    assert_eq!(world.rigid_bodies()[0].id, RigidId(1));
+    assert_eq!((world.remove_rigid_under(5.2), world.remove_rigid_under(5.6)), (0, 1));
+}
+
+/// A part that's turned in its body weighs, turns, lies and is met the way it's turned.
+#[test]
+fn a_part_may_be_turned() {
+    // Turned a quarter, a box is the one with its sides the other way round.
+    let board = part(cuboid(0.8, 0.05, 0.1), 0.0, 0.05, 0.0);
+    let place = Vec3::new(0.3, 0.15, 0.2);
+    let swapped = RigidPart::new(cuboid(0.1, 0.05, 0.5), Pose::at(place));
+    let turned = RigidPart::new(cuboid(0.5, 0.05, 0.1), Pose::new(place, quat_from_rotation_y(FRAC_PI_2)));
+    let flown = |second: RigidPart| {
+        let mut world = on(slab());
+        world.add_rigid(RigidId(0), &prop(of(&[board, second]), Vec3::Y * 1.5, 20.0)).unwrap();
+        let middle = body(&world, 0).middle().as_vec3();
+        world.push_rigid(RigidId(0), Vec3::new(5.0, 3.0, -8.0), middle + Vec3::new(0.3, 0.1, 0.2)).unwrap();
+        run(&mut world, 30);
+        body(&world, 0).state
+    };
+    let (one, other) = (flown(swapped), flown(turned));
+    assert!(one.position.distance(other.position) < 1.0e-3, "{one:?}, {other:?}");
+    let off = |axis: Vec3| quat_rotate(one.rotation, axis).distance(quat_rotate(other.rotation, axis));
+    assert!(off(Vec3::X) < 2.0e-3 && off(Vec3::Z) < 2.0e-3, "{one:?}, {other:?}");
+
+    // Whichever way it falls it lies on the slab by its own corners, and is met where it's drawn.
+    let plate = part(cuboid(0.5, 0.05, 0.5), 0.0, 0.05, 0.0);
+    for angle in [0.3, 0.8, 1.2, 2.5] {
+        let arm = Pose::new(Vec3::new(0.4, 0.4, 0.0), quat_from_rotation_z(angle));
+        for tilt in [0.0, 1.0, 2.0, 3.1] {
+            let mut world = on(slab());
+            let parts = of(&[plate, RigidPart::new(cuboid(0.6, 0.05, 0.1), arm)]);
+            let pose = Pose::new(Vec3::Y * 1.5, quat_from_rotation_z(tilt));
+            world.add_rigid(RigidId(0), &RigidDesc { pose, ..prop(parts, Vec3::ZERO, 20.0) }).unwrap();
+            run(&mut world, 500);
+            let lies = body(&world, 0);
+            let low = lies.desc.parts.iter().map(|part| lowest(lies, part)).fold(f32::MAX, f32::min);
+            assert!((-0.025..0.006).contains(&low), "{angle}, {tilt}: {low}");
+            let at = lies.desc.parts[1].place(lies.state.position, lies.state.rotation);
+            let along = quat_rotate(at.rotation, Vec3::Z);
+            let hit = world.cast_ray(at.position + along * 2.0, -along, 3.0, &PROPS).unwrap();
+            assert_near(hit.distance, 1.9, 1.0e-3);
+        }
     }
 }
 

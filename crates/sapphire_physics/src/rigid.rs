@@ -225,10 +225,14 @@ impl RigidDesc {
     /// The middle of its mass in its own space, if it's one that a world takes.
     fn middle(&self, id: RigidId) -> Result<Vec3, WorldError> {
         let problem = |problem| Err(WorldError::InvalidRigidParts { id, problem });
-        if let [only] = &self.parts[..]
-            && only.pose != Pose::IDENTITY
-        {
-            return problem("one part alone sits at the body's own place");
+        if let [only] = &self.parts[..] {
+            if only.pose != Pose::IDENTITY {
+                return problem("one part alone sits at the body's own place");
+            }
+            // It has all of the mass, whatever this says, but what's wrong for one of several is wrong for it.
+            if !(0.0..=1.0e6).contains(&only.share) {
+                return problem("a part's share of the mass is 0 to 1,000,000");
+            }
         }
         if self.parts.len() > 1 && !self.groups.filter.intersects(Group::Character.mask()) {
             return problem("a light body has one part, since characters push it by a single shape");

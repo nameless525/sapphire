@@ -23,17 +23,23 @@
 //! **Steps don't tell what they're worth.** While somebody moves nearly every solve takes all eight, and a solver that stopped
 //! after seven would keep each bound on them. So it's also counted how many come to rest within them ([`Case::settled`]).
 //!
-//! **CI holds three systems' counts to each other** ([`Case::leave`]), as the bounds would let a difference pass.
+//! **CI holds three systems' counts to each other** ([`Case::leave`]), as the bounds would let a difference pass. What a push
+//! does is left out of them, since it isn't the same on every machine ([`show`]).
 //!
 //! **What hangs on the last bits isn't pinned to one number,** or each such change would fail here. A solve may give up twice
 //! while a held ring comes, and a limb cross somebody once. How soon a ring is at rest is bounded by the two seconds that it has,
 //! and one or two of a case may miss that ([`Case::awake`]). For the rest no ring in [`Case::held`] missed anything in the 20
-//! tries. In 20 more one did, from 4 in `six by walls`: a solve gave up as they swayed, with somebody 1.7 mm deep.
+//! tries. In 100 others five did, all as they swayed: the one from 4 in `six by walls` four times, and the one from 3 in `six`
+//! once. A solve gave up with somebody up to 1.9 mm deep, or in one of them not every hand was there yet.
+//!
+//! **So about one change in twenty that costs nothing still fails here.** Before a bound is touched, run [`each_try_passes`]: it
+//! tells in how many of 20 tries each case misses something. One or two is chance. A solver that's worse misses in far more: one
+//! that goes at most 1.2 times as far as a step says, and not 1.5, in 8 to 20 of each case's.
 
 #![expect(clippy::print_stderr, reason = "the counts are the figure owed")]
 
 use std::f32::consts::PI;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use sapphire_body::{AnchorId, Blow, Body, Frame, SegmentId};
@@ -255,15 +261,19 @@ struct Case {
     /// How many of these may still be solved once they've stood for two seconds: in one try, and in the 20 of
     /// [`each_try_passes`] together. In `four` it was none. In each of the others it was one in a try at most, and in `six` the one
     /// from 3 besides: there two answers take turns, a tick each, so it may never come to rest. Together it was 3, 16 and 2, and
-    /// the rest of the bound is for chance: in 20 tries more it was 1, 6 and 0.
+    /// the rest of the bound is for chance: in five times 20 others it was 1, 12 and 1 at most.
     awake: [usize; 2],
-    /// The most steps of all held rings together while they come, sway, are struck and let go.
+    /// The most steps of all held rings together while they come, sway, are struck and let go. While one is struck `four by walls`
+    /// took 1919 in one of the 100 others, one more than its 20 tries add up to.
     steps: [u32; 4],
-    /// The fewest of their solves that come to rest while they come, sway and are struck: what each ring had at least, added up.
-    /// The test takes 1.3 to 2.3 times as many. With seven steps for a solve it's 2, 5, 18 and 28.
-    settled: u32,
-    /// How many solves may give up or cross somebody in the rings that aren't held, from beginning to end: twice what any try
-    /// had. One that does both counts twice. In `four` it hangs on one try that had 38. The next most, of 40, had 13.
+    /// How many of their solves come to rest while they come, sway and are struck. The fewest is what each ring had at least, added
+    /// up. The test has 1.3 to 2.3 times as many, and with seven steps for a solve it's 2, 5, 18 and 28. The most is twice what any
+    /// of 120 tries had: a solver that calls itself settled while it still moves twice as far has 231, 229, 477 and 309.
+    settled: RangeInclusive<u32>,
+    /// How many solves may give up or cross somebody in the rings that aren't held, from beginning to end. One that does both
+    /// counts twice. **The worst is the ring from 2 in `four`.** Once they've stopped it gave up in some 20 solves and crossed in
+    /// 17, with somebody 11 to 25 mm deep. Of 120 tries 11 had that, which makes 34 to 49, and by walls one did, with 34, so it
+    /// has as much room there. In `six` it was 6 at most and 5 by walls, and both have twice that.
     others_give_up: u32,
     /// The members of all held rings in the frames in which they let go: whose hands are back leaves.
     leaving: u32,
@@ -284,7 +294,7 @@ const CASES: [Case; 4] = [
         held: &[0, 1, 3, 4],
         awake: [0, 0],
         steps: [2003, 3838, 1919, 464],
-        settled: 25,
+        settled: 25..=178,
         others_give_up: 76,
         leaving: 667,
     },
@@ -295,9 +305,9 @@ const CASES: [Case; 4] = [
         has_walls: true,
         held: &[0, 1, 3, 4],
         awake: [1, 8],
-        steps: [2041, 3837, 1918, 458],
-        settled: 26,
-        others_give_up: 22,
+        steps: [2041, 3837, 1919, 458],
+        settled: 26..=168,
+        others_give_up: 76,
         leaving: 667,
     },
     Case {
@@ -308,8 +318,8 @@ const CASES: [Case; 4] = [
         held: &[0, 1, 2, 3, 4],
         awake: [2, 24],
         steps: [2528, 4793, 2398, 468],
-        settled: 97,
-        others_give_up: 6,
+        settled: 97..=284,
+        others_give_up: 12,
         leaving: 1171,
     },
     Case {
@@ -320,7 +330,7 @@ const CASES: [Case; 4] = [
         held: &[0, 1, 4],
         awake: [1, 6],
         steps: [1523, 2875, 1435, 279],
-        settled: 51,
+        settled: 51..=274,
         others_give_up: 10,
         leaving: 705,
     },
@@ -385,12 +395,12 @@ impl Case {
         let steps = [come, sway, struck, let_go].map(|did| did.answers().steps);
         let settled = settled(&all);
         eprintln!(
-            "{}: {steps:?} steps of {:?}, {settled} settled of at least {}, {awake} held rings not at rest, {gave_up} solves gave \
+            "{}: {steps:?} steps of {:?}, {settled} settled of {:?}, {awake} held rings not at rest, {gave_up} solves gave \
              up or crossed in the others",
             self.name, self.steps, self.settled
         );
         assert!(steps.iter().zip(&self.steps).all(|(took, most)| took <= most), "{}: {steps:?}", self.name);
-        assert!(settled >= self.settled, "{}: only {settled} solves settled while they move", self.name);
+        assert!(self.settled.contains(&settled), "{}: {settled} solves settled while they move", self.name);
         assert_eq!(let_go.counts.members, self.leaving, "{}", self.name);
         assert!(awake <= self.awake[0], "{}: {awake} rings are still solved with nobody moving", self.name);
         assert!(
@@ -412,7 +422,12 @@ impl Case {
             }
             least += of(from).map(settled).min().unwrap();
         }
-        eprintln!("{}: {steps:?} steps at most, {least} solves settled at least", self.name);
+        let all_settled = |rings: &[Did; 6]| self.held.iter().map(|&from| settled(&rings[from])).sum::<u32>();
+        let most = tries.iter().map(all_settled).max().unwrap();
+        eprintln!(
+            "{}: {steps:?} steps at most, {least} solves settled at least and {most} in a try at most",
+            self.name
+        );
 
         // The most of any held ring in some of its phases.
         let most = |at: Range<usize>, of: fn(&Phase) -> u32| {
@@ -475,7 +490,9 @@ impl Case {
                 (ticks, ticks * self.count as u32, ticks),
                 "{name}, {phase}"
             );
-            assert_eq!(counts.obstacles, if self.has_walls { 4 * ticks } else { 0 }, "{name}, {phase}");
+            // The solver has the walls in every solve, and not only the group.
+            let walls = if self.has_walls { (4 * ticks, answer.solves) } else { (0, 0) };
+            assert_eq!((counts.obstacles, answer.among_obstacles), walls, "{name}, {phase}: the walls");
             if at < 3 {
                 assert_eq!(answer.solves, ticks, "{name}, {phase}");
             } else if *phase == "they stand" {
@@ -560,15 +577,22 @@ fn six_by_walls_do_as_much_as_they_did() {
     CASES[3].play(0);
 }
 
-/// A change that only ends elsewhere in the last bits has to pass, so what's held here has to hold in each try.
+/// A change that only ends elsewhere in the last bits should pass, so what's held here holds in each try. Where it doesn't, all 20
+/// are played all the same, as it's how many miss that tells chance from a worse solver.
 #[test]
 #[ignore = "plays everything 20 times, in minutes; for whoever changes what's held here"]
 fn each_try_passes() {
     std::thread::scope(|scope| {
         for case in &CASES {
             scope.spawn(move || {
-                let awake: usize = (1..=20).map(|nudge| case.play(nudge)).sum();
-                eprintln!("{}: in 20 tries {awake} held rings weren't at rest", case.name);
+                let tries = (1..=20).map(|nudge| std::panic::catch_unwind(|| case.play(nudge)));
+                let passed: Vec<usize> = tries.flatten().collect();
+                let (missed, awake) = (20 - passed.len(), passed.iter().sum::<usize>());
+                eprintln!(
+                    "{}: {missed} of 20 tries miss something, and in the others {awake} held rings aren't at rest",
+                    case.name
+                );
+                assert_eq!(missed, 0, "{}: tries that miss something", case.name);
                 assert!(awake <= case.awake[1], "{}: {awake} rings weren't at rest in 20 tries", case.name);
             });
         }

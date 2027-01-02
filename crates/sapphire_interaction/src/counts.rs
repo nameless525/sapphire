@@ -193,7 +193,7 @@ impl GroupCounts {
     }
 
     /// Another frame's with these: sums, and the most of both.
-    pub(crate) fn add(&mut self, other: &Self) {
+    pub fn add(&mut self, other: &Self) {
         self.groups += other.groups;
         self.members += other.members;
         self.holds += other.holds;

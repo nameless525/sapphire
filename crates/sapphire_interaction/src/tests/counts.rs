@@ -5,7 +5,7 @@ use sapphire_contact_solver::{Obstacle, Solid};
 use super::pushes::shaking;
 use super::*;
 use crate::counts::SolveCounts;
-use crate::counts::SolveFor::{Answer, Look, Walk};
+use crate::counts::SolveFor::{Answer, BadTry, Look, Walk};
 
 /// The counts of `count` frames of a tick, each by itself.
 fn counted(stage: &mut Stage, count: usize) -> Vec<GroupCounts> {
@@ -17,17 +17,21 @@ fn counted(stage: &mut Stage, count: usize) -> Vec<GroupCounts> {
 }
 
 #[test]
-fn a_bad_try_is_two_answers() {
+fn a_bad_try_is_no_answer() {
     let (mut stage, ..) = one_too_many();
     let frames = counted(&mut stage, 12);
-    let answers: Vec<_> = frames.iter().map(|counts| counts.solves(Answer).solves).collect();
-    // As the tries go: five in a row, and then six ticks between two.
-    assert_eq!(answers, [2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 2, 1]);
+    let tries: Vec<_> = frames.iter().map(|counts| counts.solves(BadTry).solves).collect();
+    // Five in a row, and then six ticks between two.
+    assert_eq!(tries, [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0]);
     for counts in frames {
-        let answers = counts.solves(Answer);
+        let (answer, tried) = (counts.solves(Answer), *counts.solves(BadTry));
         // The one with the third had no room, and the other came to rest.
-        assert_eq!((answers.without_room, answers.settled), (answers.solves - 1, 1));
-        assert_eq!((answers.refused, answers.spent, answers.gave_up), (0, 0, 0));
+        assert_eq!(
+            tried,
+            SolveCounts { solves: tried.solves, without_room: tried.solves, ..SolveCounts::default() }
+        );
+        assert_eq!((answer.solves, answer.settled, answer.without_room), (1, 1, 0));
+        assert_eq!((answer.refused, answer.spent, answer.gave_up), (0, 0, 0));
         assert_eq!((counts.groups, counts.members, counts.ticks), (1, 3, 1));
         assert_eq!([Look, Walk].map(|other| *counts.solves(other)), [SolveCounts::default(); 2]);
     }
@@ -50,7 +54,7 @@ fn a_walk_is_no_answer() {
     let (mut looks, mut walks) = (0, 0);
     for counts in counted(&mut stage, 30) {
         let [answer, look, walk] = [Answer, Look, Walk].map(|purpose| counts.solves(purpose));
-        assert!(answer.solves <= 2 && look.solves <= 1 && walk.solves <= look.solves, "{counts:?}");
+        assert!(answer.solves <= 1 && look.solves <= 1 && walk.solves <= look.solves, "{counts:?}");
         assert!(look.steps == 0 && walk.steps >= walk.solves, "{counts:?}");
         (looks, walks) = (looks + look.solves, walks + walk.solves);
     }
@@ -106,7 +110,11 @@ fn what_is_refused_counts_by_its_own_name() {
     assert!(!stage.groups.strike(who(3), hit));
     let frames = counted(&mut stage, 2);
     assert_eq!(frames.iter().copied().map(refused).collect::<Vec<_>>(), [(3, 2), (0, 0)]);
-    assert!(frames.iter().all(|counts| counts.responses == 1 && counts.ticks_lost == 0));
+    assert!(
+        frames
+            .iter()
+            .all(|counts| (counts.responses, counts.ticks_without_room, counts.ticks_refused) == (1, 0, 0))
+    );
     assert!(frames.iter().all(|counts| counts.solves(Answer).without_room == 0), "nor is it a solve");
 
     // Nothing is left of it after a restart.
@@ -136,6 +144,61 @@ fn a_contact_without_room_counts_once_a_tick() {
     stage.let_go(newer);
     stage.until_held(older);
     assert_eq!(counted(&mut stage, 1)[0].contacts_without_room, 0);
+}
+
+/// Three holds of twelve, where there's room for one: each of the other two is taken back, and its contacts count once.
+#[test]
+fn a_contact_counts_once_however_many_holds_are_taken_back() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]);
+    let caps = Caps { size: GroupSize::Four, ..CAPS };
+    (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(caps.size));
+    stage.together(&[0, 1, 2]);
+    for one in 0..3 {
+        let hold = stage.hold(&feathers(one));
+        stage.until_held(hold);
+    }
+    let short: Vec<_> = counted(&mut stage, 2).iter().map(|counts| counts.contacts_without_room).collect();
+    assert_eq!(short, [24; 2]);
+}
+
+/// Whoever has left is a ghost for some ticks, and no member.
+#[test]
+fn a_ghost_is_no_member() {
+    let (mut stage, _) = shaking(1);
+    stage.groups.tear(who(1), Torn::Fell);
+    stage.frame(TICK);
+    assert!(stage.groups.groups()[0].seats.iter().flatten().any(|seat| seat.is_ghost()));
+    assert_eq!((stage.counts.groups, stage.counts.members), (1, 1));
+}
+
+/// Somebody is struck against a wall. How deep that has them in it is there for whoever asked, and how they give way is the
+/// same. A blow that's no number is a tick refused, and none without room.
+#[test]
+fn a_depth_is_measured_for_who_asks() {
+    let play = |asks: bool| {
+        let (mut stage, _) = shaking(1);
+        if asks {
+            stage.work.measure_depth();
+        }
+        let wall = Obstacle {
+            shape: Solid::Box { half: Vec3::new(2.0, 2.0, 0.5) },
+            at: Frame { translation: Vec3::new(0.0, 1.0, -0.62), ..Frame::IDENTITY },
+            key: 0,
+        };
+        stage.groups.groups()[0].stand_among(&[wall]);
+        stage.frames(30);
+        assert!(stage.groups.strike(who(0), Blow { velocity: Vec3::Z * -5.0, ..Blow::default() }));
+        let frames = counted(&mut stage, 20);
+        assert!(frames.iter().all(|counts| (counts.ticks_without_room, counts.ticks_refused) == (0, 0)));
+        let drawn = stage.actors[0].drawn;
+        assert!(stage.groups.strike(who(0), Blow { velocity: Vec3::splat(f32::NAN), ..Blow::default() }));
+        let refused = counted(&mut stage, 1)[0];
+        assert_eq!((refused.ticks_without_room, refused.ticks_refused), (0, 1));
+        (frames.iter().map(|counts| counts.pushed_in_um).max(), drawn)
+    };
+    let ((asked, drawn), (unasked, same)) = (play(true), play(false));
+    assert!(asked > Some(100) && unasked == Some(0), "{asked:?} and {unasked:?}");
+    assert_eq!(drawn, same);
 }
 
 /// Of what stands around it counts what a solve could read. What's told and too far off for that is left out.

@@ -61,7 +61,11 @@ fn no_frame_allocates() {
             assert!(group.drawn(first).is_some() && group.is_drawn_anew());
         }
         let counts = groups.take_counts([&mut *work]);
-        assert!(counts.ticks == 1 && counts.obstacles == around.len() as u32 && counts.ticks_lost == 0);
+        assert!(
+            counts.ticks == 1
+                && counts.obstacles == around.len() as u32
+                && counts.ticks_without_room + counts.ticks_refused == 0
+        );
         groups.close();
         for event in groups.hold_events() {
             begun += usize::from(event.what == HoldNews::Begun);

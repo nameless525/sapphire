@@ -295,8 +295,8 @@ fn whoever_has_no_bodies_is_told() {
     assert_eq!(counted, [1, 0]);
 }
 
-/// A push that comes to nothing counts each time and is said once a run. No blow that the game gives does it, so it's one that
-/// the solver refuses.
+/// A push that comes to nothing counts each time and is said once until all starts over. No blow that the game gives does it, so
+/// it's one that the solver refuses. One that finds no room is another, and is said all the same.
 #[test]
 fn a_push_that_is_lost_is_counted_and_said_once() {
     let mut stage = Stage::shaking(SWAYS);
@@ -308,9 +308,17 @@ fn a_push_that_is_lost_is_counted_and_said_once() {
                 let nowhere = Blow { velocity: Vec3::splat(f32::NAN), spin: Vec3::ZERO };
                 assert!(stage.scene.hit(stage.people[0].entity, nowhere));
                 stage.frame(1.0);
-                lost.push(stage.scene.hold_counts().ticks_lost);
+                lost.push(stage.scene.hold_counts().ticks_refused);
                 stage.frames(20, 1.0);
-                lost.push(stage.scene.hold_counts().ticks_lost);
+                lost.push(stage.scene.hold_counts().ticks_refused);
+            }
+            assert_eq!(said.times("a push on people who hold each other is refused"), run + 1);
+            assert_eq!(said.times("a push on people who hold each other is lost"), run);
+            for _ in 0..2 {
+                let joins = stage.scene.joins().expect("somebody holds somebody");
+                let mut counts = GroupCounts::default();
+                counts.ticks_without_room = 1;
+                joins.note(counts);
             }
             assert_eq!(said.times("a push on people who hold each other is lost"), run + 1);
             stage.scene.start_run_over();

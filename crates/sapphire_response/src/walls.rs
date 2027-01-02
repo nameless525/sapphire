@@ -69,6 +69,10 @@ impl Walls {
         most
     }
 
+    pub fn are_none(&self) -> bool {
+        self.told.is_empty()
+    }
+
     /// How deep `skin` is in any of them, also in what's left out.
     pub fn deepest(&self, skin: &Skin) -> f32 {
         self.told.iter().map(|piece| depth(skin, piece)).fold(0.0, f32::max)

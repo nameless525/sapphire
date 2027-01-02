@@ -79,11 +79,11 @@ fn a_tick_says_how_deep_somebody_is_in_a_wall() {
         stage.actors[0].blow = Some(blow(2, 0));
         stage.frames(90);
         let (mut most, mut wrong, mut told) = (0.0_f32, 0.0_f32, 0);
-        for (went, pose) in stage.went.iter().zip(&stage.ticks) {
-            assert!(!went.is_lost);
-            if went.in_ground > 0.0 {
+        assert!(stage.went.iter().all(|went| went.lost.is_none()));
+        for (&said, pose) in stage.in_ground.iter().zip(&stage.ticks) {
+            if said > 0.0 {
                 let deep = (face - back(&stage.actors[0], pose)).max(0.0);
-                (most, wrong) = (most.max(went.in_ground), wrong.max((went.in_ground - deep).abs()));
+                (most, wrong) = (most.max(said), wrong.max((said - deep).abs()));
                 told += 1;
             }
         }
@@ -93,8 +93,20 @@ fn a_tick_says_how_deep_somebody_is_in_a_wall() {
             most > (face - skin - 1e-4).max(5e-5) && wrong < 1e-4 && told > 3,
             "{most} m, and {wrong} off"
         );
-        assert!(stage.went.last().is_some_and(|went| went.in_ground == 0.0));
+        assert!(stage.in_ground.last() == Some(&0.0));
     }
+}
+
+/// A wall that somebody is too deep in holds nobody, and they're no less deep in it.
+#[test]
+fn a_tick_says_how_deep_somebody_is_in_a_wall_that_is_left_out() {
+    let mut stage = still();
+    let face = back(&stage.actors[0], &standing(1.0)) + 0.3;
+    stage.ground.push(behind(face));
+    stage.actors[0].blow = Some(blow(0, 0));
+    stage.frame(TICK);
+    let (said, deep) = (stage.in_ground[0], face - back(&stage.actors[0], &stage.ticks[0]));
+    assert!(said > 0.29 && (said - deep).abs() < 0.001, "{said} m, and {deep}");
 }
 
 /// Whoever leans on a wall, or has their clip deep in it, is thrown out of it by no blow that they don't feel, and nobody sees
@@ -151,7 +163,7 @@ fn a_hand_that_is_kept_in_a_wall_leaves_it_there_for_the_back() {
             stage.frame(TICK);
             most.max(face - trunk(&stage.actors[0], &stage.actors[0].drawn))
         });
-        let said = stage.went.iter().map(|went| went.in_ground).fold(0.0, f32::max);
+        let said = stage.in_ground.iter().copied().fold(0.0, f32::max);
         assert!(said < 0.006, "the hand, which stays there, is no news: {said} m");
         most
     });

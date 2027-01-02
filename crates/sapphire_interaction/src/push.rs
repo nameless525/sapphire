@@ -17,11 +17,11 @@ use sapphire_contact::{ContactEnd, ContactKind, ContactLoad, GroupClock, MemberK
 use sapphire_contact_solver::{Obstacle, Solid};
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_rotate;
-use sapphire_response::{GroundPiece, MAX_GROUND, MAX_TIES, Member, Response, Tick, Tie};
+use sapphire_response::{GroundPiece, Lost, MAX_GROUND, MAX_TIES, Member, Response, Tick, Tie};
 
-use crate::counts::{GroupCounts, micrometres};
+use crate::counts::micrometres;
 use crate::goals::{anchored, in_order};
-use crate::group::{Group, Seat, Standing};
+use crate::group::{Group, Seat, Standing, Work};
 use crate::groups::GroupSize;
 use crate::judge;
 use crate::leave::Pose;
@@ -115,7 +115,8 @@ impl Group {
 
     /// Step 6: the ticks that bodies are owed, each between the answers `was` before this frame and is now, and what they add.
     /// `span` is how many subticks go by for them.
-    pub(crate) fn respond(&mut self, was: &Answers, span: u64, counts: &mut GroupCounts) {
+    pub(crate) fn respond(&mut self, was: &Answers, span: u64, work: &mut Work) {
+        let Work { counts, measures_depth, .. } = work;
         let answers = self.answers();
         let (around, count) = self.around_origin();
         let ground = around.map(|obstacle| piece(&obstacle));
@@ -143,8 +144,14 @@ impl Group {
             let origin = origin.unwrap_or_default();
             let went =
                 response.step(&Tick { share, epoch: clock.epoch(), origin, members: &members, ties, ground });
-            counts.ticks_lost += u32::from(went.is_lost);
-            counts.pushed_in_um = counts.pushed_in_um.max(micrometres(went.in_ground));
+            match went.lost {
+                Some(Lost::NoRoom) => counts.ticks_without_room += 1,
+                Some(Lost::Refused) => counts.ticks_refused += 1,
+                None => {}
+            }
+            if *measures_depth {
+                counts.pushed_in_um = counts.pushed_in_um.max(micrometres(response.in_ground()));
+            }
         }
         *fraction = (gone % TICK) as u32;
         let share = *fraction as f32 / TICK as f32;

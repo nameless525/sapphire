@@ -17,7 +17,7 @@ use sapphire_contact_solver::{
 use sapphire_math::Vec3;
 
 use crate::approach::{Approaches, ramp_ticks};
-use crate::counts::{GroupCounts, SolveFor};
+use crate::counts::{GroupCounts, SolveCounts, SolveFor};
 use crate::event::{GroupEvent, HoldEvent, What, Who, Why};
 use crate::goals::{self, Asked, Figure, Figures, names};
 use crate::groups::GroupSize;
@@ -71,6 +71,8 @@ pub struct Work {
     draft: Draft,
     /// What was done in it since [`crate::Groups::take_counts`] took this last. No solve reads it.
     pub(crate) counts: GroupCounts,
+    /// Whether it's measured how deep a push has anybody in what stands around.
+    pub(crate) measures_depth: bool,
 }
 
 impl Work {
@@ -92,7 +94,14 @@ impl Work {
             asks: Asks::new(),
             draft: Draft::new(),
             counts: GroupCounts::default(),
+            measures_depth: false,
         }
+    }
+
+    /// From here on it's measured how deep a push has anybody in what stands around ([`GroupCounts::pushed_in_um`]), which costs
+    /// about a seventh of each of its ticks. So it's for a view, a test or a bench, and nobody else asks.
+    pub fn measure_depth(&mut self) {
+        self.measures_depth = true;
     }
 }
 
@@ -273,6 +282,7 @@ struct Solved {
     /// The places of those who were tried, a bit each.
     tried: u8,
     lanes: Lanes,
+    counts: SolveCounts,
 }
 
 impl Solved {
@@ -334,7 +344,7 @@ impl Group {
         }
         let moved = origin - self.origin.unwrap_or_default();
         was.iter_mut().flatten().for_each(|pose| pose[0].translation += moved);
-        self.respond(&was, span, &mut work.counts);
+        self.respond(&was, span, work);
     }
 
     /// Steps 1 to 5: how everybody would be drawn if nobody were struck.
@@ -360,10 +370,12 @@ impl Group {
         let tried = self.tries.pick(self.clock.tick(), waiting);
         let mut solved = self.pose_all(work, tried, ticks);
         if solved.is_bad_for(tried) {
+            work.counts.solved(SolveFor::BadTry, &solved.counts);
             // The others were moved for those who don't come in, so nothing of that is shown.
             self.wait(work, tried);
             solved = self.pose_all(work, 0, ticks);
         }
+        work.counts.solved(SolveFor::Answer, &solved.counts);
         // Whatever comes from here on is for the next solve.
         self.is_stale = false;
         self.judge(work, &solved);
@@ -536,7 +548,7 @@ impl Group {
     fn pose_all(&mut self, work: &mut Work, tried: u8, ticks: f32) -> Solved {
         let goes_in = |seat: &Seat| !seat.is_new() || tried >> seat.key.slot() & 1 != 0;
 
-        let Work { scratch, solution, poses, segments, goals, asked, counts, .. } = work;
+        let Work { scratch, solution, poses, segments, goals, asked, .. } = work;
         let figures = in_solve(&self.seats, segments, goes_in);
         let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
         goals::list([&self.before, self.contacts.rows()], share, &self.approaches, &figures, goals, asked);
@@ -563,6 +575,7 @@ impl Group {
         let count = members.iter().flatten().count();
         let (around, obstacles) = self.around_origin();
         let lanes = figures.map(|figure| figure.map(|figure| figure.lane));
+        let mut counts = SolveCounts::default();
         let report = members[0].map(|first| {
             let members = members.map(|member| member.unwrap_or(first));
             let problem = Problem {
@@ -573,7 +586,7 @@ impl Group {
                 iterations: STEPS,
             };
             let report = solve(&problem, scratch, solution);
-            counts.solved(SolveFor::Answer, &problem, &report);
+            counts = SolveCounts::of(&problem, &report);
             report
         });
         let is_settled = matches!(report, None | Some(Ok(Report { settled: true, .. })));
@@ -584,7 +597,7 @@ impl Group {
         let stopped = report.and_then(Result::ok).map_or(0, |report| report.held_back);
         let is_stopped = |lane: &Option<u8>| lane.is_some_and(|lane| stopped >> lane & 1 != 0);
         let held_back = lanes.iter().rev().fold(0, |places, lane| places << 1 | u8::from(is_stopped(lane)));
-        let solved = Solved { answers, is_settled, held_back, tried, lanes };
+        let solved = Solved { answers, is_settled, held_back, tried, lanes, counts };
         if let Some(Ok(report)) = report {
             self.keep_starts(scratch, &lanes, [report.crossing, report.gave_up], solved.is_bad_for(tried));
         }

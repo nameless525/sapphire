@@ -1274,18 +1274,31 @@ fn nobody_takes_hold_midway() {
     let who = [0, 1].map(|who| stage.people[who].entity);
     let is_midway = |scene: &mut Scene| {
         assert_eq!(scene.hold(HANDSHAKE, &who, Source::Authored), Err(NotNow::Midway.into()));
-        assert_eq!(scene.hold_counts(), GroupCounts::default());
     };
-    assert_eq!(stage.scene.hold_counts().members, 2);
+    let last = stage.scene.hold_counts();
+    assert_eq!((last.members, last.ticks), (2, 1));
     stage.scene.pose_frame(
         &mut (),
         |(), _, _| false,
-        |scene, (), _| is_midway(scene),
         |scene, (), _| {
             is_midway(scene);
+            assert_eq!(scene.hold_counts(), last, "the last frame's while this one is listed");
+        },
+        |scene, (), _| {
+            is_midway(scene);
+            assert_eq!(scene.hold_counts(), GroupCounts::default());
             assert!(scene.joins().is_none(), "none in their place");
         },
-        |scene, (), _| is_midway(scene),
+        |scene, (), _| {
+            // All are posed, and what that did is there, though nobody takes hold yet.
+            is_midway(scene);
+            let counts = scene.hold_counts();
+            assert_eq!(
+                (counts.groups, counts.members),
+                (1, 0),
+                "this frame's, in which nobody's listed and both have left"
+            );
+        },
     );
     assert!(stage.scene.joins().is_some());
 }

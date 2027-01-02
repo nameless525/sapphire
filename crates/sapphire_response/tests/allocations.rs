@@ -39,6 +39,7 @@ fn allocates_nothing(mut stage: Stage) {
     stage.ticks.reserve(400);
     stage.offs.reserve(400);
     stage.went.reserve(400);
+    stage.in_ground.reserve(400);
     stage.ground.reserve(MAX_GROUND);
     let solver = sapphire_physics::dynamics::solver_allocations();
     let (_, counts) = alloc::count_in_scope(|| {

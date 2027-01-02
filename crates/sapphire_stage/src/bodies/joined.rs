@@ -202,8 +202,8 @@ pub(crate) struct Joins {
     jobs: Vec<GroupsJob<'static, 'static>>,
     /// What the last frame did for them.
     counts: GroupCounts,
-    /// Whether it's been said in this run that a push came to nothing.
-    is_loss_said: bool,
+    /// Whether it's been said since these began that a push came to nothing for want of room, and that one was refused.
+    are_losses_said: [bool; 2],
 }
 
 impl Joins {
@@ -225,7 +225,7 @@ impl Joins {
             parts: Vec::new(),
             jobs: Vec::new(),
             counts: GroupCounts::default(),
-            is_loss_said: false,
+            are_losses_said: [false; 2],
         }
     }
 
@@ -256,7 +256,7 @@ impl Joins {
     /// Ends every group at once, and tells nobody: everything starts over. Allocates nothing.
     pub(crate) fn start_over(&mut self) {
         self.groups.restart(self.run);
-        (self.counts, self.is_loss_said) = (GroupCounts::default(), false);
+        (self.counts, self.are_losses_said) = (GroupCounts::default(), [false; 2]);
     }
 
     /// Has `who` take hold of each other as `hold` says, with as many groups as `tier` has. `last` is the frame that's
@@ -389,14 +389,23 @@ impl Joins {
         self.note(counts);
     }
 
-    /// Keeps what a frame did, and says once a run that a push was lost: nobody would see why somebody gives way no more.
+    /// Keeps what a frame did, and says it when a push was lost, or nobody would see why somebody gives way no more. Each of the
+    /// two ways once, until all this starts over: with a run, a zone or a tier.
     fn note(&mut self, counts: GroupCounts) {
         self.counts = counts;
-        if counts.ticks_lost > 0 && !std::mem::replace(&mut self.is_loss_said, true) {
+        let [no_room, refused] = &mut self.are_losses_said;
+        if counts.ticks_without_room > 0 && !std::mem::replace(no_room, true) {
             tracing::warn!(
                 target: LOG_TARGET,
-                ticks = counts.ticks_lost,
-                "a push on people who hold each other is lost: more met than there's room for, or the solver refused it"
+                ticks = counts.ticks_without_room,
+                "a push on people who hold each other is lost: more met than there's room for"
+            );
+        }
+        if counts.ticks_refused > 0 && !std::mem::replace(refused, true) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                ticks = counts.ticks_refused,
+                "a push on people who hold each other is refused: a blow or a wall is no number, or past what the solver takes"
             );
         }
     }
@@ -408,7 +417,12 @@ impl Joins {
         // By place, as even as they go.
         let each = groups.len().div_ceil(caps.works).max(1);
         while works.len() < groups.len().div_ceil(each) {
-            works.push(Work::new(caps.groups.size));
+            let mut work = Work::new(caps.groups.size);
+            // Only the view of holds and tests read it.
+            if cfg!(any(test, feature = "dev")) {
+                work.measure_depth();
+            }
+            works.push(work);
         }
         let mut parts: Vec<Part<'_>> = reuse_list(std::mem::take(&mut self.parts));
         let members = members.get_or_insert_with(|| world.query());

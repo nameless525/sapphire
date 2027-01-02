@@ -160,6 +160,8 @@ pub struct Stage {
     pub ticks: Vec<Pose>,
     /// What the response said of each.
     pub went: Vec<sapphire_response::Went>,
+    /// How deep each tick left anybody in what stands around.
+    pub in_ground: Vec<f32>,
     stands: Pose,
 }
 
@@ -175,6 +177,7 @@ impl Stage {
             offs: Vec::new(),
             ticks: Vec::new(),
             went: Vec::new(),
+            in_ground: Vec::new(),
             stands: people::standing(1.0),
         }
     }
@@ -203,7 +206,8 @@ impl Stage {
 
     /// A frame of `span` subticks. Whoever has a blow takes it with its first tick.
     pub fn frame(&mut self, span: u64) {
-        let Self { response, actors, clock, origin, ties, ground, offs, ticks, went, stands } = self;
+        let Self { response, actors, clock, origin, ties, ground, offs, ticks, went, in_ground, stands } =
+            self;
         for actor in &mut *actors {
             actor.time += if actor.is_frozen { 0 } else { span };
             actor.was = actor.is;
@@ -232,6 +236,7 @@ impl Stage {
                 ties,
                 ground,
             }));
+            in_ground.push(response.in_ground());
             let first = &actors[0];
             let on = |pose: &Pose| response.pushed(first.key, 1.0, pose).unwrap_or(*pose);
             offs.push(apart(&first.body, &first.is, &on(&first.is)));

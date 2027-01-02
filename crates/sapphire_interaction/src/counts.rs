@@ -4,31 +4,34 @@
 //! counts of a frame are the same. They're whole numbers, so that they're the same to the bit as well: a depth is in
 //! micrometres and an angle in thousandths of a degree.
 //!
-//! **Five things can find no room, and none stands for another:** a solve ([`SolveCounts::without_room`]), a contact
+//! **Five are refused for want of room, and none stands for another:** a solve ([`SolveCounts::without_room`]), a contact
 //! ([`GroupCounts::contacts_without_room`]), a hold ([`GroupCounts::holds_without_room`]), a blow
-//! ([`GroupCounts::blows_without_bodies`]) and a tick of a push ([`GroupCounts::ticks_lost`]).
+//! ([`GroupCounts::blows_without_bodies`]) and a tick of a push ([`GroupCounts::ticks_without_room`]). What a step leaves out of
+//! its rows ([`SolveCounts::most_left_out`]) and a group of what stands around it ([`GroupCounts::obstacles_left_out`]) refuses
+//! nothing.
+//!
+//! **No number here is how deep anybody is drawn in anybody.** An answer's depth is the solver's, and a walk and a push come
+//! after it.
 
 use sapphire_contact_solver::{Problem, Report, Unsolved};
 
 /// What a solve was for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolveFor {
-    /// How everybody is to be drawn. There are two in the frame of a try that was bad.
+    /// How everybody is to be drawn, of which a group has one a frame. Somebody new may be among them.
     Answer,
+    /// The same with somebody new who doesn't come in with it, so that nothing of it is shown. An answer without them follows.
+    BadTry,
     /// How far open hands would be drawn on the way to an answer that jumped. It takes no step.
     Look,
     /// That way itself, for those whose hands would be.
     Walk,
 }
 
-impl SolveFor {
-    pub const ALL: [Self; 3] = [Self::Answer, Self::Look, Self::Walk];
-}
-
 /// What solves for one purpose came to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SolveCounts {
-    /// How many there were, those that were refused and those that nothing was shown of among them.
+    /// How many there were, those that were refused among them.
     pub solves: u32,
     /// Of these, those refused as the problem was larger than the [`Work`](crate::Work), and those refused for what's in it.
     pub without_room: u32,
@@ -37,7 +40,8 @@ pub struct SolveCounts {
     pub steps: u32,
     /// How many came to rest.
     pub settled: u32,
-    /// How many neither did nor took all their steps nor gave up, as they had spent the work that they may take.
+    /// How many neither did nor took all their steps nor gave up, with nobody held back: they had spent the work that they may
+    /// take. One that had and has somebody held back isn't told apart from one that ended for that, and isn't here.
     pub spent: u32,
     /// In how many somebody was stopped on their way by their pace.
     pub held_back: u32,
@@ -52,7 +56,8 @@ pub struct SolveCounts {
     /// The most limits and pairs that one step left out for want of room.
     pub most_left_out: u32,
     /// The deepest that anybody was in anybody or anything, past what flesh gives, in micrometres, and the farthest that a
-    /// joint was past its limit, in thousandths of a degree. They're of any solve, so of a bad try as well.
+    /// joint was past its limit, in thousandths of a degree. **The first is 0 for a [look](SolveFor::Look) and a
+    /// [walk](SolveFor::Walk),** in which nobody keeps out of anybody, however deep they are.
     pub deepest_um: u32,
     pub past_limit_mdeg: u32,
 }
@@ -75,20 +80,24 @@ impl SolveCounts {
         self.past_limit_mdeg = self.past_limit_mdeg.max(other.past_limit_mdeg);
     }
 
-    /// What one solve of so many `iterations` came to.
-    fn of(iterations: u8, is_among_obstacles: bool, solved: &Result<Report, Unsolved>) -> Self {
+    /// What one solve came to.
+    pub(crate) fn of(problem: &Problem<'_>, solved: &Result<Report, Unsolved>) -> Self {
+        Self::of_one(problem.iterations, !problem.obstacles.is_empty(), solved)
+    }
+
+    fn of_one(iterations: u8, is_among_obstacles: bool, solved: &Result<Report, Unsolved>) -> Self {
         let one = Self { solves: 1, among_obstacles: is_among_obstacles.into(), ..Self::default() };
         let report = match solved {
             Ok(report) => report,
             Err(Unsolved::NoRoom) => return Self { without_room: 1, ..one },
             Err(_) => return Self { refused: 1, ..one },
         };
-        let gave_up = report.gave_up != 0;
+        let (gave_up, held_back) = (report.gave_up != 0, report.held_back != 0);
         Self {
             steps: report.iterations.into(),
             settled: report.settled.into(),
-            spent: (report.iterations < iterations && !report.settled && !gave_up).into(),
-            held_back: (report.held_back != 0).into(),
+            spent: (report.iterations < iterations && !report.settled && !gave_up && !held_back).into(),
+            held_back: held_back.into(),
             crossing: (report.crossing != 0).into(),
             gave_up: gave_up.into(),
             gave_up_among_obstacles: (gave_up && is_among_obstacles).into(),
@@ -97,6 +106,25 @@ impl SolveCounts {
             past_limit_mdeg: (report.past_limit.to_degrees() * 1e3).round() as u32,
             ..one
         }
+    }
+}
+
+/// What solves came to, by what they were for. Each has a field and no place in an array, so that a purpose without one is an
+/// error as this is compiled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Solves {
+    answer: SolveCounts,
+    bad_try: SolveCounts,
+    look: SolveCounts,
+    walk: SolveCounts,
+}
+
+impl Solves {
+    fn add(&mut self, Self { answer, bad_try, look, walk }: &Self) {
+        self.answer.add(answer);
+        self.bad_try.add(bad_try);
+        self.look.add(look);
+        self.walk.add(walk);
     }
 }
 
@@ -110,25 +138,32 @@ pub struct GroupCounts {
     pub holds: u32,
     /// The ticks that their contacts went through, a group's each.
     pub ticks: u32,
-    /// By [`SolveFor`]. [`Self::solves`] gives them.
-    pub(crate) solves: [SolveCounts; SolveFor::ALL.len()],
+    /// [`Self::solves`] gives them.
+    pub(crate) solves: Solves,
     /// Contacts that a tick left out as those that go before them fill a limit, once for each tick.
     pub contacts_without_room: u32,
-    /// Holds refused as there are as many groups, people or contacts as there may be. **It counts the asks:** one that waits is
-    /// asked for with every frame.
+    /// Holds refused as there are as many groups, people or contacts as there may be. Which of these it was isn't said. **It
+    /// counts the asks:** one that waits is asked for with every frame.
     pub holds_without_room: u32,
     /// The groups that have bodies to give way with.
     pub responses: u32,
-    /// Blows for somebody who's posed with others, when other groups had all the bodies there are. A blow for whoever is in no
-    /// group or still waits to come in isn't one.
+    /// Blows for somebody who's posed with others, when no bodies were left for them: other groups had all there are, or there
+    /// are none at all ([`Caps::responses`](crate::Caps::responses)), as on a phone. There it's every one. A blow for whoever is
+    /// in no group or still waits to come in isn't one.
     pub blows_without_bodies: u32,
-    /// Ticks of a push that came to nothing, as more met than there's room for or the solver refused them. What was there fades.
-    pub ticks_lost: u32,
-    /// How deep a push had anybody in what stands around at most, in micrometres, with what the answer has there.
+    /// Ticks of a push that came to nothing, as more met than there's room for, and those that the solver refused. The first
+    /// asks for more room, and the second is a fault of what it was given: a blow that's no number, for one. Of either kind what
+    /// was there fades.
+    pub ticks_without_room: u32,
+    pub ticks_refused: u32,
+    /// How deep a push had anybody in what stands around at most, in micrometres, with what the answer has there. What the answer
+    /// keeps in place isn't in it, nor is what's drawn while a push fades. **0 unless it's asked for**
+    /// ([`Work::measure_depth`](crate::Work::measure_depth)).
     pub pushed_in_um: u32,
     /// What the groups keep out of, by what each was told last, and what was there as well and is left out: past the
     /// [most](crate::GroupSize::MOST_AROUND), too far off, or unreadable. A group is told only as many as it takes, so whoever
-    /// tells it adds the others.
+    /// tells it adds the others. **0 left out isn't all that there is:** what has no such shape, as a mesh or terrain, isn't told
+    /// and isn't here.
     pub obstacles: u32,
     pub obstacles_left_out: u32,
 }
@@ -136,31 +171,40 @@ pub struct GroupCounts {
 impl GroupCounts {
     #[must_use]
     pub fn solves(&self, purpose: SolveFor) -> &SolveCounts {
-        &self.solves[purpose as usize]
+        let Solves { answer, bad_try, look, walk } = &self.solves;
+        match purpose {
+            SolveFor::Answer => answer,
+            SolveFor::BadTry => bad_try,
+            SolveFor::Look => look,
+            SolveFor::Walk => walk,
+        }
     }
 
     /// Notes a solve.
-    pub(crate) fn solved(
-        &mut self,
-        purpose: SolveFor,
-        problem: &Problem<'_>,
-        solved: &Result<Report, Unsolved>,
-    ) {
-        let one = SolveCounts::of(problem.iterations, !problem.obstacles.is_empty(), solved);
-        self.solves[purpose as usize].add(&one);
+    pub(crate) fn solved(&mut self, purpose: SolveFor, one: &SolveCounts) {
+        let Solves { answer, bad_try, look, walk } = &mut self.solves;
+        let all = match purpose {
+            SolveFor::Answer => answer,
+            SolveFor::BadTry => bad_try,
+            SolveFor::Look => look,
+            SolveFor::Walk => walk,
+        };
+        all.add(one);
     }
 
+    /// Another frame's with these: sums, and the most of both.
     pub(crate) fn add(&mut self, other: &Self) {
         self.groups += other.groups;
         self.members += other.members;
         self.holds += other.holds;
         self.ticks += other.ticks;
-        self.solves.iter_mut().zip(&other.solves).for_each(|(all, one)| all.add(one));
+        self.solves.add(&other.solves);
         self.contacts_without_room += other.contacts_without_room;
         self.holds_without_room += other.holds_without_room;
         self.responses += other.responses;
         self.blows_without_bodies += other.blows_without_bodies;
-        self.ticks_lost += other.ticks_lost;
+        self.ticks_without_room += other.ticks_without_room;
+        self.ticks_refused += other.ticks_refused;
         self.pushed_in_um = self.pushed_in_um.max(other.pushed_in_um);
         self.obstacles += other.obstacles;
         self.obstacles_left_out += other.obstacles_left_out;
@@ -192,10 +236,48 @@ mod tests {
         gave_up: 0,
     };
 
+    /// What two memories have makes sums, and of depths the most, whichever is first.
+    #[test]
+    fn what_groups_have_adds_up() {
+        let of = |by: u32| {
+            let solves = |some: u32| SolveCounts { solves: some * by, ..SolveCounts::default() };
+            GroupCounts {
+                groups: by,
+                members: 2 * by,
+                holds: 3 * by,
+                ticks: 4 * by,
+                solves: Solves { answer: solves(1), bad_try: solves(2), look: solves(3), walk: solves(4) },
+                contacts_without_room: 5 * by,
+                holds_without_room: 6 * by,
+                responses: 7 * by,
+                blows_without_bodies: 8 * by,
+                ticks_without_room: 9 * by,
+                ticks_refused: 10 * by,
+                pushed_in_um: 1_000 * by,
+                obstacles: 11 * by,
+                obstacles_left_out: 12 * by,
+            }
+        };
+        for order in [[1, 2], [2, 1]] {
+            let mut all = GroupCounts::default();
+            order.iter().for_each(|&by| all.add(&of(by)));
+            assert_eq!(all, GroupCounts { pushed_in_um: 2_000, ..of(3) });
+        }
+        let purposes = [SolveFor::Answer, SolveFor::BadTry, SolveFor::Look, SolveFor::Walk];
+        let mut all = of(1);
+        for purpose in purposes {
+            all.solved(purpose, &SolveCounts { steps: 7, ..SolveCounts::default() });
+        }
+        assert_eq!(
+            purposes.map(|purpose| (all.solves(purpose).solves, all.solves(purpose).steps)),
+            [(1, 7), (2, 7), (3, 7), (4, 7)]
+        );
+    }
+
     /// Each that a report says goes to one place, in the units that are promised, and two reports make sums and maxima.
     #[test]
     fn a_report_is_counted_by_its_parts() {
-        let of = |is_among: bool, report: Result<Report, Unsolved>| SolveCounts::of(8, is_among, &report);
+        let of = |is_among: bool, report: Result<Report, Unsolved>| SolveCounts::of_one(8, is_among, &report);
         let one = SolveCounts { solves: 1, ..SolveCounts::default() };
         let cases = [
             (Err(Unsolved::NoRoom), SolveCounts { without_room: 1, ..one }),
@@ -205,6 +287,10 @@ mod tests {
                 SolveCounts { steps: 3, settled: 1, ..one },
             ),
             (Ok(Report { iterations: 3, ..NOTHING }), SolveCounts { steps: 3, spent: 1, ..one }),
+            (
+                Ok(Report { iterations: 3, held_back: 0b1, ..NOTHING }),
+                SolveCounts { steps: 3, held_back: 1, ..one },
+            ),
             (Ok(Report { iterations: 8, ..NOTHING }), SolveCounts { steps: 8, ..one }),
             (
                 Ok(Report { iterations: 3, gave_up: 0b110, ..NOTHING }),
@@ -235,13 +321,13 @@ mod tests {
             Ok(Report { deepest: 0.002, past_limit: 0.01, left_out: 3, gave_up: 1, ..NOTHING }),
         ));
         let sums = SolveCounts {
-            solves: 9,
+            solves: 10,
             without_room: 1,
             refused: 1,
-            steps: 33,
+            steps: 36,
             settled: 1,
             spent: 1,
-            held_back: 1,
+            held_back: 2,
             crossing: 1,
             gave_up: 2,
             among_obstacles: 1,

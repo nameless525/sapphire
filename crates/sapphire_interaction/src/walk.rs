@@ -15,7 +15,7 @@ use sapphire_body::{Body, Frame, Offset, SegmentId};
 use sapphire_contact::{ContactKey, ContactLoad, MemberKey, Row};
 use sapphire_contact_solver::{Free, Member, Problem, Report, Start, solve};
 
-use crate::counts::SolveFor;
+use crate::counts::{SolveCounts, SolveFor};
 use crate::goals::{self, names};
 use crate::group::{Group, Lanes, STEPS, Work, in_solve};
 use crate::judge::GONE;
@@ -182,7 +182,8 @@ impl Group {
         // Nobody keeps out of anything, so what stands around is no matter.
         let problem = Problem { members, goals, obstacles: &[], keep_out: false, iterations };
         let report = solve(&problem, scratch, solution);
-        counts.solved(if iterations == 0 { SolveFor::Look } else { SolveFor::Walk }, &problem, &report);
+        let purpose = if iterations == 0 { SolveFor::Look } else { SolveFor::Walk };
+        counts.solved(purpose, &SolveCounts::of(&problem, &report));
         report.ok()
     }
 }

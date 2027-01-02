@@ -52,7 +52,7 @@
 //!
 //! **It costs no more than there's room for.** Of a group's members at most 6 × 18 capsules are looked at against each other
 //! once a tick, and a step takes 64 contacts a member. If more meet, that tick isn't drawn, what was there fades, and
-//! [`Response::step`] says so.
+//! [`Response::step`] says so ([`Lost::NoRoom`]).
 //!
 //! # Not built yet
 //!
@@ -176,15 +176,20 @@ impl Tick<'_> {
     }
 }
 
+/// Why a tick came to nothing that could be drawn. Everybody's bodies are gone then, and what was there fades.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// More met than there's room for. A group of other people or a larger room has it.
+    NoRoom,
+    /// The solver had none of it: a blow, a wall or a limit that's no number or past what it takes. It's a fault of whoever
+    /// gave that.
+    Refused,
+}
+
 /// What came of a tick. Nothing in it is needed to draw anybody.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Went {
-    /// It came to nothing that could be drawn, as more met than there's room for or the solver had none of it. Everybody's
-    /// bodies are gone, and what was there fades.
-    pub is_lost: bool,
-    /// How deep it left anybody in what stands around ([`Tick::ground`]) at most, in metres, with what the pose has there
-    /// already and for all that flesh gives. What the pose keeps in place doesn't count.
-    pub in_ground: f32,
+    pub lost: Option<Lost>,
 }
 
 /// The people of one group, for as long as a push moves any of them.
@@ -294,14 +299,22 @@ impl Response {
         self.gather(tick);
         self.grips.settle(tick.ties(), &self.people, self.states.as_flattened(), &mut self.apart);
         self.make_room(tick.ground);
-        let is_good = self.seat() && self.solve(tick);
-        let in_ground = if is_good { self.in_ground() } else { 0.0 };
-        self.end(tick, is_good);
-        Went { is_lost: !is_good, in_ground }
+        let lost = if self.seat() { self.solve(tick).err() } else { Some(Lost::Refused) };
+        self.end(tick, lost.is_none());
+        Went { lost }
     }
 
-    /// How deep the bodies are in what stands around, as thick as the skin.
-    fn in_ground(&self) -> f32 {
+    /// How deep the last tick left anybody's bodies in what stands around ([`Tick::ground`]) at most, as thick as the skin, in
+    /// metres: with what the pose has there already, for all that flesh gives, and in a wall that's left out too. What the pose
+    /// keeps in place doesn't count. 0 with nobody's bodies there, so also once they're gone and what they added fades.
+    ///
+    /// It's measured anew with each call, for about a seventh of what a tick costs, so it's for whoever looks at it and not for
+    /// a game that plays.
+    #[must_use]
+    pub fn in_ground(&self) -> f32 {
+        if self.walls.are_none() {
+            return 0.0;
+        }
         let mut most = 0.0_f32;
         for (person, states) in self.people.iter().zip(&self.states) {
             let Some(person) = person.as_ref().filter(|person| person.has_bodies()) else { continue };
@@ -453,15 +466,15 @@ impl Response {
         told.is_ok() && self.walls.tell(&mut self.figure).is_ok()
     }
 
-    /// The tick of all who have bodies. False if it came to nothing that could be drawn.
-    fn solve(&mut self, tick: &Tick<'_>) -> bool {
+    /// The tick of all who have bodies.
+    fn solve(&mut self, tick: &Tick<'_>) -> Result<(), Lost> {
         let mut first = None;
         for (person, states) in self.people.iter_mut().zip(&mut self.states) {
             let Some(person) = person.as_mut().filter(|person| person.has_bodies()) else { continue };
             person.begin(states, tick.member(person.key).and_then(|member| member.blow));
             first.get_or_insert(person.way(PELVIS)[1].velocity);
         }
-        let Some(first) = first else { return true };
+        let Some(first) = first else { return Ok(()) };
         for share in [0.5, 1.0] {
             self.led.clear();
             // Against the first one: a group that runs or falls together closes in on nobody.
@@ -485,10 +498,11 @@ impl Response {
             };
             match self.figure.step(&step, self.states.as_flattened_mut(), None) {
                 Ok(work) if !work.overflowed => {}
-                _ => return false,
+                Ok(_) => return Err(Lost::NoRoom),
+                Err(_) => return Err(Lost::Refused),
             }
         }
-        true
+        Ok(())
     }
 
     /// Takes what came of the tick, and lets go of everybody once all are home. Of a tick that isn't good nothing is drawn, and

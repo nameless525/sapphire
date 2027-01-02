@@ -28,8 +28,10 @@ pub(crate) const HOME_AGAIN: Near = Near { metres: 0.005, radians: 3.0 * std::f3
 const HOLDING: Near = Near { radians: 5.0 * std::f32::consts::PI / 180.0, ..HOME_AGAIN };
 /// And after so many ticks from the last blow they go wherever they are: a clip that swings twice a second is never near.
 const LONGEST: u32 = 60;
-/// From so many ticks after the last blow on all are on their way back, and nothing may keep an arm from it.
-const TURNED: u32 = 12;
+/// From so many ticks after the last blow on nothing may keep an arm from home. After [`RECOIL`] a blow has taken them as far as
+/// it does, so a tick later they're on their way back. Waiting longer only lets an arm hang: over 1,080 blows on shipped people a
+/// hand opened by up to 141 mm with 12 ticks, 100 with 6 and 42 with 3, and went up to 78, 57 and 47 mm deeper.
+const TURNED: u32 = 3;
 /// Over how many ticks what's left then fades.
 const FADE: u32 = 12;
 /// How far a part's place in the pose may go against the pelvis's in a tick, in metres, and how far it may turn, in radians a

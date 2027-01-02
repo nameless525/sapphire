@@ -913,8 +913,13 @@ fn hands_stay_on_whoever_is_hit() {
 #[test]
 fn a_recoil_ends_where_it_goes() {
     // For how long the hands come, how hard the hit is, and how far a hand may open and an arm and a hand go deeper.
+    //
+    // The arm's 2 mm of the light hit were 1.5, and the hand's 2 were 5.5, until an arm was let home 3 ticks after a hit and not
+    // 12. One hit needs more than 1.5: wren, struck from [1, 0], where an arm goes 1.9 mm deeper and went 1.0. What that bought:
+    // her hand hung on the other's arm, jumped 23 mm in the 14th tick and was 38 mm off in the next. Now nobody is over 11 mm off
+    // from the 11th on.
     let cases =
-        [(0, 2, [0.001, 0.0015, 0.0035]), (105, 0, [0.009, 0.0015, 0.0055]), (105, 2, [0.02, 0.005, 0.006])];
+        [(0, 2, [0.001, 0.0015, 0.0035]), (105, 0, [0.009, 0.002, 0.002]), (105, 2, [0.02, 0.005, 0.006])];
     let mut wrong = Vec::new();
     for (comes, weight, [open, arm, hand]) in cases {
         let contacts: Vec<_> = embrace().iter().map(|&contact| HoldContact { comes, ..contact }).collect();

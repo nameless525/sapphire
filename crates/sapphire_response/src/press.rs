@@ -10,10 +10,16 @@
 //!
 //! # Who's in the way home
 //!
-//! While a hand still comes to somebody, a blow may put it on the wrong side of them: between an arm and the chest, where the pose
-//! has it outside that arm. Nothing took it out again. The pose went on, and the hand hung there, 3 to 28 cm off, until all
-//! bodies went after 60 ticks. So from 12 ticks after a blow on, when all are on their way back, an arm goes through what keeps it
-//! from home ([`let_home`]). It did that at the end as it was. In holds that are fully in there was no such arm.
+//! While a hand still comes to somebody, a blow may put an arm on the wrong side of them. In an embrace it's mostly the hand that
+//! comes, on the other's arm or between that and the chest. With a palm on a breastbone it's the struck one's free hand, on the
+//! other's pelvis. Nothing took it out again. The pose went on, and the hand hung there, 3 to 28 cm off, until all bodies went
+//! after 60 ticks. So from 3 ticks after a blow on, when all are on their way back, an arm goes through what keeps it from home
+//! ([`let_home`]). It did that at the end as it was.
+//!
+//! Where two stand in a hold that's fully in, with a wall beside them or none, this changed no bit in 300 blows. That's since an
+//! arm has to have over 5 mm to go: from 1 mm on, some changed. What the pose has in each other is off the bodies, so two that
+//! touch have little way left through each other. Nothing guarantees it, and where they walk or others hold on to them some blows
+//! do change.
 //!
 //! # Known limit: a capsule gets thinner all round
 //!

@@ -30,7 +30,7 @@
 //! 2. *What the pose has in each other the bodies don't have.* An answer lets flesh give, and bodies as thick as the skin would
 //!    push each other out of an embrace. So the thicker of two people's capsules is thinner by what they overlap, and two parts
 //!    of one's own don't meet once they did. Neither changes back until everybody's home (`press`). Nor do they have what the
-//!    pose has in a wall (`walls`). From 12 ticks after a blow on an arm goes through whomever it would have to go through to
+//!    pose has in a wall (`walls`). From 3 ticks after a blow on an arm goes through whomever it would have to go through to
 //!    get home.
 //! 3. *Who holds whom* has a joint for it ([`Tie`]), where the pose has the hand and turned as it has it, give or take 10°. So
 //!    nothing tugs at what the pose has open. A hand doesn't meet what it's on, and one that grips an arm none of that arm, nor
@@ -52,8 +52,8 @@
 //! ticks' offsets, blended, on the pose of the frame. So a blow looks the same at any frame rate.
 //!
 //! **It costs no more than there's room for.** Of a group's members at most 6 × 18 capsules are looked at against each other
-//! once a tick, and a step takes 64 contacts a member. If more meet, that tick isn't drawn, what was there fades, and
-//! [`Response::step`] says so ([`Lost::NoRoom`]).
+//! once a tick, and twice from 3 ticks after a blow on. A step takes 64 contacts a member. If more meet, that tick isn't drawn,
+//! what was there fades, and [`Response::step`] says so ([`Lost::NoRoom`]).
 //!
 //! # Not built yet
 //!

@@ -47,8 +47,8 @@ use crate::zone::ZoneShelf;
 /// 8: M2 G7's party, which writes nothing without one. M3 P2's paths write nothing without a navmesh
 /// either, and none of what's recorded before them has one, so they left this where it was. So with M3
 /// L2's scripts, which write nothing in a world with no [`ScriptWorld`], and Q2's flags, which write
-/// nothing until one is set, and M7 I6's grabs, which write nothing while nobody has hold of anybody, under a tag of
-/// their own that goes up with what they write.
+/// nothing until one is set, and M7 I6's grabs, which write nothing while nobody has hold of anybody and nobody is
+/// spared the next hold, each under a tag of its own that goes up with what it writes.
 /// 9: M3 S3b, a brain's `on`, `encounter` and `mind` each written in full, with a presence byte for the
 /// encounter (Z3c). 10: M6 A14, a controller's traversal mode, written in every state,
 /// with every recorded replay re-recorded in the same change. In this layout, a phase cue's times

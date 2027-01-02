@@ -499,8 +499,8 @@ fn of_two_who_catch_one_the_nearer_has_them() {
     }
 }
 
-/// What a touch doesn't catch: somebody over 1.1 m off, somebody over 1.4 m higher or lower, somebody behind whoever
-/// swings, and somebody in the air of a mantle or in the water. And once re-armed, somebody who was too far and has come nearer.
+/// What a touch doesn't catch: somebody over 1.1 m off, somebody behind whoever swings, and somebody in the air of a
+/// mantle or in the water. Re-armed, it does catch somebody who was too far and has come nearer.
 #[test]
 fn who_is_too_far_or_behind_or_in_the_air_is_not_caught() {
     type Change = fn(&mut MoveSetDocument);
@@ -636,6 +636,36 @@ fn a_dodge_that_came_too_late_is_the_first_press() {
         dodged |= plays(&fight.sim, fight.hero) == dodge;
     }
     assert!(dodged);
+
+    // One that's been down since a dodge long over is no press, before the catch or after it.
+    let mut fight = Fight::new();
+    for _ in 0..40 {
+        fight.step(Buttons::DODGE);
+    }
+    let hero = fight.hero;
+    put(&mut fight.sim, hero, Vec3::ZERO);
+    assert!(fight.sim.press_intent(fight.foe, SEIZE));
+    let mut held = 0;
+    for _ in 0..130 {
+        fight.step(Buttons::DODGE);
+        held += u32::from(holds(&fight.sim, fight.foe).is_some());
+    }
+    assert_eq!(held, 90);
+}
+
+/// A press that takes off more than there is ends it there, a late one as the hold begins: on its next step.
+#[test]
+fn a_press_that_takes_more_than_there_is_ends_it() {
+    for (at, lasts) in [(12, 1), (20, 8)] {
+        let mut fight = Fight::with(&moves(), GrabDocument { press: 1000, ..row() }, 1.0, |_| {});
+        assert!(fight.sim.press_intent(fight.foe, SEIZE));
+        let mut held = 0;
+        for step in 1..=130 {
+            fight.step(if step == at { Buttons::DODGE } else { Buttons::NONE });
+            held += u32::from(holds(&fight.sim, fight.foe).is_some());
+        }
+        assert_eq!(held, lasts, "pressed on step {at}");
+    }
 }
 
 /// A hand that reaches higher touches somebody over it too, but catches nobody over 1.4 m up.
@@ -669,6 +699,8 @@ fn whoever_was_held_is_spared_and_so_is_their_party() {
         what: &'static str,
         press: Buttons,
         act: fn(&mut Fight),
+        /// What's done once it's over.
+        then: fn(&mut Fight),
         change: fn(&mut MoveSetDocument),
         /// Whether the other member is on the field after it.
         swapped: bool,
@@ -678,6 +710,7 @@ fn whoever_was_held_is_spared_and_so_is_their_party() {
         what: "its time",
         press: Buttons::NONE,
         act: |_| {},
+        then: |_| {},
         change: |_| {},
         swapped: false,
         spared: 120,
@@ -722,9 +755,21 @@ fn whoever_was_held_is_spared_and_so_is_their_party() {
             spared: 0,
             ..over
         },
+        Over {
+            what: "one of whoever has come in for them",
+            press: Buttons::SWAP,
+            act: |_| {},
+            then: |fight| {
+                let second = fight.sim.party().active().unwrap();
+                fight.sim.teleport(second, crate::Place { position: Vec3::ZERO, yaw: 0.0 }).unwrap();
+            },
+            swapped: true,
+            spared: 0,
+            ..over
+        },
         over,
     ];
-    for Over { what, press, act, change, swapped, spared } in ends {
+    for Over { what, press, act, then, change, swapped, spared } in ends {
         // How long after it ended the other one's hand touches them, which is on the 12th step of its move.
         for (after, caught) in [(spared.max(41) - 1, spared == 0), (spared.max(41), true)] {
             let mut fight = Fight::with(&moves(), row(), 1.0, change);
@@ -736,6 +781,9 @@ fn whoever_was_held_is_spared_and_so_is_their_party() {
                 let held = fight.sim.actor(fight.foe).is_some_and(|foe| foe.seizes.is_some());
                 let Some(ended) = ended else {
                     ended = (!held).then_some(step);
+                    if !held {
+                        then(&mut fight);
+                    }
                     continue;
                 };
                 let active = fight.sim.party().active().unwrap();
@@ -767,22 +815,23 @@ fn only_their_own_party_is_spared() {
     };
     let [one, other] = [0.0, 9.0].map(|x| spawn(Vec3::X * x, 0.0, 1));
     let [foe, next] = [0.0, 9.0].map(|x| spawn(Vec3::new(x, 0.0, 1.0), std::f32::consts::PI, 2));
-    assert!(sim.press_intent(foe, SEIZE));
-    for _ in 0..12 {
-        sim.step(&TickActions::NEUTRAL);
-    }
-    assert_eq!(holds(&sim, foe), Some(one));
-    assert!(sim.release(foe));
-    assert!(sim.press_intent(next, SEIZE));
-    for _ in 0..12 {
-        sim.step(&TickActions::NEUTRAL);
-    }
-    assert_eq!(holds(&sim, next), Some(other));
-
     let spared = |sim: &Simulation| {
         let spared = &sim.world().resource::<Grabs>().spared;
         spared.iter().map(|&(id, _)| id).collect::<Vec<_>>()
     };
+    // What a rule didn't begin spares nobody, whatever it's called.
+    assert!(sim.seize(foe, one, SEIZE));
+    sim.step(&TickActions::NEUTRAL);
+    assert!(sim.release(foe) && spared(&sim).is_empty());
+    // The later of the two comes first, and they're kept in order all the same.
+    for (holder, whom) in [(next, other), (foe, one)] {
+        assert!(sim.press_intent(holder, SEIZE));
+        for _ in 0..12 {
+            sim.step(&TickActions::NEUTRAL);
+        }
+        assert_eq!(holds(&sim, holder), Some(whom));
+        assert!(sim.release(holder));
+    }
     assert_eq!(spared(&sim), [one, other]);
     assert!(sim.despawn(one));
     sim.step(&TickActions::NEUTRAL);
@@ -1212,8 +1261,13 @@ fn the_second_row_of_two_goes_by_its_own_numbers() {
         copy.name = other.to_owned();
         foes.moves.push(copy);
     }
-    let first =
-        GrabDocument { catches: "grip".to_owned(), holds: "grip_hold".to_owned(), ticks: 30, ..row() };
+    let first = GrabDocument {
+        catches: "grip".to_owned(),
+        holds: "grip_hold".to_owned(),
+        ticks: 30,
+        spares: 7,
+        ..row()
+    };
     let mut kind = fixtures::enemy();
     kind.grabs = vec![first, row()];
     let rows = kind.compile_grabs(&foes).unwrap();
@@ -1223,5 +1277,12 @@ fn the_second_row_of_two_goes_by_its_own_numbers() {
     for step in 1..=90 {
         fight.step(Buttons::NONE);
         assert_eq!(holds(&fight.sim, fight.foe).is_some(), step < 90, "step {step}");
+    }
+    let spared = |fight: &Fight| !fight.sim.world().resource::<Grabs>().spared.is_empty();
+    // A live edit takes the rows away, and whoever is spared is forgotten in their time all the same.
+    fight.sim.set_grabs(fight.set, Vec::new()).unwrap();
+    for step in 1..=130 {
+        fight.step(Buttons::NONE);
+        assert_eq!(spared(&fight), step < 120, "step {step}");
     }
 }

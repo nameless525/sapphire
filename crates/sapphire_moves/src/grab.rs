@@ -76,8 +76,8 @@ pub struct GrabDef {
 /// Checks `rows` against `moves`, naming the field that's wrong.
 ///
 /// What plays while it holds means that somebody is held, so it's no other row's and nothing else of any row, and no
-/// blow, press or ledge starts it: a rule that finds it playing with nobody held knows which move lets go. It lasts longer than the grab can, or it would end
-/// first and whoever holds would stand there with somebody by the wrist.
+/// blow, press or ledge starts it: a rule that finds it playing with nobody held knows which move lets go. It lasts
+/// longer than the grab can, or it would end first and whoever holds would stand there with somebody by the wrist.
 pub(crate) fn compile(rows: &[GrabDocument], moves: &MoveSetDocument) -> Result<Vec<GrabDef>, EnemyError> {
     if rows.len() > MAX_GRABS {
         return Err(invalid("grabs", format!("{} of them, past the limit of {MAX_GRABS}", rows.len())));
@@ -185,7 +185,7 @@ fn starts_otherwise(moves: &MoveSetDocument, name: &str) -> Option<&'static str>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{AllowDocument, CounterDocument, TraversalDocument};
+    use crate::document::{AllowDocument, CounterDocument, MantleDocument, TraversalDocument};
     use crate::enemy::EnemyDocument;
 
     const SLICE: &str = include_str!("../test_content/slice.moves.ron");
@@ -263,6 +263,33 @@ mod tests {
             ("`grabs[0].holds`", |_, moves| {
                 let vault = Some("seize_hold".to_owned());
                 moves.traversal = Some(TraversalDocument { vault, ..TraversalDocument::default() });
+            }),
+            ("`grabs[0].holds`", |_, moves| {
+                let grapple = Some("seize_hold".to_owned());
+                moves.traversal = Some(TraversalDocument { grapple, ..TraversalDocument::default() });
+            }),
+            ("`grabs[0].holds`", |_, moves| {
+                let mantles = vec![MantleDocument { target: "seize_hold".to_owned(), up_to: 1.0 }];
+                moves.traversal = Some(TraversalDocument { mantles, ..TraversalDocument::default() });
+            }),
+            ("`grabs[0].holds`", |_, moves| {
+                moves.fighter.as_mut().unwrap().reactions.defeat = Some("seize_hold".to_owned());
+            }),
+            // Another row's catch is no way to let go either.
+            ("`grabs[0].lets_go`", |rows, moves| {
+                for (name, other) in [("seize", "grip"), ("seize_hold", "grip_hold")] {
+                    let found = moves.moves.iter().find(|mv| mv.name == name).unwrap();
+                    let copy = MoveDocument { name: other.to_owned(), ..found.clone() };
+                    moves.moves.push(copy);
+                }
+                rows[0].lets_go = "grip".to_owned();
+                let (catches, holds) = ("grip".to_owned(), "grip_hold".to_owned());
+                rows.push(GrabDocument {
+                    catches,
+                    holds,
+                    lets_go: "seize_lost".to_owned(),
+                    ..rows[0].clone()
+                });
             }),
             ("`grabs[0].spares`", |rows, _| rows[0].spares = 0),
             ("`grabs[0].move`", |rows, _| rows[0].holds = rows[0].catches.clone()),

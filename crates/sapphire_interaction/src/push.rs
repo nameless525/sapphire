@@ -17,10 +17,11 @@ use sapphire_contact::{ContactEnd, ContactKind, ContactLoad, GroupClock, MemberK
 use sapphire_contact_solver::{Obstacle, Solid};
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_rotate;
-use sapphire_response::{GroundPiece, MAX_GROUND, MAX_TIES, Member, Response, Tick, Tie};
+use sapphire_response::{GroundPiece, Lost, MAX_GROUND, MAX_TIES, Member, Response, Tick, Tie};
 
+use crate::counts::micrometres;
 use crate::goals::{anchored, in_order};
-use crate::group::{Group, Seat, Standing};
+use crate::group::{Group, Seat, Standing, Work};
 use crate::groups::GroupSize;
 use crate::judge;
 use crate::leave::Pose;
@@ -72,8 +73,7 @@ impl Group {
     /// or the group doesn't pose them yet.
     pub(crate) fn strike(&mut self, member: MemberKey, blow: Blow, spare: &mut Vec<Pushes>) -> bool {
         let fraction = self.clock.fraction();
-        let is_posed = |seat: &&mut Seat| seat.standing == Standing::In;
-        if self.seat_mut(member).filter(is_posed).is_none() {
+        if !self.poses(member) {
             return false;
         }
         if self.pushes.is_none() {
@@ -85,6 +85,11 @@ impl Group {
             seat.blow = Some(Blow { velocity: sum.velocity + blow.velocity, spin: sum.spin + blow.spin });
         }
         is_answered
+    }
+
+    /// Whether a member is posed with the others by now.
+    pub(crate) fn poses(&self, member: MemberKey) -> bool {
+        self.living().any(|seat| seat.key == member && seat.standing == Standing::In)
     }
 
     /// Its bodies back, once nothing is left of any push and no blow waits.
@@ -110,7 +115,8 @@ impl Group {
 
     /// Step 6: the ticks that bodies are owed, each between the answers `was` before this frame and is now, and what they add.
     /// `span` is how many subticks go by for them.
-    pub(crate) fn respond(&mut self, was: &Answers, span: u64) {
+    pub(crate) fn respond(&mut self, was: &Answers, span: u64, work: &mut Work) {
+        let Work { counts, measures_depth, .. } = work;
         let answers = self.answers();
         let (around, count) = self.around_origin();
         let ground = around.map(|obstacle| piece(&obstacle));
@@ -136,7 +142,16 @@ impl Group {
             });
             let share = at as f32 / span as f32;
             let origin = origin.unwrap_or_default();
-            response.step(&Tick { share, epoch: clock.epoch(), origin, members: &members, ties, ground });
+            let went =
+                response.step(&Tick { share, epoch: clock.epoch(), origin, members: &members, ties, ground });
+            match went.lost {
+                Some(Lost::NoRoom) => counts.ticks_without_room += 1,
+                Some(Lost::Refused) => counts.ticks_refused += 1,
+                None => {}
+            }
+            if *measures_depth {
+                counts.pushed_in_um = counts.pushed_in_um.max(micrometres(response.in_ground()));
+            }
         }
         *fraction = (gone % TICK) as u32;
         let share = *fraction as f32 / TICK as f32;

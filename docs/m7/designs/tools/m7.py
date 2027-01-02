@@ -78,7 +78,7 @@ TRACKS = "D I Q R L O M AN FM WL BI AK VX AI UX ED CG CC SO WS WK FD OB BS PL PR
 # Early interface parts remain included in their parent package's baseline days.
 PARTS = {
     "R3.mobile": ("A", "R0 D5 I5 I7", "Whether a Mobile-High phone can have one response, behind a dev flag. Without one a blow on a held pair is the hit as it is now, with the hands kept on. The springs follow with R3"),
-    "I20.capture": ("A", "D0 I0 I5 D6 R3.mobile", "A bench scene with groups of four and six, whose counts are held as rows. The profile schema, timer scopes, raw capture and sapphire_bench importer follow with I20"),
+    "I20.capture": ("A", "D0 I0 I5 D6 R3.mobile", "A bench scene with groups of four and six, whose counts a test holds. The profile schema, timer scopes, raw capture and sapphire_bench importer follow with I20"),
     "Q7.first_pair": ("A", "Q5", "Two who dance: the first clips made for two, their hold and timeline, and the test that every shipped scene closes its holds"),
     "L22.base": ("B1", "L4", "Prefix allocation, pinned output spans and motion history"),
     "L22.bands": ("B1", "L22.base L16", "Band-aware order and final-view placement"),

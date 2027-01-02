@@ -152,6 +152,18 @@ fn ends(spec: &ContactSpec, figures: &Figures<'_>) -> Option<[(Vec3, bool); 2]> 
     Some([(a.point, a_is_hand), (b.point + b.normal * spec.gap, b_is_hand)])
 }
 
+/// Where the two ends of a contact are, the acting one first, and how far past its room that is from its place. How far off the
+/// skin one that may slide is within its room, this doesn't say.
+pub(crate) fn gap(spec: &ContactSpec, figures: &Figures<'_>) -> Option<([Vec3; 2], f32)> {
+    let [acting, surface] = in_order(spec).map(|end| {
+        let ContactEnd::Anchor { member, anchor } = end else { return None };
+        Some(whereabouts(figure(figures, member)?, anchor)?.1)
+    });
+    let (acting, surface) = (acting?, surface?);
+    let far = acting.point.distance(surface.point + surface.normal * spec.gap);
+    Some(([acting.point, surface.point], (far - spec.slide).max(0.0)))
+}
+
 /// A contact's ends, the acting one first.
 pub(crate) fn in_order(spec: &ContactSpec) -> [ContactEnd; 2] {
     if spec.effector_end == Some(Endpoint::B) { [spec.b, spec.a] } else { [spec.a, spec.b] }

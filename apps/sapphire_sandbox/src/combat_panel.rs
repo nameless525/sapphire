@@ -249,6 +249,9 @@ mod tests {
         for cvar in game_combat::combat_views::CVARS.iter().chain(&game_combat::traversal_views::CVARS) {
             assert!(cvar.name().starts_with(sapphire_debug::COMBAT_VIEW_CVARS), "{}", cvar.name());
         }
+        // The stage's list has others too.
+        let holds = sapphire_debug::COMBAT_VIEW_CVARS.to_owned() + "_holds";
+        assert!(sapphire_stage::cvars::CVARS.iter().any(|cvar| cvar.name() == holds));
     }
 
     fn recorder() -> SessionRecorder {

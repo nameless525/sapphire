@@ -61,6 +61,8 @@ pub(super) struct Around {
     seen: Option<Seen>,
     /// Where everybody's pelvis was then.
     from: [Option<Vec3>; MOST_PEOPLE],
+    /// How many were there as well and the group didn't take.
+    pub(super) left_out: u32,
 }
 
 impl Around {
@@ -100,7 +102,7 @@ impl Around {
                 nearest.offer(far.fold(f32::INFINITY, f32::min), obstacle);
             }
         });
-        let count = nearest.count;
+        let Nearest { count, lost, .. } = nearest;
         let told = &mut nearest.obstacles[..count];
         for obstacle in &mut *told {
             to_size(obstacle, group);
@@ -108,7 +110,8 @@ impl Around {
         // Who's nearer may change as people move about, and that alone is nothing new.
         told.sort_unstable_by_key(|obstacle| obstacle.key);
         group.stand_among(told);
-        (self.seen, self.from) = (Some(seen), from);
+        let left_out = lost + (count - group.around().len()) as u32;
+        (self.seen, self.from, self.left_out) = (Some(seen), from, left_out);
     }
 }
 
@@ -243,12 +246,19 @@ struct Nearest {
     far: [f32; GroupSize::MOST_AROUND],
     obstacles: [Obstacle; GroupSize::MOST_AROUND],
     count: usize,
+    /// How many there was no room for.
+    lost: u32,
 }
 
 impl Default for Nearest {
     fn default() -> Self {
         let nothing = Obstacle { shape: Solid::Box { half: Vec3::ZERO }, at: Frame::IDENTITY, key: 0 };
-        Self { far: [0.0; GroupSize::MOST_AROUND], obstacles: [nothing; GroupSize::MOST_AROUND], count: 0 }
+        Self {
+            far: [0.0; GroupSize::MOST_AROUND],
+            obstacles: [nothing; GroupSize::MOST_AROUND],
+            count: 0,
+            lost: 0,
+        }
     }
 }
 
@@ -260,6 +270,8 @@ impl Nearest {
             far.total_cmp(&other).then(obstacle.key.cmp(&key)).is_lt()
         };
         let place = (0..self.count).find(goes_before).unwrap_or(self.count);
+        // It or the last of them.
+        self.lost += u32::from(self.count == GroupSize::MOST_AROUND);
         if place == GroupSize::MOST_AROUND {
             return;
         }

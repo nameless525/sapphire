@@ -14,8 +14,8 @@ use sapphire_math::Vec3;
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate, sin_cos};
 
 use super::{
-    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
-    NoHold, What, Who, Work,
+    Caps, Group, GroupCounts, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews,
+    Kept, NoHold, What, Who, Work,
 };
 
 #[path = "../../../sapphire_contact_solver/tests/common/mod.rs"]
@@ -52,6 +52,8 @@ pub struct Stage {
     pub kept: Vec<(Who, Kept)>,
     /// For how many frames the first group has had nothing new to draw.
     pub rests: usize,
+    /// What the last frame did.
+    pub counts: GroupCounts,
     /// How many ticks have gone by, of frames that everybody was posed in.
     ticks: u64,
 }
@@ -88,6 +90,7 @@ impl Stage {
             news: Vec::new(),
             kept: Vec::new(),
             rests: 0,
+            counts: GroupCounts::default(),
             ticks: 0,
         }
     }
@@ -144,7 +147,7 @@ impl Stage {
     /// The same, with every group solved so many `times`.
     pub fn frame_solved(&mut self, span: u64, times: usize) {
         self.ticks += span / TICK;
-        let Self { groups, work, actors, events, news, kept, .. } = self;
+        let Self { groups, work, actors, events, news, kept, counts, .. } = self;
         groups.settle(span, |who, left| kept.push((who, left)));
         for group in groups.groups() {
             pose(group, actors, span);
@@ -153,6 +156,7 @@ impl Stage {
         }
         let is_at_rest = groups.groups().first().is_some_and(|group| !group.is_drawn_anew());
         self.rests = if is_at_rest { self.rests + 1 } else { 0 };
+        *counts = groups.take_counts([work]);
         groups.close();
         events.extend(groups.events());
         news.extend(groups.hold_events());

@@ -4,7 +4,7 @@
 
 ## 1. Ownership, Layering & Execution Hooks
 
-Timing, latency, coverage and parity projections require the paired hardware runs in [Acceptance](../../m7-acceptance.md). `I20.capture` lands in `M7-A` before `I11` with a bench scene of four and of six, whose counts are held as rows. The measurement schema and fixed-capacity raw recorder come with `I20`. In `M7-B1`:
+Timing, latency, coverage and parity projections require the paired hardware runs in [Acceptance](../../m7-acceptance.md). `I20.capture` lands in `M7-A` before `I11` with a bench scene of four and of six, whose counts a test holds. The measurement schema and fixed-capacity raw recorder come with `I20`. In `M7-B1`:
 
 - **`Q21` (Step 12):** Maps committed contact facts to presentation cues and deterministic lip envelopes (`Q21.audio_profile` early L2 interface).
 - **`Q22` (Step 14):** Resolves anchor-locked close-contact framing and drives `SapphireKalmanPacer` + split-submit rotational `Late-Latch`.

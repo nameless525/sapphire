@@ -352,6 +352,13 @@ impl Asks {
     }
 }
 
+/// For how many of the contacts that `is_it` picks a proposal had no room.
+pub(crate) fn without_room(left_out: &[(ContactKey, LeftOut)], is_it: impl Fn(ContactId) -> bool) -> u32 {
+    let had_none =
+        |(key, why): &&(ContactKey, LeftOut)| matches!(why, LeftOut::NoRoom(_)) && is_it(key.contact);
+    left_out.iter().filter(had_none).count() as u32
+}
+
 /// What a group is asked for: a list of holds, each before those that it goes before.
 #[derive(Debug)]
 pub(crate) struct Holds {
@@ -363,6 +370,10 @@ pub(crate) struct Holds {
 impl Holds {
     pub(crate) fn new() -> Self {
         Self { list: Vec::with_capacity(ContactSet::MAX_ROWS), count: 0 }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.list.len()
     }
 
     /// Whether so many more contacts can be asked for. All sources together have as many as a batch takes of one, far more
@@ -411,20 +422,20 @@ impl Holds {
         }
     }
 
-    /// Takes back the first hold that lacks something it requires, by what a proposal has `left_out`. False if none does.
-    /// One that only waits for a hand to be let go of has it.
-    pub(crate) fn take_back(&mut self, left_out: &[(ContactKey, LeftOut)], asks: &mut Asks) -> bool {
+    /// Takes back the first hold that lacks something it requires, by what a proposal has `left_out`, and says for how many of
+    /// its contacts there was no room. None if no hold does. One that only waits for a hand to be let go of has it.
+    pub(crate) fn take_back(&mut self, left_out: &[(ContactKey, LeftOut)], asks: &mut Asks) -> Option<u32> {
         let lacks = |held: &Held| {
             left_out.iter().any(|&(key, why)| {
                 let is_required = || held.part(key.contact).is_some_and(|part| part.is_required);
                 why != LeftOut::Waiting && is_required()
             })
         };
-        let Some(held) = self.list.iter_mut().find(|held| lacks(held)) else { return false };
+        let held = self.list.iter_mut().find(|held| lacks(held))?;
         held.takes_back();
         let is_anothers = |request: &Request| held.part(request.contact.spec().id).is_none();
         asks.by_source[held.source as usize].retain(is_anothers);
-        true
+        Some(without_room(left_out, |contact| held.part(contact).is_some()))
     }
 
     /// Notes for which contacts a tick had no room, and gives those of which that's news.

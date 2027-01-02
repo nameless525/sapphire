@@ -215,16 +215,9 @@ jobs:
         env:
           SAPPHIRE_TEST_DIGEST_DIR: ${{ runner.temp }}/test-digests
         run: cargo test --workspace --locked --no-fail-fast
-      # The workspace's tests turn every feature a tool asks for on, Luau's compiler among them. A shipping game
-      # has none (M7 ED12), so its fights and conversations play here in a build without it. One leg is enough:
-      # the Replays job's runner has none either, on every architecture, and `check-layers` holds every target.
-      - name: Scripts in a build with no script compiler
-        if: runner.os == 'Linux'
-        env:
-          SAPPHIRE_NO_COMPILER: 1
-        run: cargo test --package game_combat --locked --test shipping_scripts
-      # The control for what `xtask package` holds a shipping game to, on each platform's own linker: the cooker
-      # has the compiler, so the check has to find it there. The tests above built it.
+      # The control for what `xtask package` holds a shipping game to, and `app-tests-build` a test of its scripts, on
+      # each platform's own linker: the cooker has the compiler, so the check has to find it there. The tests above
+      # built it.
       - name: The check for a script compiler finds one
         run: >-
           cargo --locked xtask --locked check-shipped
@@ -1221,6 +1214,20 @@ jobs:
           tests --package sapphire_sandbox --features dev --test live_tuning --test terrain_link --test capture_sequence
           tests --package sapphire_editor --test preview --test sandbox_push --test play_in_game --test viewport_stage
           cargo build --package sapphire_sandbox --package sapphire_livelink_cli --features sapphire_sandbox/dev --locked
+      # The workspace's tests turn every feature a tool asks for on, Luau's compiler among them. A shipping game
+      # has none (M7 ED12), so its fights and conversations play here in a build without it: `voice_packs`' above, the
+      # game with no feature, which leaves this test alone to build. One system is enough: the Replays job's runner
+      # has none either, on every architecture, and `check-layers` holds every target. The variable refuses
+      # `sapphire_script`'s own feature. A dev-dependency can bring the compiler in under it, so the executable is read
+      # too; the Test job has that check's control.
+      - name: Scripts in a build with no script compiler
+        env:
+          SAPPHIRE_NO_COMPILER: 1
+        run: |
+          cargo test --locked --package game_app --test shipping_scripts
+          built=$(cargo test --locked --package game_app --test shipping_scripts --no-run --message-format=json |
+            jq -r 'select(.executable and .target.name == "shipping_scripts") | .executable')
+          cargo --locked xtask --locked check-shipped "$built"
       # The plain test of what those tests edit: the lanes run only ignored tests, and the Test job builds the
       # file without `dev`, which leaves it empty. Built above, so seconds.
       - name: The live tuning tests' fixtures

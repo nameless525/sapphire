@@ -29,7 +29,7 @@ fn blow(weight: usize, way: usize) -> Blow {
 }
 
 /// Two whose hands have met, and as many responses as said.
-fn shaking(responses: u8) -> (Stage, HoldKey) {
+pub(super) fn shaking(responses: u8) -> (Stage, HoldKey) {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
     if responses != CAPS.responses {
         stage.groups = Groups::new(7, Caps { responses, ..CAPS });

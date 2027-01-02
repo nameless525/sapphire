@@ -1015,14 +1015,17 @@ fn body_rest_weights(
     morph_weights
 }
 
-/// What the simulation binds the stock arena's player's body by, beside its assets (M5 Z3): its graph's seed,
-/// the joints its body touches by, and the expression its body's face rests on. The arena compiles these in
-/// with its other numbers, as everything a step reads is; a playable kind's document, which draws a kind and
-/// which a patch may change, never supplies them.
+/// What the simulation binds the stock arena's player's body by, beside its assets (M5 Z3): its graph's seed, the
+/// floor its feet stand on, the joints its body touches by, and the expression its body's face rests on. The arena
+/// compiles these in with its other numbers, as everything a step reads is; a playable kind's document, which draws
+/// a kind and which a patch may change, never supplies them.
 #[derive(Clone, Copy, Debug)]
 pub struct ArenaBody<'a> {
     /// What sets its graph's draws apart.
     pub seed: u32,
+    /// How high its feet stand in its own space, in metres. A number, since a drawn mesh's lowest vertex depends on
+    /// which levels of detail its cook keeps.
+    pub floor: f32,
     /// The joints where it meets what it touches, by its skeleton's names.
     pub contacts: &'a [&'a str],
     /// The expression its face rests on, and how much of it, if any.
@@ -1055,7 +1058,7 @@ pub fn arena_body_profile(
         assets,
         BodyProfileOptions {
             tuning,
-            floor: mesh.streams.bounds.to_native().min[1].max(0.0),
+            floor: body.floor,
             scale: 1.0,
             morphs: &morphs,
             contact_joints: body.contacts,

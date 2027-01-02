@@ -56,6 +56,7 @@ use crate::controller::{
     TraversalMode, actor_body, drop_glide,
 };
 use crate::encounter::{SimZone, ZoneCast, ZoneStartError};
+use crate::grabs::Grabs;
 use crate::hits::HitQuery;
 use crate::intents::IntentRing;
 use crate::movement::ActorTransform;
@@ -1022,6 +1023,7 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
         let Some(over) = over else { break };
         world.resource_mut::<HitQuery>().forget_swing_on(actor, over);
     }
+    world.resource_mut::<Grabs>().end(actor);
     crate::body::cut(world, actor);
     let mut entry = world.entity_mut(entity);
     if let Some(mut controls) = entry.get_mut::<Controls>() {

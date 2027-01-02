@@ -1,13 +1,11 @@
 design	packages	first	last
 D1	I6	- **Velocity through a switch.**	-
-D1	I8	- <a id="swivel"></a>**Move early	-
-D1	I4 I11 I18 I19	- **Swept props & tight stretching/translating	-
+D1	I4	- <a id="swivel"></a>**Move early	-
+D1	I4 I11 I19	- **Swept props & tight stretching/translating	-
 D1	I1 I4 I11	- **The step:** One pass	-
-D1	I4 I8 I11	- *Short-path scalar unroll & trig-free	-
-D1	I10	- **What grounding proves.** An acyclic	-
-D1	I18	- Post-`D6`/`I8` proximal-to-distal	-
-D1	I18	- <a id="finger-prefix"></a>**Clearance	- Debit the eight splits across the
-D1	I1 I5 I11 I18	Six members, 1 solved group, `2`	-
+D1	I4 I11	- *Short-path scalar unroll & trig-free	-
+D1	I19	- <a id="finger-prefix"></a>**Clearance	- Debit the eight splits across the
+D1	I1 I5 I11	Six members, 1 solved group, `2`	-
 D1	I11	- Qualification matrix: 3 builds	-
 D1	I1 I4	| **[I4](../../m7-plan.md#pkg-i4)**	-
 D16	AK6 AK15 AK20	<a id="inn-transfer"></a>	**The interrupted handoff (AK6, AK15,
@@ -20,18 +18,18 @@ D16	AK6	| 131, 132 | On dry acceptance the	| 209, 210 | Dry and wet service
 D16	AK6	The [one-item ledger](../../tools/load_transfer/episode.rs)	-
 D16	AK6 AK20	**Capacity and replay.** Four feet,	-
 D16	AK6	The two-sample history cuts sample	-
-D3	R0 R3 R11 R13	- **L3 (`sapphire_anim`)** executes	-
+D3	R3 R11 R13	- **L3 (`sapphire_anim`)** executes	-
 D3	R3	3. Advance the 12 R3 spring bones	-
-D3	R0	- `sapphire_interaction` submits	-
-D3	R1	- **R1 swept gather.** The planned	-
+D3	R3	- `sapphire_interaction` submits	-
+D3	R4	- **R4 swept gather.** The planned	-
 D3	R11 R13	<a id="cloth-controls"></a>	**Two measurable pieces of R13.**
-D3	R1 R11 R13	* [P9](../../tools/physics_v2/capsules.rs)	* Compare updates against rebuild
+D3	R4 R11 R13	* [P9](../../tools/physics_v2/capsules.rs)	* Compare updates against rebuild
 D3	R11 R13	* [P10](../../tools/physics_v2/cloth.rs)	-
 D3	R11 R12 R13	* [Compile the constraint order](../../tools/physics_v2/cloth_pa	* For same-sheet contact the reference
 D3	R11 R13	* Compare a 27-cell hash with three	* The three 120-tick replays restore
 D3	R11 R12 R13	* For one tick the two P10 arms take	-
 D3	R11 R13 R14 R15	* In a nine-process ARM64 comparison,	-
-D3	R0 R11 R12 R13 R14 R15	- **CPU mesh cloth (R11–R15).** The	-
+D3	R11 R12 R13 R14 R15	- **CPU mesh cloth (R11–R15).** The	-
 D3	R13 R15	2. Run 2-level sphere -> Morton broadphase	-
 D3	R13	3. Execute **`8×2` (`8` substeps	-
 D3	R12 R13 R14 R15	- *Cook-time rail/UV-matched inter-layer	-
@@ -74,8 +72,8 @@ D7	D0 D1	- In the [retained run](../../tools/jolt_v2/run-points-2026-12-2	- At D
 D7	D3	- **Canonical `PhysicsCore v2` Center-Relative	- **Canonical `PhysicsCore v2` Yaw-Invariant
 D7	D3	- **`SapphireMoveBatch8V2` (`MoverSupportSoa8V2`,	- [P3](../../tools/physics_core_v2.rs)
 D7	D1 D3	- The timed P4 comparison between	-
-D7	D2 D5 D6	- <a id="pushes"></a>**Blows and pushes.**	-
-D7	D6 D7	- **P11 scope.** [The standalone	-
+D7	D2 D5 D7	- <a id="pushes"></a>**Blows and pushes.**	-
+D7	D7	- **P11 scope.** [The standalone	-
 D7	D7	- Publish previously committed envelopes	-
 D8	M0 M2 M5 M9	4. **`S1` fracture, sweeps & `WorldChangeSet`:**	-
 D8	M1 M12	- Pack visible matrices into `FramePacket`,	-

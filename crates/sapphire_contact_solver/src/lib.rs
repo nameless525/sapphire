@@ -19,7 +19,7 @@
 //!   what is drawn may follow: the group's (`sapphire_interaction`). It reads the contact's tolerance,
 //!   [`REQUIRED`](sapphire_contact::ContactFlags::REQUIRED) and
 //!   [`LOAD_BEARING`](sapphire_contact::ContactFlags::LOAD_BEARING), which this ignores.
-//! - **Time.** A solve has no velocity, no mass and no tick. A push is `sapphire_response`'s, to come.
+//! - **Time.** A solve has no velocity, no mass and no tick. A push is `sapphire_response`'s.
 //! - **Finding the ground and what stands near,** and fingers.
 //!
 //! # Use

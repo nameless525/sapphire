@@ -236,7 +236,7 @@ Each review should end with its session kept: Z2 asks for them, because a sessio
 
 ## A touch fight on a phone
 
-What follows was rehearsed on a headless Android emulator and an iOS simulator (I3, [m2-plan.md](m2-plan.md)). No phone has run it. Everything that needed a person's hands was played by real multi-touch events on the emulator, and the list at the end is what only a phone can show.
+What follows was rehearsed on a headless Android emulator and an iOS simulator (I3, [m2-plan.md](m2-plan.md)). No phone has run it. Everything that needed a person's hands was played by real multi-touch events on the emulator, and the list at the end is what only a phone can show. The commands are as they were run then: a phone refuses `--arena --fight` without `--party`, and a recording of `arena-fight`, since M6 C8 and until [C046](m7/designs/m7-m6-carryover.md#c046).
 
 ### Android
 
@@ -421,16 +421,16 @@ Battery charged, screen brightness at maximum, plugged in over USB, which is wha
 ```bash
 mkdir -p target
 JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
-  cargo xtask run --platform android --release -- --arena --fight --script fight-back --tier mobile-low 2>&1 | tee target/soak.log
+  cargo xtask run --platform android --release -- --arena --fight --party --script fight-back --tier mobile-low 2>&1 | tee target/soak.log
 ```
 
 ```bash
 mkdir -p target
 cargo xtask run --platform ios --release --identity <identity> --profile <mobileprovision> --device <device> -- \
-  --arena --fight --script fight-back --tier mobile-low 2>&1 | tee target/soak.log
+  --arena --fight --party --script fight-back --tier mobile-low 2>&1 | tee target/soak.log
 ```
 
-A script fights over and over, unattended, with everything on: real moves on both fighters, IK, springs, the sword, cues through the real mixer, the HUD. Leave it for 25 minutes, then stop it (Android: `adb shell am force-stop dev.sapphire.sandbox`, and the tool then exits 1, as it does for any killed process; iPhone: swipe it away). No `dev` feature, so it's what a player would run. This command hasn't run on a phone. The Android one ran on an emulator for 8.5 minutes ("Rehearsal"), and no iPhone has run the iOS one.
+A script fights over and over, unattended, with everything on: real moves on both fighters, IK, springs, the sword, cues through the real mixer, the HUD. Leave it for 25 minutes, then stop it (Android: `adb shell am force-stop dev.sapphire.sandbox`, and the tool then exits 1, as it does for any killed process; iPhone: swipe it away). No `dev` feature, so it's what a player would run. This command hasn't run on a phone. Without `--party` the Android one ran on an emulator for 8.5 minutes ("Rehearsal"), and no iPhone has run the iOS one. Since M6 C8 cut the phones' skeletons, a phone refuses that fight, whose bodies are posed in the step ([C046](m7/designs/m7-m6-carryover.md#c046)), so it's the party's here, as in the phone session's 30 minutes.
 
 Don't touch it: a fight on a script is a slightly harder load than a person's, since it never stops fighting.
 
@@ -439,7 +439,7 @@ Don't touch it: a fight on a script is a slightly harder load than a person's, s
 From `target/soak.log`:
 
 - **`frame stats`, every 2 s:** `fps`, `worst_ms`, `pacing=… N on time, N missed, N doubled`, `thermal`, `live_bytes`, and the stages `sim_ms`, `extract_ms`, `render_ms`.
-- **`a fight ended …`:** `checksum` is the same every fight, and the same as a Mac's: `--offscreen --tier mobile-low --arena --fight --script fight-back` on a `dev` build logs the line too. A line with `fell_at=None` is a fight a quit cut short, so its checksum is wherever that fight had got to.
+- **`a fight ended …`:** `checksum` is the same every fight. Comparing it with a Mac's waits for [C046](m7/designs/m7-m6-carryover.md#c046)'s run on a phone. A line with `fell_at=None` is a fight a quit cut short, so its checksum is wherever that fight had got to.
 - **`quality tier`:** `mobile-low`.
 - **Memory:** Android, `adb shell dumpsys meminfo dev.sapphire.sandbox | grep -E 'TOTAL|Graphics'` at 5 and at 25 minutes. iPhone: Xcode's memory gauge, if it's attached (not tried). Budget 1.6 GB (spec §3.1). On the Mac it's 350 MB.
 - **A low-memory warning, an audio `xruns` count above 0, anything at `WARN`:** record them.

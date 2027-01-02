@@ -1,4 +1,4 @@
-"""The graph against what has been built: which edges it refuses, and the order it gives."""
+"""The graph against what has been built: which edges it refuses, the order it gives and the one that's written."""
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -123,6 +123,21 @@ class Rules(unittest.TestCase):
         self.assertEqual(progress.order(begun, self.deps, dict(a=1, b=1, c=5, d=2), 2),
                          [("c", 0, 5), ("d", 0, 2), ("b", 5, 7)])
 
+    def test_who_waits_with_one_half_only(self):
+        """I10 holds on to a ledge without I9, and nobody sits down without I9's seats."""
+        halves = {"b": {"d": "the seats"}}
+
+        def check(**begun):
+            progress.check(dict(a=row(0), **begun), {}, self.deps, {}, halves)
+
+        check()
+        check(b=row(2, after=["d"]))
+        check(b=row(2), d=row(0))
+        check(b=row(0))
+        with self.assertRaisesRegex(SystemExit, "b has begun, and half of it waits for d"):
+            check(b=row(2))
+        self.assertTrue(m7.HALF_WAITS)
+
     def test_versions(self):
         begun = dict(a=row(1))
         self.check(begun, dict(F=[("a", True), ("repair", True), ("a", False), ("c", False)]))
@@ -168,6 +183,86 @@ class Rules(unittest.TestCase):
         # What has begun doesn't wait for its prerequisites, only for what its rest needs.
         begun = dict(a=row(0), b=row(3), d=row(1, after=["c"]))
         self.assertEqual(progress.order(begun, self.deps, days, 2), [("b", 0, 3), ("c", 3, 8), ("d", 8, 9)])
+
+
+class WrittenOrder(unittest.TestCase):
+    """What one builder does next: the file says in what order, and the graph and the days left hold it."""
+    deps = {"a": set(), "b": {"a"}, "c": {"b"}, "d": {"a"}, "z": {"c", "d"}}
+    phase = dict(a="A", b="A", c="A", d="A", z="B1")
+    days = dict(a=1.0, b=3.0, c=1.0, d=2.0, z=4.0)
+    parts = [(1, "a", 1.0, "One."), (2, "b", 1.0, "Two."), (2, "d", 2.0, "Three."), (3, "b", 2.0, "Four."),
+             (4, "c", 1.0, "Five.")]
+
+    def check(self, parts, begun=None, days=None):
+        days = {**self.days, **(days or {})}
+        begun = begun or {}
+        left = {key: begun[key]["days_left"] if key in begun else n for key, n in days.items()}
+        progress.check_order(parts, begun, self.deps, left, self.phase)
+
+    def test_what_is_done_comes_off_the_front(self):
+        def days(**left):
+            return [(step, key, n) for step, key, n, _ in progress.ordered(self.parts, {**self.days, **left})]
+
+        self.assertEqual(days(), [(1, "a", 1), (2, "b", 1), (2, "d", 2), (3, "b", 2), (4, "c", 1)])
+        self.assertEqual(days(a=0, b=2.5)[0], (2, "b", .5))
+        self.assertEqual(days(a=0, b=1.5), [(2, "d", 2), (3, "b", 1.5), (4, "c", 1)])
+        # What's been added goes to the last part.
+        self.assertEqual(days(b=5)[1:4], [(2, "b", 1), (2, "d", 2), (3, "b", 4)])
+        self.assertEqual(progress.ordered(self.parts, dict.fromkeys(self.days, 0)), [])
+
+    def test_held_to_the_graph(self):
+        self.check(self.parts)
+        a, b, d, rest, c = self.parts
+        for parts, begun, message in (
+                ([a, b, rest, c], None, "leaves out d"),
+                ([*self.parts, (5, "z", 4.0, "Six.")], None, "one phase, and it has A, B1"),
+                ([b, a, d, rest, c], None, "b begin before a is built"),
+                ([a, b, d, c, rest], None, "c begin before b is built"),
+                ([b, rest, a, d, c], {"b": row(3, {"a": "its half"})}, "b end before a is built"),
+                ([a, b, d, rest, c], {"d": row(2, {"a": "its half"}, after=["c"])}, "d end before c is built")):
+            with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
+                self.check(parts, begun)
+        # Whatever has begun can go on before those it takes from are built, and what's built isn't in the way.
+        self.check([b, a, d, rest, c], {"b": row(3, {"a": "its half"})})
+        self.check([b, a, d, rest, c], {"a": row(0)})
+        # The next phase needs no order while this one's is there, and none is asked for once all of it is built.
+        self.check(self.parts, {key: row(0) for key in "abcd"})
+
+    def test_the_file_is_read_strictly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "order.tsv"
+
+            def load(*rows):
+                path.write_text("\n".join(["\t".join(progress.ORDER.split()), *rows]) + "\n", encoding="utf-8")
+                return progress.load_order(path, m7.m7_integration._table, self.deps)
+
+            self.assertEqual(load("1\ta\t1\tOne.", "1\tb\t0.5\tTwo.", "2\tb\t1\tThree."),
+                             [(1, "a", 1, "One."), (1, "b", .5, "Two."), (2, "b", 1, "Three.")])
+            for bad in ("1\tx\t1\tWhy.", "2\ta\t1\tWhy.", "0\ta\t1\tWhy.", "1\ta\t0\tWhy.", "1\ta\t0.3\tWhy.",
+                        "1\ta\t1\t-", "1\ta\t1\tx|y"):
+                with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                    load(bad)
+            with self.assertRaisesRegex(SystemExit, "step 1 after 2"):
+                load("1\ta\t1\tOne.", "2\tb\t1\tTwo.", "1\tc\t1\tThree.")
+
+    def test_the_schedule_shows_it(self):
+        text = "\n".join(progress.render({}, self.deps, self.days, self.phase, self.parts))
+        self.assertIn("| 3 | [`b`](m7-plan.md#pkg-b) | 2 | 4 | Four. |", text)
+        self.assertNotIn("| One engineer |", text)
+        # The days until the receipt, and who waits with one half only, as long as no row says so.
+        self.assertIn("**7 days** left. Three engineers need 5.", text)
+        text = "\n".join(progress.render({}, self.deps, self.days, self.phase, self.parts, receipt="b", times="x.md#y",
+                                         halves={"c": {"d": "the seats"}}))
+        self.assertIn("**7 days** left: 2 until [`b`](m7-plan.md#pkg-b) signs its receipt, and 5 after that for "
+                      "[the times that wait for their machine](x.md#y). Three", text)
+        self.assertIn("Half of [`c`](m7-plan.md#pkg-c) waits for [`d`](m7-plan.md#pkg-d): the seats.", text)
+        text = "\n".join(progress.render({"c": row(1, {"b": "x"}, after=["d"])}, self.deps, self.days, self.phase,
+                                         self.parts, halves={"c": {"d": "the seats"}}))
+        self.assertNotIn("Half of", text)
+        begun = {key: row(0) for key in "abcd"}
+        text = "\n".join(progress.render(begun, self.deps, self.days, self.phase, self.parts))
+        self.assertIn("| One engineer | From day | Three engineers |", text)
+        self.assertNotIn("One builder", text)
 
 
 if __name__ == "__main__":

@@ -128,7 +128,7 @@ pub use query::{Overlaps, Penetration, QueryFilter, RayHit, RayTally, ShapeHit};
 pub use rigid::{RigidBody, RigidDesc, RigidId, RigidLimits, RigidState};
 pub use sapphire_colliders::{BEARS, ColliderSet, CollisionGroups, Group, GroupMask, UNDERFOOT};
 pub use shape::{Pose, Shape};
-pub use stats::{PhysicsStats, STEP_BUDGET_DESKTOP_LOW_US, STEP_BUDGET_MOBILE_LOW_US};
+pub use stats::{PhysicsStats, STEP_BUDGET_DESKTOP_LOW_US, STEP_BUDGET_MOBILE_LOW_US, SolverCounts};
 pub use world::{
     BodyDesc, BodyId, ColliderId, HitTarget, PhysicsWorld, StaticCollider, StaticShape, WorldError,
 };

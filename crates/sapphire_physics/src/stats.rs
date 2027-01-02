@@ -51,6 +51,20 @@ pub struct PhysicsStats {
     pub rigid_steps_overflowed: u32,
 }
 
+/// What the last step of a solver worked on, a world's or a figure's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SolverCounts {
+    /// Bodies awake now. In a world the characters that move are among them, two for each.
+    pub awake: u32,
+    /// Pairs of bodies near enough to touch. There may be more than [`RigidLimits::pairs`](crate::RigidLimits::pairs) or
+    /// [`FigureRoom::pairs`](crate::dynamics::FigureRoom::pairs), which don't limit them by themselves.
+    pub pairs: u32,
+    /// Pairs of surfaces near enough for a contact, of which a pair of bodies may have several. At most
+    /// [`RigidLimits::contacts`](crate::RigidLimits::contacts) or
+    /// [`FigureRoom::contacts`](crate::dynamics::FigureRoom::contacts).
+    pub contacts: u32,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
     pub(crate) moves: AtomicU32,

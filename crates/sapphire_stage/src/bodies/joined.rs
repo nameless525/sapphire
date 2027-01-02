@@ -31,7 +31,9 @@ use sapphire_body::{Blow, Body};
 use sapphire_contact::{MemberKey, Source};
 use sapphire_ecs::prelude::*;
 use sapphire_ground::Ground;
-use sapphire_interaction::{Caps, Group, GroupSize, Groups, Hold, HoldKey, NoHold, Torn, Who, Work};
+use sapphire_interaction::{
+    Caps, Group, GroupCounts, GroupSize, Groups, Hold, HoldKey, NoHold, Torn, Who, Work,
+};
 use sapphire_math::Mat4;
 use sapphire_render::quality::TierId;
 use sapphire_world::light_rig::CharacterLightRig;
@@ -42,6 +44,7 @@ use super::finish::FinishWork;
 use super::graph::GraphDriver;
 use super::list::{List, Listed, line_of, line_of_mut};
 use super::read::Finished;
+use crate::LOG_TARGET;
 use crate::anim_levels::AnimPace;
 use crate::extract::RenderMesh;
 use crate::scene::Figure;
@@ -197,6 +200,10 @@ pub(crate) struct Joins {
     members: Option<Members>,
     parts: Vec<Part<'static>>,
     jobs: Vec<GroupsJob<'static, 'static>>,
+    /// What the last frame did for them.
+    counts: GroupCounts,
+    /// Whether it's been said since these began that a push came to nothing for want of room, and that one was refused.
+    are_losses_said: [bool; 2],
 }
 
 impl Joins {
@@ -217,11 +224,18 @@ impl Joins {
             members: None,
             parts: Vec::new(),
             jobs: Vec::new(),
+            counts: GroupCounts::default(),
+            are_losses_said: [false; 2],
         }
     }
 
     pub(crate) fn groups(&self) -> &Groups {
         &self.groups
+    }
+
+    /// What the last frame did for them, with what was refused since the one before.
+    pub(crate) fn counts(&self) -> GroupCounts {
+        self.counts
     }
 
     #[cfg(test)]
@@ -234,14 +248,15 @@ impl Joins {
         let has_said_all = self.groups.events().is_empty() && self.groups.hold_events().is_empty();
         if self.caps != caps(tier) && self.groups.groups().is_empty() && has_said_all {
             // Whoever was in a group learns by their seat that they're out, as the next frame begins.
-            let (seats, world_at) = (std::mem::take(&mut self.seats), self.world_at);
-            *self = Self { seats, world_at, ..Self::of_run(self.run + 1, tier) };
+            let (seats, world_at, counts) = (std::mem::take(&mut self.seats), self.world_at, self.counts);
+            *self = Self { seats, world_at, counts, ..Self::of_run(self.run + 1, tier) };
         }
     }
 
     /// Ends every group at once, and tells nobody: everything starts over. Allocates nothing.
     pub(crate) fn start_over(&mut self) {
         self.groups.restart(self.run);
+        (self.counts, self.are_losses_said) = (GroupCounts::default(), [false; 2]);
     }
 
     /// Has `who` take hold of each other as `hold` says, with as many groups as `tier` has. `last` is the frame that's
@@ -363,10 +378,36 @@ impl Joins {
                 seat.key = None;
             }
         }
+        let mut left_out = 0;
         if !self.seats.is_empty() {
             self.run_jobs(world, lines, ground, jobs);
+            left_out = self.around.iter().map(|around| around.left_out).sum();
         }
+        let mut counts = self.groups.take_counts(&mut self.works);
+        counts.obstacles_left_out += left_out;
         self.groups.close();
+        self.note(counts);
+    }
+
+    /// Keeps what a frame did, and says it when a push was lost, or nobody would see why somebody gives way no more. Each of the
+    /// two ways once, until all this starts over: with a run, a zone or a tier.
+    fn note(&mut self, counts: GroupCounts) {
+        self.counts = counts;
+        let [no_room, refused] = &mut self.are_losses_said;
+        if counts.ticks_without_room > 0 && !std::mem::replace(no_room, true) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                ticks = counts.ticks_without_room,
+                "a push on people who hold each other is lost: more met than there's room for"
+            );
+        }
+        if counts.ticks_refused > 0 && !std::mem::replace(refused, true) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                ticks = counts.ticks_refused,
+                "a push on people who hold each other is refused: a blow or a wall is no number, or past what the solver takes"
+            );
+        }
     }
 
     fn run_jobs(&mut self, world: &mut World, lines: &mut [Listed], ground: &Ground, on_jobs: bool) {
@@ -376,7 +417,12 @@ impl Joins {
         // By place, as even as they go.
         let each = groups.len().div_ceil(caps.works).max(1);
         while works.len() < groups.len().div_ceil(each) {
-            works.push(Work::new(caps.groups.size));
+            let mut work = Work::new(caps.groups.size);
+            // Only the view of holds and tests read it.
+            if cfg!(any(test, feature = "dev")) {
+                work.measure_depth();
+            }
+            works.push(work);
         }
         let mut parts: Vec<Part<'_>> = reuse_list(std::mem::take(&mut self.parts));
         let members = members.get_or_insert_with(|| world.query());

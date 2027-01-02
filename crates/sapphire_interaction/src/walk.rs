@@ -15,6 +15,7 @@ use sapphire_body::{Body, Frame, Offset, SegmentId};
 use sapphire_contact::{ContactKey, ContactLoad, MemberKey, Row};
 use sapphire_contact_solver::{Free, Member, Problem, Report, Start, solve};
 
+use crate::counts::{SolveCounts, SolveFor};
 use crate::goals::{self, names};
 use crate::group::{Group, Lanes, STEPS, Work, in_solve};
 use crate::judge::GONE;
@@ -155,7 +156,7 @@ impl Group {
         pace: Option<f32>,
     ) -> Option<Report> {
         let origin = self.origin.unwrap_or_default();
-        let Work { scratch, solution, poses, goals, .. } = work;
+        let Work { scratch, solution, poses, goals, counts, .. } = work;
         for ((seat, target), pose) in self.seats.iter().zip(targets).zip(poses.iter_mut()) {
             // A ghost isn't drawn, and stays where it was put.
             if let (Some(seat), Some((_, target))) = (seat, target) {
@@ -181,7 +182,10 @@ impl Group {
         let members = &members[..count];
         // Nobody keeps out of anything, so what stands around is no matter.
         let problem = Problem { members, goals, obstacles: &[], keep_out: false, iterations };
-        solve(&problem, scratch, solution).ok()
+        let report = solve(&problem, scratch, solution);
+        let purpose = if iterations == 0 { SolveFor::Look } else { SolveFor::Walk };
+        counts.solved(purpose, &SolveCounts::of(&problem, &report));
+        report.ok()
     }
 }
 

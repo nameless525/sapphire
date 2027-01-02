@@ -30,8 +30,8 @@
 //! The world's contents, the numbers of its rigid bodies and of its statics, since the solver goes in an order of their
 //! numbers, and the steps these bodies have been through together: a stack stands on what held it in the step before. What
 //! was in the world before them changes nothing, nor does the order they or the characters came in, nor the room the world
-//! was made with. The exception is a step past [`RigidLimits::pairs`] or [`RigidLimits::contacts`]: which it drops does
-//! depend on that.
+//! was made with. The exception is a step that had too little of it, and says so: which contacts it drops does depend on
+//! that.
 //!
 //! A body added, removed or pushed changes only what it touches or lies near. A character that comes or goes may also wake
 //! what's near those of a higher [`BodyId`], and restarts the contacts of awake bodies that touch them.
@@ -96,7 +96,7 @@ use sapphire_math::float_state::DefaultFloats;
 use crate::bounds::Aabb;
 use crate::native::rigid::{NativeSolids, takes_character, takes_rigid};
 use crate::shape::{Pose, Shape};
-use crate::stats::Counters;
+use crate::stats::{Counters, SolverCounts};
 use crate::world::{BodyEntry, BodyId, PhysicsWorld, WorldError, write_f64s, write_floats, write_shape};
 
 /// m/s², down.
@@ -138,9 +138,11 @@ impl RigidId {
 pub struct RigidLimits {
     /// 1 to [`MAX_RIGID_BODIES`].
     pub bodies: u32,
-    /// Pairs of bodies near enough to touch in one step, 4 to 262,144.
+    /// Room for this many pairs of bodies near enough to touch in one step, 4 to 262,144. It's no limit by itself:
+    /// pairs share their room with contacts, so a step has more of them wherever contacts are fewer than
+    /// [`Self::contacts`] or have under four points each, and leaves pairs out only once all of it is taken.
     pub pairs: u32,
-    /// Pairs that do touch, 4 to 131,072.
+    /// Pairs of surfaces that touch, 4 to 131,072. A step takes no more.
     pub contacts: u32,
     /// Characters that push them. Twice as many, the static colliders and [`MAX_RIGID_BODIES`] together, at most 65,536.
     pub characters: u32,
@@ -527,8 +529,8 @@ impl PhysicsWorld {
     /// Moves the rigid bodies on by `seconds`, 0.0001 to 0.1. 0 does nothing. Allocates nothing. One that falls
     /// past the ground falls until it's removed.
     ///
-    /// Contacts past [`RigidLimits::pairs`] or [`RigidLimits::contacts`] are dropped for the step, so bodies may sink into
-    /// each other, and [`PhysicsStats::rigid_steps_overflowed`](crate::PhysicsStats::rigid_steps_overflowed) counts it.
+    /// Contacts that [`RigidLimits`] has no room for are dropped for the step, so bodies may sink into each other,
+    /// and [`PhysicsStats::rigid_steps_overflowed`](crate::PhysicsStats::rigid_steps_overflowed) counts it.
     pub fn step(&mut self, seconds: f32) -> Result<(), WorldError> {
         let _floats = DefaultFloats::hold();
         profiling::scope!("PhysicsWorld::step");
@@ -555,6 +557,12 @@ impl PhysicsWorld {
     pub fn rigid_body(&self, id: RigidId) -> Option<&RigidBody> {
         let rigid = self.rigid.as_deref()?;
         Some(&rigid.bodies[rigid.slot(id).ok()?])
+    }
+
+    /// What the last step of its rigid bodies worked on, all 0 without room for any. For a test or a bench: it goes
+    /// over every pair. Once the last body is removed there's nothing to step, so the counts stay as they were.
+    pub fn solver_counts(&self) -> SolverCounts {
+        self.rigid.as_deref().map_or_else(SolverCounts::default, |rigid| rigid.solver.counts())
     }
 
     /// Every rigid body, in ID order.

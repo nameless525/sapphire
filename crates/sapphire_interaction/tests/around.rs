@@ -5,8 +5,8 @@ use std::f32::consts::PI;
 
 use sapphire_body::{Blow, Frame, Offset};
 use sapphire_interaction::{
-    Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
-    NoHold, Obstacle, Solid, What, Who, Work,
+    Caps, Group, GroupCounts, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews,
+    Kept, NoHold, Obstacle, Solid, What, Who, Work,
 };
 use sapphire_math::{Quat, Vec3};
 

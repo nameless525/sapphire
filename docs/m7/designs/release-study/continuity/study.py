@@ -20,7 +20,7 @@ DAY, WEEK = 86400, 604800
 START = 9*3600  # Monday, week one
 
 
-def project(eng, rate, booking, advanced=False):
+def project(days, eng, rate, booking, advanced=False):
     """Same week normalization as the current M7 comparison. No wait allowances."""
     scripts, read_s, script_h, read_h = booking['read_days']
     pre, post = eng['before_S_days'], eng['after_signed_S_days']
@@ -28,7 +28,7 @@ def project(eng, rate, booking, advanced=False):
     s = [round((pre + scripts + read_s)/5 + play + lag, 2) for lag in (1, 2)]
     h = [round(t + ((5 if advanced else post) + script_h + read_h)/5 + play + lag, 2)
          for t, lag in zip(s, (1, 2))]
-    return dict(production_days=eng['days']-172, pace=rate, pre_S=pre/5, advanced=advanced,
+    return dict(production_days=days, pace=rate, pre_S=pre/5, advanced=advanced,
                 play_weeks=play, signed_S=s, release=h, with_main=[round(t+200/168,2) for t in h])
 
 
@@ -119,7 +119,7 @@ def build():
         for rate in risk.CALENDAR:
             for name, booking in staff.items():
                 for advanced in ([False,True] if prod['days'] in movable else [False]):
-                    row = project(eng,rate,booking,advanced)
+                    row = project(prod['days'],eng,rate,booking,advanced)
                     row['readers'] = name
                     if rate in cadence.PATTERNS:
                         for variant, gap, n in [('weekday',0,2), ('allowance',1,2), ('single',1,1)]:

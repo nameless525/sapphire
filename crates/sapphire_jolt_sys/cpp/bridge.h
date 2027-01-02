@@ -75,6 +75,7 @@ typedef struct SjBuildInfo
     uint32_t size_velocity;
     uint32_t size_body_desc;
     uint32_t size_step_report;
+    uint32_t size_world_counts;
     uint32_t size_convex;
     uint32_t size_place;
     uint32_t size_field;
@@ -83,7 +84,7 @@ typedef struct SjBuildInfo
     uint32_t size_hit;
 } SjBuildInfo;
 
-#define SJ_ABI_VERSION 11u
+#define SJ_ABI_VERSION 12u
 
 enum
 {
@@ -104,10 +105,13 @@ typedef struct SjMemory
 typedef struct SjWorldConfig
 {
     uint32_t max_bodies;              // 1 to 65,536
-    uint32_t max_body_pairs;          // 4 to 262,144: pairs with touching bounds
+    uint32_t max_body_pairs;          // 4 to 262,144: pairs near each other that room is made for
     uint32_t max_contact_constraints; // 4 to 131,072: touching pairs the solver takes, 504 bytes each
     float gravity[3];                 // m/s², each at most 1,000 either way
 } SjWorldConfig;
+// A step remembers its pairs, 40 bytes each, in one block with their contacts, whose share is for four points each. So
+// it has more pairs than max_body_pairs wherever contacts are fewer or smaller, and overflows with them only once the
+// block is full. max_contact_constraints is exact.
 
 typedef struct SjPose
 {
@@ -143,6 +147,14 @@ typedef struct SjStepReport
     uint64_t temp_peak;     // bytes of the step's own memory it used at most
     uint64_t temp_capacity; // bytes of it there are
 } SjStepReport;
+
+// What a world's last step worked on.
+typedef struct SjWorldCounts
+{
+    uint32_t awake;    // bodies awake now, those that are driven among them
+    uint32_t pairs;    // pairs near enough to touch, which may be more than SjWorldConfig::max_body_pairs
+    uint32_t contacts; // pairs of surfaces near enough for a contact, at most max_contact_constraints
+} SjWorldCounts;
 
 // ---- Static sets: what stands still, to cast shapes against
 
@@ -236,6 +248,8 @@ SjStatus sj_world_create(const SjWorldConfig *config, uint64_t *out_world) noexc
 SjStatus sj_world_destroy(uint64_t world) noexcept;
 // Moves the world on by `seconds`, 0.0001 to 0.1, on the calling thread and without the heap.
 SjStatus sj_world_step(uint64_t world, float seconds, SjStepReport *out) noexcept;
+// Goes over every pair, so it's for a test or a tool and not for each step. Changes nothing, without the heap.
+SjStatus sj_world_counts(uint64_t world, SjWorldCounts *out) noexcept;
 // Writes the whole state as bytes: the same bytes for the same state, in any process. `out_size` gets the bytes it
 // takes, and `buffer` may be null when `capacity` is 0. Uses the heap.
 SjStatus sj_world_state(uint64_t world, uint8_t *buffer, uint64_t capacity, uint64_t *out_size) noexcept;

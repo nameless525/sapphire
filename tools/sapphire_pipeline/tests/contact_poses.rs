@@ -156,7 +156,8 @@ fn everybody_in(file: &str) -> Vec<Someone> {
 /// What [`everybody_in`] reads.
 fn written(everybody: &[Someone]) -> String {
     let mut text = String::from(
-        "# The six bodies that `contact_poses.rs` solves for, and how each stands: what the contact solver reads of them.\n\
+        "# The six bodies that `contact_poses.rs` solves for, and how each stands: what the contact solver reads of them, and what\n\
+         # they weigh, for the pushes of `group_counts.rs`.\n\
          # `support/kept_bodies.rs` says what each line holds.\n",
     );
     for Someone { name, body, stands, .. } in everybody {
@@ -545,7 +546,23 @@ fn change((name, report, poses): &Solved, Recorded { cost, poses: before, .. }: 
 
 #[test]
 fn the_kept_bodies_are_read_as_they_were_written() {
-    assert_eq!(written(&everybody_in(&kept())), kept());
+    let (again, kept) = (written(&everybody_in(&kept())), kept());
+    assert_eq!(again.lines().count(), kept.lines().count());
+    for (again, kept) in again.lines().zip(kept.lines()) {
+        let [now, was] = [again, kept].map(|line| {
+            let rests = line.strip_prefix("rests ")?.split(' ');
+            Some(rests.map(|number| number.parse::<f32>().unwrap()).collect::<Vec<_>>())
+        });
+        // How one rests is put together from joints.
+        match (now, was) {
+            (Some(now), Some(was)) => {
+                let is_same =
+                    now.len() == was.len() && now.iter().zip(&was).all(|(now, was)| (now - was).abs() < 1e-6);
+                assert!(is_same, "{again} for {kept}");
+            }
+            _ => assert_eq!(again, kept),
+        }
+    }
 }
 
 #[test]

@@ -22,6 +22,9 @@
 *.glb binary
 *.vrm binary
 *.bin binary
+# Programs and their symbols, which tests read.
+*.exe binary
+*.pdb binary
 *.wav binary
 *.ogg binary
 *.ttf binary

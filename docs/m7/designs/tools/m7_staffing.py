@@ -83,7 +83,7 @@ PRICED_MODEL = {
     **MODEL,
     "occupancy": "One uninterrupted owner for each interface and residual package. Owners may differ.",
     "handoffs": "Only the two release barriers have zero duration. No extra switching costs.",
-    "prices": "Sensitivity only. Deduct 3 ticks for R3.mobile, 4 for I20.capture, 3 for Q7.first_pair and 1 for every "
+    "prices": "Sensitivity only. Deduct 3 ticks for Q7.first_pair and 1 for every "
               "other interface from the respective parents. Each residual must retain at least 1 tick.",
     "fifo": "FIFO breaks ties by plan order followed by interface register order.",
     "extra_rules": "After the standard rules, dispatch A backward by longest path from the source through "

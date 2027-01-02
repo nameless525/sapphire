@@ -40,6 +40,20 @@ public:
         }
     }
 
+    // Adds up the last step's pairs of bodies, also of those that came near and didn't touch, and their pairs of surfaces.
+    static void sCount(PhysicsSystem &system, uint32 &pairs, uint32 &surfaces)
+    {
+        using Manager = ContactConstraintManager;
+        Manager::ManifoldCache &last = system.mContactManager.mCache[system.mContactManager.mCacheWriteIdx ^ 1];
+        for (Manager::BPKeyValue &pair : last.mCachedBodyPairs)
+        {
+            ++pairs;
+            for (uint32 handle = pair.GetValue().mFirstCachedManifold; handle != Manager::ManifoldMap::cInvalidHandle;
+                 handle = last.FromHandle(handle)->GetValue().mNextWithSameBodyPair)
+                ++surfaces;
+        }
+    }
+
     // Has the next step look at every pair again. Jolt takes a pair that hasn't moved by 1 mm as it was in the last step, and
     // so goes on without a contact that it had no room for, and doesn't say so. No impulse is forgotten.
     static void sLookAgain(PhysicsSystem &system)

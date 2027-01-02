@@ -68,6 +68,7 @@ fn the_rest() -> Vec<(&'static str, Status)> {
     let mut point = [0.0_f32; 3];
     let (mut report, mut bytes, mut body) = (StepReport::default(), 0, 0);
     let (mut pose, mut velocity) = (common::at(0.0, 0.0, 0.0), Velocity::default());
+    let mut counts = WorldCounts::default();
     let desc = common::body(SHAPE_SPHERE, [1.0, 0.0, 0.0], MOTION_DYNAMIC, common::at(0.0, 0.0, 0.0));
     // SAFETY: every pointer is to its type, valid for the call, with as many corners, triangles, heights and words of holes
     // as the counts say, and no buffer for no bytes. A handle may be of nothing.
@@ -80,6 +81,7 @@ fn the_rest() -> Vec<(&'static str, Status)> {
             ("point", sj_convex_point(&shape, &here, &shape, &here, &hit, point.as_mut_ptr())),
             ("destroy", sj_world_destroy(1)),
             ("step", sj_world_step(1, 0.01, &mut report)),
+            ("counts", sj_world_counts(1, &mut counts)),
             ("state", sj_world_state(1, ptr::null_mut(), 0, &mut bytes)),
             ("add", sj_body_add(1, &desc, &mut body)),
             ("pose", sj_body_pose(1, 1, &mut pose)),

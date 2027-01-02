@@ -29,6 +29,7 @@ tools/sapphire_pipeline/src/skeleton/tests.rs::skeleton::tests::what_a_held_clea
 tools/sapphire_pipeline/src/texture/kernels/tests.rs::texture::kernels::tests::prints_this_machines_bc7_encodings prints
 tools/sapphire_pipeline/tests/character_springs.rs::what_the_characters_springs_cost prints
 tools/sapphire_pipeline/tests/feet_fit.rs::print_her_landing_and_move_tracks prints
+tools/sapphire_pipeline/tests/group_counts.rs::how_far_the_counts_go prints
 tools/sapphire_pipeline/tests/party_springs.rs::what_a_partys_springs_cost prints
 
 # Steps a person runs.
@@ -36,4 +37,5 @@ crates/sapphire_save/tests/migrations.rs::write_fixtures by-hand
 crates/sapphire_stage/tests/surface_loss.rs::surface_loss runbook docs/m6-exit-run.md
 tools/sapphire_editor/tests/zone_from_nothing.rs::the_kept_recording_reaches_the_committed_checksums runbook docs/m6-exit-run.md
 tools/sapphire_pipeline/tests/contact_poses.rs::record_where_every_case_ends by-hand
+tools/sapphire_pipeline/tests/group_counts.rs::each_try_passes runbook docs/development-iteration.md
 tools/sapphire_replay/tests/traversal_station.rs::the_player_climbs_at_least_a_metre_on_the_authored_station runbook docs/how-to-add.md

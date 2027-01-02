@@ -30,7 +30,7 @@
 //! Among themselves they're taken in the order of their keys, whatever the order they're told in, and the last key wins all
 //! of it: a tail between two partners is as deep in the other as they leave it no room. The swing and bend limits come after
 //! everybody, as they do after the rig's colliders, and so does the clothes' clearance, which keeps the heroine's hair off
-//! her own skin and knows nobody else.
+//! her own skin and clothes, and is told of everybody here too.
 //!
 //! So a solved tail is out of everybody, but for two cases: caught between two, and where they lean on it further than its
 //! bones may bend, which leaves the rest of the way in them, as it would in a collider of the rig's
@@ -122,9 +122,9 @@ impl Outside {
 
 /// A capsule's two balls, in the simulation's space.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Round {
-    ends: [Vec3; 2],
-    radii: [f32; 2],
+pub(super) struct Round {
+    pub(super) ends: [Vec3; 2],
+    pub(super) radii: [f32; 2],
 }
 
 impl Round {
@@ -159,7 +159,7 @@ impl Round {
 
 /// A [`Round`] made ready to be measured from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Taper {
+pub(super) struct Taper {
     start: Vec3,
     /// From its start to its end: zero where one ball holds the other.
     axis: Vec3,
@@ -175,7 +175,7 @@ struct Taper {
 }
 
 impl Taper {
-    const EMPTY: Self = Self {
+    pub(super) const EMPTY: Self = Self {
         start: Vec3::ZERO,
         axis: Vec3::ZERO,
         square: 0.0,
@@ -186,7 +186,7 @@ impl Taper {
     };
 
     /// `round`, thinner by `sunk` all along.
-    fn of(round: &Round, sunk: f32) -> Self {
+    pub(super) fn of(round: &Round, sunk: f32) -> Self {
         let [start, end] = round.ends;
         let [first, last] = round.radii;
         let axis = end - start;
@@ -211,7 +211,7 @@ impl Taper {
 
     /// The middle of the ball nearest `point`, and its radius.
     #[inline]
-    fn nearest(&self, point: Vec3) -> (Vec3, f32) {
+    pub(super) fn nearest(&self, point: Vec3) -> (Vec3, f32) {
         let from = point - self.start;
         let foot = from.dot(self.axis) * self.inverse;
         let across = (from.length_squared() - foot * foot * self.square).max(0.0).sqrt();
@@ -314,7 +314,7 @@ impl Others {
         }
     }
 
-    fn told(&self) -> &[Outside] {
+    pub(super) fn told(&self) -> &[Outside] {
         &self.told[..self.told_count]
     }
 

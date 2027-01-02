@@ -118,6 +118,7 @@ fn single_sample_residual() -> (Residual, [Strand; 1]) {
         shoulder_route: None,
         relief: Default::default(),
         before_window: None,
+        lay: Default::default(),
         previous_probes: Vec::new(),
     }];
     (residual, strands)

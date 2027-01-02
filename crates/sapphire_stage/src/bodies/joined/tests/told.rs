@@ -71,6 +71,20 @@ fn in_a_hold_hair_is_told_of_the_other_as_theyre_drawn() {
     }
 }
 
+/// Somebody without hair is told nothing, and the others in the group are told of them all the same, whoever comes first.
+#[test]
+fn whoever_has_no_hair_is_told_of_to_the_others() {
+    for bald in [0, 1] {
+        let mut stage = Stage::pairs(SWAYS, 1);
+        let entity = stage.people[bald].entity;
+        stage.scene.world_mut().get_mut::<GraphDriver>(entity).expect("spawned").springs = None;
+        stage.frames(3, 1.0);
+        stage.shake(0, 1);
+        stage.frames(3, 1.0);
+        assert!(is_told_of(&stage, 1 - bald, bald), "{bald} has none");
+    }
+}
+
 /// Hair is told of nobody from the frame on in which its owner is out of the group or alone in it, by whichever way.
 #[test]
 fn out_of_a_hold_hair_is_told_of_nobody() {

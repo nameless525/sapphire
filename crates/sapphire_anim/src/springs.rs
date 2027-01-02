@@ -140,8 +140,8 @@
 //! Between the two its own body has the last word over hair, and somebody else's over cloth. Nobody near changes nothing to
 //! the bit. The `others` module's docs have the whole of it.
 //!
-//! The heroine's clearance, which runs after all of this, keeps her hair off her own skin and clothes and doesn't know
-//! about anybody else: it can turn a strand back into somebody.
+//! The heroine's clearance, which runs after all of this and keeps her hair off her own skin and clothes, keeps it out of
+//! them too: to it they're as her own arms are.
 //!
 //! # Cloth
 //!
@@ -192,6 +192,7 @@ mod others;
 mod wind;
 
 pub use cloth::{CLOTH_EASE_SECONDS, ClothError, ClothSheet, MAX_CLOTH_ITERATIONS};
+use others::Others;
 pub use others::{MAX_OUTSIDE, Outside};
 pub use wind::{MAX_WIND_RESPONSE, WindError, WindResponse};
 
@@ -346,7 +347,8 @@ pub struct ClearanceMeasures {
     /// garment was last posed rather than where the axis refit. 0 keeps the bounded search exact: it leaves
     /// tiles unread that the full search reads, so it rasters them later, and only a cell read between a
     /// pose and its axis's refit could see the difference. Every ordered spread reads none (a strand follows
-    /// the axes it reads in [`ClearanceSchedule`]'s order); only a part due by starving could.
+    /// the axes it reads in [`ClearanceSchedule`]'s order); only a part due by starving could, and a strand that
+    /// solves before its tick beside somebody, which reads the new pose.
     pub stale_reads: u32,
     /// Updates whose bounded solve differed from the full one in any bit ([`ClearanceSearch::Checked`]): 0.
     pub search_misses: u32,
@@ -1014,7 +1016,7 @@ struct Sweeps {
     /// The springs saw the colliders move. Cloth sees both ends at their final places.
     fixed: bool,
     /// Everybody else, lent for a sub-step that anybody is there for ([`SpringBones::set_others`]).
-    others: Option<Box<others::Others>>,
+    others: Option<Box<Others>>,
 }
 
 impl Sweeps {
@@ -1279,7 +1281,7 @@ pub struct SpringBones {
     /// That floor this frame, in the simulation's space: up, and how far up it is along that.
     plane: Option<(Vec3, f32)>,
     /// Who else its tails stay out of ([`Self::set_others`]), once there was anybody.
-    others: Option<Box<others::Others>>,
+    others: Option<Box<Others>>,
     /// Each swing's wind response, 0 for none ([`Self::set_wind`]), and the chains with one.
     wind_responses: Vec<f32>,
     wind_chains: u32,
@@ -1992,6 +1994,7 @@ impl SpringBones {
             self.settle(pose, frame);
             let mut work = SpringWork { wrote_pose: true, entered: true, ..SpringWork::default() };
             if let Some(clearance) = &mut self.clearance {
+                clearance.tell(self.others.as_deref().map_or(&[], Others::told));
                 let solved = match (self.pace, self.entry) {
                     (SpringPace::Lead, SpringEntry::Settle) => clearance.settle(pose, wake_elapsed),
                     (SpringPace::Lead, SpringEntry::Seed | SpringEntry::Chain) => clearance.enter(
@@ -2074,6 +2077,7 @@ impl SpringBones {
         let mut work =
             SpringWork { substeps: due as u32, wrote_pose: true, wind_chains, ..SpringWork::default() };
         if let Some(clearance) = &mut self.clearance {
+            clearance.tell(self.others.as_deref().map_or(&[], Others::told));
             let solved = match self.pace {
                 SpringPace::Lead => clearance.update(pose, ticks, span, self.clearance_interval, self.entry),
                 _ => clearance.update(pose, ticks, 0.0, None, self.entry),
@@ -2095,6 +2099,7 @@ impl SpringBones {
         self.draw(pose, ticks);
         let mut work = SpringWork { wrote_pose: true, ..SpringWork::default() };
         if let Some(clearance) = &mut self.clearance {
+            clearance.tell(self.others.as_deref().map_or(&[], Others::told));
             clearance.update(pose, ticks, 0.0, None, self.entry);
             work.clearance_measures = clearance.take_measures();
         }

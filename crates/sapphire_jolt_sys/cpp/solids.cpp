@@ -204,6 +204,15 @@ public:
             Kick(around.system, around.step, a, b, at_a, at_b, settings, to, filter);
             return;
         }
+        if (several && b.GetShape()->GetType() == EShapeType::Compound)
+        {
+            sCollideSharp(*b.GetShape(), at_b, *a.GetShape(), at_a, settings, to, [&](const Shape &on, Mat44Arg on_at, const SubShapeIDCreator &on_id, CollideShapeCollector &all) {
+                sCollideSharp(*a.GetShape(), at_a, on, on_at, settings, all, [&](const Shape &part, Mat44Arg at, const SubShapeIDCreator &id, CollideShapeCollector &out) {
+                    CollisionDispatch::sCollideShapeVsShape(&part, &on, Vec3::sOne(), Vec3::sOne(), at, on_at, id, on_id, settings, out, filter);
+                });
+            });
+            return;
+        }
         if (b.GetShape()->GetType() == EShapeType::Compound)
         {
             sCollideSharp(*b.GetShape(), at_b, *a.GetShape(), at_a, settings, to, [&](const Shape &part, Mat44Arg at, const SubShapeIDCreator &id, CollideShapeCollector &out) {
@@ -241,8 +250,7 @@ public:
 private:
     // A solid's parts, and another solid. Jolt takes the edges of a box that falls for rounded, and where two parts lie flush
     // that leaves a groove: what's small leans on both of them and is held up by neither. So here a box that's a part has
-    // sharp edges, as a static has. Of two solids of several parts only one's are sharp, and to anything else its own shape
-    // does (Parts::cRounded).
+    // sharp edges, as a static has. To anything but another solid its own shape does (Parts::cRounded).
     template <class Collides>
     static void sCollideSharp(const Shape &solid, Mat44Arg at, const Shape &other, Mat44Arg other_at, const CollideShapeSettings &settings, CollideShapeCollector &to, const Collides &collides)
     {

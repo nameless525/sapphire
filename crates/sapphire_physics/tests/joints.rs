@@ -303,6 +303,48 @@ fn a_sill_on_a_joint_stops_a_crate() {
     }
 }
 
+/// How far what's made of these parts slides along a board of these pieces in 50 steps.
+fn goes(pieces: &[Piece], made: &[Piece], speed: f32, [under, over]: [u32; 2]) -> f32 {
+    let mut world = board(Made::Statics, &[]);
+    let under = RigidId(under);
+    world
+        .add_rigid(under, &RigidDesc { friction: 1.0, ..prop(parts(pieces), Pose::IDENTITY, 2000.0) })
+        .unwrap();
+    let over = RigidId(over);
+    let thing =
+        RigidDesc { friction: 0.04, ..prop(parts(made), Pose::at(Vec3::new(-0.3, TOP + 0.001, 0.03)), 20.0) };
+    world.add_rigid(over, &thing).unwrap();
+    for _ in 0..5 {
+        world.step(DT).unwrap();
+    }
+    let from = world.rigid_body(over).unwrap().state.position.x;
+    let middle = world.rigid_body(over).unwrap().middle().as_vec3();
+    world.push_rigid(over, Vec3::X * 20.0 * speed, middle).unwrap();
+    for _ in 0..50 {
+        world.step(DT).unwrap();
+    }
+    (world.rigid_body(over).unwrap().state.position.x - from) as f32
+}
+
+/// A crate in two, one on the other, slides over the joints as over one board, whichever of the two comes first, and so it
+/// does where one part of the board reaches over the next.
+#[test]
+fn what_is_of_parts_slides_over_joints_too() {
+    let half = Vec3::new(0.2, 0.1, 0.2);
+    let halved = [(half, Vec3::Y * 0.1), (half, Vec3::Y * 0.3)];
+    let reaches = (Vec3::new(1.15, 0.2, 0.4), Vec3::new(-0.85, 0.2, 0.0));
+    let next = (Vec3::new(1.0, 0.2, 0.4), Vec3::new(1.0, 0.2, 0.0));
+    for order in [[0, 1], [1, 0]] {
+        for speed in [1.0, 2.0] {
+            let whole = goes(&WHOLE, &halved, speed, order);
+            for pieces in [&four()[..], &[reaches, next], &[next, reaches]] {
+                let far = goes(pieces, &halved, speed, order);
+                assert!((far - whole).abs() < 0.01, "{speed} m/s, {order:?}, {pieces:?}: {far} and {whole}");
+            }
+        }
+    }
+}
+
 /// A leg isn't let go of for the thin top over it.
 #[test]
 fn a_leg_under_a_thin_top_meets_a_wall() {

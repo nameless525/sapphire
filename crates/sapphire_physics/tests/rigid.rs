@@ -417,6 +417,38 @@ fn a_field_edited_under_crates_comes_out_the_same_on_a_spoiled_thread() {
     }
 }
 
+/// A character that goes with a swap wakes the crates within 5 cm of it. Stood so near that it's the last bit that says
+/// whether it's within, the answer is the default state's.
+#[test]
+fn what_a_swap_wakes_is_the_same_on_a_spoiled_thread() {
+    let wakes = |x: f32, state: FloatState| {
+        let (mut here, mut there) = (on_the_slab(), on_the_slab());
+        here.add_rigid(RigidId(0), &a_crate(Vec3::new(0.0, 0.6, 0.0))).unwrap();
+        settle(&mut here);
+        add_player(&mut here, Vec3::new(x, 0.0, 0.0));
+        here.set_character(PLAYER, Vec3::ZERO).unwrap();
+        settle(&mut here);
+        // SAFETY: a swap takes the default state before it computes anything.
+        unsafe { state.spoil_while(|| here.swap_statics(&mut there)) };
+        there.step(DT).unwrap();
+        awake(&there) == 1
+    };
+    for side in [-1.0_f32, 1.0] {
+        let (mut near, mut far) = (0.8_f32.to_bits(), 1.0_f32.to_bits());
+        let at = |bits: u32| side * f32::from_bits(bits);
+        assert!(wakes(at(near), FloatState::DEFAULT) && !wakes(at(far), FloatState::DEFAULT));
+        while far - near > 1 {
+            let middle = near.midpoint(far);
+            let end = if wakes(at(middle), FloatState::DEFAULT) { &mut near } else { &mut far };
+            *end = middle;
+        }
+        for &(name, state) in FloatState::SPOILED {
+            assert!(wakes(at(near), state), "{name}: {} wakes it", at(near));
+            assert!(!wakes(at(far), state), "{name}: {} doesn't", at(far));
+        }
+    }
+}
+
 /// Turned by any four numbers that aren't all 0.
 fn turned(by: Vec4) -> Quat {
     let [x, y, z, w] = by.to_array();

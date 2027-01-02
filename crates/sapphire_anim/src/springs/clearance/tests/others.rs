@@ -268,10 +268,11 @@ fn a_wedged_strand_goes_past_whoever_its_wedged_in() {
     }
 }
 
-/// One on its way past somebody gives it up at once when they let go or its owner's cut to another place.
+/// One on its way past somebody gives it up at once when they let go, when its owner's cut to another place and when she sleeps, as
+/// she may wake beside somebody else.
 #[test]
 fn a_strand_goes_past_nobody_who_has_gone() {
-    for is_cut in [false, true] {
+    for way in ["let go", "cut", "sleeps"] {
         let quality = SpringQuality::DESKTOP_LOW;
         let (pose, mut clearance) = on_a_tier(slab_strands, &quality);
         let goes =
@@ -286,18 +287,25 @@ fn a_strand_goes_past_nobody_who_has_gone() {
         let mut without = clearance.clone();
         without.strands.iter_mut().for_each(|strand| strand.lay = Lay::default());
         for clearance in [&mut clearance, &mut without] {
-            if is_cut {
-                clearance.reset();
-                clearance.settle(&mut pose.clone(), 0.0);
-            } else {
-                clearance.tell(&[]);
-                for after in 0..4 {
-                    clearance.update(&mut pose.clone(), f64::from(tick + after), 1.0, Some(4), quality.entry);
+            match way {
+                "cut" => {
+                    clearance.reset();
+                    clearance.settle(&mut pose.clone(), 0.0);
+                    continue;
                 }
+                "sleeps" => {
+                    clearance.sleep();
+                    clearance.tell(&arm_at(0.02));
+                    clearance.enter(&mut pose.clone(), f64::from(tick), Some(4), 3.0, false);
+                }
+                _ => clearance.tell(&[]),
+            }
+            for after in 1..=4 {
+                clearance.update(&mut pose.clone(), f64::from(tick + after), 1.0, Some(4), quality.entry);
             }
         }
         for (strand, without) in clearance.strands.iter().zip(&without.strands) {
-            assert_eq!((strand.relief, strand.lay), (without.relief, without.lay), "{is_cut}");
+            assert_eq!((strand.relief, strand.lay), (without.relief, without.lay), "{way}");
         }
     }
 }

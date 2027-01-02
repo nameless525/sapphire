@@ -2,12 +2,11 @@
 //! a tail's end, which the springs go by, is up to 32 mm thick there, and more than the hair is: a strand that's clear may have
 //! its ball 15 mm in.
 //!
-//! **What it came to** (12 pairings on each tier, with the hold coming in, 3 s of it, the other reeling from a blow towards her,
-//! and their letting go): with nobody told her hair hangs in the other by up to 58 mm, in five or six
-//! pairings of twelve all the time.
-//! Told, it's out to within 3.1 mm on every tier while the hold stands. What's left is in motion, where a strand doesn't solve every
-//! tick: as a hold comes in up to 15 mm for some ticks on the desktops, 17 on the phones and 34 on Mobile-Low at 60 frames a
-//! second, and 7 as the other reels.
+//! **What it came to** (12 pairings on each tier, the phones also at 60 frames a second): with nobody told her hair hangs in the
+//! other by up to 58 mm, in five or six pairings of twelve all the time. Told, it's out to within 4.1 mm over ten seconds of the
+//! hold. What's left is in motion, where a strand doesn't solve every tick: as the arms come round up to 15 mm for some ticks on
+//! the desktops, 17 on the phones and 22 on Mobile-High at 60 frames a second, and 7 as the other reels from a blow towards her.
+//! In the first frames of a scene that begins in the hold it's up to 34.
 
 use sapphire_assets::rig::CharacterRig;
 use sapphire_body::Blow;

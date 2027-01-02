@@ -1313,6 +1313,8 @@ impl Clearance {
         // A forecast from where a strand last solved would take the gap for a tick's motion.
         for strand in &mut self.strands {
             strand.previous_probes.clear();
+            // Whoever it was on its way past may be gone by the time it wakes.
+            strand.lay = Lay::default();
         }
         self.last = None;
         if let Some(residual) = &mut self.residual {
@@ -1984,8 +1986,8 @@ impl Clearance {
     }
 
     /// Orders an entry's spread by what its strands need: each strand not solved since the cut, by how
-    /// deep it lies in the garment just posed and the arms as the animation put it (the solver's own
-    /// measure, [`penetration`]), takes the spread's strand ticks deepest first, so a strand through the
+    /// deep it lies in the garment just posed, the arms and whoever holds her as the animation put it (the
+    /// solver's own measure, [`penetration`]), takes the spread's strand ticks deepest first, so a strand through the
     /// shirt solves on the entry's first ticks and one lying clear waits, the deepest taking the ticks in
     /// turn ([`deepest_first`]). The ticks are the same, so the loads are. With `through`, every strand
     /// lying in at all solves now where any strand does. Says what is due now, as `due` with its strands
@@ -2028,7 +2030,7 @@ impl Clearance {
     }
 
     /// The entry's window (M6 J1b): the strands not solved since the entry, nor due now, that lie in the
-    /// shirt or an arm as they hold, by the solver's own measure ([`penetration`]) at all, a bit each. Where
+    /// shirt, an arm or whoever holds her, as they hold, by the solver's own measure ([`penetration`]) at all, a bit each. Where
     /// the entry's own tick solves a strand at all (Desktop-High's band, interval 2), [`Self::deepest_first`]
     /// puts each such strand on it; where it solves none (intervals 4 and 8: Desktop-Low, and Desktop-High
     /// past 12 m), such a strand is drawn as the animation put it on the entry's frame, as under J1, and this

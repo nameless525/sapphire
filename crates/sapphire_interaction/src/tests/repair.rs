@@ -294,7 +294,7 @@ fn whoever_stays_is_still_mended() {
     let (mut stage, _) = touching(1, &palms, FAR, &[]);
     let wall = Obstacle {
         shape: Solid::Box { half: Vec3::new(0.5, 2.0, 2.0) },
-        at: Frame { translation: Vec3::new(-0.7, 1.0, 0.0), ..Frame::IDENTITY },
+        at: Frame { translation: Vec3::new(-0.64, 1.0, 0.0), ..Frame::IDENTITY },
         key: 0,
     };
     stage.groups.groups()[0].stand_among(&[wall]);

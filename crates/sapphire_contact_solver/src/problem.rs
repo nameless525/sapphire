@@ -134,9 +134,9 @@ pub struct Member<'a> {
     /// An arm that holds nobody, lies against an obstacle and would go over three tenths of this goes slower, if there's a
     /// [`Self::start`] and it's known how it was [`Self::drawn`]: at two to three tenths, or as fast as its clip goes (`swing`).
     pub pace: Option<f32>,
-    /// The pose it was drawn in last, as [`Self::target`] has one, for what may go only so fast as it's seen to. Of it only
-    /// the arms count, as the chest sees them. Without one no arm goes slower, and one that can't be read, as of somebody whose
-    /// clip was bad, counts as none.
+    /// The pose it was drawn in last, as [`Self::target`] has one and without what's laid over it after a solve, as a push, for
+    /// what may go only so fast as it's seen to. Of it only the arms count, as the chest sees them. Without one no arm goes
+    /// slower, and one that can't be read, as of somebody whose clip was bad, counts as none.
     pub drawn: Option<&'a [Frame]>,
 }
 

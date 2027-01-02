@@ -54,7 +54,12 @@
 //!   than 0.25 m, its worst tick is deeper than without, by 0.4 to 3.8 mm, and 6.1 mm deep at most. In three of them the hands
 //!   that hold are farther apart for a few ticks, by 1.4 to 2.6 mm. Two who walk hand in hand between walls 0.22 m away, their
 //!   free arms swinging by 40° and 1.3 times a second, had one up to 14 mm deep where it was 5.
-//! - **Jumps beside what moves.** That's one at a box or a post that goes by, and all on a mover whose walls go along with it.
+//! - **Jumps beside what moves.** That's one at a box or a post that goes by, and all on a mover whose walls go along with it,
+//!   and at any wall while something else near them moves. In 27 scenes with a box far off that moves in every tick a hand went
+//!   over 30 mm in 16, as without this, and in 2 with the box at rest. To free only the arms that lie against what moved would
+//!   mend that, and has to be told which obstacle it was. It's worth it once people hold hands where props are pushed about.
+//! - **Who walks up to a wall leans away from it.** The wall comes at their arm as they go, and the arm is held back: at 0.9 to
+//!   1.8 m/s a chest is up to 54 mm farther off its clip than without, for a third of a second, in one of three pairs.
 //! - **Embraces.** Nothing of this is for arms that hold, and in one all four do. Two of the three pairs jump in one with no wall
 //!   near, too. An arm that has let go, or never held, is free as any other.
 

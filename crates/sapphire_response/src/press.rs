@@ -48,7 +48,8 @@ pub(crate) const LEAST_RADIUS: f32 = 0.01;
 /// Two bodies that are nearer than this touch, in metres: the figure's solver leaves them some of it.
 const TOUCH: f32 = 0.002;
 
-/// An arm that has farther to go than this is caught on what it touches even if it doesn't have to go through it, in metres.
+/// An arm that has farther to go than this is caught on what it touches even if it doesn't have to go through it, unless that
+/// pushes it home, in metres.
 const FAR: f32 = 0.05;
 
 /// Pairs of a figure's parts.

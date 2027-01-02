@@ -77,6 +77,15 @@ enum Then {
     Stop(f32, bool),
 }
 
+/// How the group is told what stands there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Told {
+    Plainly,
+    /// Every sixth frame the wall is 40 cm thinner or thicker again behind its face, which stays, as a caller may cut a box to
+    /// what's near. Its middle goes by 20 cm each time.
+    Resized,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Case {
     pair: usize,
@@ -92,6 +101,7 @@ struct Case {
     /// Frames a second.
     rate: f32,
     then: Then,
+    told: Told,
 }
 
 /// A handshake at 60 frames a second.
@@ -105,6 +115,7 @@ fn shake(pair: usize, wall: impl Into<Option<f32>>, swing: f32) -> Case {
         waves: 0.0,
         rate: 60.0,
         then: Then::Nothing,
+        told: Told::Plainly,
     }
 }
 
@@ -209,7 +220,7 @@ fn is_foot(id: ProxyId) -> bool {
 }
 
 fn run(case: Case) -> Seen {
-    let Case { pair, hands, wall, push, swing, waves, rate, then } = case;
+    let Case { pair, hands, wall, push, swing, waves, rate, then, told } = case;
     let bodies = kept_bodies::read(BODIES);
     let (bodies, clips): (Vec<_>, Vec<_>) =
         bodies.into_iter().skip(2 * pair).take(2).map(|(_, body, stands)| (Arc::new(body), stands)).unzip();
@@ -292,6 +303,13 @@ fn run(case: Case) -> Seen {
                 at: Frame { translation: Vec3::new(gone - 0.75, 1.5, 0.75), rotation: Quat::IDENTITY },
                 key: 9,
             });
+            let mut wall_there = wall_there;
+            if let Some(Obstacle { shape: Solid::Box { half }, at, .. }) =
+                wall_there.as_mut().filter(|_| told == Told::Resized && frame / 6 % 2 == 1)
+            {
+                half.x -= 0.2;
+                at.translation.x += 0.2;
+            }
             let there = wall_there.into_iter().chain(comes);
             let there: Vec<_> = there.map(|one| Obstacle { at: moved.then(one.at), ..one }).collect();
             if !there.is_empty() {
@@ -410,6 +428,14 @@ fn a_free_arm_goes_round_slowly() {
     }
 }
 
+/// A wall of which another part is told is where it was, and the arms beside it may go no faster for that.
+#[test]
+fn a_wall_told_in_another_size_hasnt_moved() {
+    for (pair, wall, degrees) in [(0, 0.28, 8.6_f32), (0, 0.30, 17.2), (1, 0.25, 8.6), (2, 0.25, 17.2)] {
+        goes_round(Case { told: Told::Resized, ..shake(pair, wall, degrees.to_radians()) });
+    }
+}
+
 /// A wall holds still the hand that a clip waves toward it. The clip goes by 30 to 45 mm a tick meanwhile, so the hand is as far
 /// from it, but it hasn't jumped, and isn't to be dragged along.
 #[test]
@@ -506,6 +532,7 @@ fn figures() {
                         waves: 0.0,
                         rate,
                         then: Then::Nothing,
+                        told: Told::Plainly,
                     });
                     let Seen { most, jumps, in_wall, in_it, in_other, in_self, .. } = seen;
                     let Seen { past_limit, past_it, open, open_for, lost, bits, .. } = seen;

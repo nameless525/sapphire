@@ -996,8 +996,12 @@ impl Group {
     pub fn stand_among(&mut self, around: &[Obstacle]) {
         let around = around.iter().filter(|obstacle| is_readable(obstacle)).take(GroupSize::MOST_AROUND);
         if !around.clone().eq(&self.around) {
-            let has_moved =
-                |now: &Obstacle| self.around.iter().any(|was| was.key == now.key && was.at != now.at);
+            // One in another size isn't where it was either, as its middle is elsewhere, but its sides may be: a caller that
+            // cuts a wall to what's near moves nothing.
+            let has_moved = |now: &Obstacle| {
+                let is_it = |was: &Obstacle| (was.key, was.shape) == (now.key, now.shape);
+                self.around.iter().any(|was| is_it(was) && was.at != now.at)
+            };
             let news = if around.clone().any(has_moved) { Around::Moved } else { Around::New };
             (self.news_around, self.is_stale) = (self.news_around.max(news), true);
             self.around.clear();

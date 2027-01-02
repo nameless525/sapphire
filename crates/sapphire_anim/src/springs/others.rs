@@ -14,32 +14,61 @@
 //! A tail's path against it starts where the last sub-step left the tail, before what the chain hangs from takes it along.
 //! The rig's own colliders move with that, and somebody else doesn't.
 //!
-//! Whoever is new begins where they are, and so does everybody after a settling or [`SpringBones::continue_from`].
+//! Whoever is new begins where they are, and so does everybody after a settling or [`SpringBones::continue_from`]. Somebody
+//! who is suddenly somewhere else under the same key has gone all of the way, and takes along whatever hung there: 35 to
+//! 100 mm in the first tick. So whoever is cut to another place, or stands across from a character that turned half round
+//! in a tick, wants a new key or a frame without them.
 //!
 //! # Who has the last word
 //!
-//! Everything here comes before the chain's own colliders, so one's own body has the last word between the two. Among
-//! themselves they're taken in the order of their keys, whatever the order they're told in, and the last key wins. The
-//! swing and bend limits come after both, as they do after the rig's, and so does the clothes' clearance, which keeps the
-//! heroine's hair off her own skin and knows nobody else.
+//! For hair, everybody here comes before the chain's own colliders, so one's own body has the last word between the two, and
+//! a strand pinned between an arm and a back lies under the arm. For cloth it's the other way round. Its links and what's
+//! asked last undo each other with every iteration, and if that was her own leg, a skirt that somebody's thigh pins to it
+//! trembled for good, by up to 9 mm a tick. This way it comes to rest, and the price is a tail that's up to 12 mm in her own
+//! leg (`a_skirt_pinched_between_two_thighs_comes_to_rest`).
 //!
-//! So a solved tail is out of everybody, but for two cases: caught between somebody and its own body, and where they lean
-//! on it further than its bones may bend, which leaves the rest of the way in them, as it would in a collider of the rig's
+//! Among themselves they're taken in the order of their keys, whatever the order they're told in, and the last key wins all
+//! of it: a tail between two partners is as deep in the other as they leave it no room. The swing and bend limits come after
+//! everybody, as they do after the rig's colliders, and so does the clothes' clearance, which keeps the heroine's hair off
+//! her own skin and knows nobody else.
+//!
+//! So a solved tail is out of everybody, but for two cases: caught between two, and where they lean on it further than its
+//! bones may bend, which leaves the rest of the way in them, as it would in a collider of the rig's
 //! (`the_limits_leave_a_tail_in_an_arm_that_leans_on_it_too_hard`). And hair is drawn a step behind
 //! ([`SpringBones`]), where whoever moves into it is drawn as they are: by as far as they go in a step.
+//!
+//! An arm that goes on through lets a strand slip by. A tail that began a sub-step in it goes out by [`GROWS`] a tick at
+//! most, so a slow arm doesn't throw it. A quick one's gone before that tells.
 //!
 //! # Coming up inside a tail
 //!
 //! One that appears with a tail in it is thinner at first, by as much as the tail is deep, and grows back by [`GROWS`] a
 //! tick: `overrun_give` alone lets a tail out by centimetres in one. One that appears clear of every tail is whole at
-//! once.
+//! once. That's how fast the tail goes that was deepest, and not how fast all of a strand does:
+//!
+//! - Those further down are levered: by 13 mm a tick with a 40 cm strand and an arm 5 cm in, and with a capsule 10 cm thick
+//!   by up to 38 at the tip.
+//! - On somebody who runs it's 11 to 17 mm, as the depth is taken before what the strand hangs from takes it along.
+//! - Under limits a tail right on a capsule's axis stays there, as nothing says which way is out.
+//!
+//! # Who's asked
+//!
+//! Whoever isn't where a tail may be in a frame is left out of its sub-steps. That's a box round each chain as far as its
+//! bones reach. The cloth finds out once a sub-step who's about each tail, and asks only them as it iterates. Neither
+//! changes a bit of what comes out.
 //!
 //! # Rest
 //!
 //! Springs at rest wake only for one that comes or goes, moves faster than what counts as still, or has crept
-//! [`CREPT`] since they last looked, and only if its path comes within reach of a tail. So two people who breathe beside
-//! each other keep nobody's hair awake.
+//! [`CREPT`] since they last looked, and only if its path comes within reach of a tail. So somebody who breathes beside
+//! a character keeps its hair awake if they touch it, and not from a centimetre off.
+//!
+//! In two places a tail can tremble beside somebody who stands still, and so it never rests. Where a thigh that lies
+//! across it pins a chain to one's own leg further than its limits go, it goes to and fro by a few millimetres with no
+//! cloth, and by one with it. And where an arm that isn't straight across a strand leans in further than the limits go, it
+//! flips by up to 12 mm in one of a hundred places. The rig's own colliders do that as often.
 
+use sapphire_body_pose::Transform;
 use sapphire_math::{Vec3, Vec4};
 
 use super::{
@@ -51,13 +80,15 @@ use super::{
 pub const MAX_OUTSIDE: usize = 16;
 
 /// How fast one that appeared around a tail grows back to its size, in meters a tick, which is how fast it pushes the
-/// tail out.
+/// deepest tail out. It's also the most that a tail of a chain is let out that somebody has overrun.
 const GROWS: f32 = 0.005;
 /// How far one may creep, in meters, slower than what counts as still, before springs at rest look again.
 const CREPT: f32 = 1e-3;
 /// How near one's path must come to a tail's reach to wake it, in meters. A tail that lies against somebody is there but
 /// for rounding.
 const NEAR: f32 = 1e-3;
+/// How far the cloth takes a tail from where the springs left it, in meters, before it asks after everybody again.
+const STRAYS: f32 = 0.01;
 /// A bit for each of a group's four.
 const EVERY_LANE: u32 = 0b1111;
 /// How many groups of four [`MAX_OUTSIDE`] makes.
@@ -127,7 +158,7 @@ impl Round {
 }
 
 /// A [`Round`] made ready to be measured from.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Taper {
     start: Vec3,
     /// From its start to its end: zero where one ball holds the other.
@@ -144,6 +175,16 @@ struct Taper {
 }
 
 impl Taper {
+    const EMPTY: Self = Self {
+        start: Vec3::ZERO,
+        axis: Vec3::ZERO,
+        square: 0.0,
+        inverse: 0.0,
+        lean: 0.0,
+        radius: 0.0,
+        widens: 0.0,
+    };
+
     /// `round`, thinner by `sunk` all along.
     fn of(round: &Round, sunk: f32) -> Self {
         let [start, end] = round.ends;
@@ -155,7 +196,7 @@ impl Taper {
         // The thicker ball holds the other, or they are one.
         if slant <= 1e-12 {
             let (start, radius) = if narrows >= 0.0 { (start, first) } else { (end, last) };
-            return Self { start, radius: radius - sunk, ..Self::default() };
+            return Self { start, radius: radius - sunk, ..Self::EMPTY };
         }
         Self {
             start,
@@ -184,7 +225,7 @@ impl Taper {
 }
 
 /// Four [`Taper`]s side by side.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Tapers {
     start: [Vec4; 3],
     axis: [Vec4; 3],
@@ -227,11 +268,21 @@ struct Other {
     reached: Round,
     /// How much thinner it still is than it's told, for having appeared around a tail.
     sunk: f32,
+    /// Whether this frame brings it where a tail may be.
+    near: bool,
 }
 
-/// Everybody else, as [`SpringBones::set_others`] tells it and as the springs last stepped against it. All of it inline:
-/// a frame's telling allocates nothing.
+/// Where the head of a step's bone may be in this frame, whatever its springs do, and the largest it's drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Reach {
+    low: Vec3,
+    high: Vec3,
+    scale: f32,
+}
+
+/// Everybody else, as [`SpringBones::set_others`] tells it and as the springs last stepped against it: the room that
+/// [`SpringBones::make_room_for_others`] makes.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Others {
     /// By key, in the model's space.
     told: [Outside; MAX_OUTSIDE],
@@ -241,9 +292,28 @@ pub(super) struct Others {
     /// By key too.
     known: [Other; MAX_OUTSIDE],
     known_count: usize,
+    /// By the springs' step: scratch for a frame.
+    reaches: Vec<Reach>,
+    /// A box round wherever a tail may be in this frame.
+    bounds: (Vec3, Vec3),
+    /// Over the sub-step that runs.
+    crossing: Crossing,
 }
 
 impl Others {
+    fn new(steps: usize) -> Self {
+        Self {
+            told: [Outside::default(); MAX_OUTSIDE],
+            told_count: 0,
+            moved: [0.0; MAX_OUTSIDE],
+            known: [Other::default(); MAX_OUTSIDE],
+            known_count: 0,
+            reaches: vec![Reach::default(); steps],
+            bounds: (Vec3::MAX, Vec3::MIN),
+            crossing: Crossing::EMPTY,
+        }
+    }
+
     fn told(&self) -> &[Outside] {
         &self.told[..self.told_count]
     }
@@ -258,6 +328,12 @@ impl Others {
         self.known().iter().fold(0.0, |most, other| most.max(other.sunk))
     }
 
+    /// How many are where a tail may be, and the box round that.
+    #[cfg(test)]
+    pub(super) fn near(&self) -> (usize, (Vec3, Vec3)) {
+        (self.known().iter().filter(|other| other.near).count(), self.bounds)
+    }
+
     fn known_as(&self, key: u64) -> Option<&Other> {
         self.known().binary_search_by_key(&key, |other| other.key).ok().map(|at| &self.known[at])
     }
@@ -265,11 +341,6 @@ impl Others {
     /// Whether there's nobody, and was nobody.
     fn is_nobody(&self) -> bool {
         self.told_count == 0 && self.known_count == 0
-    }
-
-    /// Takes what `other` was told and nothing of where it was.
-    pub(super) fn begin_from(&mut self, other: &Self) {
-        *self = Self { told: other.told, told_count: other.told_count, ..Self::default() };
     }
 
     pub(super) fn forget(&mut self) {
@@ -292,26 +363,27 @@ impl Others {
         self.moved = [0.0; MAX_OUTSIDE];
     }
 
-    /// Goes on to a sub-step `between` of the way from the last frame to this one, `stride` sub-steps long.
-    pub(super) fn step(&mut self, between: f32, stride: u32, substeps: Substeps) -> Option<Crossing> {
-        if self.known_count == 0 {
-            return None;
-        }
+    /// Goes on to a sub-step `between` of the way from the last frame to this one, `stride` sub-steps long. Whether anybody
+    /// is where a tail may be.
+    fn step(&mut self, between: f32, stride: u32, substeps: Substeps) -> bool {
         let grows = GROWS * stride as f32 / substeps.count() as f32;
-        let mut crossing = Crossing::of(self.known_count);
-        for (at, other) in self.known[..self.known_count].iter_mut().enumerate() {
-            crossing.was[at] = Taper::of(&other.reached, other.sunk);
+        let crossing = &mut self.crossing;
+        crossing.begin(grows);
+        for other in &mut self.known[..self.known_count] {
+            let was = Taper::of(&other.reached, other.sunk);
             other.reached = other.was.lerp(&other.now, between);
             other.sunk = (other.sunk - grows).max(0.0);
-            crossing.now[at] = Taper::of(&other.reached, other.sunk);
+            if other.near {
+                crossing.add(was, Taper::of(&other.reached, other.sunk));
+            }
         }
         crossing.group();
-        Some(crossing)
+        crossing.count > 0
     }
 }
 
 /// Four capsules over a sub-step, for the quick test.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Group {
     was: Tapers,
     now: Tapers,
@@ -323,8 +395,11 @@ struct Group {
 }
 
 /// Everybody else over one sub-step.
-pub(super) struct Crossing {
+#[derive(Clone, Debug, PartialEq)]
+struct Crossing {
     count: usize,
+    /// How far this sub-step lets a tail out that somebody has overrun.
+    grows: f32,
     /// A box round all of them, as each group has one round each of its own.
     low: Vec3,
     high: Vec3,
@@ -342,20 +417,30 @@ struct Met {
 }
 
 impl Crossing {
-    fn of(count: usize) -> Self {
-        Self {
-            count,
-            low: Vec3::MAX,
-            high: Vec3::MIN,
-            was: [Taper::default(); MAX_OUTSIDE],
-            now: [Taper::default(); MAX_OUTSIDE],
-            groups: [None; GROUPS],
-        }
+    const EMPTY: Self = Self {
+        count: 0,
+        grows: 0.0,
+        low: Vec3::MAX,
+        high: Vec3::MIN,
+        was: [Taper::EMPTY; MAX_OUTSIDE],
+        now: [Taper::EMPTY; MAX_OUTSIDE],
+        groups: [None; GROUPS],
+    };
+
+    fn begin(&mut self, grows: f32) {
+        (self.count, self.grows) = (0, grows);
+        (self.low, self.high) = (Vec3::MAX, Vec3::MIN);
+        self.groups = [None; GROUPS];
+    }
+
+    fn add(&mut self, was: Taper, now: Taper) {
+        (self.was[self.count], self.now[self.count]) = (was, now);
+        self.count += 1;
     }
 
     /// Makes the quick tests ready, once everybody is in.
     fn group(&mut self) {
-        let last = self.count - 1;
+        let Some(last) = self.count.checked_sub(1) else { return };
         for (at, group) in self.groups.iter_mut().enumerate().take(self.count.div_ceil(4)) {
             // Copies of the last fill the group, and nobody asks after them.
             let four = [0, 1, 2, 3].map(|lane| (at * 4 + lane).min(last));
@@ -398,12 +483,37 @@ impl Crossing {
         EVERY_LANE & !(apart | misses(start, group.now.offset(to), reach * reach).bitmask())
     }
 
-    /// [`Sweeps::keep_out`]. `limited` says the limits may have let one overrun a tail; `fixed` has everybody stand where
-    /// the sub-step leaves them, as the cloth sees them.
-    fn keep_out(&self, limited: bool, fixed: bool, bone: &Bone, from: Vec3, mut next: Vec3) -> Vec3 {
+    /// Who may meet a tail that the springs left at `sprung` while it goes no further than [`STRAYS`] from there, a bit each.
+    /// The cloth asks once a sub-step and not with each of its iterations.
+    fn about(&self, sprung: Vec3, hit_radius: f32) -> u16 {
+        let wide = hit_radius + 2.0 * STRAYS;
+        let bits =
+            |(at, group): (usize, &Group)| (Self::near(group, sprung, sprung, wide, true) as u16) << (at * 4);
+        self.groups.iter().flatten().enumerate().map(bits).fold(0, |all, bits| all | bits)
+    }
+
+    /// Where a tail going from `from` to `next` belongs against everybody of `about` ([`Self::about`]), or everybody if it
+    /// strays from `from`. `limited` says the limits may have let one overrun a tail; `fixed` has everybody stand where the
+    /// sub-step leaves them, as the cloth sees them.
+    fn keep_out(
+        &self,
+        limited: bool,
+        fixed: bool,
+        bone: &Bone,
+        from: Vec3,
+        mut next: Vec3,
+        about: Option<u16>,
+    ) -> Vec3 {
         let Bone { head, length, hit_radius, fallback } = *bone;
+        let asked = |next: Vec3, first: usize| match about {
+            Some(about) if from.distance_squared(next) < STRAYS * STRAYS => {
+                u32::from(about >> first) & EVERY_LANE
+            }
+            _ => EVERY_LANE,
+        };
         let (low, high) = (from.min(next) - hit_radius, from.max(next) + hit_radius);
-        if low.cmpgt(self.high).any() || high.cmplt(self.low).any() {
+        if about == Some(0) && asked(next, 0) == 0 || low.cmpgt(self.high).any() || high.cmplt(self.low).any()
+        {
             return next;
         }
         let was = if fixed { &self.now } else { &self.was };
@@ -411,6 +521,10 @@ impl Crossing {
             // Clear of one it can have been moved into another, so those after it are asked again.
             let mut left = EVERY_LANE;
             loop {
+                left &= asked(next, first);
+                if left == 0 {
+                    break;
+                }
                 left &= Self::near(group, from, next, hit_radius, fixed);
                 if left == 0 {
                     break;
@@ -430,7 +544,14 @@ impl Crossing {
                     let overrun = head.distance(center) / (radius + hit_radius).max(1e-6);
                     let give = overrun_give(began) * overrun_give(overrun);
                     let began = began.min(1.0);
-                    (next.lerp(out, give), began + (1.0 - began) * give)
+                    // One that began in it goes out by no more than that in a tick, or a slow arm throws it. Not in the
+                    // cloth, whose links it would only leave at odds with that.
+                    let lets = if fixed { f32::MAX } else { self.grows };
+                    let (center, radius) = now.nearest(next);
+                    let reach = radius + hit_radius;
+                    let share = (began + (1.0 - began) * give).min(began + lets / reach);
+                    let most = next.distance(center).max(share * reach);
+                    (center + (next.lerp(out, give) - center).clamp_length_max(most), share)
                 } else {
                     (out, 1.0)
                 };
@@ -476,16 +597,21 @@ impl SpringBones {
     /// radii are numbers the first [`MAX_OUTSIDE`] count, and the first of a key. Springs at rest wake only for one that
     /// stirs within reach of a tail.
     ///
-    /// Nobody near changes nothing, to the bit.
+    /// Nobody near changes nothing, to the bit. The first time somebody is there this makes room for them, if
+    /// [`Self::make_room_for_others`] hasn't; otherwise it allocates nothing.
     pub fn set_others(&mut self, others: &[Outside]) {
-        let old = &self.others;
-        if others.is_empty() && old.told_count == 0 {
+        if others.is_empty() && self.others().is_empty() {
             return;
         }
+        self.make_room_for_others();
+        let Some(old) = &mut self.others else { return };
         let mut told = [Outside::default(); MAX_OUTSIDE];
         let mut moved = [0.0; MAX_OUTSIDE];
         let mut count = 0;
-        for outside in others.iter().filter(|outside| outside.is_sound()).take(MAX_OUTSIDE) {
+        for outside in others.iter().filter(|outside| outside.is_sound()) {
+            if count == MAX_OUTSIDE {
+                break;
+            }
             let Err(at) = told[..count].binary_search_by_key(&outside.key, |one| one.key) else { continue };
             told.copy_within(at..count, at + 1);
             moved.copy_within(at..count, at + 1);
@@ -496,33 +622,106 @@ impl SpringBones {
             });
             count += 1;
         }
-        self.others.told = told;
-        self.others.told_count = count;
-        self.others.moved = moved;
+        (old.told, old.told_count, old.moved) = (told, count, moved);
+    }
+
+    /// Makes the room that [`Self::set_others`] needs, some kilobytes, so that no frame has to. It's kept.
+    pub fn make_room_for_others(&mut self) {
+        if self.others.is_none() {
+            self.others = Some(Box::new(Others::new(self.steps.len())));
+        }
     }
 
     /// Who it keeps its tails out of, by key.
     #[must_use]
     pub fn others(&self) -> &[Outside] {
-        self.others.told()
+        self.others.as_deref().map_or(&[], Others::told)
     }
 
-    /// Everybody where this frame has them, each with where they were at the last step if they were there.
-    pub(super) fn place_others(&mut self) {
-        if self.others.is_nobody() {
-            return;
+    /// Goes on from what `other` was told of everybody else, who begin where they are.
+    pub(super) fn take_others_from(&mut self, other: &Self) {
+        if other.others.is_some() {
+            self.make_room_for_others();
         }
-        let world = Frame::of(&self.world);
-        let mut known = [Other::default(); MAX_OUTSIDE];
-        for (known, told) in known.iter_mut().zip(self.others.told()) {
-            let now = Round::of(told, &world);
-            *known = match self.others.known_as(told.key) {
-                Some(before) => Other { now, ..*before },
-                None => Other { key: told.key, was: now, now, reached: now, sunk: self.depth_in(&now) },
+        if let Some(own) = &mut self.others {
+            let told = other.others();
+            own.told[..told.len()].copy_from_slice(told);
+            own.told_count = told.len();
+            own.moved = [0.0; MAX_OUTSIDE];
+            own.forget();
+        }
+    }
+
+    /// Goes on to a sub-step `between` of the way from the last frame to this one. Whether anybody is there for a tail to
+    /// keep out of.
+    pub(super) fn step_others(&mut self, between: f32) -> bool {
+        let (stride, substeps) = (self.stride, self.substeps);
+        self.others.as_mut().is_some_and(|others| others.step(between, stride, substeps))
+    }
+
+    /// Everybody where this frame has them, each with where they were at the last step if they were there, and whether any
+    /// of it is where a tail may be. `locals` are the pose's.
+    pub(super) fn place_others(&mut self, locals: &[Transform]) {
+        let Some(mut others) = self.others.take() else { return };
+        if !others.is_nobody() {
+            let world = Frame::of(&self.world);
+            others.bounds = self.may_be(&mut others.reaches, locals);
+            let (low, high) = others.bounds;
+            let mut known = [Other::default(); MAX_OUTSIDE];
+            for (known, told) in known.iter_mut().zip(others.told()) {
+                let now = Round::of(told, &world);
+                *known = match others.known_as(told.key) {
+                    Some(before) => Other { now, ..*before },
+                    None => {
+                        let sunk = self.depth_in(&now);
+                        Other { key: told.key, was: now, now, reached: now, sunk, near: false }
+                    }
+                };
+                let (least, most) = around(&[known.was, known.reached, known.now]);
+                known.near = !(least.cmpgt(high).any() || most.cmplt(low).any());
+            }
+            others.known = known;
+            others.known_count = others.told_count;
+        }
+        self.others = Some(others);
+    }
+
+    /// A box round wherever a tail may be from the last step to the end of this frame, its hit radius included. A bone goes
+    /// round its head, wherever its springs, limits, colliders or cloth have it, so a tail's as far from its chain's anchor
+    /// as the bones on the way are long.
+    fn may_be(&self, reaches: &mut [Reach], locals: &[Transform]) -> (Vec3, Vec3) {
+        let anchors = self.anchors.len();
+        let tails = self.reaches().fold((Vec3::MAX, Vec3::MIN), |(low, high), (tail, hit_radius)| {
+            (low.min(tail - hit_radius), high.max(tail + hit_radius))
+        });
+        let mut all = tails;
+        for (index, step) in self.steps.iter().enumerate() {
+            let parent = usize::from(step.parent);
+            let from = if parent < anchors {
+                let (was, now) = (&self.anchors_was[parent], &self.anchors_now[parent]);
+                Reach {
+                    low: was.position.min(now.position),
+                    high: was.position.max(now.position),
+                    scale: was.scale.abs().max(now.scale.abs()),
+                }
+            } else {
+                reaches[parent - anchors]
             };
+            let local = &locals[usize::from(step.joint)];
+            let along = local.translation.length() * from.scale;
+            let head = Reach {
+                low: from.low - along,
+                high: from.high + along,
+                scale: from.scale * local.scale.x.abs(),
+            };
+            reaches[index] = head;
+            if step.swing != NONE {
+                let swing = &self.swings[usize::from(step.swing)];
+                let far = (swing.length + swing.hit_radius) * head.scale + NEAR;
+                all = (all.0.min(head.low - far), all.1.max(head.high + far));
+            }
         }
-        self.others.known = known;
-        self.others.known_count = self.others.told_count;
+        all
     }
 
     /// How deep the deepest tail is in `round`, its hit radius included, or 0.
@@ -548,25 +747,22 @@ impl SpringBones {
     /// Whether, by `ticks`, anybody has stirred near enough to move a tail that stands still. For a character that hasn't
     /// moved since its last step.
     pub(super) fn others_stir(&self, ticks: f64) -> bool {
-        let others = &self.others;
-        if others.is_nobody() || ticks <= self.drawn_at {
+        let Some(others) = self.others.as_ref().filter(|others| !others.is_nobody()) else { return false };
+        if ticks <= self.drawn_at {
             return false;
         }
         let still = STILL_SPEED * (ticks - self.drawn_at) as f32 / SPRING_TICK_HZ as f32;
         let world = Frame::of(&self.world);
         // Where every tail is, its reach and `NEAR` about it. Worked out once somebody has moved.
-        let mut around = None;
+        let mut tails = None;
         let mut near = |was: &Round, now: &Round| {
-            let (low, high) = *around.get_or_insert_with(|| {
+            let (low, high) = *tails.get_or_insert_with(|| {
                 self.reaches().fold((Vec3::MAX, Vec3::MIN), |(low, high), (tail, hit_radius)| {
                     let reach = Vec3::splat(hit_radius + NEAR);
                     (low.min(tail - reach), high.max(tail + reach))
                 })
             });
-            let thick = Vec3::splat(was.thickest().max(now.thickest()));
-            let ends = [was.ends[0], was.ends[1], now.ends[0], now.ends[1]];
-            let least = ends.iter().fold(Vec3::MAX, |least, end| least.min(*end)) - thick;
-            let most = ends.iter().fold(Vec3::MIN, |most, end| most.max(*end)) + thick;
+            let (least, most) = around(&[*was, *now]);
             if least.cmpgt(high).any() || most.cmplt(low).any() {
                 return false;
             }
@@ -592,22 +788,20 @@ impl SpringBones {
     /// The springs' time goes on with nothing stepped, since nobody stirred near a tail: whoever went somewhere else
     /// went there clear of them all, and is there from now on.
     pub(super) fn leave_others(&mut self) {
-        if self.others.is_nobody() {
-            return;
-        }
+        let Some(others) = self.others.as_mut().filter(|others| !others.is_nobody()) else { return };
         let world = Frame::of(&self.world);
         let mut known = [Other::default(); MAX_OUTSIDE];
-        for (known, told) in known.iter_mut().zip(self.others.told()) {
+        for (known, told) in known.iter_mut().zip(others.told()) {
             let now = Round::of(told, &world);
-            *known = match self.others.known_as(told.key) {
+            *known = match others.known_as(told.key) {
                 // It may be creeping up on one.
                 Some(before) if before.was.apart(&now) <= CREPT => *before,
-                _ => Other { key: told.key, was: now, now, reached: now, sunk: 0.0 },
+                _ => Other { key: told.key, was: now, now, reached: now, sunk: 0.0, near: false },
             };
         }
-        self.others.known = known;
-        self.others.known_count = self.others.told_count;
-        self.others.moved = [0.0; MAX_OUTSIDE];
+        others.known = known;
+        others.known_count = others.told_count;
+        others.moved = [0.0; MAX_OUTSIDE];
     }
 }
 
@@ -617,10 +811,36 @@ impl Sweeps {
     #[inline]
     pub(super) fn keep_out(&self, springs: &SpringBones, bone: &Bone, from: Vec3, next: Vec3) -> Vec3 {
         match &self.others {
-            Some(crossing) => crossing.keep_out(springs.limited, self.fixed, bone, from, next),
+            Some(others) => others.crossing.keep_out(springs.limited, false, bone, from, next, None),
             None => next,
         }
     }
+
+    /// [`Self::keep_out`] for the cloth, which takes a tail from where the springs left it, `sprung`, against everybody as
+    /// they stand. `about` is who's about that tail, for as long as the sub-step runs: found out with the `first` iteration.
+    #[inline]
+    pub(super) fn keep_cloth_out(
+        &self,
+        springs: &SpringBones,
+        bone: &Bone,
+        (sprung, next): (Vec3, Vec3),
+        about: &mut u16,
+        first: bool,
+    ) -> Vec3 {
+        let Some(others) = &self.others else { return next };
+        if first {
+            *about = others.crossing.about(sprung, bone.hit_radius);
+        }
+        others.crossing.keep_out(springs.limited, true, bone, sprung, next, Some(*about))
+    }
+}
+
+/// A box round all of `places`.
+fn around(places: &[Round]) -> (Vec3, Vec3) {
+    places.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), round| {
+        let (thick, [start, end]) = (Vec3::splat(round.thickest()), round.ends);
+        (low.min(start.min(end) - thick), high.max(start.max(end) + thick))
+    })
 }
 
 #[cfg(test)]
@@ -678,8 +898,8 @@ mod tests {
         let mut place = |size: f32| Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * size;
         let (mut passed, mut met, mut kept) = (0, 0, 0);
         for round in 0..20_000 {
-            let mut crossing = Crossing::of(4);
-            for at in 0..4 {
+            let mut crossing = Crossing::EMPTY;
+            for _ in 0..4 {
                 let (start, axis, radii) = (place(0.5), place(0.5), place(0.1).abs());
                 let moved = place([0.02, 0.4][round % 2]);
                 let was = Round { ends: [start, start + axis], radii: [radii.x + 0.02, radii.y + 0.02] };
@@ -689,8 +909,7 @@ mod tests {
                 };
                 // Some still growing, some from nothing.
                 let sunk = [0.0, 0.03, 0.2][round % 3];
-                crossing.was[at] = Taper::of(&was, sunk);
-                crossing.now[at] = Taper::of(&now, (sunk - 0.005).max(0.0));
+                crossing.add(Taper::of(&was, sunk), Taper::of(&now, (sunk - 0.005).max(0.0)));
             }
             crossing.group();
             let from = place(0.5);
@@ -710,6 +929,73 @@ mod tests {
             }
         }
         assert!(passed > 10_000 && met > 1_000 && kept < 2_000, "{passed} passed, {met} met, {kept} kept");
+    }
+
+    /// Who the cloth leaves out for a sub-step meets no tail that stays by where the springs left it, also one who widens
+    /// like a funnel. And wherever the cloth takes one, it ends up where it would with everybody asked.
+    #[test]
+    fn who_is_not_about_meets_no_tail() {
+        let mut next = numbers();
+        let mut place = |size: f32| Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * size;
+        let (mut out, mut met) = (0, 0);
+        for _ in 0..20_000 {
+            let mut crossing = Crossing::EMPTY;
+            for at in 0..7 {
+                let (start, axis, mut radii) = (place(0.5), place(0.3), place(0.3).abs());
+                if at % 2 == 0 {
+                    radii.y = radii.x * 0.1 + axis.length() * 0.999_9;
+                    radii.x *= 0.1;
+                }
+                let taper = Taper::of(&Round { ends: [start, start + axis], radii: [radii.x, radii.y] }, 0.0);
+                crossing.add(taper, taper);
+            }
+            crossing.group();
+            let sprung = place(0.5);
+            let about = crossing.about(sprung, 0.01);
+            let to = sprung + place(2.0).clamp_length_max(STRAYS);
+            for at in 0..7 {
+                let meets = meet(sprung, to, &crossing.now[at], &crossing.now[at], 0.01).is_some();
+                let is_about = about & (1 << at) != 0;
+                assert!(is_about || !meets, "{at} of {crossing:?}, from {sprung} to {to}");
+                out += u32::from(!is_about);
+                met += u32::from(meets);
+            }
+        }
+        assert!(out > 20_000 && met > 1_000, "{out} left out, {met} met");
+        let mut moved = 0;
+        for _ in 0..20_000 {
+            let mut crossing = Crossing::EMPTY;
+            for _ in 0..7 {
+                let (start, axis, radii) = (place(0.5), place(0.3), place(0.1).abs());
+                let taper = Taper::of(&Round { ends: [start, start + axis], radii: [radii.x, radii.y] }, 0.0);
+                crossing.add(taper, taper);
+            }
+            crossing.group();
+            let bone = Bone { head: place(0.3), length: 0.1, hit_radius: 0.01, fallback: Vec3::NEG_Y };
+            let sprung = bone.head + place(1.0).normalize_or(Vec3::Y) * bone.length;
+            let wanted = bone.head + (sprung - bone.head + place(0.1)).normalize_or(Vec3::Y) * bone.length;
+            let about = crossing.about(sprung, bone.hit_radius);
+            let asked = crossing.keep_out(true, true, &bone, sprung, wanted, None);
+            assert_eq!(crossing.keep_out(true, true, &bone, sprung, wanted, Some(about)), asked);
+            moved += u32::from(asked != wanted);
+        }
+        assert!(moved > 500, "{moved} were moved");
+    }
+
+    /// The cloth sees everybody where they stand. Somebody who has gone by a tail that a limit let slip isn't taken for
+    /// coming from the other side.
+    #[test]
+    fn the_cloth_sees_them_where_they_stand() {
+        let at = |x: f32| taper(&outside([[x, -0.2, 0.0], [x, 0.2, 0.0]], [0.05; 2]));
+        let mut crossing = Crossing::EMPTY;
+        crossing.add(at(0.3), at(0.0));
+        crossing.group();
+        let bone = Bone { head: Vec3::Y * 0.1, length: 0.1, hit_radius: 0.01, fallback: Vec3::NEG_Y };
+        let (from, next) = (Vec3::X * 0.06, Vec3::X * 0.055);
+        let about = crossing.about(from, 0.01);
+        let cloth = crossing.keep_out(false, true, &bone, from, next, Some(about));
+        let springs = crossing.keep_out(false, false, &bone, from, next, None);
+        assert!(cloth.x > 0.05 && springs.x < -0.05, "{cloth} and {springs}");
     }
 
     /// What isn't round at all is measured as a bulge at one end.

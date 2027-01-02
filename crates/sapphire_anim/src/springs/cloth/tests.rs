@@ -714,3 +714,34 @@ fn a_thigh_that_goes_through_a_skirt_takes_it_along() {
         }
     }
 }
+
+/// A skirt that somebody's thigh leans into further than it has room for before her own leg comes to rest all the same. It
+/// didn't if the leg had the last word, as the links would pull it back out of there with each iteration.
+#[test]
+fn a_skirt_pinched_between_two_thighs_comes_to_rest() {
+    for substeps in [Substeps::One, Substeps::Two] {
+        for iterations in [1, 2, 4] {
+            for into in [0.03, 0.04, 0.05] {
+                let mut character = Character::new(&Skirt::SMALL, substeps, Some(iterations));
+                let theirs = [thigh(-into)];
+                character.springs.set_others(&theirs);
+                character.frame(still, 0.0);
+                let rests = (1..300).any(|tick| {
+                    character.springs.set_others(&theirs);
+                    let frame = character.frame_at(f64::from(tick), false, true);
+                    !character.springs.update(&mut character.pose, &frame).wrote_pose
+                });
+                assert!(rests, "{substeps:?} at {iterations}, {into} m in");
+                // What she has of it in her own leg for that.
+                let own = character.springs.tails().flat_map(|tail| {
+                    character
+                        .springs
+                        .colliders()
+                        .map(move |own| tail.hit_radius - own.distance(tail.position))
+                });
+                let own = own.fold(f32::MIN, f32::max);
+                assert!(own < 0.012, "{substeps:?} at {iterations}, {into} m in: {own} m in her own leg");
+            }
+        }
+    }
+}

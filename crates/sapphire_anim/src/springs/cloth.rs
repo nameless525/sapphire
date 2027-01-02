@@ -127,6 +127,8 @@ pub(super) struct Cloth {
     from: Vec<Vec3>,
     sprung: Vec<Vec3>,
     points: Vec<Vec3>,
+    /// Who else is about each, over the sub-step that runs.
+    about: Vec<u16>,
     pub(super) iterations: u32,
     /// Whether its links are wanted: on, or coming on; otherwise off, or going off.
     on: bool,
@@ -313,6 +315,7 @@ impl SpringBones {
             swings,
             from: vec![Vec3::ZERO; points],
             sprung: vec![Vec3::ZERO; points],
+            about: vec![0; points],
             points: vec![Vec3::ZERO; points],
             iterations,
             on,
@@ -395,8 +398,8 @@ impl SpringBones {
 
     /// The cloth's part of a sub-step, `between` of the way from the last frame to this one, after the
     /// springs' own step: its links, then the walk from the roots, `iterations` times. Returns the
-    /// square of the furthest a tail it moves went over the sub-step.
-    pub(super) fn solve_cloth(
+    /// square of the furthest a tail it moves went over the sub-step. `OTHERS` is as `substep_among` has it.
+    pub(super) fn solve_cloth<const OTHERS: bool>(
         &mut self,
         cloth: &mut Cloth,
         locals: &[Transform],
@@ -439,7 +442,8 @@ impl SpringBones {
                 cloth.points[a] -= push;
                 cloth.points[b] += push;
             }
-            self.walk_cloth(cloth, locals, sweeps, (iteration + 1 == cloth.iterations).then_some(share));
+            let last = (iteration + 1 == cloth.iterations).then_some(share);
+            self.walk_cloth::<OTHERS>(cloth, locals, sweeps, iteration == 0, last);
         }
         cloth
             .points
@@ -452,11 +456,12 @@ impl SpringBones {
     /// colliders, inside its limits, at its bone's length. The last walk of a sub-step, given the
     /// `share` of the cloth's turn that it takes (1 unless easing), also writes the tails and their turns:
     /// part of the way from where the springs left each to where the cloth would have it.
-    fn walk_cloth(
+    fn walk_cloth<const OTHERS: bool>(
         &mut self,
         cloth: &mut Cloth,
         locals: &[Transform],
         sweeps: &mut super::Sweeps,
+        first: bool,
         last: Option<f32>,
     ) {
         let anchors = self.anchors.len();
@@ -491,9 +496,14 @@ impl SpringBones {
                 };
                 let wanted = position
                     + (cloth.points[point] - position).try_normalize().unwrap_or(toward_pose) * length;
-                // From where the springs left it, against everybody else and the colliders as they stand.
-                let wanted = sweeps.keep_out(self, &bone, cloth.sprung[point], wanted);
-                let next = self.collide(swing.colliders, sweeps, &bone, cloth.sprung[point], wanted);
+                // From where the springs left it, against the colliders as they stand, and then everybody else.
+                let sprung = cloth.sprung[point];
+                let next = self.collide(swing.colliders, sweeps, &bone, sprung, wanted);
+                let next = if OTHERS {
+                    sweeps.keep_cloth_out(self, &bone, (sprung, next), &mut cloth.about[point], first)
+                } else {
+                    next
+                };
                 let aim = (next - position).try_normalize().unwrap_or(toward_pose);
                 let posed = if root { toward_pose } else { self.posed[index] * swing.tail };
                 let mut aim = self.bend_cone.hold(self.swing_cone.hold(aim, posed), toward_pose);

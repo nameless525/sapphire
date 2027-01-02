@@ -8,7 +8,7 @@ const STRAND_Z: f32 = -0.1;
 const ARM_RADII: [f32; 2] = [0.045, 0.035];
 
 /// Somebody's arm across the strand at `height`, its middle at `z`.
-fn arm_at(height: f32, z: f32) -> Outside {
+pub(super) fn arm_at(height: f32, z: f32) -> Outside {
     let middle = Vec3::new(0.0, height, z);
     Outside { key: 7, ends: [middle - Vec3::X * 0.15, middle + Vec3::X * 0.15], radii: ARM_RADII }
 }
@@ -168,9 +168,16 @@ fn a_strand_at_rest_wakes_for_somebody_who_moves_into_it_and_rests_again() {
 }
 
 /// Somebody who breathes, walks past or comes and goes out of a tail's reach wakes nobody, and what they did meanwhile
-/// isn't taken for a way through the strand once they do come near.
+/// isn't taken for a way through the strand once they do come near. So it is for who asks with each frame whether there's
+/// anything to do, and for who has each frame done.
 #[test]
 fn who_stays_out_of_reach_wakes_nobody() {
+    for asks in [false, true] {
+        stays_out_of_reach(asks);
+    }
+}
+
+fn stays_out_of_reach(asks: bool) {
     let mut character = hair_with(shipped(), Substeps::Two);
     let breath = |ticks: f64| {
         let out = (ticks as f32 * 0.1).sin() * 0.01;
@@ -196,7 +203,13 @@ fn who_stays_out_of_reach_wakes_nobody() {
         let arm = arm_at(1.2, 0.0);
         let place = |end: Vec3| end + Vec3::new(sin, 0.0, -cos);
         let others = [Outside { ends: arm.ends.map(place), ..arm }];
-        assert!(!character.idle_among(&others, ticks).wrote_pose, "at {turn}");
+        let wakes = if asks {
+            character.springs.set_others(&others);
+            character.springs.schedule(ticks, &character.world, Vec3::ZERO)
+        } else {
+            character.idle_among(&others, ticks).wrote_pose
+        };
+        assert!(!wakes, "at {turn}");
     }
     assert_eq!(character.springs.tails, tails);
     ticks += 1.0;
@@ -349,14 +362,20 @@ fn an_arm_that_appears_in_a_strand_pushes_it_out_gently() {
                     assert!(character.depth_in(&others) > into * 0.9);
                     character.springs.set_pace(SpringPace::Step);
                     let mut last = character.own_tails()[1];
+                    let mut clear = None;
                     for turn in 0..60 / every {
                         character.among(&others, still, f64::from(59 + (turn + 1) * every));
+                        if character.depth_in(&others) < 1e-3 {
+                            clear = clear.or(Some((turn + 1) * every));
+                        }
                         let now = character.own_tails()[1];
                         let went = now.distance(last) / every as f32;
                         assert!(went < 5.2e-3, "{substeps:?} every {every}: {went} m a tick at {turn}");
                         last = now;
                     }
                     assert!(character.depth_in(&others) < 1e-3, "{substeps:?} every {every}");
+                    // As soon for who takes turns.
+                    assert!(clear.is_some_and(|ticks| ticks <= 10), "{substeps:?} every {every}: {clear:?}");
                 }
             }
         }
@@ -364,7 +383,104 @@ fn an_arm_that_appears_in_a_strand_pushes_it_out_gently() {
     let mut character = hair_with(shipped(), Substeps::Two);
     character.frame(still, 0.0);
     character.among(&[arm_at(1.2, STRAND_Z - 0.06)], still, 1.0);
-    assert_eq!(character.springs.others.thinner(), 0.0);
+    assert_eq!(character.springs.others.expect("somebody").thinner(), 0.0);
+}
+
+/// An arm that goes on through the strand, further than its bones bend, lets it slip by: pushed out of it in full, a tail
+/// whose way out flips as the arm's middle goes by would be thrown 5 cm and more in a tick.
+#[test]
+fn an_arm_that_goes_on_through_lets_the_strand_slip_by() {
+    for substeps in [Substeps::One, Substeps::Two] {
+        for height in [1.1, 1.2, 1.28, 1.32] {
+            for (speed, most) in [(0.001, 0.02), (0.002, 0.02), (0.005, 0.02), (0.01, 0.03)] {
+                let mut character = hair_with(shipped(), substeps);
+                let mut last: Option<Vec<Vec3>> = None;
+                for tick in 0..(0.3 / speed) as u32 {
+                    let arm = arm_at(height, STRAND_Z - 0.1 + speed * tick as f32);
+                    character.among(&[arm], still, f64::from(tick));
+                    let now = character.own_tails();
+                    let went = last.map_or(0.0, |last| furthest_apart(&now, &last));
+                    assert!(went < most, "{substeps:?} at {height}, {speed} m a tick: {went} m at {tick}");
+                    last = Some(now);
+                }
+                let still_in = character.depth_in(&[arm_at(height, STRAND_Z + 0.2)]);
+                assert!(still_in < 0.0, "it's through");
+            }
+        }
+    }
+}
+
+/// A character drawn small or large keeps its strand out of an arm as large to it, and its rest goes by how fast the arm is
+/// in the world.
+#[test]
+fn a_small_or_large_character_keeps_out_as_well() {
+    for (scale, pace, wakes) in [(0.5, 1.5, false), (2.0, 0.7, true)] {
+        let mut character = hair_with(shipped(), Substeps::Two);
+        character.world = Affine3A::from_scale(Vec3::splat(scale));
+        let told = |character: &mut Character, arm: Outside, ticks: f64| {
+            character.springs.set_others(&[arm]);
+            let frame = character.frame_at(ticks, ticks == 0.0, true);
+            let work = character.springs.update(&mut character.pose, &frame);
+            let depth = character.depth_in(&[arm]);
+            assert!(depth < 1e-3, "at {scale}: {depth} m in it at {ticks}");
+            work.wrote_pose
+        };
+        let mut ticks = 0.0;
+        while ticks < 60.0 || !character.springs.is_resting() {
+            told(&mut character, leans_in(ticks), ticks);
+            ticks += 1.0;
+            assert!(ticks < 400.0);
+        }
+        let pushed = character.own_tails()[1].z - STRAND_Z;
+        assert!(pushed > 0.02, "at {scale}: {pushed} m");
+        // A little slower or quicker than what counts as still, in its own space the other way round.
+        let step = STILL_SPEED * pace / SPRING_TICK_HZ as f32;
+        let arm = leans_in(ticks);
+        let arm = Outside { ends: arm.ends.map(|end| end + Vec3::Z * step), ..arm };
+        assert_eq!(told(&mut character, arm, ticks), wakes, "at {scale}");
+    }
+}
+
+/// Who can't come near any tail in a frame is left out of its sub-steps, and nobody else is: every tail is in the box that
+/// decides it, where a step finds it and where it leaves it, however far the body went meanwhile.
+#[test]
+fn only_who_no_tail_can_reach_is_left_out() {
+    // Thrown about from one step to the next.
+    fn tumbles(ticks: f64) -> Posed {
+        let turn = |by: f32| (ticks as f32 * by).sin() * 3.0;
+        Posed {
+            chest: Quat::from_rotation_x(turn(1.3)) * Quat::from_rotation_z(turn(0.9)),
+            head: Quat::from_rotation_z(turn(2.1)),
+            ..Posed::default()
+        }
+    }
+    for substeps in [Substeps::One, Substeps::Two] {
+        for every in [0.4, 1.0, 4.0] {
+            let mut character = hair_with(SpringTuning::VRM, substeps);
+            character.springs.set_pace(SpringPace::Step);
+            for frame in 0..200 {
+                let before = character.own_tails();
+                character.among(&[arm_at(1.2, 5.0)], tumbles, f64::from(frame) * every);
+                let others = character.springs.others.as_ref().expect("somebody");
+                let (near, (low, high)) = others.near();
+                assert_eq!(near, 0);
+                for tail in character.own_tails().into_iter().chain(before) {
+                    let is_in =
+                        (tail - 0.01).cmpge(low - 1e-4).all() && (tail + 0.01).cmple(high + 1e-4).all();
+                    assert!(
+                        frame == 0 || is_in,
+                        "{substeps:?} every {every}, {frame}: {tail} in {low} to {high}"
+                    );
+                }
+                assert!((high - low).max_element() < 2.0, "{} is more than it takes", high - low);
+            }
+        }
+    }
+    let mut character = hair_with(shipped(), Substeps::Two);
+    for tick in 0..10 {
+        character.among(&[arm_at(1.2, STRAND_Z - 0.1)], still, f64::from(tick));
+        assert_eq!(character.springs.others.as_ref().expect("somebody").near().0, 1);
+    }
 }
 
 /// The order they're told in changes nothing, nor does one that can't be placed, one too many, or one told twice.
@@ -378,10 +494,12 @@ fn the_order_they_are_told_in_changes_nothing() {
         .collect();
     let mut turned: Vec<Outside> = crowd.iter().rev().copied().collect();
     turned.rotate_left(5);
+    // The first of a key counts, and the other takes nobody's room.
+    turned.push(Outside { key: 97, ..arm_at(1.2, STRAND_Z) });
+    let first = turned[0];
+    turned.insert(1, Outside { ends: first.ends.map(|end| end + Vec3::Z * 0.05), ..first });
     turned.insert(3, Outside { key: 99, ends: [Vec3::NAN, Vec3::ZERO], radii: [0.1; 2] });
     turned.insert(4, Outside { key: 98, ends: [Vec3::Y; 2], radii: [0.1, -0.1] });
-    turned.push(Outside { key: 2, ..arm_at(1.2, STRAND_Z) });
-    turned.push(Outside { key: 97, ..arm_at(1.2, STRAND_Z) });
     let [mut one, mut other] = [(); 2].map(|()| hair_with(shipped(), Substeps::Two));
     for tick in 0..90 {
         one.among(&crowd, sway, f64::from(tick));

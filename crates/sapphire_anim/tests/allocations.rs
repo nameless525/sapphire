@@ -189,6 +189,7 @@ fn updating_springs_allocates_nothing_once_they_are_made() {
     let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
+    springs.make_room_for_others();
     // Leaning into the air (M6 Y3), set again inside the scope, and gusting over half the frames.
     let leaning = [WindResponse { chains: vec!["chain".into()], response: 0.3 }];
 
@@ -292,6 +293,7 @@ fn updating_cloth_allocates_nothing_once_it_is_made() {
     let make = || {
         let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
         springs.set_cloth(rig, std::slice::from_ref(&sheet)).expect("its chains");
+        springs.make_room_for_others();
         springs
     };
     let mut springs = make();
@@ -401,6 +403,7 @@ fn three_characters_taking_turns_allocate_nothing() {
             if place == 2 {
                 springs.set_cloth(rig, std::slice::from_ref(&sheet)).expect("its chains");
             }
+            springs.make_room_for_others();
             (pose, springs)
         })
         .collect();

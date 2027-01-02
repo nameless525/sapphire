@@ -12,7 +12,7 @@
 //!   take turns in the memory for that ([`Work`]), of which a tier has few. Each is a job with the groups that fall to it.
 //!   So members wait for the groups of their own job alone, and nobody else waits for any.
 //!   Before its solve a group is told of the walls, the furniture and the heavy props around it, if they aren't what they were
-//!   (`around`).
+//!   (`around`), and after it each member's hair and clothes are told of everybody else's body (`partners`).
 //!
 //! **A group's pace is one member's:** whoever shows, moves and is in the nearest band, of equals the first. If each kept
 //! their own, two of one band would be posed in turns, and the group solved twice as often as either is seen to move.
@@ -48,6 +48,7 @@ use crate::scene::Figure;
 
 mod around;
 mod member;
+mod partners;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -463,13 +464,14 @@ fn solve(group: &mut Group, around: &mut Around, work: &mut Work, parts: &mut [P
     // By now everything that moves lies where this frame draws it.
     around.tell(group, ground);
     group.solve(work);
-    // Everybody's joints before anybody's finish, so that one may read the others where they're drawn. None does yet.
+    // Everybody's joints before anybody's finish, so that each one's hair is told of the others where they're drawn.
     // At rest nobody was given anything new, and what's in their joints holds.
     for part in parts.iter_mut().filter(|_| group.is_drawn_anew()) {
         if let Some(segments) = part.seat.key.and_then(|key| group.drawn(key)) {
             part.driver.take_drawn(segments);
         }
     }
+    partners::tell(group, parts);
     for part in &mut *parts {
         let place = (&part.root, part.is_off_screen);
         part.did = part.driver.finish_member(&mut part.drawn, place, ground);

@@ -371,6 +371,7 @@ mod tests {
                 solid: true,
                 start: None,
                 pace: None,
+                drawn: None,
             };
             let mut figure = Figure::<f32>::new(&member, &target);
             let mut moves = Moves::default();

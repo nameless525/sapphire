@@ -10,34 +10,54 @@
 //! is. What keeps it out of the wall and off the body is as firm as ever. An arm that isn't there yet leaves its solve
 //! unsettled, so the group solves on.
 //!
-//! **Nothing is kept** from one solve to the next: whether an arm lay against an obstacle is in what its
-//! [`Start`](crate::Start) has of the last solve's pushes anyway.
+//! **What's a jump** is what's seen as one. A solve begins with the last offsets on the new clip, so an arm has three places:
+//! where it was drawn last, where the solve begins, and where it is now. How far it went is the lesser of the ways to the last
+//! from the other two:
 //!
-//! **Whom it leaves alone,** to the bit: every arm that goes no farther than [`ARM_JUMPS`] in any step of its solve, one that
+//! - **The way that's seen,** as a clip may wave an arm toward a wall that holds it still. It's far from where its solve
+//!   began, and was never nearer. Held back for that it was dragged along with its clip, off the wall, and snapped back to it.
+//! - **The way beyond the clip,** as an arm goes nowhere by itself that only follows its clip.
+//!
+//! And it may go as far as its clip does in the same time, if that's farther than the limits. An arm that keeps up with a fast
+//! clip along a wall would lag behind otherwise, and catch up as the clip turns, by going back.
+//!
+//! **Nothing is kept** from one solve to the next: whether an arm lay against an obstacle is in what its
+//! [`Start`](crate::Start) has of the last solve's pushes anyway, and whoever has a pose drawn has it still
+//! ([`Member::drawn`](crate::Member::drawn)).
+//!
+//! **Whom it leaves alone,** to the bit: every arm that goes no farther than that in any step of its solve, one that
 //! lies against no obstacle, and one that holds somebody or is held, which goes where that takes it. And everybody of whom no
 //! hold asks anything yet: as a group begins, all of its people come apart at once, and an arm that lagged behind stayed
-//! deeper in somebody else.
+//! deeper in somebody else. An arm that ends its tick slower than the limits may still have gone over them in a step on the
+//! way: of 100 quiet handshakes beside a wall one has other bits, and its hand goes 14.5 mm at most for 14.9.
 //!
 //! # What stays
 //!
 //! Counted in 189 handshakes of three pairs of shipped bodies, 10 s each, with arms that swing by 4° to 26° and a wall 0.18 to
-//! 0.40 m from their pelvises (`figures` in `sapphire_interaction`'s `beside_a_wall` prints them):
+//! 0.40 m from their pelvises (`figures` in `sapphire_interaction`'s `beside_a_wall` prints them). A jump is counted there as
+//! a run of ticks in which a free hand goes over 15 mm beyond its clip:
 //!
-//! - **Jumps from 0.25 m on.** 28 of 151 are left, 27 of them with arms that swing by 17° and more.
-//! - **Jumps under 0.25 m.** 261 of 492 are left. There the whole body gives way, as a foot meets the wall and leaves it, and an arm
+//! - **Jumps from 0.25 m on.** 68 of 151 are left, 67 of them with arms that swing by 17° and more. Most are short: a hand goes
+//!   over 30 mm beyond its clip in a tick in 2 of the 126 scenes, and in 31 without this. With 26° the clip's own hand goes at up
+//!   to some 20 mm, so an arm may too, and all 49 of those jumps are left. From 0.28 m on they're about half as far.
+//! - **Jumps under 0.25 m.** 328 of 492 are left. There the whole body gives way, as a foot meets the wall and leaves it, and an arm
 //!   goes along.
-//! - **A foot's kick at the wall.** For a tick an ankle is up to 4° past its limit there, with or without this. In two of the
-//!   189 the worst of it is farther than without, for a tick more: 2.86° for 2.20° with arms that swing by 17° and the wall at
-//!   0.18 m, and 3.41° for 2.76° with 9° and 0.20 m.
-//! - **Arms deeper in the wall.** An arm that goes round slowly is between the two for longer. In five of the 189 its worst
-//!   tick is deeper than without, by 0.4 to 3.4 mm, and 3.6 mm deep at most. One of them is at 0.25 m, the others are nearer.
-//! - **Embraces.** Their arms hold, so nothing of this is for them. Two of the three pairs jump in one with no wall near, too.
+//! - **Hands that turn back.** An arm that's still on its way round as its clip turns gets there late, and goes back with it. So
+//!   in some scenes a hand turns once or twice where it didn't, at its clip's pace.
+//! - **A foot's kick at the wall.** For a tick an ankle is up to 4° past its limit there, with or without this. In one of the
+//!   189 the worst of it is farther than without, for a tick more: 3.30° for 2.76°, with 9° and the wall at 0.20 m.
+//! - **Arms deeper in the wall.** An arm that goes round slowly is between the two for longer. In five of the 189, all nearer
+//!   than 0.25 m, its worst tick is deeper than without, by 0.4 to 3.8 mm, and 6.1 mm deep at most. In three of them the hands
+//!   that hold are farther apart for a few ticks, by 1.4 to 2.6 mm. Two who walk hand in hand between walls 0.22 m away, their
+//!   free arms swinging by 40° and 1.3 times a second, had one up to 14 mm deep where it was 5.
+//! - **Embraces.** Nothing of this is for arms that hold, and in one all four do. Two of the three pairs jump in one with no wall
+//!   near, too. An arm that has let go, or never held, is free as any other.
 
-use sapphire_body::{ProxyId, SegmentId};
+use sapphire_body::{Frame, ProxyId, SegmentId};
 use sapphire_contact::ContactKind;
 
 use crate::capsule::{Line, RIDDEN};
-use crate::figure::{Eases, Figure, Joint, Moves, PARENT};
+use crate::figure::{Eases, Figure, Joint, Moves, PARENT, SEGMENTS};
 use crate::maths::Vector;
 use crate::pace::Began;
 use crate::pairs::{self, Name};
@@ -56,19 +76,34 @@ const CAPSULES: [[ProxyId; 3]; 2] = [
     [ProxyId::RightUpperArm, ProxyId::RightForearm, ProxyId::RightHand],
 ];
 
+/// The lower ends of each arm's [`CAPSULES`], as the chest sees them.
+type Ends<R> = [[Vector<R>; 3]; 2];
+
 /// The arms of a member that this has to do with, a bit each, the left one first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Swings {
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Swings<R> {
     /// Those that are free and lay against an obstacle as the solve began.
     against: u8,
     /// Those of them that it would have jump. They're held back from then on till it ends.
     jump: u8,
+    /// Where they were as the solve began, which is where the last one left them beside the clip as it's now, and where they
+    /// were drawn last.
+    began: Ends<R>,
+    drawn: Ends<R>,
+    /// How far each went between the two: what its clip did since.
+    clip: [R; 2],
 }
 
-impl Swings {
-    /// The free arms of `member` that lay against an obstacle in the last solve: `pushed` is what pushed in it. None of
-    /// somebody of whom no hold asks anything.
-    pub fn of(member: usize, pushed: impl Iterator<Item = [Name; 2]>, goals: &[Goal]) -> Self {
+impl<R: Real> Swings<R> {
+    /// The free arms of `member` that lay against an obstacle in the last solve: `pushed` is what pushed in it, `figure` is
+    /// where this one begins, and `drawn` the pose they were drawn in last. None of somebody of whom no hold asks anything.
+    pub fn of(
+        member: usize,
+        pushed: impl Iterator<Item = [Name; 2]>,
+        goals: &[Goal],
+        figure: &Figure<R>,
+        drawn: &[Frame; SEGMENTS],
+    ) -> Self {
         let holds = |goal: &&Goal| !matches!(goal.kind, ContactKind::KeepOut | ContactKind::Support);
         let ends = goals.iter().filter(holds).flat_map(|goal| goal.ends);
         let mut held = ends.filter_map(|site| match site {
@@ -89,37 +124,38 @@ impl Swings {
                 against |= u8::from(is_on_it) << side;
             }
         }
-        Self { against: against & !busy, jump: 0 }
+        let (began, drawn) = ([0, 1].map(|side| ends_of(figure, side)), drawn_ends(figure, drawn));
+        let clip = [0, 1].map(|side| way(&began[side], &drawn[side]));
+        Self { against: against & !busy, jump: 0, began, drawn, clip }
     }
 
-    /// Those of `arms` that have gone farther than `most` since the solve began, with how far past it, as a share of the way.
-    fn past<R: Real>(
-        arms: u8,
-        figure: &Figure<R>,
-        began: &Began<R>,
-        most: R,
-    ) -> impl Iterator<Item = (usize, R)> {
+    /// Those of `arms` that have gone farther than `most` and than their clip, with how far past it, as a share of the way.
+    /// What counts is the lesser of the way beyond the clip and the one that's seen: an arm that a wall holds still while its
+    /// clip goes on has gone nowhere, and neither has one that goes where its clip takes it.
+    fn past(&self, arms: u8, figure: &Figure<R>, most: R) -> impl Iterator<Item = (usize, R)> {
         (0..ARMS.len()).filter(move |side| arms >> side & 1 != 0).filter_map(move |side| {
-            let far = gone(figure, began, side);
+            let now = ends_of(figure, side);
+            let far = way(&now, &self.began[side]).min(way(&now, &self.drawn[side]));
+            let most = most.max(self.clip[side]);
             (far > most).then(|| (side, R::ONE - most / far))
         })
     }
 
     /// Those that jump, with any that do as `figure` is now.
-    fn jumping<R: Real>(self, figure: &Figure<R>, began: &Began<R>, pace: R) -> u8 {
-        let new = Self::past(self.against & !self.jump, figure, began, pace * R::of(ARM_JUMPS));
+    fn jumping(&self, figure: &Figure<R>, pace: R) -> u8 {
+        let new = self.past(self.against & !self.jump, figure, pace * R::of(ARM_JUMPS));
         new.fold(self.jump, |arms, (side, _)| arms | 1 << side)
     }
 
     /// Whether any is held back and on its way still, so that the pose isn't the one that it stays in.
-    pub fn go_on<R: Real>(self, figure: &Figure<R>, began: &Began<R>, pace: R) -> bool {
-        let arms = self.jumping(figure, began, pace);
-        Self::past(arms, figure, began, pace * R::of(ARM_ROUND)).next().is_some()
+    pub fn go_on(&self, figure: &Figure<R>, pace: R) -> bool {
+        let arms = self.jumping(figure, pace);
+        self.past(arms, figure, pace * R::of(ARM_ROUND)).next().is_some()
     }
 
     /// Has the joints of those that go too far pulled back to where they were as the solve began, besides to their clip:
     /// `eases` are how easily the joints turn and `back` is the way they'd go, both as `offset` and the clip have them.
-    pub fn hold_back<R: Real>(
+    pub fn hold_back(
         &mut self,
         figure: &Figure<R>,
         began: &Began<R>,
@@ -128,8 +164,8 @@ impl Swings {
         eases: &mut Eases<R>,
         back: &mut Moves<R>,
     ) {
-        self.jump = self.jumping(figure, began, pace);
-        for (side, past) in Self::past(self.jump, figure, began, pace * R::of(ARM_ROUND)) {
+        self.jump = self.jumping(figure, pace);
+        for (side, past) in self.past(self.jump, figure, pace * R::of(ARM_ROUND)) {
             let firm = R::of(ARM_FIRM);
             for s in ARMS[side][..3].iter().map(|segment| segment.index()) {
                 if figure.turning >> s & 1 == 0 {
@@ -155,17 +191,38 @@ impl Swings {
     }
 }
 
-/// How far the arm has gone since the solve began, as its chest sees it: the lower end of the capsule that went farthest.
-fn gone<R: Real>(figure: &Figure<R>, began: &Began<R>, side: usize) -> R {
+/// The [`Ends`] of one arm as `figure` stands.
+fn ends_of<R: Real>(figure: &Figure<R>, side: usize) -> [Vector<R>; 3] {
     let chest = SegmentId::Chest.index();
-    let ends = CAPSULES[side].map(|capsule| {
-        let (capsule, segment) = (capsule.index(), RIDDEN[capsule.index()]);
-        let own = Line::own(&figure.capsules[capsule]).at(R::ONE);
-        let now = Line::of(figure, capsule).at(R::ONE) - figure.at[chest];
-        let then = began.at[segment] + began.axes[segment].out(own) - began.at[chest];
-        (figure.axes[chest].own(now) - began.axes[chest].own(then)).squared()
-    });
-    ends.into_iter().fold(R::ZERO, |most, far| most.max(far)).sqrt()
+    CAPSULES[side].map(|capsule| {
+        let end = Line::of(figure, capsule.index()).at(R::ONE);
+        figure.axes[chest].own(end - figure.at[chest])
+    })
+}
+
+/// The same of `figure`'s body in the pose `drawn`, a frame a segment under its parent.
+fn drawn_ends<R: Real>(figure: &Figure<R>, drawn: &[Frame; SEGMENTS]) -> Ends<R> {
+    [0, 1].map(|side| {
+        let mut ends = [Vector::default(); 3];
+        let mut at = Frame::IDENTITY;
+        // The first hangs from the chest.
+        for segment in ARMS[side] {
+            at = at.then(drawn[segment.index()]);
+            for (end, capsule) in ends.iter_mut().zip(CAPSULES[side]) {
+                if RIDDEN[capsule.index()] == segment.index() {
+                    let own = Line::own(&figure.capsules[capsule.index()]).at(R::ONE).get();
+                    *end = Vector::of(at.point(own));
+                }
+            }
+        }
+        ends
+    })
+}
+
+/// How far the arm's end is that went farthest from `then` to `now`.
+fn way<R: Real>(now: &[Vector<R>; 3], then: &[Vector<R>; 3]) -> R {
+    let ways = now.iter().zip(then).map(|(&now, &then)| (now - then).squared());
+    ways.fold(R::ZERO, R::max).sqrt()
 }
 
 #[cfg(test)]
@@ -177,7 +234,7 @@ mod tests {
     use sapphire_math::det::sin;
 
     use super::*;
-    use crate::common::{Scene, Side, block, goal, handshake, moved, on, turn};
+    use crate::common::{Pose, Scene, Side, block, goal, handshake, moved, on, turn};
     use crate::kept_bodies;
     use crate::problem::{Free, Member, Place, Problem};
     use crate::report::Room;
@@ -204,10 +261,10 @@ mod tests {
         let mut work = Work::<f32>::new(Room::EIGHT);
         work.lets_arms_jump = lets_arms_jump;
         let mut seen = Seen { most: 0.0, poses: Vec::new(), against: 0 };
-        let (mut starts, mut was) = (Vec::new(), None::<Vec3>);
+        let (mut starts, mut drawn, mut was) = (Vec::new(), Vec::new(), None::<Vec3>);
         for frame in 0..(rate * 5.0) as usize {
             let seconds = frame as f32 / rate;
-            let mut scene = Scene { starts, pace: Some(PACE * 60.0 / rate), ..still.clone() };
+            let mut scene = Scene { starts, drawn, pace: Some(PACE * 60.0 / rate), ..still.clone() };
             let wall = wall.map(|wall| block(Vec3::new(-wall - 0.5, 1.0, 0.3), Vec3::new(0.5, 1.5, 3.0)));
             scene.obstacles.extend(wall);
             for (n, target) in scene.targets.iter_mut().enumerate() {
@@ -216,6 +273,7 @@ mod tests {
             }
             scene.problem(8, |problem| work.solve(problem)).expect("it's solved");
             starts = (0..2).map(|member| Some(work.start(member))).collect();
+            drawn = work.figures.iter().map(Figure::frames).collect();
             seen.against += usize::from(work.swings[1].against != 0);
             let places = work.figures.iter().flat_map(|figure| figure.at);
             seen.poses.extend(places.map(|at| at.get().to_array().map(f32::to_bits)));
@@ -289,7 +347,8 @@ mod tests {
 
         let mut work = Work::<f32>::new(Room::EIGHT);
         work.lets_arms_jump = lets_arms_jump;
-        let (mut poses, mut against, mut starts) = (Vec::new(), 0, [None, None]);
+        let (mut poses, mut against) = (Vec::new(), 0);
+        let (mut starts, mut drawn) = ([None, None], [None::<Pose>; 2]);
         for frame in 0..240 {
             let seconds = frame as f32 / 60.0;
             let targets = [0, 1].map(|n| {
@@ -306,12 +365,14 @@ mod tests {
                 solid: true,
                 start: starts[n].as_ref(),
                 pace: Some(PACE),
+                drawn: drawn[n].as_ref().map(|pose| &pose[..]),
             });
             let goals = if frame < 2 { &[] } else { &goals[..] };
             let problem =
                 Problem { members: &members, goals, obstacles: &obstacles, keep_out: true, iterations: 8 };
             work.solve(&problem).expect("it's solved");
             starts = [0, 1].map(|member| Some(work.start(member)));
+            drawn = [0, 1].map(|member| Some(work.figures[member].frames()));
             against += work.swings.iter().filter(|swings| swings.against != 0).count();
             let places = work.figures.iter().flat_map(|figure| figure.at);
             poses.extend(places.map(|at| at.get().to_array().map(f32::to_bits)));
@@ -332,8 +393,13 @@ mod tests {
     fn only_a_free_arm_is_held_back() {
         let wall = pairs::OBSTACLES as Name;
         let capsule = |member, id: ProxyId| pairs::name(member, id.index());
-        let of =
-            |pushed: &[[Name; 2]], scene: &Scene| Swings::of(1, pushed.iter().copied(), &scene.goals).against;
+        let of = |pushed: &[[Name; 2]], scene: &Scene| {
+            let (body, target) = (&scene.body, &scene.targets[1]);
+            let member =
+                Member { body, target, free: Free::ALL, solid: true, start: None, pace: None, drawn: None };
+            let figure = Figure::<f32>::new(&member, target);
+            Swings::of(1, pushed.iter().copied(), &scene.goals, &figure, target).against
+        };
         // They have each other by the right hand, and stand on their feet.
         let mut scene = handshake(0.75, 1.0);
         assert_eq!(of(&[[capsule(1, ProxyId::LeftForearm), wall]], &scene), 0b01);

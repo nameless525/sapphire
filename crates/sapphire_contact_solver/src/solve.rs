@@ -87,7 +87,7 @@ pub(crate) struct Work<R> {
     #[cfg(test)]
     pub lets_arms_jump: bool,
     #[cfg(test)]
-    pub swings: [Swings; MEMBERS],
+    pub swings: [Swings<R>; MEMBERS],
     /// How far anything of each may be in the end from where it began, if there's a bound.
     pace: [Option<R>; MEMBERS],
 }
@@ -136,7 +136,7 @@ impl<R: Real> Work<R> {
 
     /// Takes a problem in, with everybody where their start has them, or as their target does. Gives the arms of each that may
     /// not go round their body at the pace of the rest.
-    fn take(&mut self, problem: &Problem<'_>) -> Result<[Swings; MEMBERS], Unsolved> {
+    fn take(&mut self, problem: &Problem<'_>) -> Result<[Swings<R>; MEMBERS], Unsolved> {
         let Problem { members, goals, .. } = *problem;
         if members.len() > self.room.members.min(MEMBERS)
             || goals.len() > self.room.goals.min(usize::from(u16::MAX))
@@ -172,12 +172,18 @@ impl<R: Real> Work<R> {
         self.work = self.room.work.saturating_mul(usize::from(problem.iterations.div_ceil(8)));
         self.pace = std::array::from_fn(|m| members.get(m)?.pace.map(R::of));
         self.go_on(members);
-        let swings = std::array::from_fn(|m| match self.pace[m] {
+        let mut swings = [Swings::default(); MEMBERS];
+        for (m, swings) in swings.iter_mut().enumerate().take(count).filter(|&(m, _)| self.goes_on(m)) {
             #[cfg(test)]
-            _ if self.lets_arms_jump => Swings::default(),
-            Some(_) if self.goes_on(m) => Swings::of(m, self.rows.pushed().map(|(pair, ..)| pair), goals),
-            _ => Swings::default(),
-        });
+            if self.lets_arms_jump {
+                continue;
+            }
+            let drawn = members[m].drawn.filter(|drawn| check_target(drawn).is_ok());
+            if let (Some(Ok(drawn)), Some(_)) = (drawn.map(TryInto::try_into), self.pace[m]) {
+                let pushed = self.rows.pushed().map(|(pair, ..)| pair);
+                *swings = Swings::of(m, pushed, goals, &self.figures[m], drawn);
+            }
+        }
         #[cfg(test)]
         self.swings.clone_from(&swings);
         Ok(swings)
@@ -219,7 +225,7 @@ impl<R: Real> Work<R> {
     }
 
     /// Solves the problem that was taken in, with the arms that [`Self::take`] gave.
-    fn run(&mut self, iterations: u8, mut swings: [Swings; MEMBERS]) -> Ended {
+    fn run(&mut self, iterations: u8, mut swings: [Swings<R>; MEMBERS]) -> Ended {
         let began = std::array::from_fn(|m| self.figures.get(m).map(Began::of).unwrap_or_default());
         if iterations > 0 {
             unlock(&mut self.figures, &self.limits, &self.rows.aims, &self.pace);
@@ -240,7 +246,7 @@ impl<R: Real> Work<R> {
                 if self.going_on == 0 {
                     self.press_touched();
                 }
-            } else if ended.held_back == 0 && !self.swing_on(&swings, &began) {
+            } else if ended.held_back == 0 && !self.swing_on(&swings) {
                 ended.settled = stands && self.rows.met();
             } else if stands {
                 return ended;
@@ -278,7 +284,7 @@ impl<R: Real> Work<R> {
         mut left_out: usize,
         is_final: bool,
         began: &[Began<R>; MEMBERS],
-        swings: &mut [Swings; MEMBERS],
+        swings: &mut [Swings<R>; MEMBERS],
         ended: &mut Ended,
         lengths: &mut [R; MEMBERS],
     ) -> Option<bool> {
@@ -402,15 +408,13 @@ impl<R: Real> Work<R> {
     }
 
     /// Whether anybody has an arm that gets no farther in this solve and isn't there yet.
-    fn swing_on(&self, swings: &[Swings; MEMBERS], began: &[Began<R>; MEMBERS]) -> bool {
-        let all = self.figures.iter().zip(began).zip(swings.iter().zip(&self.pace));
-        all.into_iter().any(|((figure, began), (swings, pace))| {
-            pace.is_some_and(|pace| swings.go_on(figure, began, pace))
-        })
+    fn swing_on(&self, swings: &[Swings<R>; MEMBERS]) -> bool {
+        let all = self.figures.iter().zip(swings.iter().zip(&self.pace));
+        all.into_iter().any(|(figure, (swings, pace))| pace.is_some_and(|pace| swings.go_on(figure, pace)))
     }
 
     /// Works out how stiff each joint is this time, and what each row wants.
-    fn set_out(&mut self, began: &[Began<R>; MEMBERS], swings: &mut [Swings; MEMBERS]) {
+    fn set_out(&mut self, began: &[Began<R>; MEMBERS], swings: &mut [Swings<R>; MEMBERS]) {
         for (m, figure) in self.figures.iter().enumerate() {
             let mut eases =
                 if self.goes_on(m) { self.eases[m] } else { stiffened(figure, m, &self.rows.list) };

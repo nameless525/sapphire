@@ -14,7 +14,7 @@ use sapphire_contact::{ContactKind, GroupClock, Source};
 use sapphire_interaction::{
     Caps, GroupSize, Groups, Hold, HoldContact, HoldNews, Obstacle, Solid, Who, Work,
 };
-use sapphire_math::det::{quat_from_axis_angle, sin};
+use sapphire_math::det::{cos, quat_from_axis_angle, sin};
 use sapphire_math::{Quat, Vec3};
 
 #[path = "../../../tools/sapphire_pipeline/tests/support/kept_bodies.rs"]
@@ -80,8 +80,10 @@ struct Case {
     hands: Hands,
     /// How far the wall is from their pelvises, on the first's right and the second's left. None is told of nothing.
     wall: Option<f32>,
-    /// How far their upper arms swing, in radians: a sixth of it at the chest besides.
+    /// How far their upper arms swing along the wall, in radians: a sixth of it at the chest besides.
     swing: f32,
+    /// How far the second's left upper arm is spread toward the wall and drawn in again, once a second, in radians.
+    waves: f32,
     /// Frames a second.
     rate: f32,
     then: Then,
@@ -89,7 +91,7 @@ struct Case {
 
 /// A handshake at 60 frames a second.
 fn shake(pair: usize, wall: impl Into<Option<f32>>, swing: f32) -> Case {
-    Case { pair, hands: Hands::Shake, wall: wall.into(), swing, rate: 60.0, then: Then::Nothing }
+    Case { pair, hands: Hands::Shake, wall: wall.into(), swing, waves: 0.0, rate: 60.0, then: Then::Nothing }
 }
 
 /// What was seen from the end of [`STILL`] on, lengths in millimetres.
@@ -98,6 +100,8 @@ struct Seen {
     /// The most that a free hand went in a tick of 60 beyond its clip, and in how many runs of frames it jumped.
     most: f32,
     jumps: usize,
+    /// The most that one was seen to go in such a tick.
+    went: f32,
     /// How deep anything but a foot was in the wall past what its flesh gives, and in how many frames over 1 mm.
     in_wall: f32,
     in_it: usize,
@@ -187,7 +191,7 @@ fn is_foot(id: ProxyId) -> bool {
 }
 
 fn run(case: Case) -> Seen {
-    let Case { pair, hands, wall, swing, rate, then } = case;
+    let Case { pair, hands, wall, swing, waves, rate, then } = case;
     let bodies = kept_bodies::read(BODIES);
     let (bodies, clips): (Vec<_>, Vec<_>) =
         bodies.into_iter().skip(2 * pair).take(2).map(|(_, body, stands)| (Arc::new(body), stands)).unzip();
@@ -211,6 +215,7 @@ fn run(case: Case) -> Seen {
     let mut seen = Seen {
         most: 0.0,
         jumps: 0,
+        went: 0.0,
         in_wall: f32::MIN,
         in_it: 0,
         in_other: f32::MIN,
@@ -225,7 +230,7 @@ fn run(case: Case) -> Seen {
     // Where everything has gone to, and for how many frames more nobody is posed, or what's seen doesn't count.
     let (mut moved, mut paused, mut blind) = (Frame::IDENTITY, 0, 0);
     let (mut next, second) = (Some(then), rate as usize);
-    let (mut was, mut jumped) = (None::<[Vec3; 2]>, f32::MIN);
+    let (mut was, mut jumped) = (None::<[[Vec3; 2]; 2]>, f32::MIN);
     let mut drawn = clips.clone();
     let happens = ((STILL + PLAYS / 2.0) * rate) as usize;
     let mut frame = 0;
@@ -247,7 +252,9 @@ fn run(case: Case) -> Seen {
             }
         }
         let span = if paused > 0 { 0 } else { (GroupClock::SUBTICKS as f32 * 60.0 / rate) as u64 };
-        let now: Vec<Pose> = (0..2).map(|n| playing(&clips[n], n, seconds, swing)).collect();
+        let mut now: Vec<Pose> = (0..2).map(|n| playing(&clips[n], n, seconds, swing)).collect();
+        let spread = waves * (0.5 - 0.5 * cos(2.0 * PI * seconds.max(0.0)));
+        now[1][SegmentId::LeftUpperArm.index()].rotation *= quat_from_axis_angle(Vec3::Z, spread);
         groups.settle(span, |_, _| ());
         for group in groups.groups() {
             let members: Vec<_> = group.members().map(|(key, who)| (key, who.number as usize)).collect();
@@ -270,7 +277,8 @@ fn run(case: Case) -> Seen {
         };
         seen.bits.extend(drawn.iter().flatten().flat_map(numbers));
         let hand = |pose: &Pose| Body::in_model(pose)[SegmentId::LeftHand.index()].translation;
-        let beyond = [0, 1].map(|n| hand(&drawn[n]) - hand(&now[n]));
+        let hands = [0, 1].map(|n| hand(&drawn[n]));
+        let beyond = [0, 1].map(|n| hands[n] - hand(&now[n]));
         // The clips stand still in a pause.
         if paused > 0 {
             paused -= 1;
@@ -279,11 +287,14 @@ fn run(case: Case) -> Seen {
         }
         if seconds <= 0.0 || blind > 0 {
             blind = blind.saturating_sub(1);
-            was = Some(beyond);
+            was = Some([beyond, hands]);
             continue;
         }
-        if let Some(was) = was {
-            for (now, was) in beyond.iter().zip(was) {
+        if let Some([were, then]) = was {
+            for (now, was) in hands.iter().zip(then) {
+                seen.went = seen.went.max(now.distance(was) * 1e3 * rate / 60.0);
+            }
+            for (now, was) in beyond.iter().zip(were) {
                 let went = now.distance(was) * 1e3 * rate / 60.0;
                 seen.most = seen.most.max(went);
                 if went > JUMP {
@@ -292,7 +303,7 @@ fn run(case: Case) -> Seen {
                 }
             }
         }
-        was = Some(beyond);
+        was = Some([beyond, hands]);
 
         // The wall goes where they go, so it's as if all had stayed.
         let bones = [0, 1].map(|n| capsules(&bodies[n], stands[n], &drawn[n]));
@@ -331,12 +342,14 @@ fn run(case: Case) -> Seen {
     seen
 }
 
-/// Of a hand that goes round and doesn't jump, the worst is 16.6 mm a tick here. All of these jumped, by 35 to 41 mm.
+/// Of a hand that goes round and doesn't jump, the worst is 16.6 mm a tick here, or 20.0 with arms that swing by 26°, whose clips
+/// go that fast themselves. All of these jumped, by 35 to 41 mm.
 fn goes_round(case: Case) {
     let seen = run(case);
     let Seen { most, in_wall, open, lost, .. } = seen;
     eprintln!("{case:?}: {most:.1} mm a tick, {in_wall:.2} mm in the wall, {open:.2} mm open");
-    assert!(most < 18.0, "{case:?}: a free hand went {most} mm in a tick");
+    let may = if case.swing < 0.4 { 18.0 } else { 21.0 };
+    assert!(most < may, "{case:?}: a free hand went {most} mm in a tick");
     assert!(in_wall < 0.25, "{case:?}: {in_wall} mm deep in the wall");
     assert!(open < 0.5, "{case:?}: the hands that hold are {open} mm apart");
     assert_eq!(lost, 0, "{case:?}: they let go");
@@ -356,6 +369,27 @@ fn a_free_arm_goes_round_slowly() {
         (2, 0.28, 25.8),
     ] {
         goes_round(shake(pair, wall, degrees.to_radians()));
+    }
+}
+
+/// A wall holds still the hand that a clip waves toward it. The clip goes by 30 to 45 mm a tick meanwhile, so the hand is as far
+/// from it, but it hasn't jumped, and isn't to be dragged along.
+#[test]
+fn a_hand_waved_at_the_wall_lies_still() {
+    for (pair, wall, rate, most) in [
+        (1, 0.25, 60.0, 6.0),
+        (1, 0.30, 60.0, 12.0),
+        (2, 0.25, 60.0, 4.0),
+        (1, 0.25, 30.0, 6.0),
+        (1, 0.25, 144.0, 6.0),
+    ] {
+        let case = Case { waves: 0.9, rate, ..shake(pair, wall, 0.0) };
+        let Seen { went, in_wall, open, lost, .. } = run(case);
+        eprintln!("{case:?}: {went:.1} mm a tick, {in_wall:.2} mm in the wall, {open:.2} mm open");
+        assert!(went < most, "{case:?}: the hand went {went} mm in a tick");
+        assert!(in_wall < 0.25, "{case:?}: {in_wall} mm deep in the wall");
+        assert!(open < 0.25, "{case:?}: the hands that hold are {open} mm apart");
+        assert_eq!(lost, 0, "{case:?}: they let go");
     }
 }
 
@@ -395,7 +429,7 @@ fn figures() {
                 let walls = [0.18, 0.20, 0.22, 0.25, 0.28, 0.30, 0.32, 0.35, 0.40].map(Some);
                 for wall in std::iter::once(None).chain(walls) {
                     let swing = f32::to_radians(degrees);
-                    let seen = run(Case { pair, hands, wall, swing, rate, then: Then::Nothing });
+                    let seen = run(Case { pair, hands, wall, swing, waves: 0.0, rate, then: Then::Nothing });
                     let Seen { most, jumps, in_wall, in_it, in_other, in_self, .. } = seen;
                     let Seen { past_limit, past_it, open, open_for, lost, bits, .. } = seen;
                     let bits = bits

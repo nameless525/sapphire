@@ -111,7 +111,8 @@ impl Start {
     /// that body.
     #[must_use]
     pub fn at(body: &Body, target: &[Frame], pose: &[Frame]) -> Option<Self> {
-        let member = Member { body, target, free: Free::ALL, solid: true, start: None, pace: None };
+        let member =
+            Member { body, target, free: Free::ALL, solid: true, start: None, pace: None, drawn: None };
         let mut figure = Figure::<f32>::new(&member, target.try_into().ok()?);
         figure.put(pose.try_into().ok()?);
         figure.is_somewhere().then(|| Self::bare(&figure))
@@ -281,8 +282,15 @@ mod tests {
                     let by = quat_from_axis_angle(turn(1.0).normalize_or(Vec3::X), crooked);
                     frame.rotation = quat_normalize(quat_mul(by, frame.rotation));
                 }
-                let member =
-                    Member { body, target: &clip, free: Free::ALL, solid: true, start: None, pace: None };
+                let member = Member {
+                    body,
+                    target: &clip,
+                    free: Free::ALL,
+                    solid: true,
+                    start: None,
+                    pace: None,
+                    drawn: None,
+                };
                 let on_the_clip = || Figure::<f32>::new(&member, &clip);
                 let mut figure = on_the_clip();
                 figure.step(

@@ -47,7 +47,7 @@
 //!         weight: ContactLoad::FULL,
 //!         key: 1,
 //!     };
-//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None, pace: None }];
+//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None, pace: None, drawn: None }];
 //!     let problem = Problem {
 //!         members: &members,
 //!         goals: &[goal],

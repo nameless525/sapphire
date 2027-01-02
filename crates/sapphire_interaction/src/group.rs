@@ -569,6 +569,7 @@ impl Group {
                 solid: !seat.is_ghost(),
                 start: seat.start.as_ref(),
                 pace: (!is_beside_who_is_tried(seat)).then_some(Offset::MOST_WAY * ticks),
+                drawn: seat.drawn.as_ref().map(|pose| &pose[..]),
             });
         }
         let count = members.iter().flatten().count();

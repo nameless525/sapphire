@@ -316,6 +316,7 @@ impl<'a> Case<'a> {
                 solid: true,
                 start: starts.get(member),
                 pace: None,
+                drawn: None,
             })
             .collect();
         solve(

@@ -400,6 +400,8 @@ pub struct Scene {
     pub at_once: u8,
     /// Where each member's last solve left them. Those past its end have none.
     pub starts: Vec<Option<Start>>,
+    /// The pose that each was drawn in last, or nobody's.
+    pub drawn: Vec<Pose>,
 }
 
 impl Scene {
@@ -420,6 +422,7 @@ impl Scene {
             pace: None,
             at_once: 0,
             starts: Vec::new(),
+            drawn: Vec::new(),
         };
         for member in 0..places.len() {
             scene.plant(member, [0.0; 2]);
@@ -467,7 +470,8 @@ impl Scene {
         let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(starts).enumerate())
             .map(|(m, ((target, &free), start))| {
                 let pace = self.pace.filter(|_| self.at_once >> m & 1 == 0);
-                Member { body: &self.body, target, free, solid: self.gone >> m & 1 == 0, start, pace }
+                let drawn = self.drawn.get(m).map(|pose| &pose[..]);
+                Member { body: &self.body, target, free, solid: self.gone >> m & 1 == 0, start, pace, drawn }
             })
             .collect();
         let Self { goals, obstacles, keep_out, .. } = self;
@@ -861,6 +865,7 @@ impl Bench {
     pub fn tick(&mut self, scene: &mut Scene, iterations: u8) -> Report {
         let report = self.solve(scene, iterations);
         scene.starts = (0..scene.targets.len()).map(|member| Some(self.scratch.start(member))).collect();
+        scene.drawn = self.poses(scene);
         report
     }
 

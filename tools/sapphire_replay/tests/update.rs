@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use sapphire_core::alloc::CountingAllocator;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::replay::{
-    ARCHITECTURE, ChecksumFile, Replay, SCENARIOS, Scenario, ScenarioError, ScenarioSetup,
-    checksums_file_name, duel, find_scenario,
+    ARCHITECTURE, ChecksumFile, Replay, SCENARIOS, Scenario, ScenarioError, ScenarioSetup, YARD_PUSHED,
+    checksums_file_name, duel, find_scenario, prop_yard,
 };
-use sapphire_gameplay::{ActorId, ActorTransform, CombatSet, ControllerProfile, Simulation};
+use sapphire_gameplay::{ActorId, ActorTransform, CombatSet, ControllerProfile, PropDesc, Simulation};
 use sapphire_replay::{Outcome, Record, Suite, check, record};
 
 #[global_allocator]
@@ -48,6 +48,23 @@ const OTHER: ScenarioSetup = ScenarioSetup::Code(duel_on_new_tables::<400_000>);
 fn duel_on_other_rules<const X: i32>(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let cast = duel(sim)?;
     sim.add_combat_system(CombatSet::Resolve, nudge::<X>);
+    Ok(cast)
+}
+
+/// The prop yard with one crate more, `X` centimetres to the side of a place nobody comes near, and on tables of its
+/// own if `NEW`. A prop isn't in the tables' hash.
+fn yard_with_a_crate<const X: i32, const NEW: bool>(
+    sim: &mut Simulation,
+) -> Result<Vec<ActorId>, ScenarioError> {
+    let cast = prop_yard(sim)?;
+    let like = sim.props()[YARD_PUSHED];
+    let mut place = like.now.position;
+    (place.x, place.z) = (-6.0 + X as f32 / 100.0, -4.0);
+    sim.add_prop(&PropDesc::new(like.shape, place, like.mass)).expect("there's room");
+    if NEW {
+        sim.add_controller_profile(&ControllerProfile { run_speed: 7.0, ..Default::default() })
+            .expect("a good profile");
+    }
     Ok(cast)
 }
 
@@ -96,13 +113,17 @@ impl Dir {
     }
 
     fn run(&self, setup: ScenarioSetup, update: bool, only: Option<&str>) -> Outcome {
-        let duel = *find_scenario(&SCENARIOS, "duel").expect("it's there");
+        self.run_of("duel", setup, update, only)
+    }
+
+    fn run_of(&self, scenario: &str, setup: ScenarioSetup, update: bool, only: Option<&str>) -> Outcome {
+        let scenario = *find_scenario(&SCENARIOS, scenario).expect("it's there");
         check(&Suite {
             dir: &self.replays(),
             out: &self.out(),
             update,
             only,
-            scenarios: &[Scenario { setup, ..duel }],
+            scenarios: &[Scenario { setup, ..scenario }],
             architecture: ARCHITECTURE,
         })
         .expect("it runs")
@@ -211,6 +232,38 @@ fn on_the_same_tables_another_fight_is_written_and_named() {
     passes(&outcome);
     assert_eq!(outcome.changed, Vec::<String>::new());
     assert_eq!(fs::read(dir.file("string")).unwrap(), before.0);
+}
+
+/// A copy of the suite's own `prop-yard`, in which nothing but one crate ends up elsewhere.
+#[test]
+fn a_crate_that_lies_elsewhere_is_another_fight() {
+    let dir = Dir::with("update_crate", &[]);
+    fs::create_dir_all(dir.replays()).unwrap();
+    let recorded = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/replays/prop-yard.sreplay");
+    fs::copy(recorded, dir.file("prop-yard")).unwrap();
+    let run = |setup, update| dir.run_of("prop-yard", ScenarioSetup::Code(setup), update, None);
+    passes(&run(yard_with_a_crate::<0, false>, true));
+    passes(&run(yard_with_a_crate::<0, false>, false));
+    let before = (fs::read(dir.file("prop-yard")).unwrap(), fs::read(dir.checksums_path()).unwrap());
+
+    // On new tables it's refused.
+    let outcome = run(yard_with_a_crate::<20, true>, true);
+    assert_eq!(outcome.failures, Vec::<String>::new());
+    let left = outcome.left.first().expect("it's left");
+    assert!(left.contains("another fight") && left.contains("first at tick 60: it was prop "), "{left}");
+    assert!(left.contains("at (-6.00, 0.40, -4.00)") && left.contains("at (-5.80, 0.40, -4.00)"), "{left}");
+    assert_eq!(fs::read(dir.file("prop-yard")).unwrap(), before.0);
+    // A centimetre is nothing.
+    passes(&run(yard_with_a_crate::<1, true>, true));
+
+    // And on the same ones it's named.
+    fs::write(dir.file("prop-yard"), &before.0).unwrap();
+    fs::write(dir.checksums_path(), &before.1).unwrap();
+    passes(&run(yard_with_a_crate::<0, false>, false));
+    let outcome = run(yard_with_a_crate::<20, false>, true);
+    passes(&outcome);
+    let changed = outcome.changed.first().expect("it's named");
+    assert!(changed.contains("first at tick 60: it was prop "), "{changed}");
 }
 
 /// A run after the change, or on another branch, leaves a fight on its own tables.

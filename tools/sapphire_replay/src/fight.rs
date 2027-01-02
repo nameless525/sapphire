@@ -1,5 +1,5 @@
 //! What a run was as a fight, to tell whether two runs were the same one: every cue on its tick, and where everyone
-//! stood each second.
+//! stood and every prop lay each second.
 //!
 //! A checksum answers for the last bit, so a change of tables that nobody could see moves it. A replay's actions
 //! are worth keeping while they still give the fight they were recorded for, and that's what [`Fight`] compares.
@@ -17,10 +17,11 @@ use sapphire_gameplay::{About, CueEvent, CueFrom, HitCue, Simulation, StateHashe
 use sapphire_playtest::write_artifact;
 
 /// The first line of a kept fight. A new layout is a new number, and then what was kept counts as nothing.
-const HEADER: &str = "fight 1";
+const HEADER: &str = "fight 2";
 
-/// How far from where they stood somebody may stand and still be in the same fight. The walks need this: nine of them
-/// have no cue at all, so by cues alone one that stops at a wall it used to climb would pass.
+/// How far from where they stood somebody may stand and still be in the same fight, and a prop from where it lay. The
+/// walks need this: nine of them have no cue at all, so by cues alone one that stops at a wall it used to climb would
+/// pass.
 const NEAR: f32 = 0.05;
 
 /// Where an actor stood.
@@ -32,12 +33,22 @@ struct Stand {
     position: [f32; 3],
 }
 
+/// Where a prop's middle was, in the zone the run was in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lay {
+    tick: u32,
+    /// Its [`serial`](sapphire_gameplay::PropId::serial).
+    prop: u32,
+    position: [f32; 3],
+}
+
 /// A run as a fight.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fight {
     /// Each cue with its tick, as the text [`describe`] gives.
     cues: Vec<(u32, String)>,
     stands: Vec<Stand>,
+    lays: Vec<Lay>,
     /// Cues there was no room for, which no list has.
     dropped: u64,
 }
@@ -92,6 +103,11 @@ impl Fight {
                 health: actor.fighter.health(),
                 position: actor.position.to_array(),
             }));
+            self.lays.extend(sim.props().iter().map(|prop| Lay {
+                tick,
+                prop: prop.id.serial(),
+                position: prop.now.position.to_array(),
+            }));
         }
     }
 
@@ -112,11 +128,13 @@ impl Fight {
             let say = |stand: Option<&Stand>| stand.map_or("nobody".to_owned(), Stand::say);
             (tick.expect("one has somebody here"), format!("it was {}, and is {}", say(old), say(new)))
         });
-        // A cue is the clearer of two at one tick.
-        let first = match (cue, stand) {
-            (Some(cue), Some(stand)) => Some(if stand.0 < cue.0 { stand } else { cue }),
-            (cue, stand) => cue.or(stand),
-        };
+        let lay = first_other(&self.lays, &new.lays, Lay::is_near).map(|(old, new)| {
+            let tick = [old, new].into_iter().flatten().map(|lay| lay.tick).min();
+            let say = |lay: Option<&Lay>| lay.map_or("no prop".to_owned(), Lay::say);
+            (tick.expect("one has a prop here"), format!("it was {}, and is {}", say(old), say(new)))
+        });
+        // Of two at one tick it's the first here: a cue is the clearest, and somebody elsewhere says more than a prop.
+        let first = [cue, stand, lay].into_iter().flatten().min_by_key(|&(tick, _)| tick);
         match first {
             Some((tick, what)) => Some(format!("first at tick {tick}: {what}")),
             None if self.dropped != new.dropped => {
@@ -134,6 +152,9 @@ impl Fight {
         for Stand { tick, actor, health, position: [x, y, z] } in &self.stands {
             let _ = writeln!(text, "stand {tick} {actor} {health} {x} {y} {z}");
         }
+        for Lay { tick, prop, position: [x, y, z] } in &self.lays {
+            let _ = writeln!(text, "lay {tick} {prop} {x} {y} {z}");
+        }
         text
     }
 
@@ -149,29 +170,50 @@ impl Fight {
             if let Some(cue) = line.strip_prefix("cue ") {
                 let (tick, cue) = cue.split_once(' ')?;
                 fight.cues.push((tick.parse().ok()?, cue.to_owned()));
-            } else {
-                let mut fields = line.strip_prefix("stand ")?.split(' ');
-                let mut number = || fields.next()?.parse().ok();
-                let (tick, actor, health) = (number()?, number()?, number()?);
-                let mut length = || fields.next()?.parse().ok();
-                let position = [length()?, length()?, length()?];
-                fight.stands.push(Stand { tick, actor, health, position });
+                continue;
+            }
+            let (kind, rest) = line.split_once(' ')?;
+            let mut fields = rest.split(' ');
+            let mut number = || fields.next()?.parse().ok();
+            let (tick, id) = (number()?, number()?);
+            let health = if kind == "stand" { Some(number()?) } else { None };
+            let mut length = || fields.next()?.parse().ok();
+            let position = [length()?, length()?, length()?];
+            match (kind, health) {
+                ("stand", Some(health)) => fight.stands.push(Stand { tick, actor: id, health, position }),
+                ("lay", _) => fight.lays.push(Lay { tick, prop: id, position }),
+                _ => return None,
             }
         }
         Some(fight)
     }
 }
 
+/// Whether two places are within [`NEAR`].
+fn are_near(a: [f32; 3], b: [f32; 3]) -> bool {
+    a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() <= NEAR * NEAR
+}
+
 impl Stand {
     fn is_near(&self, other: &Self) -> bool {
-        let apart = self.position.iter().zip(other.position).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
         (self.tick, self.actor, self.health) == (other.tick, other.actor, other.health)
-            && apart <= NEAR * NEAR
+            && are_near(self.position, other.position)
     }
 
     fn say(&self) -> String {
         let Self { actor, health, position: [x, y, z], .. } = self;
         format!("actor {actor} at ({x:.2}, {y:.2}, {z:.2}) with {health} health")
+    }
+}
+
+impl Lay {
+    fn is_near(&self, other: &Self) -> bool {
+        (self.tick, self.prop) == (other.tick, other.prop) && are_near(self.position, other.position)
+    }
+
+    fn say(&self) -> String {
+        let Self { prop, position: [x, y, z], .. } = self;
+        format!("prop {prop} at ({x:.2}, {y:.2}, {z:.2})")
     }
 }
 
@@ -249,11 +291,16 @@ mod tests {
         Stand { tick, actor, health: 100, position: [1.0, 0.0, 2.5] }
     }
 
-    /// Two cues and two people for a second.
+    fn lay(tick: u32, prop: u32) -> Lay {
+        Lay { tick, prop, position: [-3.0, 0.4, 6.0] }
+    }
+
+    /// Two cues, and two people and two props for a second.
     fn fight() -> Fight {
         Fight {
             cues: vec![(12, HIT.to_owned()), (30, "actor 2: 0000000000000009".to_owned())],
             stands: vec![stand(60, 1), stand(60, 2)],
+            lays: vec![lay(60, 0), lay(60, 7)],
             dropped: 0,
         }
     }
@@ -308,11 +355,35 @@ mod tests {
     }
 
     #[test]
+    fn a_prop_elsewhere_is_another_fight() {
+        assert_eq!(difference(|new| new.lays[1].position[2] -= 0.04), None);
+        differs(
+            |new| new.lays[1].position[2] -= 0.06,
+            &[
+                "first at tick 60",
+                "it was prop 7 at (-3.00, 0.40, 6.00), and",
+                "is prop 7 at (-3.00, 0.40, 5.94)",
+            ],
+        );
+        differs(|new| new.lays[0].position[1] = f32::NAN, &["prop 0", "NaN"]);
+        differs(|new| new.lays[0].prop = 3, &["was prop 0", "is prop 3"]);
+        differs(|new| new.lays.truncate(1), &["was prop 7", "is no prop"]);
+        // At one tick, somebody elsewhere is said first.
+        differs(
+            |new| {
+                new.lays[0].position[0] += 1.0;
+                new.stands[1].position[0] += 1.0;
+            },
+            &["it was actor 2"],
+        );
+    }
+
+    #[test]
     fn a_fight_is_kept_for_its_own_recording_alone() {
         let text = fight().to_text("of 1");
         assert_eq!(Fight::parse(&text, "of 1"), Some(fight()));
         assert_eq!(Fight::parse(&text, "of 2"), None);
-        assert_eq!(Fight::parse(&text.replace("fight 1", "fight 0"), "of 1"), None);
+        assert_eq!(Fight::parse(&text.replace("fight 2", "fight 1"), "of 1"), None);
         assert_eq!(Fight::parse(&text[..text.len() - 6], "of 1"), None, "cut short");
     }
 }

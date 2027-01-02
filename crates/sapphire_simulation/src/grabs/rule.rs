@@ -8,9 +8,10 @@
 //! **A catch** is a touch of a hitbox without an attack, of a row's move, on somebody within the row's `reach` and not
 //! behind whoever swings. A dodge is no exception to make here: somebody invulnerable isn't touched. One catches at
 //! most once, somebody is caught by one at most, and of several the nearest has them, then the lower ID. Two can catch
-//! each other. Nobody is caught further above or below than `past`, which is more than a jump's height. Nobody is caught out of the water or out of a mantle, which has them in the air. The hit query says of a
-//! hitbox that it touched once, so one that should still catch somebody who was too far as it touched them re-arms on
-//! its later ticks.
+//! each other. Nobody is caught further above or below than `past`, so a catch out of a jump holds if that's more than
+//! the jump's height. Nobody is caught out of the water or out of a mantle, which has them in the air. The hit query
+//! says of a hitbox that it touched once, so one that should still catch somebody who was too far as it touched them
+//! re-arms on its later ticks.
 //!
 //! **Whoever is held** can fight, and swap out. They can't walk, turn with the stick, jump, climb or dodge, and their
 //! own moves don't carry them ([`hold_still`]), though a blow does. Their presses of dodge and jump aren't kept for
@@ -19,12 +20,12 @@
 //!
 //! **A dodge that came too late counts.** One pressed in the very step of the catch, or still waiting for its window
 //! then, would have gone through it a moment earlier. It's the first press against the hold, and both together are one.
+//! One that has started and isn't untouchable yet, which takes a frozen or a slowed clock, doesn't count: it plays on.
 //!
 //! **It ends** when its time is up, of which each press of dodge takes some; when they're more than `past` apart, across
-//! the ground or in height; when
-//! whoever holds takes a blow that isn't absorbed or is cut out of the move that holds; when whoever is held takes a
-//! heavy one or has their poise broken; and by everything that ends a grab anyway ([`super::Grabs::end`]). Whoever held
-//! then lets go: the row's move plays, unless a blow's reaction does.
+//! the ground or in height; when whoever holds takes a blow that isn't absorbed or is cut out of the move that holds;
+//! when whoever is held takes a heavy one or has their poise broken; and by everything that ends a grab anyway
+//! ([`super::Grabs::end`]). Whoever held then lets go: the row's move plays, unless a blow's reaction does.
 //!
 //! **Then they're spared:** however it ended, nobody catches them or anyone of their party for the row's `spares` ticks
 //! ([`Grabs::is_spared`]). Only a teleport of one of them and a restart cut that short, since they start over.

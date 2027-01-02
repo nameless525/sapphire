@@ -76,8 +76,8 @@ pub struct GrabDef {
 /// Checks `rows` against `moves`, naming the field that's wrong.
 ///
 /// What plays while it holds means that somebody is held, so it's no other row's and nothing else of any row, and no
-/// blow, press or ledge starts it: a rule that finds it playing with nobody held knows which move lets go. It lasts longer than the grab can, or it would end
-/// first and whoever holds would stand there with somebody by the wrist.
+/// blow, press or ledge starts it: a rule that finds it playing with nobody held knows which move lets go. It lasts
+/// longer than the grab can, or it would end first and whoever holds would stand there with somebody by the wrist.
 pub(crate) fn compile(rows: &[GrabDocument], moves: &MoveSetDocument) -> Result<Vec<GrabDef>, EnemyError> {
     if rows.len() > MAX_GRABS {
         return Err(invalid("grabs", format!("{} of them, past the limit of {MAX_GRABS}", rows.len())));

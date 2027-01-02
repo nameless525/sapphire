@@ -21,8 +21,8 @@
 //!   running move, its intents, its push, its input and what its swings remember having hit started over,
 //!   any hold it has of anybody or anybody has of it ended, nobody of its party spared the next one (`grabs`),
 //!   its capsule moved with it and no heap taken. Its health, side, clock, brain, soft lock and whether it
-//!   prepares its jumps stay, and so does everything else in the zone. So what it does from there can't depend on where it came from, and it walks exactly as the
-//!   player of a load at that checkpoint does.
+//!   prepares its jumps stay, and so does everything else in the zone. So what it does from there can't depend
+//!   on where it came from, and it walks exactly as the player of a load at that checkpoint does.
 //!
 //! A replay records a return as a command between two ticks (`ReplayCommand::ReturnTo`), by the
 //! checkpoint's place in the zone's list, which the zone's digest in `tables_hash` pins.

@@ -499,8 +499,8 @@ fn of_two_who_catch_one_the_nearer_has_them() {
     }
 }
 
-/// What a touch doesn't catch: somebody over 1.1 m off, somebody over 1.4 m higher or lower, somebody behind whoever
-/// swings, and somebody in the air of a mantle or in the water. And once re-armed, somebody who was too far and has come nearer.
+/// What a touch doesn't catch: somebody over 1.1 m off, somebody behind whoever swings, and somebody in the air of a
+/// mantle or in the water. Re-armed, it does catch somebody who was too far and has come nearer.
 #[test]
 fn who_is_too_far_or_behind_or_in_the_air_is_not_caught() {
     type Change = fn(&mut MoveSetDocument);

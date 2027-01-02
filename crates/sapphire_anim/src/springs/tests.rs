@@ -6,6 +6,8 @@ use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
 
 use super::*;
 
+mod others;
+
 const STRAND: [u16; 5] = [3, 4, 5, 6, 7];
 const ARM: usize = 8;
 const TIP: usize = 7;

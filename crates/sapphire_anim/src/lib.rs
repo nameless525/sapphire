@@ -35,7 +35,7 @@ pub use sapphire_body_pose::{GraphSnapshot, LayerTrace, OverrideError, Parameter
 pub use springs::{
     CLOTH_EASE_SECONDS, ClearanceMeasures, ClearanceProfile, ClearanceQuality, ClearanceSchedule,
     ClearanceSearch, ClothError, ClothQuality, ClothSheet, HeroineClearance, LONGEST_STRIDE,
-    MAX_CLOTH_ITERATIONS, MAX_WIND_RESPONSE, SPRING_TICK_HZ, SpringBones, SpringCollider, SpringEntry,
-    SpringFloor, SpringFrame, SpringPace, SpringQuality, SpringTail, SpringTuning, SpringWork,
-    StaggerQuality, Substeps, WindError, WindResponse,
+    MAX_CLOTH_ITERATIONS, MAX_OUTSIDE, MAX_WIND_RESPONSE, Outside, SPRING_TICK_HZ, SpringBones,
+    SpringCollider, SpringEntry, SpringFloor, SpringFrame, SpringPace, SpringQuality, SpringTail,
+    SpringTuning, SpringWork, StaggerQuality, Substeps, WindError, WindResponse,
 };

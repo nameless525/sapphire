@@ -491,7 +491,8 @@ impl SpringBones {
                 };
                 let wanted = position
                     + (cloth.points[point] - position).try_normalize().unwrap_or(toward_pose) * length;
-                // From where the springs left it, against the colliders as they stand.
+                // From where the springs left it, against everybody else and the colliders as they stand.
+                let wanted = sweeps.keep_out(self, &bone, cloth.sprung[point], wanted);
                 let next = self.collide(swing.colliders, sweeps, &bone, cloth.sprung[point], wanted);
                 let aim = (next - position).try_normalize().unwrap_or(toward_pose);
                 let posed = if root { toward_pose } else { self.posed[index] * swing.tail };

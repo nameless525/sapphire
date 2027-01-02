@@ -49,9 +49,9 @@ Only one S and two concurrent H Continuity players may exceed ten hours weekly. 
 <details>
 <summary>How to read direct costs, staffing and contingency</summary>
 
-Direct estimates span 0.5 to 40.5 owner-days. They add 712.5 owner-days of build work and 581.5 of verification to the previous 2,007.5. Draw 38.5 days from those same budgets for [75 early interfaces](m7-schedule.md#priced-interfaces). Q7.first_pair takes 1.5 days and every other interface 0.5. The 2,709 unique scheduling edges exclude release barriers. For comparison, the [five-owner model](m7-schedule.md#workload-and-timing) with all work on parent packages takes 703 working days (140.6 weeks). Its unlimited-staff critical path is 232.5 d (46.50 w) across 75 early interfaces.
+Direct estimates span 0.5 to 40.5 owner-days. They add 713 owner-days of build work and 581.5 of verification to the previous 2,007.5. Draw 38.5 days from those same budgets for [75 early interfaces](m7-schedule.md#priced-interfaces). Q7.first_pair takes 1.5 days and every other interface 0.5. The 2,707 unique scheduling edges exclude release barriers. For comparison, the [five-owner model](m7-schedule.md#workload-and-timing) with all work on parent packages takes 703 working days (140.6 weeks). Its unlimited-staff critical path is 232.5 d (46.50 w) across 75 early interfaces.
 
-The [staffing analysis](m7-acceleration.md) distinguishes 3,620.5 person-days from first to last assignment from 4,633 for full-stage retention. Count each engineer once and keep production and review rosters separate. Reassess contingency at D0 and each spike. The former 44.7 days of earmarks and the three-day AK1 allowance are already accounted for. Check actual effort, retries, queues and platform findings before fixing dates.
+The [staffing analysis](m7-acceleration.md) distinguishes 3,652.5 person-days from first to last assignment from 4,633 for full-stage retention. Count each engineer once and keep production and review rosters separate. Reassess contingency at D0 and each spike. The former 44.7 days of earmarks and the three-day AK1 allowance are already accounted for. Check actual effort, retries, queues and platform findings before fixing dates.
 
 </details>
 

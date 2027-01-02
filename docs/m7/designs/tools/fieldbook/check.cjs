@@ -32,10 +32,10 @@ async function verify(page, openPage) {
     const read = selector => document.querySelector(selector).textContent;
     expect(b.work.filter(w => w.delivery.split).length === 28, "wrong number of parallel assignments");
     expect(b.work.reduce((n, w) => n + w.delivery.helpers.length, 0) === 39, "wrong number of helpers");
-    expect(b.work.reduce((n, w) => n + w.delivery.effort, 0) === 3321, "job costs do not reconcile");
-    expect(b.work.reduce((n, w) => n + (w.id === w.owner ? w.planned_days : 0), 0) === 3321,
+    expect(b.work.reduce((n, w) => n + w.delivery.effort, 0) === 3321.5, "job costs do not reconcile");
+    expect(b.work.reduce((n, w) => n + (w.id === w.owner ? w.planned_days : 0), 0) === 3321.5,
       "package costs must include the interfaces exactly once");
-    expect(b.calendar.days === 200 && b.calendar.effort === 3321 && b.calendar.strategy === "8/30/4",
+    expect(b.calendar.days === 200 && b.calendar.effort === 3321.5 && b.calendar.strategy === "8/30/4",
       "wrong engineering calendar");
     expect(b.work.filter(w => ["AK20", "LC9"].includes(w.id)).every(w => w.delivery.end === 174.5),
       "S readiness no longer ties");
@@ -126,7 +126,7 @@ async function verify(page, openPage) {
     ["25 conditional", "12", "49.1–50.1", "68.6–70.6"]
   ]);
   const schedule = await release.innerText();
-  assert.match(schedule, /3,321 owner-days over 200 engineering days/);
+  assert.match(schedule, /3,321\.5 owner-days over 200 engineering days/);
   assert.match(schedule, /34 working days after signed S107\.Q/);
   assert.match(schedule, /signed S and all non-H approvals.*25\.5 working days/);
   assert.match(schedule, /approval before recruitment and the common lock/);
@@ -180,8 +180,8 @@ async function verify(page, openPage) {
   assert.match(await qualification.innerText(), /Weeks after actual H start · \[1\.4, 1\.5\)/);
   await route("work/D3");
   await on("work/D3");
-  assert.match(await id("entry").innerText(), /345 items/);
-  assert.match(await id("entry").innerText(), /289 packages/);
+  assert.match(await id("entry").innerText(), /326 items/);
+  assert.match(await id("entry").innerText(), /278 packages/);
   assert.match(await id("entry").innerText(), /D7/);
   await route("work/ED12/D3");
   await page.waitForFunction(() => document.querySelector("#trace-target")?.value === "D3");

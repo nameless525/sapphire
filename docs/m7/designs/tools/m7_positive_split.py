@@ -10,9 +10,9 @@ else:
 def witness(packages, joined, phase):
     """Return half-day costs and a complete five-owner calendar for this split."""
     ticks = staffing.durations(packages, joined)
-    # R3.mobile and I20.capture lie on A's longest path, so each gets the least. Q7.first_pair lies beside it and
-    # takes all but a tick of Q7, which is work the middle then doesn't have.
-    prices = {**m7.PART_TICKS, "R3.mobile": 1, "I20.capture": 1, "Q7.first_pair": 4}
+    # None of the three early parts lies on A's longest path, and there's room beside it. R3.mobile takes four days
+    # and Q7.first_pair all but a tick of Q7, which is work the middle then doesn't have.
+    prices = {**m7.PART_TICKS, "R3.mobile": 8, "I20.capture": 1, "Q7.first_pair": 4}
     for key in m7.PARTS:
         ticks[key] = prices.get(key, 1)
         parent = key.split(".")[0]

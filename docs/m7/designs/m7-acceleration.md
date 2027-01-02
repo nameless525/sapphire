@@ -10,48 +10,48 @@
 
 | Quantity | Five-owner comparison | Previous 8/24/4 | Active 8/30/4 |
 |---|---:|---:|---:|
-| Packages / interfaces / graph edges | 411 / 75 / 2,709 | 411 / 75 / 2,709 | 411 / 75 / 2,709 |
-| Engineering effort, owner-days | 3,301.5 | 3,321 | 3,321 |
+| Packages / interfaces / graph edges | 411 / 75 / 2,707 | 411 / 75 / 2,707 | 411 / 75 / 2,707 |
+| Engineering effort, owner-days | 3,302 | 3,321.5 | 3,321.5 |
 | Full-stage engineering capacity, person-days | 3,515 | 4,378 | 4,633 |
-| First to last assignment, person-days | 3,352.5 | 3,585 | 3,620.5 |
+| First to last assignment, person-days | 3,351.5 | 3,588 | 3,652.5 |
 | Engineering critical path, unlimited staff | 232.5 days | 200 days | 200 days |
-| Constructed schedule, engineering alone | 703 days | 217 days | 200 days |
+| Constructed schedule, engineering alone | 703 days | 217.5 days | 200 days |
 | Production overlap from signed local S107.Q | 59 days | 59 days | 34 days |
 | Working days including production | 703 | 225 | **200** |
 | Weeks before separate qualification waits | 140.6 | 45 | **40** |
 
-Count five working days per week. In the [five-owner comparison](m7-schedule.md#workload-and-timing), production could begin on day 381 with immediate signatures and LC8 on day 465. That leaves 84 days where production takes 59, so the calendar ends on the same day with production in it. In the active plan the first possible start is day 103.5 and every day of production matters. S readiness moves to day 174.5. Count the last **25.5 engineering days only after signed S**. After L36, repeat qualification on the sealed final candidate with fresh participants.
+Count five working days per week. In the [five-owner comparison](m7-schedule.md#workload-and-timing), production could begin on day 382 with immediate signatures and LC8 on day 402. That leaves 20 days where production takes 59, so the calendar with production in it signs earlier, on day 241.5, and ends on the same day. In the active plan the first possible start is day 103.5 and every day of production matters. S readiness moves to day 174.5. Count the last **25.5 engineering days only after signed S**. After L36, repeat qualification on the sealed final candidate with fresh participants.
 
-Compared with the previous assignment, budget 255 additional full-stage person-days or 35.5 additional first-to-last days. Engineering effort stays at **3,301.5 direct owner-days plus 19.5 for coordination**. Add a separate 20% reserve of 664.2 for a budget of **3,985.2 owner-days**. Check actual personnel, tools, devices, approvals and repair time before committing to dates.
+Compared with the previous assignment, budget 255 additional full-stage person-days or 64.5 additional first-to-last days. Engineering effort stays at **3,302 direct owner-days plus 19.5 for coordination**. Add a separate 20% reserve of 664.3 for a budget of **3,985.8 owner-days**. Check actual personnel, tools, devices, approvals and repair time before committing to dates.
 
 ## Staffing for the active plan
 
 | Stage | Staffing | Engineering days | Effort | Full-stage capacity |
 |---|---|---:|---:|---:|
 | A | Six character/physics, one Studio/operations, one qualified in both | 32 | 126 | 256 |
-| B1–S | 30 engineers with two qualifications each | 142.5 including the production overlap | 3,150.5 | 4,275 |
+| B1–S | 30 engineers with two qualifications each | 142.5 including the production overlap | 3,151 | 4,275 |
 | H | Four physics engineers booked after S sign-off | 25.5 | 44.5 | 102 |
 
 The middle roster is seven character/physics + rendering, nine rendering + living world, eight living world + gameplay, two gameplay + Studio and four Studio + character/physics. Each person occupies one slot. Work uses the owning design's pillar. Validate the exact subskills on each assignment, including language, hardware, toolchain, archive and code ownership. A pillar label alone cannot establish competence. These bookings allow people to rotate at both barriers. Reserve the returning H owners before releasing the middle team.
 
-**Why two qualifications?** Holding A and H staffing fixed, separate pillar teams with 24 middle slots and no package splits took 286.5 days. Allowing one neighboring qualification each cut that to 242.5 days, at the same staff count and prices. At 16 the two results were 354.5 and 296.5 days. These comparisons exclude production waits. Hard partitions can strand idle specialists while another queue grows. Dedicated teams can still be appropriate for protected platforms, approval work and tasks requiring rare expertise.
+**Why two qualifications?** Holding A and H staffing fixed, separate pillar teams with 24 middle slots and no package splits took 285 days. Allowing one neighboring qualification each cut that to 240.5 days, at the same staff count and prices. At 16 the two results were 355 and 299 days. These comparisons exclude production waits. Hard partitions can strand idle specialists while another queue grows. Dedicated teams can still be appropriate for protected platforms, approval work and tasks requiring rare expertise.
 
 Compare the [production alternatives](release-study/continuity/README.md#five-weeks-from-production-and-engineering) with the same 28 parallel packages. Read skill counts in the order above. A and H retain eight and four slots. V1–V4 are the earliest ordered rehearsal opportunities in working days before evidence waits.
 
 | Content days | Middle slots | Skill pair counts | V1 | V2 | V3 | V4 | Finish | Full-stage person-days |
 |---:|---:|---|---:|---:|---:|---:|---:|---:|
-| 59 | 24 | 6 / 7 / 6 / 1 / 4 | 124.5 | 136.5 | 136.5 | 199.5 | 225 | 4,378 |
-| 40 | 29 | 6 / 9 / 8 / 2 / 4 | 108.5 | 113.5 | 113.5 | 180.5 | 206 | 4,664.5 |
-| **34** | **30** | **7 / 9 / 8 / 2 / 4** | **111** | **112** | **112** | **174.5** | **200** | **4,633** |
+| 59 | 24 | 6 / 7 / 6 / 1 / 4 | 126.5 | 136.5 | 136.5 | 199.5 | 225 | 4,378 |
+| 40 | 29 | 6 / 9 / 8 / 2 / 4 | 106 | 114 | 114 | 180.5 | 206 | 4,664.5 |
+| **34** | **30** | **7 / 9 / 8 / 2 / 4** | **108** | **114** | **115** | **174.5** | **200** | **4,633** |
 
-If the pilot or specialist bookings fail, replan with **40 days and 29 middle engineers** or **59 days and 24**. The 40-day alternative reaches V1 two and a half days earlier and V2 and V3 a day and a half later, and finishes six days later. The 59-day one reaches V1 thirteen and a half days later and V2 and V3 twenty-four and a half. Rebuild the assignments, signature and device calendars together. Neither fallback guarantees enough people for testing. The matching precedence bound establishes the active finish only at the given task lengths and constraints.
+If the pilot or specialist bookings fail, replan with **40 days and 29 middle engineers** or **59 days and 24**. The 40-day alternative reaches V1 two days earlier, V2 on the same day and V3 a day earlier, and finishes six days later. The 59-day one reaches V1 eighteen and a half days later, V2 twenty-two and a half and V3 twenty-one and a half. Rebuild the assignments, signature and device calendars together. Neither fallback guarantees enough people for testing. The matching precedence bound establishes the active finish only at the given task lengths and constraints.
 
 ### Stage the bookings inside each interval
 
-Keep each engineer from first assignment through last, including gaps. The [booking windows](m7-delivery.md#bookings) total **3,620.5 person-days**, including 299.5 internal gap days. Up to 1,012.5 person-days of full-stage capacity remain available to other teams if engineers can rotate without delaying handoffs.
+Keep each engineer from first assignment through last, including gaps. The [booking windows](m7-delivery.md#bookings) total **3,652.5 person-days**, including 331 internal gap days. Up to 980.5 person-days of full-stage capacity remain available to other teams if engineers can rotate without delaying handoffs.
 
-- A needs 169.5 booked person-days across the eight slots. Arrange training and device access in advance.
-- B1–S needs 3,393.5 booked person-days. Twelve slots start on day 32. Increase to 24 by day 41.5 and to 30 on day 49.5. All 30 windows overlap for 73.5 days. The four Studio/physics slots finish on days 123, 124.5, 130 and 132. Average active staffing is 22.11, with a peak of 30.
+- A needs 172.5 booked person-days across the eight slots. Arrange training and device access in advance.
+- B1–S needs 3,422.5 booked person-days. Twelve slots start on day 32. Increase to 24 by day 41.5 and to 30 on day 49.5. All 30 windows overlap for 71.5 days. The four Studio/physics slots finish on days 121, 125, 127 and 133. Average active staffing is 22.11, with a peak of 30.
 - H needs 57.5 booked person-days. Reserve the four-way overlap for two working days relative to actual H start. Shift the whole block if S evidence is delayed.
 
 Protect support, onboarding, leave, handovers, review and incident coverage separately. Maintain access to the actual owners for downstream defects.
@@ -74,7 +74,7 @@ The lead freezes a small contract **after all normal prerequisites clear**. Help
 
 **The active plan freezes [these 28 package assignments](m7-delivery.md#parallel-packages).** A uses D1, D3, D5, I1, I4, I5 and I11. The middle uses AK1, BI8, ED2, ED7, FM6, GK0, LC8, LC9, M9, O5, SO1, SO2, VX4, WK0, WL2, WL4 and WS3. H uses L32, L34, L35 and L36. Every other package remains whole after any paid interface.
 
-Do not add the local gains. A's longest chain runs through I1, I4, I5, D5 and I18. I6, Q5, D6, I10, I20.capture and the first pair of clips follow half a day behind it, and D1, D3 and I9 a day, so speeding up that chain gains little by itself. D2 has six and a half days of float. O5's helper shortens nothing. It costs half a day of coordination and buys only float. In the middle, ED3 can wait on the rendering branch, WK0 on world simulation and LC9 on several independent producers. The content branch through LC8 and LC9 ties the AK20 branch on day 174.5. The bound with the active splits is `max(200, 166 + production days)`. GK0 cannot finish before day 103.5. After production allow 26.5 days for LC8, 10.5 for LC9 and 25.5 for H, with the S wait charged separately. Shortening production below 34 days alone buys no further time. L33 still has to finish even though L34 controls its join. Splitting all 52 candidates with 34-day production also reaches 200 days and costs 17.5 more owner-days. It brings V1 to day 100.5 and V2 to day 111, and puts V3 back to day 113.5. Keep those extra splits as options for rehearsal pressure.
+Do not add the local gains. A's longest chain runs through I1, I4, I5, D5 and I18. I6, Q5, D6, I10, I20.capture and the first pair of clips follow half a day behind it, and D1, D3 and I9 two days, so speeding up that chain gains little by itself. D2 has six and a half days of float. O5's helper shortens nothing. It costs half a day of coordination and buys only float. In the middle, ED3 can wait on the rendering branch, WK0 on world simulation and LC9 on several independent producers. The content branch through LC8 and LC9 ties the AK20 branch on day 174.5. The bound with the active splits is `max(200, 166 + production days)`. GK0 cannot finish before day 103.5. After production allow 26.5 days for LC8, 10.5 for LC9 and 25.5 for H, with the S wait charged separately. Shortening production below 34 days alone buys no further time. L33 still has to finish even though L34 controls its join. Splitting all 52 candidates with 34-day production also reaches 200 days and costs 17.5 more owner-days. It brings V1 to day 100.5 and V2 and V3 to day 108.5. Keep those extra splits as options for rehearsal pressure.
 
 ## Deliver content in parallel
 
@@ -117,13 +117,13 @@ These [solver](tools/m7_acceleration.py) scenarios keep the active 8/30/4 staffi
 | Two days per helper | 232 | +32 |
 | Three days per helper | 254 | +54 |
 
-If a helper needs sustained pairing, recalculate costs and assignments before changing the split. Three coordination days per helper would take longer than keeping every job whole with the same 34-day content wait (252.5 days). Reassess after D1, the D3 join, I11, the first production delivery and each rehearsal.
+If a helper needs sustained pairing, recalculate costs and assignments before changing the split. Three coordination days per helper would take longer than keeping every job whole with the same 34-day content wait (251.5 days). Reassess after D1, the D3 join, I11, the first production delivery and each rehearsal.
 
 ### Control the release date
 
-**Book independent checks early.** The latest direct Q soak input lands on day 110.5 (WS4), and R inputs for S47 and S86 land by day 126.5 (NW2). Compare with cumulative Q and R engineering readiness on days 133 and 164. Use the [provider checks](tools/m7_soak_window.py) before occupying a machine. An early input date permits diagnostics. Admit only a matching run at the required checkpoint. Protect rebuild time and a dedicated signed input for each run.
+**Book independent checks early.** The latest direct Q soak input lands on day 115 (WS4), and R inputs for S47 and S86 land by day 126.5 (NW2). Compare with cumulative Q and R engineering readiness on days 130 and 164. Use the [provider checks](tools/m7_soak_window.py) before occupying a machine. An early input date permits diagnostics. Admit only a matching run at the required checkpoint. Protect rebuild time and a dedicated signed input for each run.
 
-S120.Q inputs finish on day 124, nine working days before Q readiness. In the [illustrative stress case](release-study/continuity/README.md#calendar), sequential approvals charge one day after L, nine after O, nine after P, ten after Q and four after R, with independent checks in parallel inside each phase. R then clears on day 168, leaving 6.5 days to S. Replace these assumptions with actual viewer, test and approval calendars.
+S120.Q inputs finish on day 124, six working days before Q readiness. In the [illustrative stress case](release-study/continuity/README.md#calendar), sequential approvals charge one day after L, nine after O, nine after P, ten after Q and four after R, with independent checks in parallel inside each phase. R then clears on day 168, leaving 6.5 days to S. Replace these assumptions with actual viewer, test and approval calendars.
 
 ## How much time remains after engineering speeds up?
 
@@ -174,7 +174,7 @@ At 20, 24 and 25 hours use [dedicated equipment and protected recalls](m7-life-t
 - **Content can delay R.** Replan using the [40- or 59-day fallback](#deliver-content-in-parallel) if four signed sets remain possible. For a single delivery allow 40 working days for eight writers, then 32 days in parallel for eight artists, two translators per target and English recording, then eleven days for nine locale reviews. That is **83 working days** from usable inputs. One translator per target raises it to 115.
 - **Run controls in parallel on matching verification builds.** Each stage requires [24 continuous 100-hour traces](m7-campaign.md#prove-the-alternatives). At one active hour per wall hour on 24 independent machines running continuously, add 100 hours per stage before script review, or **1.19 weeks total**. Twelve machines double it. Add branches, [two held-out seeds per pair](m7-native-life.md#depth), life controls, setup, storage and replay costs from measurements.
 - **Run independent animation work alongside play.** Per stage [S125](m7-animation.md#ak20) requires at least 240 primaries and 13,200 ballots. At an illustrative three minutes per ballot including viewing, five reviewers at 20 hours/week need 6.6 weeks before extra devices, worst cases and branches. Reserve [S120](m7-animation.md#ak15) separately with 160 fresh viewers in each of Q, S and final. [S123](m7-life-trials.md#motion-sampling) follows actual play through the last draws, with 160 / 640 intervals and at least 130 / 580 judgments. Charge remaining scoring, packet checks, disputes and signatures at the join. Repeat all eight animation trials on the final build.
-- **Protect the soak machines.** At [200 µs per step](m7-acceptance.md#long-horizon-verification), allow 12 calendar days for each 1,000-day S44 run in O/P/Q and 4.38 days per serial S47 year in P/Q/R. The [five-owner reorder](m7-integrated-review.md#optional-earlier-engineering-inputs-for-the-long-soaks) advances Q/R inputs by 23.5/63.5 working days with unchanged finish. Recalculate from actual provider finishes. Start the serial ten-year S47 seed only on sealed S. Its 43.8 days fit alongside the studies on separate machines. Final needs its own rerun. Allow 16.4 hours only with 64 workers and exact checkpoint matches, with up to another 43.8 days to regenerate after failure. Preserve prior 40-year evidence and both standalone six-hour S39 soaks at L and final.
+- **Protect the soak machines.** At [200 µs per step](m7-acceptance.md#long-horizon-verification), allow 12 calendar days for each 1,000-day S44 run in O/P/Q and 4.38 days per serial S47 year in P/Q/R. The [five-owner reorder](m7-integrated-review.md#optional-earlier-engineering-inputs-for-the-long-soaks) advances Q/R inputs by 21/56.5 working days with unchanged finish. Recalculate from actual provider finishes. Start the serial ten-year S47 seed only on sealed S. Its 43.8 days fit alongside the studies on separate machines. Final needs its own rerun. Allow 16.4 hours only with 64 workers and exact checkpoint matches, with up to another 43.8 days to regenerate after failure. Preserve prior 40-year evidence and both standalone six-hour S39 soaks at L and final.
 - **Count waits where they block.** Use the latest completion of concurrent paths at each gate. Add uncovered recruitment, enrollment, device queues, sign-off, breaks and repairs. One [same-lock fix](m7-campaign.md#record-and-decide) affecting one H cell requires that cell plus six sampled others. A Continuity repeat through recall takes 31–32, 21–22, 16–17, 14–15 or 13–14 weeks at 10, 15, 20, 24 or 25 hours respectively. Preserve failures, the two-rerun limit and full affected S125 repeats. Replacing signed S evidence invalidates bound H results. Changing the common lock reopens both waves in order.
 
 Use the [qualification checks](m7-checks.md#trial-calendars) for all five calendars. The assignments and appointment exports are separate commands.
@@ -199,19 +199,19 @@ For this comparison only, isolate engineering and assume any slot can perform an
 
 | Engineers throughout | Whole packages, paid interfaces | Split A and H only | Split 45 packages for shortest path |
 |---:|---:|---:|---:|
-| 5 | 704 | **687.5** | 695 |
-| 8 | 469.5 | **451** | 455.5 |
-| 12 | 341 | **322.5** | 324 |
-| 16 | 279 | 260.5 | **260** |
-| 20 | 247 | 228.5 | **225** |
-| 22 | 236 | 217.5 | **212** |
-| 24 | 233 | 214.5 | **201.5** |
-| 28 | 233 | 214.5 | **185.5** |
-| 32 | 233 | 214.5 | **179.5** |
+| 5 | 703 | **687.5** | 695.5 |
+| 8 | 468.5 | **451** | 455 |
+| 12 | 340 | **322.5** | 323.5 |
+| 16 | 278.5 | 261 | **260.5** |
+| 20 | 246.5 | 229 | **225** |
+| 22 | 234.5 | 217 | **212** |
+| 24 | 232 | 214.5 | **201** |
+| 28 | 232 | 214.5 | **186** |
+| 32 | 232 | 214.5 | **179.5** |
 
-- **At five people, protect the middle.** Work alone takes 660.3 days of perfectly filled capacity. The [existing staffing proof](m7-schedule.md#workload-and-timing) reaches 704 days at fixed prices and 703.5 with another positive interface allocation. With the changed package model, split only A and H. Reuse the five-owner priced middle unchanged, shifting it eight days earlier. A takes 34 days, the middle 628 and H 25.5, which is the table's 687.5. This preserves early rehearsals at 197.5, 266, 316 and 662. The table's own assignment comes from a finish-only optimizer, which bunches those reviews together on day 662. Reject such an assignment for execution.
+- **At five people, protect the middle.** Work alone takes 660.4 days of perfectly filled capacity. The [existing staffing proof](m7-schedule.md#workload-and-timing) reaches 703 days at fixed prices and 702 with another positive interface allocation. With the changed package model, split only A and H. Reuse the five-owner priced middle unchanged, shifting it seven days earlier. A takes 34 days, the middle 628 and H 25.5, which is the table's 687.5. This preserves early rehearsals at 197.5, 268.5, 313 and 662. The table's own assignment comes from a finish-only optimizer, which bunches those reviews together on day 662. Reject such an assignment for execution.
 - **Between eight and sixteen people, start with those same 11 splits.** The middle is still labor-limited, and at sixteen the longer list gains just half a day. More split work increases the coordination load. Pooling is an optimistic comparison, especially for rendering, physics, scripting and device qualification.
-- **Beyond 24 fully interchangeable people the original dependency structure dominates.** Extra people alone cannot beat 233 days at the priced allocation. The 45-split case reaches 179.5 days with 32 interchangeable engineers. Its three intervals are 32, 122 and 25.5 days. This is a 22.8% reduction from the 232.5-day parent path. It assumes immediately available content, while the active plan includes a production wait.
+- **Beyond 24 fully interchangeable people the original dependency structure dominates.** Extra people alone cannot beat 232 days at the priced allocation. The 45-split case reaches 179.5 days with 32 interchangeable engineers. Its three intervals are 32, 122 and 25.5 days. This is a 22.8% reduction from the 232.5-day parent path. It assumes immediately available content, while the active plan includes a production wait.
 - **Treat dates as opportunities to present evidence.** An early build does not pass an exit. Keep V1–V4, each ordered review and all fixture repeats. Choose the schedule on first usable builds as well as finish time.
 
 ## Reproduce and challenge the results

@@ -123,7 +123,7 @@ class Study(unittest.TestCase):
         r=self.data['shift_test']
         self.assertEqual(r['weekdays']['engineering_elapsed_days'],313)
         self.assertEqual(r['staggered']['engineering_elapsed_days'],313)
-        self.assertEqual(r['staggered']['weekend_person_days'],843)
+        self.assertEqual(r['staggered']['weekend_person_days'],832.5)
         self.assertEqual(r['fixed_week_lower_bound_days'],313)
 
     def test_attendance(self):

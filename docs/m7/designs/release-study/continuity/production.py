@@ -144,7 +144,7 @@ def engineering(index, days, active, previous, checks, full=False):
     # solve() runs the independent m7_acceleration_audit on every assignment.
     plan = study.solve(model.paired(counts), "pilot", charge=1, custom=splits)
     jobs, receipts = plan["jobs"], plan["receipts"]
-    require(len(jobs)==486 and len(index.packages)==411 and sum(map(len,index._edges.values()))==2709,
+    require(len(jobs)==486 and len(index.packages)==411 and sum(map(len,index._edges.values()))==2707,
             "Rebase the graph")
     require(receipts.keys()==active["receipts"].keys() and len(receipts)==20, "Rebase receipts")
     for p,r in receipts.items():

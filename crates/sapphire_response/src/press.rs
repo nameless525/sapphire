@@ -16,10 +16,10 @@
 //! after 60 ticks. So from 3 ticks after a blow on, when all are on their way back, an arm goes through what keeps it from home
 //! ([`let_home`]). It did that at the end as it was.
 //!
-//! Where two stand in a hold that's fully in, with a wall beside them or none, this changed no bit in 300 blows. That's since an
-//! arm has to have over 5 mm to go: from 1 mm on, some changed. What the pose has in each other is off the bodies, so two that
-//! touch have little way left through each other. Nothing guarantees it, and where they walk or others hold on to them some blows
-//! do change.
+//! Where two stand in a hold that's fully in, with a wall beside them or none, this changed no bit in 300 blows on the holds of
+//! `contact_poses.rs`. That's since an arm has to have over 5 mm to go: from 1 mm on, some changed. What the pose has in each
+//! other is off the bodies, so two that touch have little way left through each other. Nothing guarantees it: with other sizes
+//! and hugs, and where they walk or others hold on to them, some blows do change.
 //!
 //! # Known limit: a capsule gets thinner all round
 //!

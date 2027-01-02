@@ -271,12 +271,16 @@ struct EnvironmentVaryings {
     // The vertex color's ambient occlusion.
     @location(3) occlusion: f32,
     @location(4) @interpolate(flat) material: u32,
-    // The instance's slot: its light list on the per-object path.
+    // The instance's slot: its light list on the per-object path. With `INSTANCE_UNFADING` over it in the alpha-tested
+    // pipelines, for an instance that never fades near the eye.
     @location(5) @interpolate(flat) instance: u32,
     // With the grid read per vertex: its irradiance along the vertex's normal (rgb) and how much
     // it speaks for the vertex (a). Zero otherwise.
     @location(6) probe: vec4<f32>,
 }
+
+// The bit over an instance's slot that says it never fades near the eye: a slot is far below it.
+const INSTANCE_UNFADING: u32 = 0x80000000u;
 
 @vertex
 fn vs_environment(packed: PackedVertex, draw: DrawRecord) -> EnvironmentVaryings {
@@ -291,6 +295,9 @@ fn vs_environment(packed: PackedVertex, draw: DrawRecord) -> EnvironmentVaryings
     out.occlusion = vertex.color.r;
     out.material = draw.material;
     out.instance = draw.instance;
+    if PERMUTATION_ALPHA_TEST {
+        out.instance |= select(0u, INSTANCE_UNFADING, instance.unfading != 0u);
+    }
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let normal = safe_normalize(out.world_normal);
         let view_dir = safe_normalize(view.position.xyz - out.world_position);
@@ -369,6 +376,7 @@ struct EnvironmentPrepassVaryings {
     @location(2) previous: vec4<f32>,
     @location(3) uv: vec2<f32>,
     @location(4) @interpolate(flat) material: u32,
+    @location(5) @interpolate(flat) unfading: u32,
 }
 
 // Whether the cut prepass asks for traced reflections as the plain one does (prepass.wgsl's `REFLECTION_ASK`, the same
@@ -396,11 +404,12 @@ fn vs_environment_prepass(
     out.world_normal = instance.normal_from_object * oct_decode(normal);
     out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;
     out.material = draw.material;
+    out.unfading = instance.unfading;
     return out;
 }
 
 // The targets where `fs_environment` keeps the pixel: the base color's alpha × its map's at the cutoff, read as the
-// main pass reads them. One exit.
+// main pass reads them, and the near fade leaves it in. One exit.
 @fragment
 fn fs_environment_prepass(in: EnvironmentPrepassVaryings) -> ScenePrepassTargets {
     let material = in.material;
@@ -416,7 +425,9 @@ fn fs_environment_prepass(in: EnvironmentPrepassVaryings) -> ScenePrepassTargets
     if REFLECTION_ASK {
         targets.outline.y = reflection_ask(safe_normalize(in.world_normal));
     }
-    if alpha < environment_materials[material].shaping.z {
+    let fade = solid_fade(in.clip_position);
+    let faded = in.unfading == 0u && near_faded_out(fade, in.clip_position.xy);
+    if faded || alpha < environment_materials[material].shaping.z {
         discard;
     }
     return targets;
@@ -823,6 +834,33 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     return shade_environment(in);
 }
 
+// How much of the pixel the near fade leaves out of an alpha-tested surface, or of an opaque one drawn through its
+// pipeline near the eye (`pipelines::SurfaceVariant::NEAR`): none of an instance that never fades.
+fn environment_fade(in: EnvironmentVaryings) -> f32 {
+    let fade = solid_fade(in.clip_position);
+    return select(0.0, fade, (in.instance & INSTANCE_UNFADING) == 0u);
+}
+
+struct EnvironmentCovered {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+
+// The alpha-tested surfaces under MSAA: one near the eye covers a share of each pixel's samples, as leaves do.
+@fragment
+fn fs_environment_covered(in: EnvironmentVaryings) -> EnvironmentCovered {
+    let fade = environment_fade(in);
+    var out: EnvironmentCovered;
+    out.mask = 0xffffffffu;
+    if fade > 0.0 {
+        let threshold = fade_threshold(in.clip_position.xy, 0u);
+        let samples = view_samples();
+        out.mask = fade_sample_mask(fade_coverage(fade, threshold, samples), threshold, samples);
+    }
+    out.color = shade_environment(in);
+    return out;
+}
+
 fn shade_environment(in: EnvironmentVaryings) -> vec4<f32> {
     let material = in.material;
     let modes = environment_materials[material].modes;
@@ -841,8 +879,12 @@ fn shade_environment(in: EnvironmentVaryings) -> vec4<f32> {
     let shaping = environment_materials[material].shaping;
     // The alpha test's cut, on the base color's alpha, which nothing below changes. The weather's wet and cover
     // take nothing in a 2 × 2 quad it cuts whole (M6 V5c), which leaves at the alpha test below whatever they'd
-    // have laid on it; the cut itself stays after every derivative.
-    let kept = !(PERMUTATION_ALPHA_TEST && base.a < shaping.z);
+    // have laid on it; the cut itself stays after every derivative. What the near fade leaves out goes with it.
+    var kept = true;
+    if PERMUTATION_ALPHA_TEST {
+        let fade = environment_fade(in);
+        kept = base.a >= shaping.z && !near_faded_out(fade, in.clip_position.xy);
+    }
     var weathered = true;
     if PERMUTATION_ALPHA_TEST && (WET_SURFACES || COVER_SURFACES) {
         weathered = quad_any(kept);
@@ -1065,7 +1107,7 @@ fn shade_environment(in: EnvironmentVaryings) -> vec4<f32> {
     // A uniform branch: frames without local lights skip them; and ice where lights are listed by instance (M6 V6),
     // since it has none.
     if frame.lights.y != LIGHT_LISTS_NONE && !(ice_frame && frame.lights.y == LIGHT_LISTS_OBJECTS) {
-        let list = light_list(in.clip_position, in.instance);
+        let list = light_list(in.clip_position, in.instance & ~INSTANCE_UNFADING);
         color += local_lighting(surface, list, in.world_position, in.world_normal, derivatives);
     }
     // The cover's shade and glints (M6 V5): snow keeps a cooler share of the key light in shadow than the surface

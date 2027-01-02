@@ -645,12 +645,10 @@ fn field_fade_covers(crossfade: u32, pixel: vec2<u32>) -> bool {
     return !FOLIAGE_FIELD || crossfade == 0u || ((field_fade_rank(pixel) < (crossfade & 0xffu)) != outgoing);
 }
 
-// How much of the pixel at framebuffer position `at` foliage near the eye leaves out, 0 (none) to 1 (`FoliageFade`):
-// by the depth both passes draw it at, so they cut the same pixels. No fade is exactly 0.
+// How much of the pixel at framebuffer position `at` foliage near the eye leaves out, 0 (none) to 1 (`DepthFade`):
+// by the depth both passes draw it at (`depth_fade`).
 fn near_fade(at: vec4<f32>) -> f32 {
-    let depth = view.clip_from_view[3][2] / max(at.z, 1e-6);
-    let whole = smoothstep(0.0, 1.0, saturate((depth - view.dither.z) * view.dither.w));
-    return select(0.0, 1.0 - whole, view.dither.w > 0.0);
+    return depth_fade(at, view.dither.zw);
 }
 
 // Whether that leaves a pixel of `samples` any. Every leaf takes one pattern, so leaves behind one another at one depth

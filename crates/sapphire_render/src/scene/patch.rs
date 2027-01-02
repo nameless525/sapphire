@@ -292,7 +292,7 @@ impl DrawList {
                 list_instance(
                     &mut scratch.sink(),
                     (slot, mesh, record),
-                    slots.cut(slot),
+                    (slots.cut(slot), slots.near(slot)),
                     new_start,
                     &material_kind,
                 );

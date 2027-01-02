@@ -118,13 +118,17 @@ impl Membership {
 
 impl GraphDriver {
     /// The body `made` for this character's mesh at the size that `root` draws them. None if that's no one size.
-    /// Allocates for whoever isn't drawn as they were made, the first time.
-    pub(super) fn body_as_drawn(&self, made: &Arc<Body>, root: &Mat4) -> Option<Arc<Body>> {
+    /// Allocates for whoever isn't drawn as they were made, the first time, whether they're taken then or wait.
+    pub(super) fn body_as_drawn(&mut self, made: &Arc<Body>, root: &Mat4) -> Option<Arc<Body>> {
         let (_, size) = Frame::and_size(root)?;
         let fits = |body: &&Arc<Body>| body.placed(&Mat4::from_scale(Vec3::splat(size))).is_some();
         let had = self.membership.0.as_ref().map(|member| &member.body);
-        let there = had.into_iter().chain([made]).find(fits);
-        there.cloned().or_else(|| made.at_size(size).map(Arc::new))
+        let there = had.into_iter().chain([made]).chain(&self.sized_body).find(fits);
+        if let Some(there) = there {
+            return Some(Arc::clone(there));
+        }
+        self.sized_body = made.at_size(size).map(Arc::new);
+        self.sized_body.clone()
     }
 
     /// Makes this character ready to be in a group with `body`, their mesh's at their size. The group's first frame has

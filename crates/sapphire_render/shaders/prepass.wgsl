@@ -165,6 +165,23 @@ fn fs_scene_prepass(in: CharacterScenePrepassVaryings, @builtin(front_facing) fr
     return targets;
 }
 
+// The environment's opaque surfaces near the eye (`pipelines::SurfaceVariant::NEAR`): what the scene prepass draws,
+// without the pixels `solid_fade` leaves out. A main pass testing `Equal` against this depth then draws them through
+// their opaque pipeline, cut alike.
+@fragment
+fn fs_near_scene_prepass(in: CharacterScenePrepassVaryings) -> ScenePrepassTargets {
+    let fade = solid_fade(in.clip_position);
+    let surface = ScenePrepassVaryings(in.clip_position, in.world_normal, in.current, in.previous);
+    var targets = scene_prepass_targets(surface);
+    if REFLECTION_ASK {
+        targets.outline.y = reflection_ask(safe_normalize(in.world_normal));
+    }
+    if near_faded_out(fade, in.clip_position.xy) {
+        discard;
+    }
+    return targets;
+}
+
 // The vertex's material ID from the surface stream's vertex color, whose alpha holds the vertex
 // flags as unorm8 (`decode_vertex` in frame.wgsl).
 fn vertex_material_id(color: vec4<f32>) -> u32 {

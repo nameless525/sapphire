@@ -1,0 +1,27 @@
+// The player and a warrior shake hands on the square, for the `cutscene-handshake` golden. It puts the warrior in front of
+// the player, and has the two take hands while it holds the fight. Run it with
+// `--arena --replay tests/replays/arena-captain.sreplay --timeline f7661280-4ce2-415d-9a84-f36226246667`.
+(
+    type: "sapphire::timeline::TimelineDocument",
+    version: 5,
+    data: (
+        length: 3.0,
+        clock: Real,
+        camera: Some((
+            blend_in: 0.1,
+            blend_out: 0.2,
+            eye: Exact,
+            keys: [
+                (at: 0.0, eye: (5.9, 1.6, 4.3), look_at: (3.2, 1.0, 4.6), fov_degrees: 36.0),
+                (at: 3.0, eye: (5.9, 1.6, 4.9), look_at: (3.2, 1.0, 4.6), fov_degrees: 36.0, ease: Smooth),
+            ],
+        )),
+        characters: [
+            (role: "hero", places: [(at: 0.0, position: (3.2, 0.0, 5.0), yaw_degrees: 180.0)]),
+            (role: "enemy-warrior", places: [(at: 0.0, position: (3.2, 0.0, 4.18), yaw_degrees: 0.0)]),
+        ],
+        holds: [
+            (hold: "handshake", who: ["hero", "enemy-warrior"], from: 0.2, to: 2.2),
+        ],
+    ),
+)

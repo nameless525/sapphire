@@ -85,7 +85,7 @@ use crate::content::{
     ComingWater, Content, DrawnWater, SeaDraw, TwinWater, ZoneSea, drawn_water, twin_water, zone_sea,
 };
 use crate::darkness::Flickering;
-use crate::extract::{RenderBeam, RenderCell, RenderLight, RenderMesh, RenderTransform};
+use crate::extract::{RenderBeam, RenderCell, RenderExtract, RenderLight, RenderMesh, RenderTransform};
 use crate::floaters::Floater;
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
@@ -2607,10 +2607,9 @@ struct Host<'a, F> {
     undrawn: &'a [AssetId],
 }
 
-impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
-    type Placed = ZoneEntity;
-
-    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> ZoneEntity {
+impl<F: Fn(AssetId) -> Option<MeshHandle>> Host<'_, F> {
+    /// Places `mesh` as an entity that draws it, a part of `cell` if it's in one.
+    fn place(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> ZoneEntity {
         if self.undrawn.binary_search(&mesh).is_ok() {
             return ZoneEntity(Placed::Suppressed);
         }
@@ -2625,6 +2624,19 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
             None => tracing::warn!(target: LOG_TARGET, %mesh, "a zone's mesh isn't on the renderer"),
         }
         ZoneEntity(Placed::Entity { entity: entity.id(), mesh: Some(mesh) })
+    }
+}
+
+impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
+    type Placed = ZoneEntity;
+
+    /// What's in no cell is the zone's backdrop, which never fades near the eye.
+    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> ZoneEntity {
+        let placed = self.place(mesh, transform, cell);
+        if let (ZoneEntity(Placed::Entity { entity, .. }), None) = (&placed, cell) {
+            self.world.resource_mut::<RenderExtract>().never_fades(*entity);
+        }
+        placed
     }
 
     /// A floater (M6 H5) is its mesh with a [`Floater`] at its rest in the world, which the scene's floaters pose.
@@ -2646,7 +2658,8 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     fn place_prop(&mut self, prop: &ArchivedCookedProp, look: &ArchivedCookedPropLook) -> ZoneEntity {
         use sapphire_ground::{GroundProp, Pose, PropNumber, Shape, Weight};
         let (position, rotation) = (Vec3::from(prop.position()), Quat::from_array(prop.rotation()));
-        let placed = self.place_mesh(look.mesh, Mat4::from_rotation_translation(rotation, position), None);
+        // In no cell, and no backdrop either: it fades near the eye as a cell's things do.
+        let placed = self.place(look.mesh, Mat4::from_rotation_translation(rotation, position), None);
         if let ZoneEntity(Placed::Entity { entity, .. }) = placed {
             let id = prop.id.to_native();
             let lies = GroundProp {

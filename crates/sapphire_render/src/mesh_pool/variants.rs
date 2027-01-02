@@ -200,6 +200,7 @@ mod tests {
             placement: Placement { vertices: (0, 9), indices: (0, 24), foliage: (0, 0) },
             slots: vec![slot(0), slot(1), slot(2)],
             bounds: Sphere::around([[0.0; 3], [1.0; 3]]),
+            half: glam::Vec3::ONE,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),

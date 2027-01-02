@@ -256,7 +256,7 @@ fn skeleton_pose_rest() -> CharacterPose {
 }
 
 /// A graph with `clip()` for its only clip, playing it standing and for the show's moves.
-fn graph() -> sapphire_anim::GraphProgram {
+pub(super) fn graph() -> sapphire_anim::GraphProgram {
     let mut graph = sapphire_anim::AnimGraph::from_document(
         r#"(type: "sapphire::assets::AnimGraph", version: 1, data: (
             clips: [(name: "turn", source: "15af86bb-67b3-4208-bc54-1618aabf450b")],
@@ -1216,7 +1216,7 @@ fn the_hand_for_a_greeting_holds_no_blade() {
     stage.spawn_blade(MeshHandle::from_raw(9), Mat4::IDENTITY);
     let entity = stage.show.blade.expect("held").entity;
     let in_a_frame = |stage: &mut Staged| {
-        stage.show.shake_hands(&mut stage.scene);
+        stage.show.follow_hands(&mut stage.scene);
         stage.scene.world().get::<RenderMesh>(entity).is_some()
     };
     let mut is_drawn = |stage: &mut Staged| {
@@ -1334,6 +1334,31 @@ fn timeline_frame(scene: &mut Staged, dt: f32) -> (Vec3, PostParams) {
     (scene.camera().eye(), post)
 }
 
+/// The view's told where the player is drawn, and not where the simulation has them: else the floor under somebody whom a
+/// timeline stands on a roof would fade.
+#[test]
+fn floors_stay_whole_under_a_player_whom_a_timeline_lifts() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let feet = |scene: &mut Staged| {
+        let packet = scene.frame_packet(1.0, Some((640, 360)));
+        packet.main_view().expect("a view").feet.expect("somebody's followed")
+    };
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    timeline_frame(&mut scene, FRAME);
+    let before = feet(&mut scene);
+    let text = include_str!("../../../../content/sequences/square_handshake.timeline.ron");
+    let handshake = sapphire_timeline::TimelineDocument::from_ron(text).expect("reads");
+    let roof = Origin { position: Vec3::Y * 3.0, ..Origin::default() };
+    scene.show.play_timeline(Arc::new(handshake.cook().expect("cooks")), roof);
+    timeline_frame(&mut scene, FRAME);
+    assert_eq!(feet(&mut scene), 3.0, "where the timeline has them");
+    for _ in 0..600 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.show.timeline_player().is_none(), "it's over");
+    assert!((feet(&mut scene) - before).abs() < 1e-3, "and where the fight has them again");
+}
+
 /// What Q1's golden shows, all the way through: the fight's held, the view goes to the shot and the post
 /// takes its offsets, and at the end everything's as it was, the post at once and the view by its blend.
 #[test]
@@ -1352,6 +1377,13 @@ fn a_timeline_takes_the_view_and_the_post_and_gives_them_back() {
     assert!(scene.show.holds_simulation());
     assert!(eye.distance(eye_before) > 3.0, "on the shot: {eye} from {eye_before}");
     assert!(eye.z < 3.0, "in front of the player, where no rig goes: {eye}");
+    let shot = *scene.frame_packet(1.0, Some((640, 360))).main_view().expect("a view");
+    assert_eq!(
+        (shot.solid_fade, shot.foliage_fade),
+        (SOLID_FADE, FOLIAGE_FADE),
+        "a shot fades as the fight does"
+    );
+    assert_eq!(shot.feet, Some(scene.show.player_feet(1.0).expect("a player").y));
     assert!((post.exposure - post_before.exposure + 0.35).abs() < 1e-3, "{}", post.exposure);
     assert!((post.vignette.intensity - post_before.vignette.intensity - 0.8).abs() < 1e-3);
 
@@ -1468,6 +1500,28 @@ fn restarting_mid_shot_returns_the_view_and_focus_immediately() {
         timeline_frame(&mut scene, FRAME);
     }
     assert!(scene.camera().eye().distance(home) > 0.01);
+}
+
+/// A timeline that holds the fight from before its first step has its people all the same, and they can be posed.
+#[cfg(feature = "dev")]
+#[test]
+fn a_timeline_before_the_first_step_has_its_people() {
+    use crate::combat::{Combat, CombatOption};
+
+    let mut content = content_tests::mounted();
+    let (mut staged, _) = arena_stage(ArenaShot::Director);
+    let option = CombatOption::Fight { script: None, party: false };
+    let mut fight = Fight {
+        show: std::mem::take(&mut staged.show),
+        combat: Some(Combat::new(&option).expect("fight")),
+        ..Fight::default()
+    };
+    let has_people = |fight: &Fight| fight.show.arena.as_ref().expect("arena").clock_ticks(0).is_some();
+    fight.follow_content(&mut staged.scene, &mut content, ContentChanges::default());
+    assert!(!has_people(&fight), "it begins with its first step");
+    fight.show.play_timeline(square_look(), Origin::default());
+    fight.follow_content(&mut staged.scene, &mut content, ContentChanges::default());
+    assert!(has_people(&fight));
 }
 
 #[test]
@@ -1968,9 +2022,14 @@ fn a_fight_fades_its_fighters_near_the_eye() {
     assert_eq!(near(scene.character()), None, "the player fades by the scene's range");
     // Nothing near the eye at the start, so all three are whole.
     let packet = scene.frame_packet(1.0, Some((16, 9)));
-    assert_eq!(packet.main_view().expect("a view").foliage_fade, FOLIAGE_FADE, "and the leaves near it");
+    let view = packet.main_view().expect("a view");
+    assert_eq!(view.foliage_fade, FOLIAGE_FADE, "and the leaves near it");
+    assert_eq!(view.solid_fade, SOLID_FADE, "and what's solid");
+    let feet = view.feet.expect("the follow camera says whom it follows");
     assert_eq!(packet.characters.len(), 3);
     assert!(packet.characters.iter().all(|listed| listed.opacity == 1.0), "{:?}", packet.characters);
+    let player = scene.show.player_feet(1.0).expect("a fight has a player");
+    assert_eq!(feet, player.y, "a floor is measured from the player's feet");
 }
 
 /// The enemy stands beside the character in a shape of its own, and its blade lights as it does
@@ -2636,7 +2695,9 @@ fn the_gates_tracks_stage_each_fighter_in_turn() {
         show.present(1.0, None);
         ["hero", "foe"].map(|role| {
             let cue = show.player().character(sapphire_core::Name::new(role))?;
-            timeline::staged_row(&cue)
+            let [one, next] = [1, 2].map(|timeline| timeline::staged_row(&cue, timeline));
+            assert!(one.is_none() || one != next, "the next timeline's is another");
+            one
         })
     };
     assert_eq!(at(1.0), [None, None]);

@@ -82,6 +82,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use glam::Vec3;
 use sapphire_assets::mesh::{
     ArchivedInfluences, ArchivedMesh, ArchivedSlotMaterial, MorphDelta, PositionFormat, VertexFoliage,
     VertexShading, VertexSurface,
@@ -205,6 +206,9 @@ pub(crate) struct MeshRecord {
     /// casters' culling place it by each instance's transform. A skinned or morphed mesh's is
     /// its bind pose's; [`Self::palette_reach`] finds a pose's.
     pub bounds: Sphere,
+    /// Half the size of its cooked bounds each way, about that sphere's centre: what the near fade goes by
+    /// ([`crate::near::Reach`]). A deformable mesh's is the bind pose's.
+    pub half: Vec3,
     /// What each palette entry's vertices fill in the bind pose (the `bounds` module): empty without
     /// a skin.
     pub palette_reach: Vec<PaletteReach>,
@@ -325,6 +329,7 @@ impl MeshRecord {
             placement: Placement::default(),
             slots: Vec::new(),
             bounds: Sphere::around([[0.0; 3], [0.0; 3]]),
+            half: Vec3::ZERO,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
@@ -871,6 +876,10 @@ impl MeshPool {
             bounds: {
                 let bounds = streams.bounds.to_native();
                 Sphere::around([bounds.min, bounds.max])
+            },
+            half: {
+                let bounds = streams.bounds.to_native();
+                (Vec3::from(bounds.max) - Vec3::from(bounds.min)) * 0.5
             },
             palette_reach: palette_reach(mesh),
             joint_sets: crate::skinning::JointSets::of_mesh(mesh, &lod_vertices),

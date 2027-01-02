@@ -312,6 +312,7 @@ mod tests {
             placement,
             slots: Vec::new(),
             bounds: Sphere::around([[0.0; 3], [1.0; 3]]),
+            half: glam::Vec3::ONE,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),

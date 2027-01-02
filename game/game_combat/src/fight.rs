@@ -10,6 +10,7 @@
 
 mod falls;
 mod greeting;
+mod holding;
 mod listing;
 #[cfg(feature = "dev")]
 mod live_terrain;
@@ -43,7 +44,7 @@ use sapphire_moves::Enemy;
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterDetail, EffectScale, Focus, FoliageFade, MeshHandle, PipelineInventory, PostParams, Renderer,
+    CharacterDetail, DepthFade, EffectScale, Focus, MeshHandle, PipelineInventory, PostParams, Renderer,
     UiDrawList, VfxFrame,
 };
 use sapphire_rhi::GpuContext;
@@ -121,7 +122,13 @@ pub const FIGHTER_FADE: ProximityFade = ProximityFade { start: 2.0, end: 0.5 };
 /// before the eye, gone a metre and a half before it. One of the ward's leaf cards is up to 0.75 m across and covers a
 /// quarter of a 10° field from about four metres in, so a crown the eye passes through flashes with every leaf (WCAG
 /// 2.3.1) and hides the fight. From 2 m to 0.5 m stopped the flashes but left the fight behind the leaves.
-pub const FOLIAGE_FADE: FoliageFade = FoliageFade { whole: 4.0, gone: 1.5 };
+pub const FOLIAGE_FADE: DepthFade = DepthFade { whole: 4.0, gone: 1.5 };
+
+/// How it fades the posts, lintels, walls and roofs the camera passes: whole 1.6 metres before the eye, gone 0.4 m
+/// before it. A gate's post half a metre off covers a quarter of a 10° field and more, and a camera that turns by it
+/// while the fight moves flashes (WCAG 2.3.1): the ward's garden and its market in the rain, seven transitions a
+/// second each where the limit is six. From 0.8 m to 0.3 m the market still did.
+pub const SOLID_FADE: DepthFade = DepthFade { whole: 1.6, gone: 0.4 };
 
 /// What the arena (`--arena`) stands on and how it's framed, around what the look-dev stage draws,
 /// and the enemy who fights there.
@@ -552,6 +559,8 @@ struct Warrior {
     body: Entity,
     blade: Option<Entity>,
     kind: usize,
+    /// Whether its blade was put away, as its hand is somebody else's to take.
+    is_unarmed: bool,
 }
 
 /// What a fight has on the scene. Empty, it plays nothing and costs a few branches a frame.
@@ -625,6 +634,8 @@ pub struct FightShow {
     fighter_jobs: Vec<posing::FighterJob<'static>>,
     /// The hand that one of a zone's people offers the player.
     greeting: greeting::Greeting,
+    /// Whom the timeline playing has hold each other.
+    holding: holding::Holding,
     /// The run last followed.
     followed_run: Option<RunKey>,
     /// The run whose props were placed last, and how many runs have had some placed: see [`Self::number_run`].
@@ -639,7 +650,7 @@ pub struct FightShow {
     shake: Option<f32>,
     /// Real seconds since the fighters' faces last moved, held by a pause and nothing else (M5 C5).
     face_dt: f32,
-    /// How many timelines the stage has shown: what tells one run's face keys from another's (M5 C5).
+    /// How many timelines the stage has shown: what tells one run's face keys, rows and holds from another's (M5 C5).
     timeline_generation: u32,
     /// The faces the open conversation's lines have set (M5 C5).
     dialogue_faces: DialogueFaces,
@@ -1118,6 +1129,8 @@ impl FightShow {
         scene.set_fade(Fade::Proximity(ProximityFade::default()));
         // And so do the leaves it backs into.
         scene.set_foliage_fade(FOLIAGE_FADE);
+        // And the posts and walls it passes.
+        scene.set_solid_fade(SOLID_FADE);
         let character = scene.character();
         scene.world_mut().entity_mut(character).remove::<Turntable>();
         let stock = WarriorStock { meshes: enemy, held: held.clone(), driver: None };
@@ -1169,7 +1182,7 @@ impl FightShow {
             // The last run's prints, weather and characters' soaking and breath aren't this one's, though they're in
             // the same zone (M6 V7, after M6 Z3's review).
             scene.start_run_over();
-            self.greeting = greeting::Greeting::default();
+            self.forget_hands();
         }
         self.follow_slow_motion(scene, simulation);
         if let Some(cues) = &mut self.cues {
@@ -1219,12 +1232,6 @@ impl FightShow {
         let Some(player) = player else { return };
         let guest = greeting::Guest::of(&player, self.timeline.is_some());
         self.greeting.follow(&guest, scene);
-    }
-
-    /// Has the hands and the blade follow the greeting, once a frame.
-    fn shake_hands(&mut self, scene: &mut Scene) {
-        self.greeting.carry_out(scene.character(), scene);
-        self.put_blade_away(scene, self.greeting.is_unarmed());
     }
 
     /// Stands a warrior for each actor `simulation` has that needs one, and takes off those whose actors
@@ -1674,7 +1681,7 @@ impl FightShow {
                     .as_ref()
                     .and_then(|show| show.cue_of_fighter(fighter, arena))
                     .and_then(|cue| cue.placed);
-                arena.stage_at(fighter, mark);
+                arena.stage_at(fighter, mark, alpha);
                 if let Some(Some(fixed)) = self.fixed_fighters.get_mut(fighter) {
                     fixed.renderer.stage_at(mark.map(|_| arena.drawn(fighter, alpha)));
                 }
@@ -2750,7 +2757,7 @@ fn spawn_warrior(world: &mut World, meshes: EnemyMeshes, held: &enemy::Held, kin
             ))
             .id()
     });
-    Warrior { body, blade, kind }
+    Warrior { body, blade, kind, is_unarmed: false }
 }
 
 /// A warrior of the kind at `kind` and its blade, ready to come on: what [`FightShow::follow_volumes`] does
@@ -2825,7 +2832,7 @@ impl SceneShow for FightShow {
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
-        self.shake_hands(scene);
+        self.follow_hands(scene);
         // A recooked terrain's layers, for the arena's footsteps.
         #[cfg(feature = "dev")]
         if let Some(arena) = self.arena.as_mut().filter(|_| changes.ground) {
@@ -3785,6 +3792,13 @@ impl SceneShow for Fight {
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
         self.show.follow_content(scene, content, changes);
         self.advance_trip(scene, content);
+        // A timeline that holds the fight from before its first step has its people all the same, as the fight begins.
+        if self.show.followed_run.is_none()
+            && self.show.plays_cutscene()
+            && let Some(combat) = &self.combat
+        {
+            self.show.follow_combat(scene, combat);
+        }
         #[cfg(feature = "dev")]
         {
             let zone = self.combat.as_ref().and_then(|combat| {

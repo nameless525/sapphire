@@ -4,7 +4,7 @@
 
 ## 1. What a scene is
 
-Two who talk and shake hands, two who dance, somebody helped up, six in a ring, a cup that's handed over, a finisher. Each is a **timeline**. There is no second kind of asset for it. A [`Timeline`](../../../../../crates/sapphire_timeline/src/document.rs) already has roles, and each role's rows, places, looks and faces on one playhead. Who holds whom, from when to when, was missing. Track Q adds that, and then the calls that put a timeline on people who are on the stage. The lane is built ([Q1](../../m7-plan.md#pkg-q1)), with what's wanted at the playhead. Nothing asks for those holds yet, and the calls aren't built. The [groups, the book and the greeting](../../../../adr/0006-how-subsystems-join.md) that it stands on are.
+Two who talk and shake hands, two who dance, somebody helped up, six in a ring, a cup that's handed over, a finisher. Each is a **timeline**. There is no second kind of asset for it. A [`Timeline`](../../../../../crates/sapphire_timeline/src/document.rs) already has roles, and each role's rows, places, looks and faces on one playhead. Who holds whom, from when to when, was missing. Track Q adds that, and then the calls that put a timeline on people who are on the stage. The lane is built ([Q1](../../m7-plan.md#pkg-q1)), with what's wanted at the playhead. The fight has them for its cutscenes through one keeper, which the greeting and the look-dev pair use as well ([Q5](../../m7-plan.md#pkg-q5)). The calls aren't built. The [groups, the book and the greeting](../../../../adr/0006-how-subsystems-join.md) that it stands on are.
 
 - **How a hand takes hold stays in the book of holds** ([I6](../../m7-plan.md#pkg-i6)): who takes whom by which anchors, how far apart and how fast. How people move stays in their graphs. The timeline refers to both and repeats neither.
 - **Whoever lists and poses a person goes on doing it:** the fight its fighters, the crowd its townspeople. A scene gives each of them only a cue, and all are in step because there is one playhead.
@@ -58,7 +58,7 @@ frame, at alpha
 
 **Nobody calls back.** The player knows no person, the group knows no timeline, and the simulation reads none of it. A hold begins at most one frame after its `from`, since it's asked for between frames by the last playhead. The greeting has the same today.
 
-**The keeper** ([Q5](../../m7-plan.md#pkg-q5)) turns "these holds are wanted now" into `Scene::hold` and `Scene::let_go`, and answers. Two places in the code do some of that today, and the hold that a fight asks for would be the third.
+**The keeper** ([Q5](../../m7-plan.md#pkg-q5)) turns "these holds are wanted now" into `Scene::hold` and `Scene::let_go`, and answers. It's built, with three callers: the greeting, the look-dev pair and the fight's timelines. The hold that a fight asks for ([I6](../../m7-plan.md#pkg-i6)) will be the fourth.
 
 ```rust
 pub struct WantedHold<'a> { pub hold: Name, pub who: &'a [Entity], pub number: u64 } // a tick or 0: what makes it another one
@@ -70,7 +70,9 @@ impl HoldKeeper {
 }
 ```
 
-What can't be had now is asked for again next frame, and said once after a second. What can never be is said once. `Ended` is reported in the frame it happened, and whoever still wants it in the next has it asked for again. A scene does. The greeting doesn't, or a second hand would come after every cut. Whoever is wanted in a hold by the right palm has no blade drawn: one rule in one place.
+**In which order.** What shares somebody with a hold that's on goes first, or "a b, c d, b c" makes two groups that never become one. But nothing overtakes a hold that waits for room or for two groups, if it's for one of the same people, or it would keep them where the other can't have them. The second rule is the stronger one: whatever shares somebody with such a hold waits behind it, for its reason. A hold that waits for somebody who isn't drawn, as whoever lies on the ground, keeps nobody waiting. So a hold that waits for room also keeps its people from one that would have taken them into a group that's on. On a phone, which has one group, write such a scene as a chain that begins at the group.
+
+What can't be had now is asked for again next frame, and said once after a second of the world's. What can never be is said once. `Ended` is the answer once, in the frame after it happened, and whoever still wants it in the next has it asked for again. A scene does. The greeting doesn't, or a second hand would come after every cut. Whoever is wanted in a hold by the right palm has no blade drawn: one rule in one place, `HoldBook::has_right_hand`, for as long as the hold is wanted and can be had.
 
 ## 5. Beginning, going on and ending
 

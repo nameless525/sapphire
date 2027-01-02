@@ -36,6 +36,8 @@ pub struct OrbitCamera {
     pose: Option<CameraPose>,
     /// What cues' shakes do to the view this frame ([`Self::set_shake`]).
     shake: (Vec3, Vec3),
+    /// The height of the feet of whom it follows ([`Self::follow_feet`]).
+    feet: Option<f32>,
 }
 
 impl OrbitCamera {
@@ -58,6 +60,7 @@ impl OrbitCamera {
             distance: SpringDamper::new(distance, HALF_LIFE),
             pose: None,
             shake: (Vec3::ZERO, Vec3::ZERO),
+            feet: None,
         }
     }
 
@@ -92,6 +95,7 @@ impl OrbitCamera {
             distance: SpringDamper::new(distance, HALF_LIFE),
             pose: None,
             shake: (Vec3::ZERO, Vec3::ZERO),
+            feet: None,
         }
     }
 
@@ -214,6 +218,17 @@ impl OrbitCamera {
     /// springs and the listener don't see it, so it can't move what the player aims by.
     pub fn set_shake(&mut self, turn: Vec3, offset: Vec3) {
         self.shake = (turn, offset);
+    }
+
+    /// Follows someone whose feet are at height `feet` in the world, or nobody: what floors near the eye are theirs
+    /// (`sapphire_render::ViewData::feet`). It moves nothing.
+    pub fn follow_feet(&mut self, feet: Option<f32>) {
+        self.feet = feet;
+    }
+
+    /// What [`Self::follow_feet`] said last.
+    pub(crate) fn feet(&self) -> Option<f32> {
+        self.feet
     }
 
     pub fn camera_data(&self, aspect: f32) -> CameraData {

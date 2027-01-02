@@ -49,7 +49,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use bytemuck::Zeroable;
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use sapphire_assets::material::{MaterialFamily, MaterialFlags};
 use sapphire_rhi::wgpu;
 
@@ -59,6 +59,7 @@ use crate::draw::Orders;
 use crate::gpu_types::{DrawData, InstanceData};
 use crate::materials::MaterialHandle;
 use crate::mesh_pool::{MeshRecord, MeshStreams};
+use crate::near::Reach;
 use crate::pipelines::{Coverage, Shading, SurfaceVariant, format_index, mesh_draw};
 use crate::view_cull::CullCandidate;
 use crate::{CasterReach, CellPart, InstanceDeltas, InstanceId, MeshHandle};
@@ -95,6 +96,9 @@ pub(crate) struct GpuScene {
     instances_over_limit: u32,
     /// An instance or a draw past its buffer's limit was logged: each is logged once.
     warned: [bool; 2],
+    /// The slots that came near the main view's eye, or left, this frame ([`Self::follow_near`]): kept for its
+    /// capacity.
+    near_changed: Vec<u32>,
 }
 
 impl GpuScene {
@@ -127,6 +131,7 @@ impl GpuScene {
             build_time: Duration::ZERO,
             instances_over_limit: 0,
             warned: [false; 2],
+            near_changed: Vec::new(),
         }
     }
 
@@ -259,9 +264,9 @@ impl GpuScene {
         self.changes.rebuild_whole(DrawListRebuild::Material);
     }
 
-    /// The instances in `slots` started or stopped fading or dissolving, so their records move between variants
-    /// (M1 C7): the draw list patches them where `patch` (M6 J6b), and rebuilds whole on the arm that never
-    /// patches, as before J6b.
+    /// The instances in `slots` started or stopped fading or dissolving, or being near the eye, so their records move
+    /// between variants (M1 C7): the draw list patches them where `patch` (M6 J6b), and rebuilds whole on the arm
+    /// that never patches, as before J6b.
     pub(crate) fn cuts_changed(&mut self, slots: &[u32], patch: bool) {
         if slots.is_empty() {
             return;
@@ -271,6 +276,16 @@ impl GpuScene {
         } else {
             self.changes.rebuild_whole(DrawListRebuild::Arm);
         }
+    }
+
+    /// Follows the instances that are near the main view's eye, within `reach` ([`InstanceSlots::follow_near`]), and
+    /// has the draw list take those that came or went, as [`Self::cuts_changed`]'s. Allocates nothing once
+    /// it has held as many as come and go in a frame.
+    pub(crate) fn follow_near(&mut self, reach: Option<Reach>, meshes: &[MeshRecord], patch: bool) {
+        let mut changed = std::mem::take(&mut self.near_changed);
+        self.slots.follow_near(reach, meshes, &mut changed);
+        self.cuts_changed(&changed, patch);
+        self.near_changed = changed;
     }
 
     /// A mesh was uploaded: the list holds none of its draws until a packet gives an instance its handle, which the
@@ -600,6 +615,8 @@ pub(crate) struct InstanceSlots {
     remeshed: Vec<MeshHandle>,
     /// Slots whose [`Slot::posed`] changed since the last `apply`.
     reposed: Vec<u32>,
+    /// How many slots are [`Slot::near`].
+    near: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -618,6 +635,8 @@ struct Slot {
     cell: Option<CellPart>,
     /// Which of the sun's cascades it casts into (M6 H5, [`InstanceDeltas::reaches`]).
     reach: CasterReach,
+    /// It is near the main view's eye, which fades what is ([`InstanceSlots::follow_near`]).
+    near: bool,
 }
 
 impl InstanceSlots {
@@ -694,6 +713,16 @@ impl InstanceSlots {
                 self.slots[slot as usize].reach = *reach;
             }
         }
+        for id in &deltas.unfading {
+            if let Some(&slot) = self.ids.get(id) {
+                self.data[slot as usize].unfading = 1;
+                let entry = &mut self.slots[slot as usize];
+                if !entry.dirty {
+                    entry.dirty = true;
+                    self.dirty.push(slot);
+                }
+            }
+        }
         drawn_changed
     }
 
@@ -761,6 +790,50 @@ impl InstanceSlots {
         self.data.get(slot as usize).is_some_and(is_cut)
     }
 
+    /// Finds the instances whose box comes within `reach` of the main view's eye (the `near` module), none without one,
+    /// and lists those that came or went in `changed`. An instance that never fades is never near.
+    pub(crate) fn follow_near(
+        &mut self,
+        reach: Option<Reach>,
+        meshes: &[MeshRecord],
+        changed: &mut Vec<u32>,
+    ) {
+        changed.clear();
+        if reach.is_none() && self.near == 0 {
+            return;
+        }
+        profiling::scope!("InstanceSlots::follow_near");
+        let mut count = 0;
+        for (slot, (entry, data)) in self.slots.iter_mut().zip(&self.data).enumerate() {
+            let near = entry.live
+                && data.unfading == 0
+                && reach.is_some_and(|reach| {
+                    let reach = if entry.near { reach.kept() } else { reach };
+                    meshes.get(entry.mesh.index()).is_some_and(|record| {
+                        let transform = Mat4::from_cols_array_2d(&data.world_from_object);
+                        let bounds = entry.posed.unwrap_or(record.bounds);
+                        let sphere = bounds.transformed_with_stretch(transform, entry.stretch);
+                        // A pose's bounds are its sphere alone.
+                        let half = entry.posed.map_or(record.half, |posed| Vec3::splat(posed.radius));
+                        reach.meets_sphere(sphere.center, sphere.radius)
+                            && reach.meets_box(transform, bounds.center, half)
+                    })
+                });
+            count += u32::from(near);
+            if near != entry.near {
+                entry.near = near;
+                changed.push(to_u32(slot));
+            }
+        }
+        self.near = count;
+    }
+
+    /// Whether the live instance in `slot` is near the eye ([`Self::follow_near`]), so its opaque environment draws go
+    /// through [`SurfaceVariant::NEAR`].
+    pub(crate) fn near(&self, slot: u32) -> bool {
+        self.slots.get(slot as usize).is_some_and(|entry| entry.live && entry.near)
+    }
+
     /// Takes the mesh off each instance the last [`Self::apply`] gave a handle that isn't `current`: one
     /// freed, or another renderer's. It draws nothing, rather than whatever came to hold that index.
     /// Returns how many there were.
@@ -793,6 +866,7 @@ impl InstanceSlots {
                 posed: None,
                 cell: None,
                 reach: CasterReach::Every,
+                near: false,
             });
             self.data.push(InstanceData::zeroed());
             to_u32(self.slots.len() - 1)
@@ -803,6 +877,7 @@ impl InstanceSlots {
         entry.posed = None;
         entry.cell = None;
         entry.reach = CasterReach::Every;
+        entry.near = false;
         slot
     }
 
@@ -1083,12 +1158,13 @@ struct Listed {
 
 /// Lists the instance in `slot`, of `mesh` (`record`), into `sink`: a record per level-0 submesh, numbered from
 /// `first_draw`, each with its command in its group, and its cull candidate if it has any. `cut` routes its
-/// opaque anime character surfaces through their alpha-tested variants. What [`DrawList::build`] does for each
+/// opaque anime character surfaces through their alpha-tested variants, and `near` its opaque environment
+/// surfaces through [`SurfaceVariant::NEAR`]. What [`DrawList::build`] does for each
 /// instance, and a patch for each it changes, so the two list an instance alike.
 fn list_instance(
     sink: &mut Sink<'_>,
     (slot, mesh, record): (u32, MeshHandle, &MeshRecord),
-    cut: bool,
+    (cut, near): (bool, bool),
     first_draw: u32,
     material_kind: &impl Fn(MaterialHandle) -> (MaterialFamily, MaterialFlags),
 ) -> Listed {
@@ -1114,6 +1190,9 @@ fn list_instance(
                 variant = variant.with_coverage(Coverage::AlphaTest);
             }
             faded += 1;
+        }
+        if near && variant == SurfaceVariant::environment(Coverage::Opaque) {
+            variant = SurfaceVariant::NEAR;
         }
         let (variant, material) = (variant.index(), handle);
         let draw_id = first_draw + to_u32(sink.draws.len() - first);
@@ -1222,7 +1301,7 @@ impl DrawList {
             let listed = list_instance(
                 &mut self.sink(),
                 (slot, mesh, record),
-                slots.cut(slot),
+                (slots.cut(slot), slots.near(slot)),
                 first_draw,
                 &material_kind,
             );
@@ -1317,6 +1396,7 @@ mod tests {
             removed: removed.iter().copied().map(InstanceId).collect(),
             cells: Vec::new(),
             reaches: Vec::new(),
+            unfading: Vec::new(),
         }
     }
 
@@ -1353,6 +1433,7 @@ mod tests {
             slots: Vec::new(),
             proxy: None,
             bounds: cooked,
+            half: Vec3::ONE,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
@@ -1505,6 +1586,68 @@ mod tests {
         assert_eq!(slots.len(), 4);
     }
 
+    /// What's near the eye follows the box, not the sphere, comes and goes with the eye and with the instance, and
+    /// never takes one that doesn't fade.
+    #[test]
+    fn instances_near_the_eye_are_followed_as_they_come_and_go() {
+        // A wall 20 m wide and a hand thick, its sphere reaching 10 m out of its face.
+        let wall = MeshRecord {
+            streams: MeshStreams::Slab { format: PositionFormat::Unorm16, first_vertex: 0 },
+            dequantize: Dequantize::default(),
+            lods: Vec::new(),
+            texel_density: Default::default(),
+            lod_vertices: Vec::new(),
+            lod_errors: Vec::new(),
+            placement: Placement::default(),
+            slots: Vec::new(),
+            proxy: None,
+            bounds: Sphere { center: Vec3::ZERO, radius: 10.3 },
+            half: Vec3::new(0.05, 2.5, 10.0),
+            palette_reach: Vec::new(),
+            joint_sets: Default::default(),
+            morph_reach: Vec::new(),
+            foliage: None,
+        };
+        let meshes = [wall];
+        let reach = |x: f32| {
+            let eye = Vec3::new(x, 1.0, 6.0);
+            let camera = crate::CameraData::look_at(eye, eye + Vec3::X, Vec3::Y, 0.9, 1.0, 0.05);
+            let solid_fade = crate::DepthFade { whole: 1.6, gone: 0.4 };
+            Reach::of(&crate::ViewData { solid_fade, ..crate::ViewData::new(camera) })
+        };
+        let mut slots = InstanceSlots::default();
+        slots.apply(&deltas(&[instance(1, 0, 0.0), instance(2, 0, 9.0), instance(3, 0, 9.0)], &[]));
+        slots.apply(&InstanceDeltas { unfading: vec![InstanceId(3)], ..InstanceDeltas::default() });
+        let mut changed = Vec::new();
+        let mut near = |slots: &mut InstanceSlots, reach| {
+            slots.follow_near(reach, &meshes, &mut changed);
+            let near: Vec<u32> = (0..3).filter(|&slot| slots.near(slot)).collect();
+            (near, changed.clone())
+        };
+        assert_eq!(near(&mut slots, reach(-3.0)), (vec![], vec![]), "within the sphere, past the box");
+        assert_eq!(near(&mut slots, reach(-1.5)), (vec![0], vec![0]), "it comes");
+        assert_eq!(near(&mut slots, reach(-1.5)), (vec![0], vec![]), "and stays");
+        assert_eq!(
+            near(&mut slots, reach(7.5)),
+            (vec![1], vec![0, 1]),
+            "one goes and one comes, not the unfading"
+        );
+        // The wall's face is at 8.95, and the reach its 1.6 m over the cosine of the angle out to a corner.
+        let line = 8.95 - 1.6 * (1.0 + 2.0 * 0.45_f32.tan().powi(2)).sqrt();
+        assert_eq!(near(&mut slots, reach(line - 0.05)), (vec![1], vec![]), "one just past the line stays");
+        assert_eq!(near(&mut slots, reach(line - 0.2)), (vec![], vec![1]), "and goes a little farther on");
+        assert_eq!(near(&mut slots, reach(line - 0.05)), (vec![], vec![]), "and comes only within it");
+        assert_eq!(near(&mut slots, reach(7.5)), (vec![1], vec![1]));
+        assert_eq!(near(&mut slots, None), (vec![], vec![1]), "a view that doesn't ask has none");
+        assert_eq!(near(&mut slots, reach(7.5)), (vec![1], vec![1]));
+        // An instance that moves keeps saying it never fades; one in its freed slot doesn't.
+        slots.apply(&deltas(&[instance(3, 0, 8.0)], &[2]));
+        assert_eq!(near(&mut slots, reach(7.5)), (vec![], vec![1]), "a removed one goes");
+        slots.apply(&deltas(&[], &[3]));
+        slots.apply(&deltas(&[instance(4, 0, 8.0)], &[]));
+        assert_eq!(near(&mut slots, reach(7.5)).0, [slot_of(&slots, 4).expect("it stands")]);
+    }
+
     #[test]
     fn a_mesh_replaced_in_place_lists_its_live_instances_once() {
         let mut slots = InstanceSlots::default();
@@ -1628,6 +1771,7 @@ mod tests {
             slots: Vec::new(),
             proxy: None,
             bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
+            half: Vec3::ONE,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
@@ -1683,6 +1827,7 @@ mod tests {
             slots: Vec::new(),
             proxy: None,
             bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
+            half: Vec3::ONE,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
@@ -1874,6 +2019,7 @@ mod tests {
                 slots: Vec::new(),
                 proxy: None,
                 bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
+                half: Vec3::ONE,
                 palette_reach: Vec::new(),
                 joint_sets: Default::default(),
                 morph_reach: Vec::new(),
@@ -1890,6 +2036,7 @@ mod tests {
                 slots: Vec::new(),
                 proxy: None,
                 bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
+                half: Vec3::ONE,
                 palette_reach: Vec::new(),
                 joint_sets: Default::default(),
                 morph_reach: Vec::new(),
@@ -1981,6 +2128,7 @@ mod tests {
             slots: Vec::new(),
             proxy: None,
             bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
+            half: Vec3::ONE,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),

@@ -14,6 +14,7 @@ D2	0.5	D1: the library and its bridge	-	-	The world, its stop lines and the ten 
 D3	8.5	D1: the library and its bridge	-	-	Open are props of several parts, in the 4.5 days of its lead's main job, and the joined build, in the last 4. Both helpers' jobs are done.
 D4	3	D1: the library and its bridge; D2: the figure that a ragdoll is one of; D3: the props that a ragdoll falls on	-	-	Limits and masses come from the body's profile. Nothing says how much of its price that was, so all of it counts.
 D5	3	D1: the library and its bridge; D2: the world it steps; I5: the groups it answers for	I6	-	Three of its six pull requests are open, a day each. Two of them need somebody who is held in a fight. The ground under a group comes from I5's list and isn't in the three days.
-I6	2	I5: the groups that its holds are in	Q5	Q5: `Scene::hold`, `Scene::let_go` and `Scene::hold_events`, which are in	Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. Both say what they want each frame through Q5's keeper.
+I6	2	I5: the groups that its holds are in	-	-	Two of its five pull requests are open, a day each: a hold that the simulation asks for, and the hero and the warrior. Both say what they want each frame through Q5's keeper.
 Q1	0	I5: the groups, whose rules its checks keep	-	-	The lane, its checks, what's wanted at the playhead and the editor's lanes are in.
+Q5	0	I6: the holds that it asks for	-	-	The keeper, its three callers, the cut, the blend and the blades are in, and a picture of a cutscene's handshake. Windows' and Linux's pictures of it come from CI.
 L0	0.5	-	-	-	Both shader checks are in. The 144 B skinning job and the wardrobe's caps aren't, and its price is the least that's counted.

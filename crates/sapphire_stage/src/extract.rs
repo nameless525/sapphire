@@ -25,6 +25,8 @@
 //! Extraction must run every frame, drawn or not: `RemovedComponents` keeps removals only until
 //! the second `Cleanup` after them, and the renderer must see every packet's deltas.
 
+use std::collections::HashSet;
+
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_render::{
@@ -90,6 +92,10 @@ pub(crate) struct RenderExtract {
     resend_poses: bool,
     /// The packet being extracted resends every pose.
     resending_poses: bool,
+    /// The entities that never fade near the eye ([`Self::never_fades`]). Not a component: one would move them to an
+    /// archetype of their own, so instances would be sent in another order and take other slots, and a glow breathes
+    /// at a phase by its slot.
+    unfading: HashSet<Entity>,
 }
 
 impl RenderExtract {
@@ -98,6 +104,13 @@ impl RenderExtract {
         self.resending = std::mem::take(&mut self.resend);
         self.resending_poses = std::mem::take(&mut self.resend_poses) || self.resending;
         self.packets.begin()
+    }
+
+    /// Has the renderer never fade `entity` near the eye
+    /// ([`InstanceDeltas::unfading`](sapphire_render::InstanceDeltas::unfading)), for as long as it lives: a zone's
+    /// backdrop, which stands round the whole zone, its ground among it. Said before its mesh is extracted.
+    pub(crate) fn never_fades(&mut self, entity: Entity) {
+        self.unfading.insert(entity);
     }
 
     /// The packet being extracted (after [`Self::begin`]) or last extracted.
@@ -140,22 +153,30 @@ pub(crate) fn extract_instances(
     changed: Query<'_, '_, Proxy<'_>, Touched>,
     all: Query<'_, '_, Proxy<'_>>,
     meshes: Query<'_, '_, (), With<RenderMesh>>,
+    entities: Query<'_, '_, ()>,
     mut removed_meshes: RemovedComponents<'_, '_, RenderMesh>,
     mut removed_transforms: RemovedComponents<'_, '_, RenderTransform>,
 ) {
     let resend = extract.resending;
-    let deltas = &mut extract.packet_mut().instances;
+    let RenderExtract { packets, unfading, .. } = &mut *extract;
+    let deltas = &mut packets.current_mut().instances;
     // An entity that lost only its transform stops drawing too. Despawns remove both
     // components, so the mesh's removal alone reports them.
     let lost_transform = removed_transforms.read().filter(|&entity| meshes.contains(entity));
     deltas.removed.extend(removed_meshes.read().chain(lost_transform).map(instance_id));
+    if !deltas.removed.is_empty() {
+        unfading.retain(|&entity| entities.contains(entity));
+    }
 
-    // An instance's cell goes with it each time it's sent: a cell's instances hold still, so that's once.
+    // An instance's cell, and that it never fades, go with it each time it's sent: those hold still, so that's once.
     let mut send = |(entity, mesh, transform, cell): Proxy<'_>| {
         let id = instance_id(entity);
         deltas.changed.push(MeshInstance { id, mesh: mesh.0, transform: transform.0 });
         if let Some(cell) = cell {
             deltas.cells.push((id, cell.0));
+        }
+        if unfading.contains(&entity) {
+            deltas.unfading.push(id);
         }
     };
     if resend {
@@ -315,6 +336,26 @@ mod tests {
         );
         ecs.world_mut().resource_mut::<RenderExtract>().resend_all();
         assert_eq!(frame(&mut ecs).cells.len(), 2, "a resend sends every cell");
+    }
+
+    /// A backdrop's instance says it never fades each time it's sent, and nothing else does; it's sent where it would
+    /// be if it did fade, since a glow breathes by its slot.
+    #[test]
+    fn a_backdrops_instances_never_fade() {
+        let mut ecs = ecs();
+        let world = ecs.world_mut();
+        let all = [1.0, 2.0, 3.0].map(|x| world.spawn((mesh(0), at(x))).id());
+        world.resource_mut::<RenderExtract>().never_fades(all[1]);
+        let (sent, ground) = (frame(&mut ecs), instance_id(all[1]));
+        assert_eq!(sent.unfading, [ground]);
+        let order: Vec<InstanceId> = sent.changed.iter().map(|instance| instance.id).collect();
+        assert_eq!(order, all.map(instance_id));
+        assert!(frame(&mut ecs).is_empty());
+        ecs.world_mut().resource_mut::<RenderExtract>().resend_all();
+        assert_eq!(frame(&mut ecs).unfading, [ground], "a renderer made again hears it too");
+        ecs.world_mut().despawn(all[1]);
+        let _ = frame(&mut ecs);
+        assert!(ecs.world().resource::<RenderExtract>().unfading.is_empty(), "nothing's kept of what's gone");
     }
 
     #[test]

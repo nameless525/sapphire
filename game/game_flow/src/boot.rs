@@ -785,6 +785,7 @@ impl Boot {
                 // A fighter's fade warms on the title instead, with play held until it's built (M4 C7), so this
                 // screen needn't wait for it: the title's camera is still, so nothing there comes near enough to
                 // fade, and one that did would build its fade on its frame, a first use exit test 1 counts.
+                // What the view fades of the world near it is built here: the title's own camera stands that close.
                 if std::mem::take(&mut declared.fades) {
                     let fades = PipelineInventory { fades: true, ..PipelineInventory::default() };
                     stage.show.warm_before_play(fades);

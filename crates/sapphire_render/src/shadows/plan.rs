@@ -2038,6 +2038,7 @@ mod tests {
             slots: Vec::new(),
             proxy: None,
             bounds: Sphere::around([[-0.5; 3], [0.5; 3]]),
+            half: Vec3::ONE,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),
             morph_reach: Vec::new(),

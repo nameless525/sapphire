@@ -115,8 +115,8 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
-    FoliageFade, Footing, FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle,
+    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, DepthFade, FaceExpression, Fog,
+    FogLift, Footing, FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle,
     MoonPhase, PipelineInventory, PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics,
     StormSky, Underwater, ViewData, Weather, Wind, WindField, WindVolume,
 };
@@ -961,7 +961,9 @@ pub struct Scene {
     soft_backdrop: Option<f32>,
     /// How the characters fade (`--fade`, `--proximity-fade`).
     fade: Fade,
-    foliage_fade: FoliageFade,
+    foliage_fade: DepthFade,
+    /// [`Self::set_solid_fade`].
+    solid_fade: DepthFade,
     /// What the characters' materials are driven by (`--dissolve`, `--emission-scale`,
     /// `--flash`; M5 L11).
     drive: MaterialDrive,
@@ -1226,7 +1228,8 @@ impl Scene {
             shafts: None,
             soft_backdrop: None,
             fade: Fade::Off,
-            foliage_fade: FoliageFade::NONE,
+            foliage_fade: DepthFade::NONE,
+            solid_fade: DepthFade::NONE,
             drive: MaterialDrive::NONE,
             close_up: false,
             character_lods: CharacterLods::On,
@@ -1689,8 +1692,14 @@ impl Scene {
     }
 
     /// Fades foliage near the eye as `fade` says ([`ViewData::foliage_fade`]).
-    pub fn set_foliage_fade(&mut self, fade: FoliageFade) {
+    pub fn set_foliage_fade(&mut self, fade: DepthFade) {
         self.foliage_fade = fade;
+    }
+
+    /// Fades the environment's surfaces near the eye as `fade` says ([`ViewData::solid_fade`]): what the camera passes
+    /// close by, but for floors ([`OrbitCamera::follow_feet`]) and a zone's backdrop.
+    pub fn set_solid_fade(&mut self, fade: DepthFade) {
+        self.solid_fade = fade;
     }
 
     /// Drives the characters' materials (but the face rig heads') by `drive` (M5 L11): how far
@@ -4126,6 +4135,7 @@ impl Scene {
                 || self.stateless_motes,
             sky: self.sky_material.into_iter().chain(self.zone_air.sky).collect(),
             fades: self.fade != Fade::Off || self.drive.dissolved() > 0.0,
+            solid_fades: self.solid_fade != DepthFade::NONE,
             focus: self.focus.is_some_and(|focus| focus.drawn()),
             debug_draw: demo || debug_draw::enabled(),
             color_vision: COLOR_VISION.get().dichromacy().into_iter().collect(),
@@ -4298,7 +4308,8 @@ impl Scene {
         let water_floor = GroundFloor(&self.ground);
         let wakes = &mut self.wakes;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
-        let (focus, shafts, foliage_fade) = (self.focus, self.shafts, self.foliage_fade);
+        let (focus, shafts) = (self.focus, self.shafts);
+        let (foliage_fade, solid_fade) = (self.foliage_fade, self.solid_fade);
         let (probe_hours, reflection_hours) = (&self.probe_hours, &self.reflection_hours);
         let (zone_air, zone_origin) = (&self.zone_air, self.zone.as_ref().map_or(0.0, |zone| -zone.stand.y));
         let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
@@ -4411,6 +4422,8 @@ impl Scene {
                 packet.views.push(ViewData {
                     cut,
                     foliage_fade,
+                    solid_fade,
+                    feet: camera.feet(),
                     ..ViewData::new(camera.camera_data(aspect))
                 });
             }

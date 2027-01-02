@@ -1,4 +1,4 @@
-//! Keeping a damaged file, or settings that a launch couldn't read, rather than overwriting them, so a player or
+//! Keeping a damaged file, or settings that a launch hasn't read, rather than overwriting them, so a player or
 //! a bug report can still have what they held.
 
 use std::ffi::OsStr;
@@ -12,7 +12,7 @@ use crate::LOG_TARGET;
 /// not fill a phone.
 pub const KEPT_ASIDE: usize = 8;
 
-/// How many stay of the settings that a launch couldn't read and then wrote over, the newest.
+/// How many stay of the settings that a launch wrote over and hadn't read when it started, the newest.
 pub const KEPT_UNREAD: usize = 3;
 
 /// What a file is kept aside for. Each has names and numbers of its own, so that neither pushes out the other's.
@@ -20,7 +20,8 @@ pub const KEPT_UNREAD: usize = 3;
 pub(crate) enum Aside {
     /// It's damaged: `<file>.bad.<n>`.
     Damaged,
-    /// Settings that the launch writing over them couldn't read when it started: `<file>.unread.<n>`.
+    /// Settings that the launch writing over them couldn't read when it started, or that weren't there then:
+    /// `<file>.unread.<n>`.
     Unread,
 }
 
@@ -101,7 +102,9 @@ pub(crate) fn replace_unreadable(
     let replaced = is_there(&written, file, new);
     let undone = !replaced
         && if linked {
-            fs::remove_file(&aside).is_ok()
+            // The write can have failed after its rename with the new file unreadable too, and then the link is the
+            // old one's only name.
+            is_same(file, &aside) && fs::remove_file(&aside).is_ok()
         } else {
             matches!(fs::exists(file), Ok(false)) && fs::rename(&aside, file).is_ok()
         };
@@ -123,6 +126,26 @@ pub(crate) fn replace_unreadable(
 /// Whether a write left `new` at `file`. It can fail and still have: its last step flushes the directory.
 pub(crate) fn is_there(written: &io::Result<()>, file: &Path, new: &[u8]) -> bool {
     written.is_ok() || fs::read(file).is_ok_and(|there| there == new)
+}
+
+/// Whether both are names of one file. In doubt they aren't.
+fn is_same(a: &Path, b: &Path) -> bool {
+    let id = |path| fs::symlink_metadata(path).and_then(|data| file_id(&data));
+    matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// What a file has to itself: its volume and its number there.
+#[cfg(unix)]
+fn file_id(data: &fs::Metadata) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    Ok((data.dev(), data.ino()))
+}
+
+/// Its length and its time: std's file number for Windows isn't stable yet, and NTFS counts time in steps of 100 ns.
+#[cfg(not(unix))]
+fn file_id(data: &fs::Metadata) -> io::Result<(u64, std::time::SystemTime)> {
+    Ok((data.len(), data.modified()?))
 }
 
 fn copy_aside(file: &Path, aside: Aside) -> io::Result<PathBuf> {
@@ -373,6 +396,79 @@ mod tests {
                 assert_eq!((there.as_str(), dir.listing()), ("old", before), "{step:?}");
             }
         }
+    }
+
+    /// What can't be read can still be linked, so it has its place until the new file is there.
+    #[cfg(unix)]
+    #[test]
+    fn what_nobody_may_read_stays_in_its_place_until_the_new_file_is_there() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TestDir::new("aside_no_permission");
+        let (file, why) = unreadable(&dir);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("nobody's");
+        if fs::read(&file).is_ok() {
+            return; // Root reads anything.
+        }
+        let replace = |file: &Path, bytes: &[u8]| {
+            fs::symlink_metadata(file).expect("the old file is still there");
+            durable_replace(file, bytes)
+        };
+        replace_unreadable(&file, &why, b"new", replace).expect("replaced");
+        let aside = dir.path().join("settings.ron.unread.1");
+        fs::set_permissions(&aside, fs::Permissions::from_mode(0o600)).expect("readable again");
+        assert_eq!(fs::read_to_string(aside).expect("kept"), "old");
+    }
+
+    /// A write that fails after its rename, with what's there then unreadable too, leaves the old file's only name.
+    #[test]
+    fn the_old_bytes_stay_if_the_new_file_cant_be_read_back() {
+        let dir = TestDir::new("aside_not_read_back");
+        let (file, why) = unreadable(&dir);
+        let fails = |file: &Path, bytes: &[u8]| {
+            durable_replace(file, bytes)?;
+            // No system reads a folder as a file.
+            fs::remove_file(file)?;
+            fs::create_dir(file)?;
+            Err(io::Error::other("injected"))
+        };
+        replace_unreadable(&file, &why, b"new", fails).expect_err("injected");
+        assert_eq!(newest(&dir).as_deref(), Some("old"));
+    }
+
+    /// The new file can have the old one's length and time, where a volume counts whole seconds. It isn't the old one.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_with_the_old_ones_length_and_time_isnt_taken_for_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TestDir::new("aside_same_stamp");
+        let (file, why) = unreadable(&dir);
+        let fails = |file: &Path, bytes: &[u8]| {
+            let time = fs::metadata(file)?.modified()?;
+            durable_replace(file, bytes)?;
+            File::options().write(true).open(file)?.set_modified(time)?;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o000))?;
+            Err(io::Error::other("injected"))
+        };
+        replace_unreadable(&file, &why, b"new", fails).expect_err("injected");
+        assert_eq!(newest(&dir).as_deref(), Some("old"));
+    }
+
+    /// An old copy that can't be removed keeps none of the others.
+    #[test]
+    fn an_old_copy_that_wont_go_keeps_no_other() {
+        let dir = TestDir::new("aside_wont_go");
+        let (file, why) = unreadable(&dir);
+        let aside = |number: usize| dir.path().join(format!("settings.ron.unread.{number}"));
+        fs::create_dir(aside(1)).expect("a folder, which goes by no file's removal");
+        for number in 2..=KEPT_UNREAD + 1 {
+            fs::write(aside(number), "older").expect("write");
+        }
+        replace_unreadable(&file, &why, b"new", durable_replace).expect("replaced");
+        let there =
+            [1, 2, KEPT_UNREAD, KEPT_UNREAD + 2].map(|number| fs::exists(aside(number)).expect("looked"));
+        assert_eq!(there, [true, false, true, true]);
     }
 
     /// A folder can't have a second name, as no file can on some volumes, so it's renamed, and goes back if the new

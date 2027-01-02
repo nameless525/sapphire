@@ -24,7 +24,7 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 ///
 /// | The file | What the game gets |
 /// |---|---|
-/// | Is missing | `T::default()` |
+/// | Is missing | `T::default()`. One that turns up later is like one that can't be read |
 /// | Parses, at this version or an older one | Its value, upgraded by the type's [`Versioned`] chain |
 /// | Has a field this version doesn't know | Its value, with that field ignored, and gone at the next write. Settings types don't deny unknown fields, unlike authored documents: a field a newer build wrote mustn't cost a downgrade the rest |
 /// | Lacks a field | The field's default, if the type says `#[serde(default)]`; otherwise as for a line that won't parse |
@@ -36,9 +36,9 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 /// of 900 say, is the game's to clamp.
 ///
 /// A settings type should be a struct with named fields: nothing else has fields to read one at a
-/// time, so a damaged file then gives the default, and a write after one that couldn't be read fails.
+/// time, so a damaged file then gives the default, and a write over one that the launch hasn't read fails.
 ///
-/// Clones are one launch's: what one of them couldn't read, a write through any other knows of.
+/// Clones are one launch's: what one of them didn't read, a write through any other knows of.
 pub struct SettingsFile<T> {
     path: PathBuf,
     lock_path: PathBuf,
@@ -59,8 +59,9 @@ impl<T> Clone for SettingsFile<T> {
     }
 }
 
-/// What a launch that couldn't read its settings knows of them. It went on from the defaults, which aren't
-/// what the player has chosen, so a write lays only what this launch has changed over what the file holds.
+/// What a launch that couldn't read its settings, or found none, knows of them. It went on from the defaults, which
+/// aren't what the player has chosen if there's a file at the first write, so that lays only what this launch has
+/// changed over what the file holds.
 #[derive(Clone, Default)]
 struct Unread {
     /// Another version's file, which the settings start from while they have none of their own.
@@ -82,7 +83,7 @@ pub struct LoadedSettings<T> {
 /// How a load found the settings file.
 #[derive(Debug)]
 pub enum SettingsOutcome {
-    /// There was no file: the value is the default.
+    /// There was no file: the value is the default. The next [`SettingsFile::write`] looks whether there's one.
     Missing,
     /// The file was whole.
     Read,
@@ -149,8 +150,9 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
                 Err(_) => lock = Some(WriteLock::take(&self.lock_path)),
             }
         };
-        let unreadable = matches!(loaded.outcome, SettingsOutcome::Unreadable(_));
-        *self.unread() = unreadable.then(Unread::default);
+        // A file that turns up later, from a backup or another copy of the game, hasn't been read either.
+        let unread = matches!(loaded.outcome, SettingsOutcome::Missing | SettingsOutcome::Unreadable(_));
+        *self.unread() = unread.then(Unread::default);
         loaded
     }
 
@@ -184,8 +186,8 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     }
 
     /// Serializes `value` into plain bytes, for [`write`](Self::write) to put on disk later and
-    /// elsewhere. After a file that couldn't be read, this is also what notes the changes, whether the snapshot
-    /// is ever written or not.
+    /// elsewhere. After a file that couldn't be read or wasn't there, this is also what notes the changes, whether
+    /// the snapshot is ever written or not.
     pub fn snapshot(&self, value: &T) -> Result<Snapshot<Self>, DocumentError> {
         let text = to_ron(value)?;
         let mut changed = BTreeSet::new();
@@ -200,8 +202,8 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     /// Replaces the file. Whatever goes wrong, the old file or the new one is there whole. It can
     /// stall for as long as the storage does: see the crate docs.
     ///
-    /// After a [`load`](Self::load) that couldn't read the file, the snapshot's value started from the
-    /// defaults. So the first write looks again, and only what was changed since goes over what's there: a field,
+    /// After a [`load`](Self::load) that couldn't read the file or found none, the snapshot's value started from
+    /// the defaults. So the first write looks again, and only what was changed since goes over what's there: a field,
     /// or in a group or a list of structs only the rows that were. A group's rows are its fields, and a list's are
     /// its structs, each by what its first field holds, as a remapped binding goes by its name. What was set and
     /// put back counts as changed. A choice that changes nothing can't be told from none, such as a reset of the
@@ -213,17 +215,20 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     /// | Is damaged | The same, once it's repaired as a load would, which copies it to `<name>.ron.bad.<n>` |
     /// | Is held: on Windows another program has it open and doesn't share it | Nothing. The write fails, the file stays, and the next write looks again |
     /// | Still can't be read | The snapshot, and the file is kept as `<name>.ron.unread.<n>`. If it can't be, it's as for one that's held |
-    /// | Is gone | The snapshot |
+    /// | Isn't there | The snapshot, and later ones as after a load that read the file |
     ///
     /// Later writes lay the changes over the same fields, without another look and with no more copies, of which
     /// the newest [`KEPT_UNREAD`](crate::KEPT_UNREAD) stay. They're for the player or a bug report: nothing reads them.
     ///
-    /// The one moment with no file is when an unreadable one is replaced on a volume without hard links, where it has
-    /// to be renamed first.
+    /// The one moment with no file is when an unreadable one is replaced where there can be no hard link, and it has to
+    /// be renamed first: on a volume without them, on Android, and on Linux for a file that's another user's.
     pub fn write(&self, snapshot: &Snapshot<Self>) -> io::Result<()> {
         let _lock = WriteLock::take(&self.lock_path);
         let unread = self.unread().clone();
         match unread {
+            Some(Unread { theirs: None, found: None, .. }) if matches!(fs::exists(&self.path), Ok(false)) => {
+                self.make(snapshot)
+            }
             Some(unread) => self.write_unread(unread, snapshot),
             None => (self.replace)(&self.path, &snapshot.bytes),
         }
@@ -231,16 +236,27 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
 
     /// [`write`](Self::write), unless there's a file already, which stays: whether it wrote. Every copy of the
     /// game looks under the writer's lock, so of two that start together the second can't undo what the first
-    /// has written since.
+    /// has written since. To the next write that file is one that turned up, if [`load`](Self::load) found none, and
+    /// whatever in `snapshot` isn't the default is among this launch's changes.
     pub fn create(&self, snapshot: &Snapshot<Self>) -> io::Result<bool> {
         let _lock = WriteLock::take(&self.lock_path);
         if fs::exists(&self.path)? {
             return Ok(false);
         }
-        (self.replace)(&self.path, &snapshot.bytes).map(|()| true)
+        self.make(snapshot).map(|()| true)
     }
 
-    /// [`write`](Self::write) for a launch that couldn't read the file. The caller holds the writer's lock.
+    /// Writes the file where there's none. What it holds is this launch's own then, so no later write looks at it.
+    /// The caller holds the writer's lock.
+    fn make(&self, snapshot: &Snapshot<Self>) -> io::Result<()> {
+        let made = (self.replace)(&self.path, &snapshot.bytes);
+        if is_there(&made, &self.path, &snapshot.bytes) {
+            *self.unread() = None;
+        }
+        made
+    }
+
+    /// [`write`](Self::write) for a launch that hasn't read the file there. The caller holds the writer's lock.
     fn write_unread(&self, unread: Unread, snapshot: &Snapshot<Self>) -> io::Result<()> {
         let (found, unreadable) = match unread.found {
             Some(found) => (found, None),
@@ -270,7 +286,7 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
             SettingsOutcome::Unreadable(error) if is_held(&error) => Err(error),
             SettingsOutcome::Unreadable(error) => Ok((own.value, Some(error))),
             SettingsOutcome::Read => {
-                keep_aside(&self.path, Aside::Unread, "this launch couldn't read it at its start");
+                keep_aside(&self.path, Aside::Unread, "this launch started without it");
                 Ok((own.value, None))
             }
             SettingsOutcome::Missing => {

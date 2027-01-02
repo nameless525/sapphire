@@ -116,6 +116,10 @@ pub use sapphire_scenario::{CastMember, CastParty, DocumentError, ScenarioDocume
 
 /// `document`, as this build holds it.
 fn named(document: &str) -> Result<&'static str, ScenarioError> {
+    #[cfg(test)]
+    if let Some(text) = tests::made_up(document) {
+        return Ok(text);
+    }
     NAMED_DOCUMENTS
         .iter()
         .find(|(path, _)| *path == document)
@@ -1175,6 +1179,7 @@ mod tests {
     use super::*;
     use crate::{ActorActions, Buttons, Stick, TickActions};
     use sapphire_core::Name;
+    use std::sync::LazyLock;
 
     /// The zones code builds, as the replay runner hands them over: the benchmark district and nature zone.
     const ZONES: ZoneBuilders = sapphire_synthetic_zone::ZONES;
@@ -1223,6 +1228,67 @@ mod tests {
             starts(Buttons::SKILL, |tick| tick.is_multiple_of(2)),
             [0, 52, 104].map(|tick| (tick, Name::new("skill")))
         );
+    }
+
+    /// The documents of a kind with a move that catches (M7 I6), which no shipped kind has: the test content's, as if
+    /// this build held them.
+    pub(super) fn made_up(document: &str) -> Option<&'static str> {
+        static MOVES: LazyLock<String> = LazyLock::new(|| {
+            let [mut moves, seize] = [
+                include_str!("../../../sapphire_moves/test_content/slice.moves.ron"),
+                include_str!("../../../sapphire_moves/test_content/seize.moves.ron"),
+            ]
+            .map(|text| MoveSetDocument::parse(text).expect("reads"));
+            moves.intents.extend(seize.intents);
+            moves.neutral.extend(seize.neutral);
+            moves.moves.extend(seize.moves);
+            sapphire_serialize::to_ron(&moves).expect("writes")
+        });
+        static KIND: LazyLock<String> = LazyLock::new(|| {
+            let kind = include_str!("../../../sapphire_moves/test_content/slice.enemy.ron");
+            let mut kind = EnemyDocument::parse(kind).expect("reads");
+            kind.grabs = vec![sapphire_moves::GrabDocument {
+                catches: "seize".to_owned(),
+                holds: "seize_hold".to_owned(),
+                lets_go: "seize_lost".to_owned(),
+                ticks: 90,
+                reach: 1.1,
+                past: 1.4,
+                press: 15,
+                spares: 120,
+            }];
+            sapphire_serialize::to_ron(&kind).expect("writes")
+        });
+        // The ID that the kind names its moves by.
+        const MOVES_META: &str = r#"(data: (id: "5d2c9a61-0f3e-4b7a-9c1d-2e8f6a4b3c10"))"#;
+        match document {
+            "made_up/seizer.moves.ron" => Some(&MOVES),
+            "made_up/seizer.moves.ron.meta" => Some(MOVES_META),
+            "made_up/seizer.enemy.ron" => Some(&KIND),
+            _ => None,
+        }
+    }
+
+    /// A kind's moves that catch reach the simulation with it, when a scenario's document stands it.
+    #[test]
+    fn a_kinds_moves_that_catch_come_with_it() {
+        let mut document = arena_fight();
+        document.moves[1] = "made_up/seizer.moves.ron".to_owned();
+        document.enemies = vec!["made_up/seizer.enemy.ron".to_owned()];
+        document.cast[1].moves = "seizer".to_owned();
+        document.cast[1].brain = false;
+        let mut sim = Simulation::new(document.config());
+        let cast = document.set_up(&mut sim, ZONES).expect("sets up");
+        let [player, foe] = cast[..] else { panic!("{cast:?}") };
+        let at = sim.actor(player).expect("there").position;
+        let place = Place { position: at + Vec3::Z, yaw: std::f32::consts::PI };
+        sim.teleport(foe, place).expect("there's room");
+        assert!(sim.press_intent(foe, Name::new("seize")));
+        for _ in 0..13 {
+            sim.step(&TickActions::NEUTRAL);
+        }
+        let seizes = sim.actor(foe).expect("there").seizes.expect("it caught them");
+        assert_eq!((seizes.whom, seizes.until), (player, Some(seizes.since + 90)));
     }
 
     fn arena_fight() -> ScenarioDocument {

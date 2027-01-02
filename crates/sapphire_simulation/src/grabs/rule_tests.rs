@@ -250,6 +250,13 @@ fn each_end_comes_on_its_step_and_whoever_held_lets_go_once() {
             then: &["seize_lost"],
         },
         End {
+            what: "a light blow on who holds: its time, as if there had been none",
+            press: |step| if step == 5 { Buttons::LIGHT } else { Buttons::NONE },
+            act: STAND,
+            over: Some(90),
+            then: &["seize_lost"],
+        },
+        End {
             what: "their move is cut",
             press: NOTHING,
             act: |fight, step| {
@@ -1046,4 +1053,175 @@ fn what_catches_is_in_the_tables_a_run_depends_on() {
     let error = sim.set_grabs(bare, vec![def]).unwrap_err().to_string();
     assert!(error.contains("seize"), "{error}");
     assert!(sim.set_grabs(MoveSetId::from_raw(9), vec![def]).is_err());
+}
+
+/// A catch goes by where the foe faces, whichever way that is, and only a hitbox without an attack makes one.
+#[test]
+fn what_catches_is_in_front_and_has_no_attack() {
+    let plain: fn(&mut MoveSetDocument) = |_| {};
+    // The hand passes her by, and a blow beside it finds her.
+    let blow: fn(&mut MoveSetDocument) = |m| {
+        let attack = the_move(m, "light_1").hitboxes[0].attack.clone();
+        let seize = the_move(m, "seize");
+        let mut far = seize.motion.paths[0].clone();
+        far.name = "far".to_owned();
+        for key in &mut far.keys {
+            key.offset[1] += 20.0;
+        }
+        seize.motion.paths.push(far);
+        let hand = seize.hitboxes[0].clone();
+        seize.hitboxes[0].path = "far".to_owned();
+        seize.hitboxes.push(sapphire_moves::HitboxDocument { name: "blow".to_owned(), attack, ..hand });
+    };
+    let back: fn(&mut MoveSetDocument) = |m| {
+        for key in &mut the_move(m, "seize").motion.paths[0].keys {
+            key.offset[2] = -key.offset[2];
+        }
+    };
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for (what, foes, yaw, away, caught) in [
+        ("to its left", plain, quarter, Vec3::X, true),
+        ("to its right", plain, -quarter, Vec3::NEG_X, true),
+        ("behind it, by a hand that goes back", back, quarter, Vec3::NEG_X, false),
+        ("a blow", blow, quarter, Vec3::X, false),
+    ] {
+        let mut document = moves();
+        foes(&mut document);
+        let mut fight = Fight::with(&document, row(), 1.0, |_| {});
+        let Fight { hero, foe, .. } = fight;
+        let at = entity(&fight.sim, foe);
+        *fight.sim.ecs_mut().world_mut().get_mut::<ActorTransform>(at).unwrap() =
+            ActorTransform { position: Vec3::ZERO, yaw };
+        put(&mut fight.sim, hero, away);
+        assert!(fight.sim.press_intent(foe, SEIZE));
+        let (mut touched, mut ever) = (0, false);
+        for _ in 0..40 {
+            fight.step(Buttons::NONE);
+            touched += fight.sim.hits().events().len();
+            ever |= holds(&fight.sim, foe).is_some();
+        }
+        assert!(touched > 0, "{what}: it touched them");
+        assert_eq!(ever, caught, "{what}");
+    }
+}
+
+/// A heavy blow that lands in the very step of the touch has sent them off: they aren't caught.
+#[test]
+fn nobody_is_caught_in_the_step_of_a_blow_that_would_free_them() {
+    let mut together = 0;
+    for wait in 0..8 {
+        let mut fight = Fight::new();
+        fight.blow("heavy");
+        let (mut blow, mut touch, mut ever) = (None, None, None);
+        for step in 0..40 {
+            if step == wait {
+                assert!(fight.sim.press_intent(fight.foe, SEIZE));
+            }
+            let before = fight.sim.stats().hits_applied;
+            fight.step(Buttons::NONE);
+            let foe = fight.foe;
+            if fight.sim.stats().hits_applied > before {
+                blow = Some(step);
+            }
+            if fight.sim.hits().events().iter().any(|event| event.attacker == foe) {
+                touch = Some(step);
+            }
+            if holds(&fight.sim, foe).is_some() {
+                ever = ever.or(Some(step));
+            }
+        }
+        if touch.is_some() && touch == blow {
+            together += 1;
+            assert_eq!(ever, None, "{wait}: both in step {touch:?}");
+        }
+    }
+    assert!(together > 0, "they met in a step");
+}
+
+/// What waits for a window as they're caught, or is pressed after: an attack plays, and a jump that a set has a move for
+/// doesn't.
+#[test]
+fn whoever_is_held_keeps_their_attacks_and_loses_their_jumps() {
+    for (button, name, plays_it) in [(Buttons::LIGHT, "light_1", true), (Buttons::JUMP, "heavy", false)] {
+        for at in [11, 14] {
+            let mut fight = Fight::with(&moves(), row(), 1.0, |m| {
+                let hop = sapphire_moves::IntentDocument {
+                    name: "hop".to_owned(),
+                    button: Some(sapphire_moves::Button::Jump),
+                    ..m.intents[0].clone()
+                };
+                let allow = sapphire_moves::AllowDocument {
+                    intent: "hop".to_owned(),
+                    target: "heavy".to_owned(),
+                    ..m.neutral[0].clone()
+                };
+                m.intents.push(hop);
+                m.neutral.push(allow);
+            });
+            assert!(fight.sim.press_intent(fight.foe, SEIZE));
+            let mut ever = false;
+            for step in 1..=40 {
+                // A flinch that ends on the 19th step: a press of light lasts 12 ticks.
+                if step == 3 {
+                    assert!(fight.sim.force_move(fight.hero, Name::new("flinch")));
+                }
+                fight.step(if step == at { button } else { Buttons::NONE });
+                ever |= plays(&fight.sim, fight.hero) == Some(Name::new(name));
+                let seizes = view(&fight.sim, fight.foe).seizes;
+                assert_eq!(seizes.is_some(), step >= 12, "step {step}");
+                let whole = seizes.is_none_or(|seizes| seizes.until == Some(seizes.since + 90));
+                assert!(whole, "step {step}: {name} is no press against the hold");
+            }
+            assert_eq!(ever, plays_it, "{name}, pressed on step {at}");
+        }
+    }
+}
+
+/// A medium blow on whoever is held pushes them, and leaves them held.
+#[test]
+fn a_medium_blow_tears_nobody_loose() {
+    let mut fight = Fight::caught();
+    put(&mut fight.sim, fight.ally, Vec3::X * 0.9);
+    assert!(fight.sim.force_move(fight.ally, Name::new("light_3")));
+    let before = fight.sim.stats().hits_applied;
+    for _ in 0..40 {
+        fight.step(Buttons::NONE);
+        assert_eq!(holds(&fight.sim, fight.foe), Some(fight.hero));
+    }
+    assert_eq!(fight.sim.stats().hits_applied, before + 1);
+}
+
+/// A hold's time is in steps, whatever the world's own speed.
+#[test]
+fn slow_motion_makes_no_hold_longer() {
+    let mut fight = Fight::caught();
+    let mut clock = fight.sim.ecs_mut().world_mut().resource_mut::<WorldClock>();
+    clock.0.push_scale(ScaleSource::Gameplay, 500).unwrap();
+    for step in 1..=90 {
+        fight.step(Buttons::NONE);
+        assert_eq!(holds(&fight.sim, fight.foe).is_some(), step < 90, "step {step}");
+    }
+}
+
+/// A kind with two moves that catch goes on by the row of the one that did.
+#[test]
+fn the_second_row_of_two_goes_by_its_own_numbers() {
+    let mut foes = moves();
+    for (name, other) in [("seize", "grip"), ("seize_hold", "grip_hold")] {
+        let mut copy = the_move(&mut foes, name).clone();
+        copy.name = other.to_owned();
+        foes.moves.push(copy);
+    }
+    let first =
+        GrabDocument { catches: "grip".to_owned(), holds: "grip_hold".to_owned(), ticks: 30, ..row() };
+    let mut kind = fixtures::enemy();
+    kind.grabs = vec![first, row()];
+    let rows = kind.compile_grabs(&foes).unwrap();
+    let mut fight = Fight::with(&foes, row(), 1.0, |_| {});
+    fight.sim.set_grabs(fight.set, rows).unwrap();
+    fight.catch();
+    for step in 1..=90 {
+        fight.step(Buttons::NONE);
+        assert_eq!(holds(&fight.sim, fight.foe).is_some(), step < 90, "step {step}");
+    }
 }

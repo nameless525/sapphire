@@ -8,7 +8,8 @@
 //! **A ring has to hold before its steps are bounded.** A hand that doesn't get to its shoulder makes all let go and try again, and
 //! a group that nobody poses would keep a bound best of all. So each ring is either in [`Case::held`], and then every hand is on
 //! its shoulder from the first tick that they sway to the last that they stand, with a solve for every tick in which somebody
-//! moves. Or it isn't, and then what it does is printed, and that it holds if it ever does.
+//! moves. Or it isn't, and then what it does is printed, and that it holds if it ever does. All that's bounded then is how often a
+//! solve gives up or crosses somebody ([`Case::others_give_up`]).
 //!
 //! ```sh
 //! cargo test -p sapphire_pipeline --test group_counts -- --nocapture
@@ -19,13 +20,18 @@
 //! test takes (up to 4 %, and 9 % while all let go) is for changes that aren't meant to cost anything and only end elsewhere in
 //! the last bits. When one costs more on purpose, run that again.
 //!
+//! **Steps don't tell what they're worth.** While somebody moves nearly every solve takes all eight, and a solver that stopped
+//! after seven would keep each bound on them. So it's also counted how many come to rest within them ([`Case::settled`]).
+//!
 //! **What hangs on the last bits isn't pinned to one number,** or each such change would fail here. A solve may give up twice
-//! while a held ring comes, or a limb cross somebody. How soon a ring is at rest is bounded by the two seconds that it has,
-//! and one or two of a case may miss that ([`Case::awake`]).
+//! while a held ring comes, and a limb cross somebody once. How soon a ring is at rest is bounded by the two seconds that it has,
+//! and one or two of a case may miss that ([`Case::awake`]). For the rest no ring in [`Case::held`] missed anything in the 20
+//! tries. In 20 more one did, from 4 in `six by walls`: a solve gave up as they swayed, with somebody 1.7 mm deep.
 
 #![expect(clippy::print_stderr, reason = "the counts are the figure owed")]
 
 use std::f32::consts::PI;
+use std::ops::Range;
 use std::sync::Arc;
 
 use sapphire_body::{AnchorId, Blow, Body, Frame, SegmentId};
@@ -77,6 +83,10 @@ struct Phase {
 }
 
 impl Phase {
+    fn answers(&self) -> &SolveCounts {
+        self.counts.solves(SolveFor::Answer)
+    }
+
     fn add(&mut self, other: &Self) {
         self.frames += other.frames;
         self.counts.add(&other.counts);
@@ -85,6 +95,9 @@ impl Phase {
         self.widest = self.widest.max(other.widest);
     }
 }
+
+/// What a ring came to, phase by phase.
+type Did = [Phase; PHASES.len()];
 
 /// What they do, one after the other, and for how many ticks.
 const PHASES: [(&str, usize); 6] = [
@@ -183,7 +196,7 @@ impl Ring {
     }
 
     /// All of it, a phase at a time.
-    fn play(mut self) -> [Phase; PHASES.len()] {
+    fn play(mut self) -> Did {
         PHASES.map(|(name, ticks)| {
             let mut phase = Phase::default();
             match name {
@@ -237,18 +250,28 @@ struct Case {
     /// The rings in which every hand gets to its shoulder and stays there, in each try too. The one from 3 in `six by walls`
     /// does as well, but missed a bound in 3 of 80 tries.
     held: &'static [usize],
-    /// How many of these may still be solved once they've stood for two seconds. In the tries it was one of a case at most, and
-    /// in `six` the one from 3 besides: there two answers take turns, a tick each, so it may never come to rest.
-    awake: usize,
+    /// How many of these may still be solved once they've stood for two seconds: in one try, and in the 20 of
+    /// [`each_try_passes`] together. In `four` it was none. In each of the others it was one in a try at most, and in `six` the one
+    /// from 3 besides: there two answers take turns, a tick each, so it may never come to rest. Together it was 3, 16 and 2, and
+    /// the rest of the bound is for chance: in 20 tries more it was 1, 6 and 0.
+    awake: [usize; 2],
     /// The most steps of all held rings together while they come, sway, are struck and let go.
     steps: [u32; 4],
+    /// The fewest of their solves that come to rest while they come, sway and are struck: what each ring had at least, added up.
+    /// The test takes 1.3 to 2.3 times as many. With seven steps for a solve it's 2, 5, 18 and 28.
+    settled: u32,
+    /// How many solves may give up or cross somebody in the rings that aren't held, from beginning to end: twice what any try
+    /// had. One that does both counts twice. In `four` it hangs on one try that had 38. The next most, of 40, had 13.
+    others_give_up: u32,
     /// The members of all held rings in the frames in which they let go: whose hands are back leaves.
     leaving: u32,
 }
 
-/// How many solves may give up in a held ring while they come, and in how many a limb may cross somebody: the next one begins
-/// before it. In the tries it was this at most, and none after.
+/// How many solves may give up in a held ring while they come: the next one begins before it. In the tries it was this at most,
+/// and none after.
 const GIVES_UP: u32 = 2;
+/// In how many a limb may cross somebody meanwhile. It was one, in one ring of 320.
+const CROSSES: u32 = 1;
 
 const CASES: [Case; 4] = [
     Case {
@@ -257,8 +280,10 @@ const CASES: [Case; 4] = [
         count: 4,
         has_walls: false,
         held: &[0, 1, 3, 4],
-        awake: 1,
+        awake: [0, 0],
         steps: [2003, 3838, 1919, 464],
+        settled: 25,
+        others_give_up: 76,
         leaving: 667,
     },
     Case {
@@ -267,8 +292,10 @@ const CASES: [Case; 4] = [
         count: 4,
         has_walls: true,
         held: &[0, 1, 3, 4],
-        awake: 1,
+        awake: [1, 8],
         steps: [2041, 3837, 1918, 458],
+        settled: 26,
+        others_give_up: 22,
         leaving: 667,
     },
     Case {
@@ -277,8 +304,10 @@ const CASES: [Case; 4] = [
         count: 6,
         has_walls: false,
         held: &[0, 1, 2, 3, 4],
-        awake: 2,
+        awake: [2, 24],
         steps: [2528, 4793, 2398, 468],
+        settled: 97,
+        others_give_up: 6,
         leaving: 1171,
     },
     Case {
@@ -287,8 +316,10 @@ const CASES: [Case; 4] = [
         count: 6,
         has_walls: true,
         held: &[0, 1, 4],
-        awake: 1,
+        awake: [1, 6],
         steps: [1523, 2875, 1435, 279],
+        settled: 51,
+        others_give_up: 10,
         leaving: 705,
     },
 ];
@@ -301,23 +332,29 @@ const OPEN: f32 = 0.013;
 const DEEP: u32 = 600;
 
 impl Case {
-    fn ring(&self, from: usize, nudge: u32) -> Ring {
-        Ring::new(self.size, self.count, from, self.has_walls, nudge)
+    /// What its six rings do. `nudge` is as in [`Ring::new`].
+    fn rings(&self, nudge: u32) -> [Did; 6] {
+        [0, 1, 2, 3, 4, 5].map(|from| Ring::new(self.size, self.count, from, self.has_walls, nudge).play())
     }
 
-    /// Plays all six rings, prints what they did and looks at it. `nudge` is as in [`Ring::new`].
-    fn play(&self, nudge: u32) {
+    /// Plays all six rings, prints what they did and looks at it. Gives how many held ones are still solved in the end.
+    fn play(&self, nudge: u32) -> usize {
+        let rings = self.rings(nudge);
+        let name = |from: usize| format!("{} from {from}", self.name);
+        for (from, did) in rings.iter().enumerate() {
+            for ((phase, _), did) in PHASES.iter().zip(did) {
+                show(&name(from), phase, did);
+            }
+        }
+
         let mut all = [Phase::default(); PHASES.len()];
         let (mut gave_up, mut awake) = (0, 0);
-        for from in 0..6 {
-            let name = format!("{} from {from}", self.name);
-            let did = self.ring(from, nudge).play();
-            for (((phase, _), did), sum) in PHASES.iter().zip(&did).zip(&mut all) {
-                show(&name, phase, did);
-                let counts = &did.counts;
-                let answer = counts.solves(SolveFor::Answer);
+        for (from, did) in rings.iter().enumerate() {
+            let name = name(from);
+            for (((phase, _), did), sum) in PHASES.iter().zip(did).zip(&mut all) {
+                let (counts, answers) = (&did.counts, did.answers());
                 // Nobody is refused and nothing is lost, whether all hold or not.
-                assert_eq!((answer.without_room, answer.refused), (0, 0), "{name}, {phase}");
+                assert_eq!((answers.without_room, answers.refused), (0, 0), "{name}, {phase}");
                 assert_eq!(
                     (counts.contacts_without_room, counts.holds_without_room),
                     (0, 0),
@@ -328,25 +365,79 @@ impl Case {
                 if self.held.contains(&from) {
                     sum.add(did);
                 } else {
-                    gave_up += answer.gave_up + answer.crossing;
+                    gave_up += answers.gave_up + answers.crossing;
                 }
             }
             if self.held.contains(&from) {
-                awake += usize::from(self.holds(&name, &did));
+                awake += usize::from(self.holds(&name, did));
             } else if did[1..5].iter().all(|phase| phase.others == 0) {
                 eprintln!("{name}: every hand stays, though it isn't held to its counts");
             }
         }
 
         let [come, sway, struck, _, _, let_go] = &all;
-        let steps = [come, sway, struck, let_go].map(|did| did.counts.solves(SolveFor::Answer).steps);
+        let steps = [come, sway, struck, let_go].map(|did| did.answers().steps);
+        let settled = settled(&all);
         eprintln!(
-            "{}: {steps:?} steps of {:?}, {awake} held rings not at rest, {gave_up} solves gave up or crossed in the others",
-            self.name, self.steps
+            "{}: {steps:?} steps of {:?}, {settled} settled of at least {}, {awake} held rings not at rest, {gave_up} solves gave \
+             up or crossed in the others",
+            self.name, self.steps, self.settled
         );
         assert!(steps.iter().zip(&self.steps).all(|(took, most)| took <= most), "{}: {steps:?}", self.name);
+        assert!(settled >= self.settled, "{}: only {settled} solves settled while they move", self.name);
         assert_eq!(let_go.counts.members, self.leaving, "{}", self.name);
-        assert!(awake <= self.awake, "{}: {awake} rings are still solved with nobody moving", self.name);
+        assert!(awake <= self.awake[0], "{}: {awake} rings are still solved with nobody moving", self.name);
+        assert!(
+            gave_up <= self.others_give_up,
+            "{}: {gave_up} solves gave up or crossed in the others",
+            self.name
+        );
+        awake
+    }
+
+    /// Plays all rings 20 times and prints what each bound comes from.
+    fn say_how_far(&self) {
+        let tries: Vec<_> = (1..=20).map(|nudge| self.rings(nudge)).collect();
+        let of = |from: usize| tries.iter().map(move |rings| &rings[from]);
+        let (mut steps, mut least) = ([0; PHASES.len()], 0);
+        for &from in self.held {
+            for (at, steps) in steps.iter_mut().enumerate() {
+                *steps += of(from).map(|did| did[at].answers().steps).max().unwrap();
+            }
+            least += of(from).map(settled).min().unwrap();
+        }
+        eprintln!("{}: {steps:?} steps at most, {least} solves settled at least", self.name);
+
+        // The most of any held ring in some of its phases.
+        let most = |at: Range<usize>, of: fn(&Phase) -> u32| {
+            let held = tries.iter().flat_map(|rings| self.held.iter().map(|&from| &rings[from]));
+            held.flat_map(|did| &did[at.clone()]).map(of).max().unwrap()
+        };
+        let [gave_up, later] = [0..1, 1..6].map(|at| most(at, |phase| phase.answers().gave_up));
+        let [crossed, crossed_later] = [0..1, 1..6].map(|at| most(at, |phase| phase.answers().crossing));
+        eprintln!(
+            "{}: in one ring {gave_up} gave up and {crossed} crossed at most while they came, {later} and {crossed_later} after; \
+             {} hands not there, {} um open, {} um deep",
+            self.name,
+            most(1..5, |phase| phase.others),
+            most(1..5, |phase| (phase.widest * 1e6) as u32),
+            most(1..5, |phase| phase.answers().deepest_um),
+        );
+
+        let awake =
+            |rings: &[Did; 6]| self.held.iter().filter(|&&from| rings[from][4].answers().solves > 0).count();
+        let others = |rings: &[Did; 6]| {
+            let others = (0..6).filter(|from| !self.held.contains(from)).flat_map(|from| &rings[from]);
+            others.map(|phase| phase.answers().gave_up + phase.answers().crossing).sum::<u32>()
+        };
+        eprintln!(
+            "{}: {} held rings of {} not at rest, {} in a try at most; {} gave up or crossed in the others at most",
+            self.name,
+            tries.iter().map(awake).sum::<usize>(),
+            tries.len() * self.held.len(),
+            tries.iter().map(awake).max().unwrap(),
+            tries.iter().map(others).max().unwrap(),
+        );
     }
 
     /// Looks at one that holds, and says whether it's still solved once they stand.
@@ -354,13 +445,11 @@ impl Case {
         let mut awake = false;
         for (at, ((phase, ticks), did)) in PHASES.iter().zip(did).enumerate() {
             let (counts, ticks) = (&did.counts, *ticks as u32);
-            let answer = counts.solves(SolveFor::Answer);
+            let answer = did.answers();
             let SolveCounts { gave_up, crossing, .. } = *answer;
-            let most = if at == 0 { GIVES_UP } else { 0 };
-            assert!(
-                gave_up <= most && crossing <= most,
-                "{name}, {phase}: {gave_up} gave up, {crossing} crossed"
-            );
+            let [may_give_up, may_cross] = if at == 0 { [GIVES_UP, CROSSES] } else { [0, 0] };
+            assert!(gave_up <= may_give_up, "{name}, {phase}: {gave_up} gave up");
+            assert!(crossing <= may_cross, "{name}, {phase}: {crossing} crossed");
             if *phase == "they let go" {
                 continue;
             }
@@ -378,7 +467,11 @@ impl Case {
             if at > 0 {
                 let Phase { met, others, widest, .. } = *did;
                 assert_eq!((met, others), (ticks * 2 * self.count as u32, 0), "{name}, {phase}");
-                assert!(widest < OPEN && answer.deepest_um < DEEP, "{name}, {phase}: {widest} m");
+                assert!(
+                    widest < OPEN && answer.deepest_um < DEEP,
+                    "{name}, {phase}: {widest} m open, {} um deep",
+                    answer.deepest_um
+                );
                 assert_eq!((answer.spent, answer.held_back), (0, 0), "{name}, {phase}");
             }
             if *phase == "one is struck" {
@@ -389,9 +482,14 @@ impl Case {
     }
 }
 
+/// How many solves came to rest while somebody moved.
+fn settled(did: &Did) -> u32 {
+    did[..3].iter().map(|phase| phase.answers().settled).sum()
+}
+
 fn show(name: &str, phase: &str, did: &Phase) {
     let Phase { counts: c, met, others, widest, .. } = did;
-    let a = c.solves(SolveFor::Answer);
+    let a = did.answers();
     let [bad, look, walk] = [SolveFor::BadTry, SolveFor::Look, SolveFor::Walk].map(|by| c.solves(by).solves);
     eprintln!(
         "{name}, {phase}: {} groups, {} members, {} holds; {} solves, {} near something, {} steps, {} settled, {} spent, {} held \
@@ -442,7 +540,11 @@ fn six_by_walls_do_as_much_as_they_did() {
 fn each_try_passes() {
     std::thread::scope(|scope| {
         for case in &CASES {
-            scope.spawn(move || (1..=20).for_each(|nudge| case.play(nudge)));
+            scope.spawn(move || {
+                let awake: usize = (1..=20).map(|nudge| case.play(nudge)).sum();
+                eprintln!("{}: in 20 tries {awake} held rings weren't at rest", case.name);
+                assert!(awake <= case.awake[1], "{}: {awake} rings weren't at rest in 20 tries", case.name);
+            });
         }
     });
 }
@@ -450,31 +552,9 @@ fn each_try_passes() {
 #[test]
 #[ignore = "prints how far the counts go when everybody stands a micrometre off"]
 fn how_far_the_counts_go() {
-    for case in &CASES {
-        let mut most = [0; PHASES.len()];
-        let (mut gave_up, mut awake, mut open, mut lets_go) = ([0; PHASES.len()], 0, 0.0_f32, 0);
-        for &from in case.held {
-            let mut of_ring = [0; PHASES.len()];
-            for nudge in 1..=20 {
-                let did = case.ring(from, nudge).play();
-                for (at, phase) in did.iter().enumerate() {
-                    let answer = phase.counts.solves(SolveFor::Answer);
-                    of_ring[at] = of_ring[at].max(answer.steps);
-                    gave_up[at] += answer.gave_up;
-                }
-                let held = &did[1..5];
-                awake += u32::from(held[3].counts.solves(SolveFor::Answer).solves > 0);
-                open = held.iter().map(|phase| phase.widest).fold(open, f32::max);
-                lets_go += u32::from(held.iter().any(|phase| phase.others > 0));
-            }
-            most.iter_mut().zip(of_ring).for_each(|(most, of_ring)| *most += of_ring);
+    std::thread::scope(|scope| {
+        for case in &CASES {
+            scope.spawn(|| case.say_how_far());
         }
-        eprintln!(
-            "{}: {most:?} steps at most, {gave_up:?} gave up; of {} tries {awake} aren't at rest in the end and {lets_go} let go; \
-             {:.1} mm open",
-            case.name,
-            20 * case.held.len(),
-            open * 1e3
-        );
-    }
+    });
 }

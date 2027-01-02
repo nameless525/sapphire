@@ -925,7 +925,7 @@ fn a_second_look_and_its_write_are_one_turn_of_the_lock() {
     file.write(&file.snapshot(&Looked { volume: 2 }).expect("snapshot")).expect("written");
 }
 
-/// Somebody holds the lock whenever the file is written, after a second look and plainly.
+/// Somebody holds the lock whenever the file is written: after a second look, plainly and the first time.
 #[test]
 fn every_write_holds_the_lock() {
     let dir = TestDir::new("settings_lock");

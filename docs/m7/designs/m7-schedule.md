@@ -608,7 +608,7 @@ Use an upstream row ID from this table with `--impact` as well. The manifest kee
 | `H8b` | BI1, BI2 | Keep the cooked fall curve and its landing foam at every distance. |
 | `J1` | AK1, AK2, R1, R13, R2, R3 | Keep springs' seeded entry and the clearance interval per tier. |
 | `J1c` | AK1, R1, R13, R2, R3 | Keep the cut's one-strand-a-tick order and Mobile-Low's split chain. |
-| `J1d` | AK1, R1, R13, R2, R3 | Keep the bounded search with stale reads and search misses at 0. |
+| `J1d` | AK1, R1, R13, R2, R3 | Keep the bounded search with search misses at 0, and stale reads at 0 for whoever nobody holds. |
 | `J4c` | PX7 | Lower textures for the pool only. A memory warning still drains at the full cap. |
 | `K2b` | NW5 | Start the install as the download ends, with no frame's poll between them, or prove a replacement at the same fault cuts. |
 | `K2c` | NW5 | Keep the clone install and its single claim. An update is installed or given up, never both. |

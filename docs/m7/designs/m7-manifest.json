@@ -47866,7 +47866,7 @@
         "R2",
         "R3"
       ],
-      "review": "Keep the bounded search with stale reads and search misses at 0."
+      "review": "Keep the bounded search with search misses at 0, and stale reads at 0 for whoever nobody holds."
     },
     "J4c": {
       "consumers": [

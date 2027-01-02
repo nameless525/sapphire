@@ -625,7 +625,7 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 - **Lead** · prepare 3.5–4.5, implement 4.5–7. Pin the bridge ABI. Build the Jolt bridge and the deterministic FP scope, on the step's own thread.
 - **A05** · 4.5–6.5. Implement prepaid pair, manifold and point pools and the step's scratch, sized by the world's limits. The BodyPair queue and lane spans wait for a second thread.
 - **A06** · 4.5–6.5. Implement exact hit retests, controller ties and damping on frozen contact records.
-- **Lead** · integrate 7–8, verify 8–11. Qualify on one thread and in private links. Check each patch's promise, the bench with bodies, point 257 refusal, zero allocation, nothing fused that check-fused refuses, and the 100 µs step gate before D2.
+- **Lead** · integrate 7–8, verify 8–11. Qualify on one thread and in private links. Check each patch's promise, the bench with bodies, that a step with one contact too many says so, zero allocation, nothing fused that check-fused refuses, and the 100 µs step gate before D2.
 
 ### <a id="split-i4"></a>I4 · A01
 
@@ -633,7 +633,7 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 - **Lead** · prepare 8–9, implement 9–12.5. Freeze I1 row order, scratch boundaries and transform inputs. Implement coupled Jacobians, Cayley steps, warm starts and convergence.
 - **A02** · 9–12. Implement cumulative helper and segment motion bounds, swept pair generation, fixed-frame guards and overflow handling on frozen transforms.
-- **Lead** · integrate 12.5–13, verify 13–15.5. Join at each FK refresh. Check every bit against a number that's never in lanes, cancelling rotations, starts of another body and a settled answer run on. Refuse mandatory pair 257 and stream automatic hard pair 257.
+- **Lead** · integrate 12.5–13, verify 13–15.5. Join at each FK refresh. Check every bit against a number that's never in lanes, cancelling rotations, starts of another body and a settled answer run on. With more pairs than a solve has rows for, leave out the farthest from touching, and count them.
 
 ### <a id="split-d3"></a>D3 · A03
 
@@ -656,8 +656,8 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-d5) · [Full requirements](m7-plan.md#pkg-d5) · [Effort](m7-estimates.md#estimate-d5)
 
-- **Lead** · prepare 19.5–20, implement 20–22. Pin the I2 binding, Springs fixture, D2's group world and its pushes. Build 19-segment drives, what holds, recoil and impact routing.
-- **A02** · 20–21.5. Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room.
+- **Lead** · prepare 19.5–20, implement 20–22. Pin the I2 binding, Springs fixture and D2's group world. Build 19-segment drives, what holds, recoil and impact routing.
+- **A02** · 20–21.5. Draw no step that ran out of room, and say so. The pushes of both steps are D6's to match to the logical contacts.
 - **Lead** · integrate 22–22.5, verify 22.5–23.5. Join both steps. Force a full group, one contact more than there is room for, and a seat that somebody new takes. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11.
 
 ### <a id="split-i11"></a>I11 · A01

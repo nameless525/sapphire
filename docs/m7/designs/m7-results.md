@@ -111,6 +111,8 @@ The [combined ledger](m7-systems.md) covers `252` comparisons across 49 modules,
 <details>
 <summary>Original comparisons and separate host measurements</summary>
 
+The sizes of a group's world, its shells and how its contacts are told apart are the plan's here, right once `D7`'s soft props come. What's built is in [Architecture §5](m7-architecture.md#contact-group-obligations).
+
 The original group holds `92` [fixed comparisons](m7-optimization.md#workload-results). They are included in the combined ledger.
 
 If the legacy modeled physics floors hold, the [five fixed-step estimates](m7-optimization.md#why-the-fixed-step-needs-a-separate-target) cap possible savings at 19.17–32.28% even if every other cost disappears. **`FM-03` physics floor (L4 and L5 strictly separated):** the L4 fixed-step `W` (`R4`/`R9`/`R14`/`R18`/`R19`) targets `SapphireMoveBatch8V2`, portable C++17 `std::atomic<uint64>` circular `BodyPair` ring, zero-stranding decoupled `40+80+28 B` contact store (specified, not built; `P16` tests only its slot allocator), `QbvhWindow128 + QbvhWindowTag24` (`152 B/slot`), `FlatRoadTile16V2`, `SteinerChunkRom64`, and `FixedContactSpan[256]` + `16`-contact resting slices. It keeps the stock Jolt island builder and sleep timers. `PhysicsCore v2` `P1`–`P16` test these kernels against reference baselines, not M6. L5 presentation `GroupPhysicsWorld` separately runs an inertia floor `I_min >= 0.500001 * I_max`, substep-fused `dt = 1/240 s` compliant soft-prop XPBD (`ΔE <= 0`), and the `16 KiB` leaf-hashed impulse tap (`GroupScratch = 441.09 KiB <= 512 KiB`), contributing `0 µs` to L4 `W`. Measure both the baseline floors and `PhysicsCore v2` gains on target devices.

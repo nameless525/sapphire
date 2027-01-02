@@ -159,7 +159,9 @@ pub(super) fn feel(physics: &PhysicsWorld, props: &mut Props, impacts: &mut Impa
         };
         // Between two things, that far out may be in the other one.
         let found = ask(back).filter(|hit| !hit.started_overlapping).or_else(|| ask(Vec3::ZERO));
-        let point = found.map_or(prop.now.position, |hit| hit.point);
+        // With nothing found, where the middle of its mass was.
+        let middle = prop.now.position - (body.state.position - body.middle()).as_vec3();
+        let point = found.map_or(middle, |hit| hit.point);
         on[at] = found.map_or(On::Nothing, |hit| match (prop_of(hit.target), hit.target) {
             (Some(other), _) => props.holder(other).map_or(On::Nothing, On::Prop),
             (None, HitTarget::Body(someone)) => On::Someone(someone),

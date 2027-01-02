@@ -143,6 +143,29 @@ fn who_pushes_the_end_of_a_board_gathers_speed_with_it() {
     }
 }
 
+/// One that's pushed no harder than it drags is pushed at its feet, which are its lowest part's, whichever that is and
+/// however it stands.
+#[test]
+fn a_table_is_pushed_at_its_feet() {
+    let (mut sim, _) = on_the_floor(&[]);
+    for (at, tilt) in [0.0, 0.4, 1.2].into_iter().enumerate() {
+        let pose = Pose::new(Vec3::new(4.0 * at as f32, 2.0, 0.0), det::quat_from_rotation_z(tilt));
+        sim.add_prop(&PropDesc { pose, ..PropDesc::of(table(0.8), Vec3::ZERO, 30.0) }).unwrap();
+        let stands = body(&sim, at as u32);
+        let low = |part: &RigidPart| {
+            let Shape::Box { half_extents } = part.shape else { panic!("{part:?}") };
+            let at = part.place(stands.state.position, stands.state.rotation);
+            at.position.y - det::quat_rotate(at.rotation.inverse(), Vec3::Y).abs().dot(half_extents)
+        };
+        let feet = stands.desc.parts.iter().map(low).fold(f32::MAX, f32::min);
+        let point = stands.middle().as_vec3() - Vec3::X * 0.5;
+        let push = Push { wanted: Vec3::X, force: 20.0, time: 1.0 / HZ };
+        let met = Met { prop: RigidId(at as u32), point, normal: Vec3::NEG_X };
+        let (_, place) = push.on(&stands, &met).unwrap();
+        assert!((place.y - feet).abs() < 1.0e-3, "{tilt}: pushed at {place}, and its feet are at {feet}");
+    }
+}
+
 /// Hit at two of its parts at once it's hit once, by a blow away from who swung: from the middle of its mass, which is over
 /// its far end here, and not from its own place behind them.
 #[test]
@@ -217,6 +240,77 @@ fn it_slides_and_rolls_on_what_it_stands_on() {
     let (speed, slides, rolls) =
         sent(&[part([0.05, 0.05, 0.4], 0.0, 0.2, 0.0), ball(-0.5), ball(0.5)], 0.8, 60);
     assert!(speed > 1.0 && slides < 0.1 && (rolls - speed).abs() < 0.1, "{speed}: {slides}, {rolls}");
+}
+
+/// Where a table is over two things at once it lands on the nearer, whichever of its legs that's under.
+#[test]
+fn it_lands_on_the_nearer_of_two_things() {
+    for side in [-1.0, 1.0] {
+        let (mut sim, _) = on_the_floor(&[]);
+        // 4 cm thick, so that the floor is within reach of the other legs.
+        let board = Shape::Box { half_extents: Vec3::new(0.3, 0.02, 0.8) };
+        sim.add_prop(&PropDesc::new(board, Vec3::new(0.7 * side, 0.02, 0.0), 400.0)).unwrap();
+        wait(&mut sim, 60);
+        sim.add_prop(&PropDesc::of(table(0.8), Vec3::Y * 0.6, 30.0)).unwrap();
+        let mut all = Vec::new();
+        while all.is_empty() {
+            assert!(sim.tick() < 200);
+            sim.step(&TickActions::NEUTRAL);
+            all.extend(told(&sim));
+        }
+        let [About::PropLanded(landed)] = all[..] else { panic!("{all:?}") };
+        let near = (landed.point.x - 0.7 * side).abs() < 0.1 && (landed.point.y - 0.04).abs() < 0.015;
+        assert!(near, "with the board at {side}: {landed:?}");
+    }
+}
+
+fn physics(sim: &mut Simulation, change: impl FnOnce(&mut PhysicsWorld)) {
+    let mut characters = sim.ecs_mut().world_mut().resource_mut::<CharacterWorld>();
+    change(characters.physics_and_props().0);
+}
+
+/// It stands on all of its legs, though one goes a little lower than the others: what turns on the spot slides nowhere.
+#[test]
+fn a_table_a_hair_askew_stands_on_all_its_legs() {
+    let (mut sim, _) = on_the_floor(&[]);
+    let legs = [(-0.7, -0.45, 0.0), (0.7, -0.45, 0.01), (-0.7, 0.45, 0.01), (0.7, 0.45, 0.01)];
+    let legs = legs.map(|(x, z, short)| part([0.05, 0.35 - short, 0.05], x, 0.35 + short, z));
+    let top = part([0.8, 0.05, 0.5], 0.0, 0.75, 0.0);
+    sim.add_prop(&PropDesc::of(parts(&[&[top], &legs[..]].concat()), Vec3::ZERO, 30.0)).unwrap();
+    wait(&mut sim, 60);
+    physics(&mut sim, |physics| {
+        let middle = physics.rigid_body(RigidId(0)).unwrap().middle().as_vec3();
+        for end in [Vec3::X, Vec3::NEG_X] {
+            physics.push_rigid(RigidId(0), Vec3::Z * end.x * 10.0, middle + end).unwrap();
+        }
+    });
+    wait(&mut sim, 1);
+    let (spin, slides) = (body(&sim, 0).state.spin, sim.props()[0].slides);
+    assert!(spin.y.abs() > 1.0 && slides < 0.15, "{spin}, {slides}");
+}
+
+/// What goes round on the end of a board that turns doesn't slide on it, wherever its own place is.
+#[test]
+fn it_slides_against_what_is_under_it_as_that_goes_there() {
+    let (mut sim, _) = on_the_floor(&[]);
+    let board = Shape::Box { half_extents: Vec3::new(2.0, 0.1, 0.4) };
+    sim.add_prop(&PropDesc::new(board, Vec3::Y * 0.1, 200.0)).unwrap();
+    // Its own place is at the board's other end.
+    let pair = [-0.15, 0.15].map(|z| part([0.1, 0.1, 0.1], 3.0, 0.1, z));
+    sim.add_prop(&PropDesc::of(parts(&pair), Vec3::new(-1.5, 0.2, 0.0), 5.0)).unwrap();
+    wait(&mut sim, 60);
+    physics(&mut sim, |physics| {
+        for end in [-1.8, 1.8] {
+            physics.push_rigid(RigidId(0), Vec3::Z * end * 60.0, Vec3::new(end, 0.1, 0.0)).unwrap();
+        }
+        let middle = physics.rigid_body(RigidId(1)).unwrap().middle().as_vec3();
+        let goes = physics.rigid_body(RigidId(0)).unwrap().velocity_at(middle);
+        physics.push_rigid(RigidId(1), goes * 5.0, middle).unwrap();
+    });
+    wait(&mut sim, 1);
+    let [under, over] = sim.props() else { panic!("there are two") };
+    assert!(over.velocity.length() > 1.0 && under.velocity.length() < 0.1, "{under:?}, {over:?}");
+    assert!(over.slides < 0.3, "{}", over.slides);
 }
 
 /// Two benches and two tables in a heap, and a bench apart.

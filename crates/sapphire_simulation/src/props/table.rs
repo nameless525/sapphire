@@ -68,7 +68,8 @@ pub struct Prop {
     pub name: Option<Name>,
     /// [`PropDesc::light`]: characters walk through it.
     pub light: bool,
-    /// Its own, or that of the first of several parts.
+    /// Its own, which sits at [`Self::now`]. Of several parts it's the first one's, **and that part sits somewhere else**:
+    /// in the prop's own space, where its [`RigidPart::pose`](sapphire_physics::RigidPart::pose) says, which isn't told here.
     pub shape: Shape,
     /// kg.
     pub mass: f32,

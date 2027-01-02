@@ -195,11 +195,7 @@ pub(crate) fn list(
     // How much of each foot the contacts have.
     let mut taken = [[0.0_f32; 2]; MemberKey::SLOTS];
     for row in rows {
-        let former = before
-            .iter()
-            .find(|former| row.goes_on_from(former))
-            .map_or(0.0, |former| former.weight().share());
-        let weight = former + (row.weight().share() - former) * share;
+        let weight = weight(before, row, share);
         if let Some(effector) = row.effector() {
             for (foot, taken) in FEET.iter().zip(&mut taken[effector.member.slot()]) {
                 if effector.part == *foot {
@@ -219,6 +215,22 @@ pub(crate) fn list(
     for figure in figures.iter().flatten() {
         stand(figure, taken[figure.key.slot()], goals);
     }
+}
+
+/// What a contact weighs `share` of the way from the tick before, whose rows are `before`, to the last one's.
+fn weight(before: &[Row], row: &Row, share: f32) -> f32 {
+    let former = before.iter().find(|former| row.goes_on_from(former));
+    let former = former.map_or(0.0, |former| former.weight().share());
+    former + (row.weight().share() - former) * share
+}
+
+/// The same of the contact that weighs most, of those on people at both ends. Whoever has just left counts until they're let go of.
+pub(crate) fn most_weight([before, rows]: [&[Row]; 2], share: f32) -> f32 {
+    let is_on_people = |row: &&Row| {
+        let spec = row.contact().spec();
+        [spec.a, spec.b].iter().all(|end| matches!(end, ContactEnd::Anchor { .. }))
+    };
+    rows.iter().filter(is_on_people).map(|row| weight(before, row, share)).fold(0.0, f32::max)
 }
 
 /// Has contacts ask for what the `figures` have, however far from its place that is: each end stays as far from the other as it

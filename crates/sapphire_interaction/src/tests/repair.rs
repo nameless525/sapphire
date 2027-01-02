@@ -1,6 +1,7 @@
 //! What a push opens is closed again: as it sets in, while it lasts and as it ends, at any frame rate, and for nobody else.
 
 use sapphire_body::Body;
+use sapphire_contact_solver::{Obstacle, Solid};
 
 use super::common::people::{apart, between};
 use super::pushes::{blow, is_same};
@@ -284,4 +285,30 @@ fn a_repair_stays_when_somebody_else_takes_hold() {
         two[0] > 0.01 && three.iter().zip(&two).all(|(three, two)| *three > 0.5 * two),
         "{three:?} of {two:?}"
     );
+}
+
+/// Whoever is pushed into a wall is taken out of it again while whoever held them is torn out, and not left in it from that tick on.
+#[test]
+fn whoever_stays_is_still_mended() {
+    let palms = [palm("palm_r", "shoulder_top_l"), palm("palm_l", "shoulder_top_r")];
+    let (mut stage, _) = touching(1, &palms, FAR, &[]);
+    let wall = Obstacle {
+        shape: Solid::Box { half: Vec3::new(0.5, 2.0, 2.0) },
+        at: Frame { translation: Vec3::new(-0.7, 1.0, 0.0), ..Frame::IDENTITY },
+        key: 0,
+    };
+    stage.groups.groups()[0].stand_among(&[wall]);
+    stage.frames(60);
+    assert!(stage.groups.strike(who(0), blow(2, 2)));
+    stage.frames(3);
+    let mended = |stage: &mut Stage| {
+        let group = &stage.groups.groups()[0];
+        let alone = group.seats[0].as_ref().and_then(|seat| group.pushed_alone(seat));
+        apart(&stage.actors[0].drawn, &alone.expect("they're pushed"))
+    };
+    let before = mended(&mut stage);
+    stage.groups.tear(who(1), Torn::Forced);
+    stage.frame(TICK);
+    let after = mended(&mut stage);
+    assert!(before > 0.02 && after > 0.015, "{before} m, and {after} m once they're gone");
 }

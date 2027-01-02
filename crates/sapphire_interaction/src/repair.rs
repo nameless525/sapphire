@@ -14,13 +14,14 @@
 //!
 //! **While a hold comes in or goes it's laid on by as much as the hold weighs.** At a part weight a contact may have two poses, and
 //! this would go from the one to the other in a tick. It's the contact that weighs most that counts: when a third one begins to
-//! take hold, the two who hold each other already go on as they were.
+//! take hold, the two who hold each other already go on as they were. Whoever has been torn out still counts until they're let go
+//! of, or whoever stays would be back in a wall in that tick.
 //!
 //! **Nothing but what's drawn knows of it:** neither the push's own next tick nor the next answer.
 
 use sapphire_body::{Body, Offset, SegmentId};
 use sapphire_contact::{GroupClock, MemberKey};
-use sapphire_contact_solver::{Free, Goal, Member, Problem, Site, solve};
+use sapphire_contact_solver::{Free, Member, Problem, solve};
 
 use crate::counts::{SolveCounts, SolveFor};
 use crate::goals;
@@ -80,10 +81,10 @@ impl Group {
         let is_posed = |seat: &Seat| seat.standing == Standing::In && answers[seat.key.slot()].is_some();
         let figures = in_solve(&self.seats, segments, is_posed);
         let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
-        goals::list([&self.before, self.contacts.rows()], share, &self.approaches, &figures, goals, asked);
+        let rows = [&self.before, self.contacts.rows()];
+        goals::list(rows, share, &self.approaches, &figures, goals, asked);
         goals::as_they_are(&figures, goals);
-        let is_between = |goal: &&Goal| matches!(goal.ends, [Site::On { .. }, Site::On { .. }]);
-        let weighs = goals.iter().filter(is_between).map(|goal| goal.weight.share()).fold(0.0, f32::max);
+        let weighs = goals::most_weight(rows, share);
 
         let mut members = [None; MemberKey::SLOTS];
         for (figure, seat) in figures.iter().zip(&self.seats) {

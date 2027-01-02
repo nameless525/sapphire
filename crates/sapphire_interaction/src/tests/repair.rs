@@ -313,7 +313,8 @@ fn whoever_stays_is_still_mended() {
     assert!(before > 0.02 && after > 0.015, "{before} m, and {after} m once they're gone");
 }
 
-/// What a solve gives that gave up isn't to be shown. This one may hardly work, and the two are 20 cm into each other.
+/// What a solve gives that gave up isn't to be shown. This one may hardly work, and one of the two is 20 cm nearer than
+/// the other's arms leave room for.
 #[test]
 fn a_repair_that_gives_up_isnt_laid_on() {
     let mut stage = holding(1, &[]);
@@ -328,7 +329,8 @@ fn a_repair_that_gives_up_isnt_laid_on() {
     }
     let mut work = Work::with_room(Room { work: 1, ..Room::FOUR });
     group.mend(&group.answers(), &mut work);
-    assert_eq!(work.counts.solves(Mend).gave_up, 1, "or this shows nothing");
+    let solves = work.counts.solves(Mend);
+    assert_eq!((solves.gave_up, solves.crossing), (1, 0), "or this shows nothing");
     for (seat, pushed) in group.seats.iter().flatten().zip([first, second]) {
         assert!(seat.pushed.is_some_and(|now| is_same(&now, &pushed)));
     }

@@ -48,7 +48,8 @@ pub struct GrabDocument {
     pub ticks: u32,
     /// How near it catches, in metres across the ground.
     pub reach: f32,
-    /// How far whoever is held gets before they're free, in metres across the ground. Over `reach`.
+    /// How far whoever is held gets before they're free, in metres across the ground, or above or below. Over `reach`.
+    /// Nobody is caught higher or lower than this either.
     pub past: f32,
     /// The ticks that each press of dodge takes off. None: pressing it does nothing.
     pub press: u32,

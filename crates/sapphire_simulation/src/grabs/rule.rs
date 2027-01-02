@@ -8,7 +8,7 @@
 //! **A catch** is a touch of a hitbox without an attack, of a row's move, on somebody within the row's `reach` and not
 //! behind whoever swings. A dodge is no exception to make here: somebody invulnerable isn't touched. One catches at
 //! most once, somebody is caught by one at most, and of several the nearest has them, then the lower ID. Two can catch
-//! each other. Nobody is caught out of the water or out of a mantle, which has them in the air. The hit query says of a
+//! each other. Nobody is caught further above or below than `past`, which is more than a jump's height. Nobody is caught out of the water or out of a mantle, which has them in the air. The hit query says of a
 //! hitbox that it touched once, so one that should still catch somebody who was too far as it touched them re-arms on
 //! its later ticks.
 //!
@@ -17,7 +17,8 @@
 //! later either. [`crate::actions::Controls`] goes on saying what's pressed, so a button that's still down as they get
 //! free isn't a new press.
 //!
-//! **It ends** when its time is up, of which each press of dodge takes some; when they're more than `past` apart; when
+//! **It ends** when its time is up, of which each press of dodge takes some; when they're more than `past` apart, across
+//! the ground or in height; when
 //! whoever holds takes a blow that isn't absorbed or is cut out of the move that holds; when whoever is held takes a
 //! heavy one or has their poise broken; and by everything that ends a grab anyway ([`super::Grabs::end`]). Whoever held
 //! then lets go: the row's move plays, unless a blow's reaction does.
@@ -103,9 +104,10 @@ pub(crate) fn settle_grabs(
             *until = until.saturating_sub(u64::from(def.press));
         }
         let plays = runner.running_name(&library);
-        let (apart, _) = apart(*here, there);
+        let (apart, above, _) = apart(*here, there);
+        let near = apart <= def.past && above <= def.past;
         let frees = |hit: &AppliedHit| shakes_off(hit, holder) || tears_loose(hit, seizes.whom);
-        if tick < *until && plays == Some(def.holds) && apart <= def.past && !applied.0.iter().any(frees) {
+        if tick < *until && plays == Some(def.holds) && near && !applied.0.iter().any(frees) {
             return true;
         }
         // What held can have run out in this very step, on a clock that runs faster than the world's.
@@ -217,9 +219,9 @@ fn touch<'a>(
         return None;
     }
     let (there, ..) = actors.get(table.entity(event.target)?).ok()?;
-    let (metres, ahead) = apart(*here, there.position);
+    let (metres, above, ahead) = apart(*here, there.position);
     let touch = Touch { metres, holder: event.attacker, whom: event.target };
-    (metres <= def.reach && ahead).then_some((touch, def))
+    (metres <= def.reach && above <= def.past && ahead).then_some((touch, def))
 }
 
 /// The rows of an actor's kind that its moves, as they are now, can play.
@@ -227,11 +229,13 @@ fn rows<'a>(library: &'a MoveLibrary, runner: &MoveRunner) -> impl Iterator<Item
     runner.set().into_iter().flat_map(|set| library.grabs(set))
 }
 
-/// How many metres across the ground `there` is from somebody, and whether it's anywhere but behind them.
-fn apart(from: ActorTransform, there: Vec3) -> (f32, bool) {
+/// How many metres `there` is from somebody, across the ground and then above or below, and whether it's anywhere but
+/// behind them.
+fn apart(from: ActorTransform, there: Vec3) -> (f32, f32, bool) {
     let apart = there - from.position;
     let facing = det::rotate_y(Vec3::Z, from.yaw);
-    ((apart.x * apart.x + apart.z * apart.z).sqrt(), apart.x * facing.x + apart.z * facing.z >= 0.0)
+    let across = (apart.x * apart.x + apart.z * apart.z).sqrt();
+    (across, apart.y.abs(), apart.x * facing.x + apart.z * facing.z >= 0.0)
 }
 
 /// Whether a hit on `holder` makes them let go: any that isn't absorbed.

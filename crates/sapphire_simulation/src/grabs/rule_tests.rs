@@ -228,6 +228,26 @@ fn each_end_comes_on_its_step_and_whoever_held_lets_go_once() {
             then: &["seize_lost"],
         },
         End {
+            what: "1.39 m up, and then 1.41",
+            press: NOTHING,
+            act: |fight, step| {
+                let hero = fight.hero;
+                put(&mut fight.sim, hero, Vec3::Y * if step < 30 { 1.39 } else { 1.41 });
+            },
+            over: Some(30),
+            then: &["seize_lost"],
+        },
+        End {
+            what: "as far down",
+            press: NOTHING,
+            act: |fight, step| {
+                let hero = fight.hero;
+                put(&mut fight.sim, hero, Vec3::NEG_Y * if step < 30 { 1.39 } else { 1.41 });
+            },
+            over: Some(30),
+            then: &["seize_lost"],
+        },
+        End {
             what: "their move is cut",
             press: NOTHING,
             act: |fight, step| {
@@ -470,8 +490,8 @@ fn of_two_who_catch_one_the_nearer_has_them() {
     }
 }
 
-/// What a touch doesn't catch: somebody over 1.1 m off, somebody behind whoever swings, and somebody in the air of a
-/// mantle or in the water. And once re-armed, somebody who was too far and has come nearer.
+/// What a touch doesn't catch: somebody over 1.1 m off, somebody over 1.4 m higher or lower, somebody behind whoever
+/// swings, and somebody in the air of a mantle or in the water. And once re-armed, somebody who was too far and has come nearer.
 #[test]
 fn who_is_too_far_or_behind_or_in_the_air_is_not_caught() {
     type Change = fn(&mut MoveSetDocument);
@@ -582,6 +602,29 @@ fn a_dodge_from_before_the_catch_is_forgotten() {
             assert_eq!(holds(&fight.sim, fight.foe).is_some(), caught && step >= 12, "step {step}");
         }
         assert_eq!(dodged, !caught);
+    }
+}
+
+/// A hand that reaches higher touches somebody over it too, but catches nobody over 1.4 m up.
+#[test]
+fn nobody_is_caught_far_above_or_below() {
+    for (height, caught) in [(1.39, true), (1.41, false), (-1.39, true), (-1.41, false)] {
+        let mut document = moves();
+        for key in &mut the_move(&mut document, "seize").motion.paths[0].keys {
+            key.offset[1] += height;
+        }
+        let mut fight = Fight::with(&document, row(), 1.0, |_| {});
+        let hero = fight.hero;
+        put(&mut fight.sim, hero, Vec3::Y * height);
+        assert!(fight.sim.press_intent(fight.foe, SEIZE));
+        let (mut touched, mut ever) = (0, false);
+        for _ in 0..20 {
+            fight.step(Buttons::NONE);
+            touched += fight.sim.hits().events().len();
+            ever |= holds(&fight.sim, fight.foe).is_some();
+        }
+        assert!(touched > 0, "{height}: it touched them");
+        assert_eq!(ever, caught, "{height}");
     }
 }
 

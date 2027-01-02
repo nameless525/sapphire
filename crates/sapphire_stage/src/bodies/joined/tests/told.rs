@@ -132,3 +132,21 @@ fn hair_is_told_before_its_springs_run() {
         driver.springs.as_mut().expect("hair").set_others(&[]);
     }
 }
+
+/// The room for what hair is told is made with the hold: no frame of it takes anything from the heap, not the first either.
+#[test]
+fn telling_hair_takes_nothing_from_the_heap() {
+    let mut stage = Stage::pairs(SWAYS, 2);
+    stage.frames(3, 1.0);
+    // The first hold of all makes what groups are solved in.
+    stage.shake(0, 1);
+    stage.frames(3, 1.0);
+    stage.shake(2, 3);
+    for frame in 0..10 {
+        let ((), heap) = sapphire_core::alloc::count_in_scope(|| stage.frame(1.0));
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(heap.allocations, 0, "frame {frame}");
+        }
+        assert!([2, 3].iter().all(|&who| told(&stage, who).len() == MAX_OUTSIDE));
+    }
+}

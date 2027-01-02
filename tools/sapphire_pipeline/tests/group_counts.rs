@@ -405,6 +405,8 @@ impl Case {
         assert!(steps.iter().zip(&self.steps).all(|(took, most)| took <= most), "{}: {steps:?}", self.name);
         assert!(self.settled.contains(&settled), "{}: {settled} solves settled while they move", self.name);
         assert_eq!(let_go.counts.members, self.leaving, "{}", self.name);
+        // The walls are where a push reaches them, and not only told.
+        assert_eq!(struck.counts.pushed_in_um > 0, self.has_walls, "{}: a push reaches a wall", self.name);
         assert!(awake <= self.awake[0], "{}: {awake} rings are still solved with nobody moving", self.name);
         assert!(
             gave_up <= self.others_give_up,

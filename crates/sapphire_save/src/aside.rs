@@ -43,39 +43,98 @@ pub(crate) fn keep_aside(file: &Path, why: &str) -> Option<PathBuf> {
     }
 }
 
+/// Has `write` put a new file in the place of `file`, which can't be read and so can't be copied: it's
+/// renamed first, to the name its next copy would have, and keeps its bytes whatever they are. If it can't be
+/// renamed, nothing is written, and if `write` fails with no new file there, it's put back. It's logged once
+/// it's aside for good.
+pub(crate) fn replace_unreadable(
+    file: &Path,
+    why: &io::Error,
+    write: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let moved = Asides::of(file).and_then(|asides| {
+        let aside = asides.next()?;
+        fs::rename(file, &aside).map(|()| (asides, aside))
+    });
+    let (asides, aside) = moved.map_err(|error| {
+        io::Error::new(error.kind(), format!("the file there can't be read ({why}) or moved aside ({error})"))
+    })?;
+    let written = write();
+    if written.is_err() && matches!(fs::exists(file), Ok(false)) && fs::rename(&aside, file).is_ok() {
+        return written;
+    }
+    tracing::warn!(
+        target: LOG_TARGET,
+        file = %file.display(),
+        aside = %aside.display(),
+        %why,
+        "moved a file that can't be read aside"
+    );
+    asides.prune();
+    written
+}
+
 fn copy_aside(file: &Path) -> io::Result<PathBuf> {
-    let dir = file.parent().ok_or_else(|| io::Error::other("the file has no directory"))?;
-    let name = file.file_name().and_then(OsStr::to_str).ok_or_else(|| io::Error::other("not UTF-8"))?;
-    let prefix = format!("{name}.bad.");
-    let mut numbers: Vec<u64> = fs::read_dir(dir)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str()?.strip_prefix(&prefix)?.parse().ok())
-        .collect();
-    numbers.sort_unstable();
-    let number = numbers
-        .last()
-        .map_or(Some(1), |last| last.checked_add(1))
-        .ok_or_else(|| io::Error::other("damaged-file numbering is exhausted"))?;
+    let asides = Asides::of(file)?;
+    let aside = asides.next()?;
     let bytes = fs::read(file)?;
-    if let Some(newest) = numbers.last().map(|newest| dir.join(format!("{prefix}{newest}")))
+    if let Some(newest) = asides.numbers.last().map(|newest| asides.path(*newest))
         && fs::read(&newest).is_ok_and(|kept| kept == bytes)
     {
         return Ok(newest);
     }
-    let aside = dir.join(format!("{prefix}{number}"));
     if let Err(error) = write_new(&aside, &bytes) {
         // Cut short, it would hold nothing worth a place among the kept.
         let _ = fs::remove_file(&aside);
         return Err(error);
     }
-    // This new one and the newest before it make up the kept.
-    let oldest_kept = (numbers.len() + 1).saturating_sub(KEPT_ASIDE);
-    for old in &numbers[..oldest_kept] {
-        if let Err(error) = fs::remove_file(dir.join(format!("{prefix}{old}"))) {
-            tracing::warn!(target: LOG_TARGET, file = %file.display(), old, %error, "couldn't remove an old aside");
+    asides.prune();
+    Ok(aside)
+}
+
+/// What of a file is kept aside already, by number, the oldest first.
+struct Asides<'a> {
+    dir: &'a Path,
+    prefix: String,
+    numbers: Vec<u64>,
+}
+
+impl<'a> Asides<'a> {
+    fn of(file: &'a Path) -> io::Result<Self> {
+        let dir = file.parent().ok_or_else(|| io::Error::other("the file has no directory"))?;
+        let name = file.file_name().and_then(OsStr::to_str).ok_or_else(|| io::Error::other("not UTF-8"))?;
+        let prefix = format!("{name}.bad.");
+        let mut numbers: Vec<u64> = fs::read_dir(dir)?
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str()?.strip_prefix(&prefix)?.parse().ok())
+            .collect();
+        numbers.sort_unstable();
+        Ok(Self { dir, prefix, numbers })
+    }
+
+    fn path(&self, number: u64) -> PathBuf {
+        self.dir.join(format!("{}{number}", self.prefix))
+    }
+
+    /// Where the next one goes.
+    fn next(&self) -> io::Result<PathBuf> {
+        self.numbers
+            .last()
+            .map_or(Some(1), |last| last.checked_add(1))
+            .map(|number| self.path(number))
+            .ok_or_else(|| io::Error::other("damaged-file numbering is exhausted"))
+    }
+
+    /// Removes the oldest, now that there's a new one: it and the newest of these make up the kept.
+    fn prune(&self) {
+        let oldest_kept = (self.numbers.len() + 1).saturating_sub(KEPT_ASIDE);
+        for old in &self.numbers[..oldest_kept] {
+            let path = self.path(*old);
+            if let Err(error) = fs::remove_file(&path) {
+                tracing::warn!(target: LOG_TARGET, file = %path.display(), %error, "couldn't remove an old aside");
+            }
         }
     }
-    Ok(aside)
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -180,6 +239,46 @@ mod tests {
         assert_eq!(keep_aside(&file, "test"), Some(dir.path().join("a.ron.bad.1")));
     }
 
+    /// A file that can't be read is known by its name alone, so one that can stands in for it.
+    #[test]
+    fn an_unreadable_file_makes_room_for_the_new_one_and_keeps_its_bytes() {
+        let dir = TestDir::new("aside_unreadable");
+        let file = dir.path().join("settings.ron");
+        let why = io::Error::other("held");
+        for round in 1..=KEPT_ASIDE + 1 {
+            fs::write(&file, format!("old {round}")).expect("write");
+            replace_unreadable(&file, &why, || fs::write(&file, "new")).expect("replaced");
+            assert_eq!(fs::read_to_string(&file).expect("read"), "new");
+            let aside = dir.path().join(format!("settings.ron.bad.{round}"));
+            assert_eq!(fs::read_to_string(aside).expect("aside"), format!("old {round}"));
+        }
+        assert_eq!(dir.listing().len(), 1 + KEPT_ASIDE, "the newest are kept");
+    }
+
+    /// The old file or the new one is there after a write that fails, and no older copy has gone for it.
+    #[test]
+    fn an_unreadable_file_goes_back_unless_the_new_one_is_there() {
+        let dir = TestDir::new("aside_back");
+        let file = dir.path().join("settings.ron");
+        fs::write(&file, "old").expect("write");
+        for number in 1..=KEPT_ASIDE {
+            fs::write(dir.path().join(format!("settings.ron.bad.{number}")), "older").expect("write");
+        }
+        let before = dir.listing();
+        let why = io::Error::other("held");
+        let full = || io::Error::from(io::ErrorKind::StorageFull);
+        let error = replace_unreadable(&file, &why, || Err(full())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read_to_string(&file).expect("put back"), "old");
+        assert_eq!(dir.listing(), before);
+
+        // A write's last step, the directory's flush, can fail with the new file in its place.
+        replace_unreadable(&file, &why, || fs::write(&file, "new").and(Err(full()))).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).expect("the new one"), "new");
+        let aside = dir.path().join(format!("settings.ron.bad.{}", KEPT_ASIDE + 1));
+        assert_eq!(fs::read_to_string(aside).expect("aside"), "old");
+    }
+
     #[test]
     fn a_file_that_cant_be_copied_is_only_logged() {
         let dir = TestDir::new("aside_missing");
@@ -202,6 +301,8 @@ mod exhaustion_tests {
             fs::write(path, bytes).expect("seed");
         }
         assert_eq!(keep_aside(&file, "test"), None);
+        let why = io::Error::other("held");
+        replace_unreadable(&file, &why, || panic!("written over it")).expect_err("no place to move it to");
         assert_eq!(fs::read_to_string(file).expect("source"), "damaged");
         assert_eq!(fs::read_to_string(maximum).expect("max"), "retained max");
         assert_eq!(fs::read_to_string(first).expect("zero"), "retained zero");

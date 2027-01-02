@@ -173,8 +173,10 @@ fn a_read_only_read_changes_nothing() {
 fn settings_round_trip_as_readable_ron() {
     let dir = TestDir::new("settings_round");
     let file = file(&dir);
-    file.write(&file.snapshot(&played()).expect("snapshot")).expect("write");
+    let snapshot = file.snapshot(&played()).expect("snapshot");
+    file.write(&snapshot).expect("write");
     let text = fs::read_to_string(file.path()).expect("read");
+    assert_eq!(text.as_bytes(), snapshot.as_bytes());
     assert!(text.contains("volume: 0.25"), "{text}");
     assert!(text.contains("type: \"sapphire::save_test::Options\""), "{text}");
     let loaded = file.load();
@@ -414,6 +416,278 @@ fn a_directory_in_the_files_place_is_unreadable_not_a_panic() {
     let loaded = file.load();
     assert!(matches!(loaded.outcome, SettingsOutcome::Unreadable(_)), "{:?}", loaded.outcome);
     assert_eq!(loaded.value, Options::default());
+}
+
+/// Puts a folder in the file's place, which no system reads as a file, and something in it to know it by.
+fn hold(path: &Path) {
+    fs::create_dir(path).expect("a folder in the file's place");
+    fs::write(path.join("inside"), "theirs").expect("something in it");
+}
+
+/// Takes the folder away, and puts `text` there if the file is to be back.
+fn let_go(path: &Path, text: Option<&str>) {
+    fs::remove_dir_all(path).expect("the folder goes");
+    if let Some(text) = text {
+        fs::write(path, text).expect("the file is back");
+    }
+}
+
+fn keep(file: &SettingsFile<Options>, value: &Options) -> io::Result<()> {
+    file.write(&file.snapshot(value).expect("snapshot"))
+}
+
+/// A launch that finds the file held, and so goes on from the defaults.
+fn unread_launch(dir: &TestDir) -> (SettingsFile<Options>, Options) {
+    let file = file(dir);
+    hold(file.path());
+    let loaded = file.load();
+    assert!(matches!(loaded.outcome, SettingsOutcome::Unreadable(_)), "{:?}", loaded.outcome);
+    (file, loaded.value)
+}
+
+fn as_ron(value: &Options) -> String {
+    to_ron(value).expect("written out")
+}
+
+/// The file can be read by the first write: what the player had stays but for what this launch changed, at
+/// that write and at the later ones, which don't look at the file again.
+#[test]
+fn a_file_read_at_the_second_look_loses_only_what_the_launch_changed() {
+    let dir = TestDir::new("unread_second");
+    let (file, mut chosen) = unread_launch(&dir);
+    let_go(file.path(), Some(&as_ron(&played())));
+    chosen.volume = 0.5;
+    // A game writes on a job, with a clone.
+    keep(&file.clone(), &chosen).expect("written");
+    let next = self::file(&dir).load();
+    assert!(matches!(next.outcome, SettingsOutcome::Read), "{:?}", next.outcome);
+    assert_eq!(next.value, Options { volume: 0.5, ..played() });
+
+    fs::remove_file(file.path()).expect("gone meanwhile");
+    chosen.keys.jump = "X".to_owned();
+    keep(&file, &chosen).expect("written");
+    // A field goes over whole, so the other key is the default too.
+    assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, keys: chosen.keys, ..played() });
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+}
+
+/// A file from an older version is upgraded before the changes go over it.
+#[test]
+fn an_older_file_is_upgraded_under_the_changes() {
+    let dir = TestDir::new("unread_older");
+    let (file, chosen) = unread_launch(&dir);
+    let older = "(type: \"sapphire::save_test::Options\", version: 1, data: (loudness: 50))";
+    let_go(file.path(), Some(older));
+    keep(&file, &Options { language: "ja".to_owned(), ..chosen }).expect("written");
+    let expected = Options { volume: 0.5, language: "ja".to_owned(), ..Options::default() };
+    assert_eq!(self::file(&dir).load().value, expected);
+}
+
+/// The player turned the volume down and up again before anything was written: they want it up, whatever the
+/// file says.
+#[test]
+fn a_field_put_back_to_its_default_is_still_changed() {
+    let dir = TestDir::new("unread_put_back");
+    let (file, chosen) = unread_launch(&dir);
+    let_go(file.path(), Some(&as_ron(&played())));
+    let _overtaken = file.snapshot(&Options { volume: 0.5, ..chosen.clone() }).expect("snapshot");
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, Options { volume: 1.0, ..played() });
+}
+
+/// A snapshot made before a field was changed doesn't put that field's default over the player's.
+#[test]
+fn a_write_lays_over_what_was_changed_by_its_snapshot() {
+    let dir = TestDir::new("unread_earlier");
+    let (file, chosen) = unread_launch(&dir);
+    let_go(file.path(), Some(&as_ron(&played())));
+    let earlier = file.snapshot(&Options { volume: 0.5, ..chosen.clone() }).expect("snapshot");
+    let later = file.snapshot(&Options { language: "fr".to_owned(), ..chosen }).expect("snapshot");
+    file.write(&earlier).expect("written");
+    assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, ..played() });
+    file.write(&later).expect("written");
+    let expected = Options { volume: 1.0, language: "fr".to_owned(), ..played() };
+    assert_eq!(self::file(&dir).load().value, expected);
+}
+
+/// What can never be read doesn't keep a player from keeping settings, and is still there.
+#[test]
+fn a_file_still_unreadable_is_moved_aside_whole() {
+    let dir = TestDir::new("unread_still");
+    let (file, mut chosen) = unread_launch(&dir);
+    for volume in [0.5, 0.75] {
+        chosen.volume = volume;
+        keep(&file, &chosen).expect("written");
+        assert_eq!(self::file(&dir).load().value, chosen);
+        assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.bad.1"]);
+    }
+    let inside = fs::read_to_string(dir.path().join("settings.ron.bad.1/inside")).expect("what was there");
+    assert_eq!(inside, "theirs");
+}
+
+/// Nothing is written over a file that can't be read or moved, and the next write tries again.
+#[test]
+fn a_file_that_cant_be_moved_aside_fails_the_write_and_stays() {
+    let dir = TestDir::new("unread_stuck");
+    let (file, mut chosen) = unread_launch(&dir);
+    // With no number left, there's no place to move it to.
+    let last = dir.path().join(format!("settings.ron.bad.{}", u64::MAX));
+    fs::write(&last, "the last number").expect("an old copy");
+    let over_it = |_: &Path, _: &[u8]| panic!("written over what couldn't be read");
+    let stuck = SettingsFile { replace: Arc::new(over_it), ..file.clone() };
+    chosen.volume = 0.5;
+    for _ in 0..2 {
+        keep(&stuck, &chosen).expect_err("it stands in the way");
+        assert_eq!(fs::read_to_string(file.path().join("inside")).expect("it stays"), "theirs");
+    }
+    let_go(file.path(), Some(&as_ron(&played())));
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, ..played() });
+    assert_eq!(fs::read_to_string(last).expect("untouched"), "the last number");
+}
+
+/// What a damaged file still holds isn't taken for this launch's changes, and its bytes are kept as a load
+/// keeps them.
+#[test]
+fn a_file_damaged_at_the_second_look_is_repaired_under_the_changes() {
+    let dir = TestDir::new("unread_damaged");
+    let (file, mut chosen) = unread_launch(&dir);
+    let damaged = as_ron(&played()).replace("Sized(1280, 720)", "Sized(1280, tall)");
+    let_go(file.path(), Some(&damaged));
+    chosen.volume = 0.5;
+    keep(&file, &chosen).expect("written");
+    let mut expected = Options { volume: 0.5, window: Window::Fullscreen, ..played() };
+    assert_eq!(self::file(&dir).load().value, expected);
+    let aside = dir.path().join("settings.ron.bad.1");
+    assert_eq!(fs::read_to_string(aside).expect("kept aside"), damaged);
+
+    chosen.subtitles = Some("small".to_owned());
+    expected.subtitles.clone_from(&chosen.subtitles);
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, expected);
+}
+
+#[test]
+fn a_file_gone_at_the_second_look_is_made_from_what_there_is() {
+    let dir = TestDir::new("unread_gone");
+    let (file, mut chosen) = unread_launch(&dir);
+    let_go(file.path(), None);
+    chosen.volume = 0.5;
+    let snapshot = file.snapshot(&chosen).expect("snapshot");
+    file.write(&snapshot).expect("written");
+    assert_eq!(fs::read(file.path()).expect("made"), snapshot.as_bytes());
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+}
+
+/// Another copy of the game could read the file and has changed it since: both copies' changes stay. Two that
+/// couldn't don't undo each other either.
+#[test]
+fn an_unread_launch_keeps_what_another_copy_of_the_game_wrote() {
+    let dir = TestDir::new("unread_two");
+    let (first, mut firsts) = unread_launch(&dir);
+    let second = file(&dir);
+    let mut seconds = second.load().value;
+    let_go(first.path(), Some(&as_ron(&played())));
+    let third = file(&dir);
+    keep(&third, &Options { language: "fr".to_owned(), ..third.load().value }).expect("written");
+    firsts.volume = 0.5;
+    keep(&first, &firsts).expect("written");
+    seconds.subtitles = Some("small".to_owned());
+    keep(&second, &seconds).expect("written");
+    let expected =
+        Options { volume: 0.5, language: "fr".to_owned(), subtitles: Some("small".to_owned()), ..played() };
+    assert_eq!(file(&dir).load().value, expected);
+}
+
+/// A launch that read its file after all, at a later try, writes as any does.
+#[test]
+fn a_load_that_reads_ends_the_second_look() {
+    let dir = TestDir::new("unread_ended");
+    let (file, _) = unread_launch(&dir);
+    let_go(file.path(), Some(&as_ron(&played())));
+    let mut chosen = file.load().value;
+    assert_eq!(chosen, played());
+    chosen.volume = Options::default().volume;
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, chosen, "the whole value, its defaults too");
+}
+
+/// Another version's file couldn't be read, and the settings have none of their own: the first write takes it
+/// over late, whole or damaged, and it stays as it was.
+#[test]
+fn another_versions_file_is_taken_over_at_the_first_write() {
+    let whole = as_ron(&played());
+    let damaged = whole.replace("volume: 0.25", "volume: \"loud\"");
+    for (text, volume) in [(whole, 0.25), (damaged, Options::default().volume)] {
+        let dir = TestDir::new("unread_theirs");
+        let theirs = dir.path().join("theirs.ron");
+        let file = file(&dir);
+        let mut chosen = file.load().value;
+        hold(&theirs);
+        file.take_over_at_write(&theirs);
+        let_go(&theirs, Some(&text));
+        for subtitles in ["small", "larger"] {
+            chosen.subtitles = Some(subtitles.to_owned());
+            keep(&file, &chosen).expect("written");
+            let expected = Options { volume, subtitles: chosen.subtitles.clone(), ..played() };
+            assert_eq!(self::file(&dir).load().value, expected);
+        }
+        assert_eq!(fs::read_to_string(&theirs).expect("still there"), text);
+        assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "theirs.ron"]);
+    }
+}
+
+/// Still unreadable, it's never touched, and the player's changes are kept without it. Once the settings have
+/// a file of their own, another copy's included, that one counts.
+#[test]
+fn another_versions_file_that_cant_be_read_is_left_alone() {
+    let dir = TestDir::new("unread_theirs_still");
+    let theirs = dir.path().join("theirs.ron");
+    hold(&theirs);
+    let (file, second) = (file(&dir), file(&dir));
+    file.take_over_at_write(&theirs);
+    second.take_over_at_write(&theirs);
+    let chosen = Options { volume: 0.5, ..Options::default() };
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, chosen);
+    assert_eq!(fs::read_to_string(theirs.join("inside")).expect("untouched"), "theirs");
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "theirs.ron"]);
+
+    let_go(&theirs, Some(&as_ron(&played())));
+    keep(&second, &Options { language: "fr".to_owned(), ..Options::default() }).expect("written");
+    assert_eq!(self::file(&dir).load().value, Options { language: "fr".to_owned(), ..chosen });
+}
+
+/// What a virus scanner or a backup does: while it has the file open without sharing it, nothing can read,
+/// move or replace it.
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_has_open_waits_for_it() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let dir = TestDir::new("unread_windows");
+    let file = file(&dir);
+    fs::write(file.path(), as_ron(&played())).expect("the player's file");
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(file.path()).expect("held");
+    let loaded = file.load();
+    assert!(matches!(loaded.outcome, SettingsOutcome::Unreadable(_)), "{:?}", loaded.outcome);
+    let chosen = Options { volume: 0.5, ..loaded.value };
+    keep(&file, &chosen).expect_err("still held");
+    drop(held);
+    assert_eq!(fs::read_to_string(file.path()).expect("let go"), as_ron(&played()));
+    keep(&file, &chosen).expect("written");
+    assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, ..played() });
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+}
+
+#[test]
+fn a_file_that_is_there_isnt_created_again() {
+    let dir = TestDir::new("settings_create");
+    let file = file(&dir);
+    let created = |value: &Options| file.create(&file.snapshot(value).expect("snapshot")).expect("looked");
+    assert!(created(&played()));
+    assert!(!created(&Options::default()));
+    assert_eq!(file.load().value, played());
 }
 
 #[test]

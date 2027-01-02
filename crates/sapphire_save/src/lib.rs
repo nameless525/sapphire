@@ -47,7 +47,8 @@
 //! In the directory given: `<name>.ron` for settings, `<name>.a.sav` and `<name>.b.sav` for
 //! progress, `<file>.tmp` if a write died, `<name>.lock` so that a second copy of the game can't
 //! write at the same moment, and up to [`KEPT_ASIDE`] copies of damaged files as
-//! `<file>.bad.<n>`, the newest kept.
+//! `<file>.bad.<n>`, the newest kept. Settings that still can't be read when they're written are
+//! renamed to that, since nothing can copy them.
 
 mod aside;
 mod lock;
@@ -56,6 +57,7 @@ mod salvage;
 mod settings;
 mod slot;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::marker::PhantomData;
 use std::path::Path;
@@ -89,12 +91,14 @@ type Replace = Arc<dyn Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync>;
 /// ```
 pub struct Snapshot<S> {
     bytes: Vec<u8>,
+    /// After settings that couldn't be read, the fields changed by then: what a write lays over the file's.
+    changed: BTreeSet<String>,
     of: PhantomData<fn() -> S>,
 }
 
 impl<S> Snapshot<S> {
     fn new(bytes: Vec<u8>) -> Self {
-        Self { bytes, of: PhantomData }
+        Self { bytes, changed: BTreeSet::new(), of: PhantomData }
     }
 
     /// The serialized bytes.

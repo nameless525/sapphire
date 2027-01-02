@@ -1,4 +1,4 @@
-//! Keeping a damaged file, or settings that a launch couldn't read, rather than overwriting them, so a player or
+//! Keeping a damaged file, or settings that a launch hasn't read, rather than overwriting them, so a player or
 //! a bug report can still have what they held.
 
 use std::ffi::OsStr;
@@ -12,7 +12,7 @@ use crate::LOG_TARGET;
 /// not fill a phone.
 pub const KEPT_ASIDE: usize = 8;
 
-/// How many stay of the settings that a launch couldn't read and then wrote over, the newest.
+/// How many stay of the settings that a launch wrote over and hadn't read when it started, the newest.
 pub const KEPT_UNREAD: usize = 3;
 
 /// What a file is kept aside for. Each has names and numbers of its own, so that neither pushes out the other's.
@@ -20,7 +20,8 @@ pub const KEPT_UNREAD: usize = 3;
 pub(crate) enum Aside {
     /// It's damaged: `<file>.bad.<n>`.
     Damaged,
-    /// Settings that the launch writing over them couldn't read when it started: `<file>.unread.<n>`.
+    /// Settings that the launch writing over them couldn't read when it started, or that weren't there then:
+    /// `<file>.unread.<n>`.
     Unread,
 }
 

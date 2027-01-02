@@ -811,8 +811,121 @@ fn a_file_that_turned_up_and_cant_be_read_is_moved_aside_too() {
     assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.unread.1", "theirs.ron"]);
 }
 
-/// A second look and its write are one turn of the writer's lock, as a plain write is: another copy of the game can't
-/// write between them.
+/// There was no file at the start, and a backup or another copy of the game has put one there since. The launch hasn't
+/// read it any more than one that it couldn't read.
+#[test]
+fn a_file_that_turns_up_loses_only_what_the_launch_changed() {
+    let dir = TestDir::new("turned_up");
+    let file = file(&dir);
+    let mut chosen = file.load().value;
+    fs::write(file.path(), as_ron(&played())).expect("a backup's");
+    for volume in [0.5, 0.75] {
+        chosen.volume = volume;
+        keep(&file, &chosen).expect("written");
+        assert_eq!(self::file(&dir).load().value, Options { volume, ..played() });
+    }
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.unread.1"]);
+    let aside = dir.path().join("settings.ron.unread.1");
+    assert_eq!(fs::read_to_string(aside).expect("kept aside"), as_ron(&played()));
+}
+
+/// The same where the launch was to make the file from another version's. It finds one there and writes nothing, and
+/// with its first change, what it took over goes over that file too.
+#[test]
+fn a_file_that_turns_up_before_one_is_made_is_kept_too() {
+    let dir = TestDir::new("turned_up_create");
+    let file = file(&dir);
+    file.load();
+    let taken_over = Options { language: "fr".to_owned(), ..Options::default() };
+    fs::write(file.path(), as_ron(&played())).expect("another copy's");
+    assert!(!file.create(&file.snapshot(&taken_over).expect("snapshot")).expect("looked"));
+    assert_eq!(fs::read_to_string(file.path()).expect("it stays"), as_ron(&played()));
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+
+    keep(&file, &Options { volume: 0.5, ..taken_over }).expect("written");
+    let expected = Options { volume: 0.5, language: "fr".to_owned(), ..played() };
+    assert_eq!(self::file(&dir).load().value, expected);
+    let aside = dir.path().join("settings.ron.unread.1");
+    assert_eq!(fs::read_to_string(aside).expect("kept aside"), as_ron(&played()));
+}
+
+/// A new player's first write, and a file made from another version's, put the snapshot there as it is, and so does
+/// every later write. The type has no fields, so a write that laid changes over anything would fail.
+#[test]
+fn a_first_start_writes_what_it_has() {
+    #[derive(Default, TypePath, Serialize, Deserialize)]
+    #[type_path = "sapphire::save_test"]
+    struct Bare(u32);
+    impl Versioned for Bare {
+        const VERSION: u32 = 1;
+    }
+
+    // Where a write's last step always fails, the new file is there all the same.
+    for fails in [false, true] {
+        for creates in [false, true] {
+            let dir = TestDir::new("first_start");
+            let file = SettingsFile::<Bare>::new(dir.path(), "settings", move |path, bytes| {
+                durable_replace(path, bytes)?;
+                if fails { Err(io::Error::other("injected")) } else { Ok(()) }
+            });
+            assert!(matches!(file.load().outcome, SettingsOutcome::Missing));
+            let first = file.snapshot(&Bare(5)).expect("snapshot");
+            let made =
+                if creates { file.create(&first).map(|made| assert!(made)) } else { file.write(&first) };
+            assert_eq!(made.is_err(), fails);
+            assert_eq!(fs::read(file.path()).expect("made"), first.as_bytes());
+            let later = file.snapshot(&Bare(0)).expect("snapshot");
+            assert_eq!(file.write(&later).is_err(), fails);
+            assert_eq!(fs::read(file.path()).expect("written"), later.as_bytes());
+            assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+        }
+    }
+}
+
+/// A second look and its write are one turn of the writer's lock: another copy of the game can't write between them.
+#[cfg(unix)]
+#[test]
+fn a_second_look_and_its_write_are_one_turn_of_the_lock() {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AT_LOOK: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::default();
+        static HELD: RefCell<Option<fs::File>> = RefCell::default();
+    }
+    fn looked<'de, D: serde::Deserializer<'de>>(volume: D) -> Result<u32, D::Error> {
+        if let Some(at_look) = AT_LOOK.take() {
+            at_look();
+        }
+        u32::deserialize(volume)
+    }
+    #[derive(Default, TypePath, Serialize, Deserialize)]
+    #[type_path = "sapphire::save_test"]
+    struct Looked {
+        #[serde(deserialize_with = "looked")]
+        volume: u32,
+    }
+    impl Versioned for Looked {
+        const VERSION: u32 = 1;
+    }
+
+    let dir = TestDir::new("settings_turn");
+    let file = SettingsFile::<Looked>::new(dir.path(), "settings", |path, bytes| {
+        let lock = HELD.take().expect("the write looked first");
+        assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)), "the look's lock was let go");
+        durable_replace(path, bytes)
+    });
+    file.load();
+    fs::write(file.path(), to_ron(&Looked { volume: 1 }).expect("written out")).expect("turned up");
+    let lock_path = file.lock_path.clone();
+    AT_LOOK.set(Some(Box::new(move || {
+        // Without its name, a lock that's taken again is another file's.
+        HELD.set(Some(fs::File::open(&lock_path).expect("the lock")));
+        fs::remove_file(&lock_path).expect("its name");
+    })));
+    file.write(&file.snapshot(&Looked { volume: 2 }).expect("snapshot")).expect("written");
+}
+
+/// Somebody holds the lock whenever the file is written, after a second look and plainly.
 #[test]
 fn every_write_holds_the_lock() {
     let dir = TestDir::new("settings_lock");

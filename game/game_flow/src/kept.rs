@@ -67,8 +67,9 @@ pub const PLAYER_SETTINGS: &str = "settings";
 /// what M6 wrote beside it stays as M6 left it.
 pub const OWN_DIR: &str = "m7";
 
-/// How often a file is tried for when the disk won't give it, and the pause between: a tenth of a second in all, in
-/// case something else holds it for a moment. It's spent only as the game starts, or starts again on an update.
+/// How often a file is tried for when the disk won't give it, and the pause between, in case something else holds it
+/// for a moment. The pauses come to a tenth of a second, and each try takes its own time too, as on a slow network
+/// folder. It's spent only as the game starts, or starts again on an update or after its GPU device was lost.
 pub(crate) const READ_TRIES: u32 = 5;
 pub(crate) const READ_PAUSE: Duration = Duration::from_millis(25);
 

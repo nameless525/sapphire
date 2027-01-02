@@ -583,26 +583,50 @@ fn a_dodge_goes_through_it_and_is_not_a_perfect_one() {
     }
 }
 
-/// A dodge that was waiting for its window as they were caught doesn't start once it opens.
+/// A dodge pressed a moment too late to go through it doesn't start, or not again, and is the first press against the
+/// hold: one in the step of the catch, which is the 12th, and one that still waits for its window then. Once, whatever
+/// they pressed before it.
 #[test]
-fn a_dodge_from_before_the_catch_is_forgotten() {
-    for caught in [true, false] {
+fn a_dodge_that_came_too_late_is_the_first_press() {
+    let dodge = Some(Name::new("dodge"));
+    for (what, busy, presses, lasts) in [
+        ("none", true, &[][..], 90),
+        ("in the step of the catch", false, &[12], 75),
+        ("in that step, and it waits", true, &[12], 75),
+        ("before it, and it waits", true, &[10], 75),
+        ("both", true, &[10, 12], 75),
+        ("two that wait", true, &[9, 11], 75),
+        ("one that waits, and one against the hold", true, &[10, 14], 60),
+        ("the step after", false, &[13], 75),
+    ] {
         let mut fight = Fight::new();
-        if caught {
-            assert!(fight.sim.press_intent(fight.foe, SEIZE));
-        }
-        let mut dodged = false;
-        for step in 1..=40 {
-            // A flinch takes a dodge from its 10th tick on, and this press waits for that.
-            if step == 6 {
+        assert!(fight.sim.press_intent(fight.foe, SEIZE));
+        let (mut held, mut before) = (0, None);
+        for step in 1..=130 {
+            // A flinch takes a dodge from its 10th tick on, so a press that's made before then waits for that.
+            if busy && step == 6 {
                 assert!(fight.sim.force_move(fight.hero, Name::new("flinch")));
             }
-            fight.step(if step == 11 { Buttons::DODGE } else { Buttons::NONE });
-            dodged |= plays(&fight.sim, fight.hero) == Some(Name::new("dodge"));
-            assert_eq!(holds(&fight.sim, fight.foe).is_some(), caught && step >= 12, "step {step}");
+            fight.step(if presses.contains(&step) { Buttons::DODGE } else { Buttons::NONE });
+            let now = plays(&fight.sim, fight.hero);
+            assert!(now != dodge || before == dodge || step == 12, "{what}, step {step}: one started");
+            before = now;
+            held += u32::from(holds(&fight.sim, fight.foe).is_some());
         }
-        assert_eq!(dodged, !caught);
+        assert_eq!(held, lasts, "{what}");
     }
+
+    // With nobody there to catch them, the one that waits does start.
+    let mut fight = Fight::new();
+    let mut dodged = false;
+    for step in 1..=40 {
+        if step == 6 {
+            assert!(fight.sim.force_move(fight.hero, Name::new("flinch")));
+        }
+        fight.step(if step == 10 { Buttons::DODGE } else { Buttons::NONE });
+        dodged |= plays(&fight.sim, fight.hero) == dodge;
+    }
+    assert!(dodged);
 }
 
 /// A hand that reaches higher touches somebody over it too, but catches nobody over 1.4 m up.

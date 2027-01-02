@@ -17,6 +17,9 @@
 //! later either. [`crate::actions::Controls`] goes on saying what's pressed, so a button that's still down as they get
 //! free isn't a new press.
 //!
+//! **A dodge that came too late counts.** One pressed in the very step of the catch, or still waiting for its window
+//! then, would have gone through it a moment earlier. It's the first press against the hold, and both together are one.
+//!
 //! **It ends** when its time is up, of which each press of dodge takes some; when they're more than `past` apart, across
 //! the ground or in height; when
 //! whoever holds takes a blow that isn't absorbed or is cut out of the move that holds; when whoever is held takes a
@@ -29,7 +32,7 @@
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
-use sapphire_moves::{GrabDef, Weight};
+use sapphire_moves::{Button, GrabDef, MoveSet, Weight};
 
 use super::{Grabs, Seizes};
 use crate::actions::{Buttons, Controls};
@@ -147,13 +150,14 @@ pub(crate) fn settle_grabs(
         if actors.get(holding).is_ok_and(|(.., runner, _, _)| runner.forced.is_some()) {
             continue;
         }
-        if actors
-            .get(held)
-            .is_ok_and(|(_, _, controller, output, ..)| output.flight || in_water(controller.state.traversal))
-        {
+        let Ok((_, controls, controller, output, _, runner, ring, _)) = actors.get(held) else { continue };
+        if output.flight || in_water(controller.state.traversal) {
             continue;
         }
-        let seizes = Seizes { whom, since: tick, by: def.catches, until: Some(tick + u64::from(def.ticks)) };
+        let waits = || held_back(&library, runner, ring).any(|(_, button)| button == Button::Dodge);
+        let late = controls.pressed().contains(Buttons::DODGE) || waits();
+        let ticks = def.ticks.saturating_sub(if late { def.press } else { 0 });
+        let seizes = Seizes { whom, since: tick, by: def.catches, until: Some(tick + u64::from(ticks)) };
         let fighter = |entity| actors.get(entity).ok().map(|(_, _, _, _, fighter, ..)| fighter);
         if !grabs.begin(holder, seizes, (&table, &party), fighter) {
             continue;
@@ -162,7 +166,12 @@ pub(crate) fn settle_grabs(
             go_on_with(def.holds, &mut runner, &mut brain);
         }
         if let Ok((.., runner, mut ring, _)) = actors.get_mut(held) {
-            forget_held_back(&library, &runner, &mut ring);
+            // Or one would start as soon as it could.
+            loop {
+                let waiting = held_back(&library, &runner, &ring).next();
+                let Some((slot, _)) = waiting else { break };
+                ring.remove(slot);
+            }
         }
     }
 }
@@ -259,13 +268,15 @@ fn go_on_with(name: Name, runner: &mut MoveRunner, brain: &mut Brain) {
     }
 }
 
-/// Drops the presses of [`HELD_BACK`] that are waiting for a window, or one would start as soon as it could.
-fn forget_held_back(library: &MoveLibrary, runner: &MoveRunner, ring: &mut IntentRing) {
-    let Some(set) = runner.set().and_then(|set| library.current(set)) else { return };
-    for slot in (0..ring.len()).rev() {
-        let button = ring.iter().nth(slot).and_then(|press| set.intent(press.name)?.1.button);
-        if button.is_some_and(|button| HELD_BACK.contains(button.into())) {
-            ring.remove(slot);
-        }
-    }
+/// The presses of [`HELD_BACK`] that are waiting for a window, each by its place among all that are.
+fn held_back<'a>(
+    library: &'a MoveLibrary,
+    runner: &MoveRunner,
+    ring: &'a IntentRing,
+) -> impl Iterator<Item = (usize, Button)> + use<'a> {
+    let set: Option<&MoveSet> = runner.set().and_then(|set| library.current(set));
+    ring.iter().enumerate().filter_map(move |(slot, press)| {
+        let button = set?.intent(press.name)?.1.button?;
+        HELD_BACK.contains(button.into()).then_some((slot, button))
+    })
 }

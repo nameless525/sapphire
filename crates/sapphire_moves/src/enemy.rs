@@ -29,7 +29,7 @@
 //!         script: "...",
 //!         // Which of its moves catch whoever they touch (M7 I6), if any does: see [`GrabDocument`].
 //!         grabs: [(move: "seize", holds: "seize_hold", lets_go: "seize_lost",
-//!             ticks: 90, reach: 1.1, past: 1.4, press: 15)],
+//!             ticks: 90, reach: 1.1, past: 1.4, press: 15, spares: 120)],
 //!     ),
 //! )
 //! ```

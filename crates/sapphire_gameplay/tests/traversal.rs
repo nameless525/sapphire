@@ -115,7 +115,8 @@ fn a_press_while_somebody_has_hold_of_her_goes_nowhere() {
         document.moves.extend(MoveSetDocument::parse(seize).expect("parses").moves);
         let moves = sim.add_move_set(document.compile().expect("compiles"));
         let [catches, holds, lets_go] = ["seize", "seize_hold", "seize_lost"].map(Name::new);
-        let row = GrabDef { catches, holds, lets_go, ticks: 90, reach: 1.1, past: 1.4, press: 15 };
+        let row =
+            GrabDef { catches, holds, lets_go, ticks: 90, reach: 1.1, past: 1.4, press: 15, spares: 120 };
         sim.set_grabs(moves, vec![row]).expect("it has the moves");
         // Behind her, out of her way.
         let position = at - Vec3::Z;

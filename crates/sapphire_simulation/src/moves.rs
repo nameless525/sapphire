@@ -293,7 +293,7 @@ impl MoveLibrary {
             hasher.bytes(b"sapphire.grab-rows.v1");
             hasher.u32(id as u32);
             hasher.u32(rows.len() as u32);
-            for &GrabDef { catches, holds, lets_go, ticks, reach, past, press } in rows {
+            for &GrabDef { catches, holds, lets_go, ticks, reach, past, press, spares } in rows {
                 for name in [catches, holds, lets_go] {
                     hasher.u64(name.as_u64());
                 }
@@ -301,6 +301,7 @@ impl MoveLibrary {
                 hasher.f32(reach);
                 hasher.f32(past);
                 hasher.u32(press);
+                hasher.u32(spares);
             }
         }
     }

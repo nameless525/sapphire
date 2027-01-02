@@ -988,7 +988,7 @@ mod sensitivity_tests {
     }
 
     /// A grab writes nothing until there is one, then who holds, whom, since when, by what and until when; and the grabs
-    /// of one tick are the same state in whatever order they began.
+    /// of one tick are the same state in whatever order they began. So are those who are spared one after it.
     #[test]
     fn a_grab_is_in_the_checksum_while_there_is_one() {
         let (mut sim, swinging, dodging) = world();
@@ -1028,6 +1028,19 @@ mod sensitivity_tests {
         }
         assert_eq!(with(&mut sim, &[back, (swinging, seizes)]), states[8].1, "the other way round");
         assert_eq!(with(&mut sim, &[]), without, "and nothing's left of them");
+
+        let mut spared = |whom, until| {
+            with(&mut sim, &[(swinging, Seizes { whom, until: Some(0), ..seizes })]);
+            let mut grabs = sim.ecs_mut().world_mut().resource_mut::<Grabs>();
+            grabs.spare_the_held(|holder, by| (holder == swinging && by == seizes.by).then_some(until));
+            assert!(grabs.release(swinging));
+            sim.checksum()
+        };
+        let sums = [without, spared(dodging, 1), spared(dodging, 2), spared(third, 1)];
+        for (index, sum) in sums.iter().enumerate() {
+            assert!(!sums[index + 1..].contains(sum), "{index} of {sums:?}");
+        }
+        assert_eq!(with(&mut sim, &[]), without, "a restart spares nobody");
     }
 
     /// Being on, the encounter that spawned it and which brain it fights with are written each in full, so no

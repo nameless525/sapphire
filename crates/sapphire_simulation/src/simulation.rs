@@ -1075,8 +1075,8 @@ impl Simulation {
     /// Stands a live actor at `place` between steps, at once, as a spawn there would stand: a checkpoint's
     /// return, the one way anything but its own movement or a zone's entry moves one. What it was doing stops:
     /// its move and that move's cinematic, its presses, its slide, what its swings remember having hit, its
-    /// controller's state and motion, and any hold it has of anybody or anybody has of it. Its capsule moves with
-    /// it, its hurtboxes follow on its next step, and it takes nothing from the heap. Its health and clock go on,
+    /// controller's state and motion, and any hold it has of anybody or anybody has of it. The last one doesn't
+    /// spare its party the next either. Its capsule moves with it, its hurtboxes follow on its next step, and it takes nothing from the heap. Its health and clock go on,
     /// and it keeps its aim, its brain and whether it prepares its jumps ([`Self::prepare_standing_jump`]). See
     /// [`crate::checkpoint`]. What happens next comes from its next step, and presentation sees it counted in
     /// [`ActorView::teleports`](crate::ActorView::teleports).

@@ -204,28 +204,30 @@ fn a_move_that_catches_does_not_allocate() {
     let mut sim = Simulation::new(SimConfig { max_actors: 5, ..SimConfig::default() });
     let set = sim.add_move_set(document.compile().expect("compiles"));
     let [catches, holds, lets_go] = ["seize", "seize_hold", "seize_lost"].map(Name::new);
-    let row = GrabDef { catches, holds, lets_go, ticks: 90, reach: 1.1, past: 1.4, press: 15 };
+    let row = GrabDef { catches, holds, lets_go, ticks: 90, reach: 1.1, past: 1.4, press: 15, spares: 120 };
     sim.set_grabs(set, vec![row]).expect("it has the moves");
     let places = [(0.0, 0.0), (1.0, PI), (50.0, 0.0), (51.0, PI), (49.0, 0.0)];
     let actors = places.map(|(z, yaw)| {
         let position = Vec3::Z * z;
         sim.spawn(ActorSpawn { position, yaw, moves: Some(set), ..ActorSpawn::default() }).expect("room")
     });
-    let mut most = 0;
+    let mut most = [0; 2];
     let ((), counts) = alloc::count_in_scope(|| {
-        for step in 0..400 {
-            if step % 200 == 0 {
+        // The second time is once they're spared no longer.
+        for step in 0..500 {
+            if step % 250 == 0 {
                 for id in [actors[0], actors[1], actors[3], actors[4]] {
                     sim.force_move(id, catches);
                 }
             }
-            // Once they're caught: before that it would be a dodge.
-            let presses = step % 200 > 20 && step % 8 == 0;
+            // For as long as they're held, which the fourth ends: any other press would be a dodge.
+            let presses = [24, 32, 40, 48].contains(&(step % 250));
             sim.step(&if presses { press(actors[2], Buttons::DODGE) } else { TickActions::NEUTRAL });
-            most = most.max(sim.actors().filter(|actor| actor.seizes.is_some()).count());
+            let most = &mut most[step / 250];
+            *most = (*most).max(sim.actors().filter(|actor| actor.seizes.is_some()).count());
         }
     });
-    assert_eq!(most, 3, "the two each other, and one of the others");
+    assert_eq!(most, [3; 2], "the two each other, and one of the others");
     assert_eq!(sim.actors().filter(|actor| actor.seizes.is_some()).count(), 0, "all over");
     assert_eq!(counts.allocations, 0, "it allocated {} times", counts.allocations);
 }

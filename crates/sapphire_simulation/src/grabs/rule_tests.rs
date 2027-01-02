@@ -11,6 +11,7 @@ use sapphire_time::ScaleSource;
 use sapphire_zone::{EncounterDocument, Zone, ZoneDocument, ZoneGeometry};
 
 use crate::controller::{CharacterController, TraversalMode};
+use crate::grabs::Grabs;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveOutput, MoveRunner};
 use crate::{
@@ -22,7 +23,7 @@ const SEIZE: Name = Name::new("seize");
 const HOLD: Name = Name::new("seize_hold");
 const LOST: Name = Name::new("seize_lost");
 
-/// 90 ticks at most, 15 off for each press, caught within 1.1 m and free past 1.4 m.
+/// 90 ticks at most, 15 off for each press, caught within 1.1 m, free past 1.4 m, and spared for 120 ticks after.
 fn row() -> GrabDocument {
     GrabDocument {
         catches: "seize".to_owned(),
@@ -32,6 +33,7 @@ fn row() -> GrabDocument {
         reach: 1.1,
         past: 1.4,
         press: 15,
+        spares: 120,
     }
 }
 
@@ -652,6 +654,172 @@ fn nobody_is_caught_far_above_or_below() {
     }
 }
 
+/// However a hold ends, nobody catches whoever it was, or whoever has swapped in for them, for 120 steps from then on,
+/// and then anybody does. Only a teleport of theirs, which is how they go back to a checkpoint, starts it over.
+#[test]
+fn whoever_was_held_is_spared_and_so_is_their_party() {
+    struct Over {
+        what: &'static str,
+        press: Buttons,
+        act: fn(&mut Fight),
+        change: fn(&mut MoveSetDocument),
+        /// Whether the other member is on the field after it.
+        swapped: bool,
+        spared: u32,
+    }
+    let over = Over {
+        what: "its time",
+        press: Buttons::NONE,
+        act: |_| {},
+        change: |_| {},
+        swapped: false,
+        spared: 120,
+    };
+    let ends = [
+        Over { what: "a press", press: Buttons::DODGE, ..over },
+        Over { what: "a swap", press: Buttons::SWAP, swapped: true, ..over },
+        Over { what: "a heavy blow on them", act: |fight| fight.blow("heavy"), ..over },
+        Over {
+            what: "one that fells them",
+            act: |fight| fight.blow("light"),
+            change: |m| {
+                m.fighter.as_mut().unwrap().health = 1;
+                // The other comes in once they've fallen, which takes 120 ticks as it's written.
+                the_move(m, "defeat").recovery = 10;
+            },
+            swapped: true,
+            ..over
+        },
+        Over { what: "the holder is gone", act: |fight| assert!(fight.sim.despawn(fight.foe)), ..over },
+        Over {
+            what: "they are gone",
+            act: |fight| assert!(fight.sim.despawn(fight.hero)),
+            swapped: true,
+            ..over
+        },
+        Over { what: "it was let go of", act: |fight| assert!(fight.sim.release(fight.foe)), ..over },
+        Over {
+            what: "a teleport of who held",
+            act: |fight| {
+                let place = crate::Place { position: Vec3::Z * 9.0, yaw: 0.0 };
+                fight.sim.teleport(fight.foe, place).unwrap();
+            },
+            ..over
+        },
+        Over {
+            what: "one of theirs",
+            act: |fight| {
+                let place = crate::Place { position: Vec3::ZERO, yaw: 0.0 };
+                fight.sim.teleport(fight.hero, place).unwrap();
+            },
+            spared: 0,
+            ..over
+        },
+        over,
+    ];
+    for Over { what, press, act, change, swapped, spared } in ends {
+        // How long after it ended the other one's hand touches them, which is on the 12th step of its move.
+        for (after, caught) in [(spared.max(41) - 1, spared == 0), (spared.max(41), true)] {
+            let mut fight = Fight::with(&moves(), row(), 1.0, change);
+            fight.catch();
+            act(&mut fight);
+            let mut ended = None;
+            for step in 1..=300 {
+                fight.step(if step % 2 == 1 && ended.is_none() { press } else { Buttons::NONE });
+                let held = fight.sim.actor(fight.foe).is_some_and(|foe| foe.seizes.is_some());
+                let Some(ended) = ended else {
+                    ended = (!held).then_some(step);
+                    continue;
+                };
+                let active = fight.sim.party().active().unwrap();
+                // Wherever a blow has sent them.
+                put(&mut fight.sim, active, Vec3::ZERO);
+                if step == ended + after - 12 {
+                    fight.blow("seize");
+                }
+                assert!(step < ended + after || (active == fight.hero) != swapped, "{what}");
+                let has = holds(&fight.sim, fight.ally) == Some(active);
+                assert_eq!(
+                    has,
+                    caught && (ended + after..ended + after + 90).contains(&step),
+                    "{what}: {step}"
+                );
+            }
+        }
+    }
+}
+
+/// Nobody is spared for somebody who isn't of their party, and whoever is gone for good is forgotten.
+#[test]
+fn only_their_own_party_is_spared() {
+    let mut sim = Simulation::new(SimConfig::default());
+    let set = add(&mut sim, &moves(), row());
+    let mut spawn = |position: Vec3, yaw, side| {
+        let faction = Faction::new(side).unwrap();
+        sim.spawn(ActorSpawn { position, yaw, moves: Some(set), faction, ..ActorSpawn::default() }).unwrap()
+    };
+    let [one, other] = [0.0, 9.0].map(|x| spawn(Vec3::X * x, 0.0, 1));
+    let [foe, next] = [0.0, 9.0].map(|x| spawn(Vec3::new(x, 0.0, 1.0), std::f32::consts::PI, 2));
+    assert!(sim.press_intent(foe, SEIZE));
+    for _ in 0..12 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    assert_eq!(holds(&sim, foe), Some(one));
+    assert!(sim.release(foe));
+    assert!(sim.press_intent(next, SEIZE));
+    for _ in 0..12 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    assert_eq!(holds(&sim, next), Some(other));
+
+    let spared = |sim: &Simulation| {
+        let spared = &sim.world().resource::<Grabs>().spared;
+        spared.iter().map(|&(id, _)| id).collect::<Vec<_>>()
+    };
+    assert_eq!(spared(&sim), [one, other]);
+    assert!(sim.despawn(one));
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(spared(&sim), [other]);
+}
+
+/// Two who swing whenever they can, at any time to each other, have somebody for less than half the time, and for less
+/// if they press dodge.
+#[test]
+fn two_who_take_turns_dont_have_somebody_for_good() {
+    for (every, most) in [(None, 560), (Some(6), 300)] {
+        for wait in (0..=90).step_by(9) {
+            let mut sim = Simulation::new(SimConfig::default());
+            let set = add(&mut sim, &moves(), row());
+            let mut spawn = |z: f32, side| {
+                let (position, yaw) = (Vec3::Z * z, facing(z));
+                let faction = Faction::new(side).unwrap();
+                let moves = Some(set);
+                sim.spawn(ActorSpawn { position, yaw, moves, faction, ..ActorSpawn::default() }).unwrap()
+            };
+            let (hero, foes) = (spawn(0.0, 1), [spawn(1.0, 2), spawn(-1.0, 2)]);
+            let (mut held, mut since, mut free) = (0, 0, 200);
+            for step in 0..1200 {
+                for (index, &foe) in foes.iter().enumerate() {
+                    if step >= wait * index && plays(&sim, foe).is_none() {
+                        sim.press_intent(foe, SEIZE);
+                    }
+                }
+                // As soon as somebody can: 12 steps after they're caught.
+                let presses = every.is_some_and(|every| since >= 12 && (since - 12) % every == 0);
+                let buttons = if presses { Buttons::DODGE } else { Buttons::NONE };
+                sim.step(&pressing(hero, buttons, Stick::CENTER));
+                if foes.iter().any(|&foe| holds(&sim, foe) == Some(hero)) {
+                    assert!(since > 0 || free >= 120, "{every:?}, {wait}: caught again after {free} steps");
+                    (held, since, free) = (held + 1, since + 1, 0);
+                } else {
+                    (since, free) = (0, free + 1);
+                }
+            }
+            assert!((100..most).contains(&held), "{every:?}, {wait}: {held}");
+        }
+    }
+}
+
 /// On the ground with a controller: whoever is held goes nowhere by a bit, with the stick, by jumping or in their own
 /// blows, and does all of it again as soon as they're free. Buttons that are still down then aren't new presses.
 #[test]
@@ -799,7 +967,7 @@ fn nobody_else_attacks_while_one_holds() {
     let mut let_go = 0;
     let mut rested = 0;
     let mut was = None;
-    for step in 0..600 {
+    for step in 0..900 {
         sim.step(&TickActions::NEUTRAL);
         let foes: Vec<_> = sim.actors().filter(|actor| actor.id != hero).collect();
         let attacking = foes.iter().filter(|foe| foe.brain.is_attacking()).count();
@@ -831,7 +999,7 @@ fn nobody_else_attacks_while_one_holds() {
 #[test]
 fn what_catches_is_in_the_tables_a_run_depends_on() {
     type Flip = fn(&mut GrabDef);
-    let flips: [Flip; 7] = [
+    let flips: [Flip; 8] = [
         |def| def.catches = Name::new("light_1"),
         |def| def.holds = Name::new("dazed"),
         |def| def.lets_go = Name::new("flinch"),
@@ -839,6 +1007,7 @@ fn what_catches_is_in_the_tables_a_run_depends_on() {
         |def| def.reach = 1.0,
         |def| def.past = 1.5,
         |def| def.press += 1,
+        |def| def.spares += 1,
     ];
     let document = moves();
     let [def] = compiled(&document, row())[..] else { panic!("one row") };

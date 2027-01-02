@@ -26,6 +26,9 @@
 //! heavy one or has their poise broken; and by everything that ends a grab anyway ([`super::Grabs::end`]). Whoever held
 //! then lets go: the row's move plays, unless a blow's reaction does.
 //!
+//! **Then they're spared:** however it ended, nobody catches them or anyone of their party for the row's `spares` ticks
+//! ([`Grabs::is_spared`]). Only a teleport of one of them and a restart cut that short, since they start over.
+//!
 //! **A brain's attack goes on** through all three moves: the rule starts the second and the third, and the brain that
 //! pressed the first keeps its token, and rests afterwards as it does after any attack.
 
@@ -89,10 +92,13 @@ pub(crate) fn settle_grabs(
     mut actors: Query<'_, '_, Someone<'_>>,
 ) {
     // Nearly every fight there is. One begun by rows that have since been taken away still has to end.
-    if !library.has_grabs() && grabs.iter().all(|(_, seizes)| seizes.until.is_none()) {
+    if !library.has_grabs() && grabs.is_idle() {
         return;
     }
     let tick = clock.0.ticks();
+    // A member who's gone still stands for their party.
+    let party_has = |id| party.slots().any(|slot| slot.actor == id);
+    grabs.forget_spared(tick, |id| table.entity(id).is_some() || party_has(id));
     grabs.retain(|holder, seizes| {
         let Some(until) = &mut seizes.until else { return true };
         let (Some(held), Some(holding)) = (table.entity(seizes.whom), table.entity(holder)) else {
@@ -142,7 +148,7 @@ pub(crate) fn settle_grabs(
         last = Some(touch);
         let Touch { holder, whom, .. } = touch;
         let freed = |hit: &AppliedHit| shakes_off(hit, holder) || tears_loose(hit, whom);
-        if grabs.is_held(whom) || applied.0.iter().any(freed) {
+        if grabs.is_held(whom) || grabs.is_spared(whom, &party) || applied.0.iter().any(freed) {
             continue;
         }
         let (Some(holding), Some(held)) = (table.entity(holder), table.entity(whom)) else { continue };
@@ -174,6 +180,14 @@ pub(crate) fn settle_grabs(
             }
         }
     }
+
+    // Last, so that it's for those who were caught in this step too, and counts from the step after it: one that ends
+    // in the next, by whatever, spares them for as long from then as one that ends in a hundred.
+    grabs.spare_the_held(|holder, by| {
+        let (.., runner, _, _) = actors.get(table.entity(holder)?).ok()?;
+        let def = rows(&library, runner).find(|def| def.catches == by)?;
+        Some(tick + 1 + u64::from(def.spares))
+    });
 }
 
 /// A touch that catches: how near, and who whom, which is also the order they're taken in.

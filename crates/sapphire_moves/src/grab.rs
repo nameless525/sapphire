@@ -11,6 +11,8 @@
 //!     ticks: 90, press: 15,
 //!     // It catches this near, in metres across the ground, and who gets further than `past` is out.
 //!     reach: 1.1, past: 1.4,
+//!     // How long nobody catches them, or anyone of their party, once it's over.
+//!     spares: 120,
 //! )],
 //! ```
 //!
@@ -53,6 +55,9 @@ pub struct GrabDocument {
     pub past: f32,
     /// The ticks that each press of dodge takes off. None: pressing it does nothing.
     pub press: u32,
+    /// The ticks that nobody catches whoever was held, or anyone of their party, after it's over, by any row of any
+    /// kind. At least one, or two who take turns would have them for good.
+    pub spares: u32,
 }
 
 /// A [`GrabDocument`] that was checked against its kind's moves, with their names as the simulation asks for them.
@@ -65,6 +70,7 @@ pub struct GrabDef {
     pub reach: f32,
     pub past: f32,
     pub press: u32,
+    pub spares: u32,
 }
 
 /// Checks `rows` against `moves`, naming the field that's wrong.
@@ -137,6 +143,9 @@ pub(crate) fn compile(rows: &[GrabDocument], moves: &MoveSetDocument) -> Result<
                 format!("{} isn't over the `reach` of {}: nobody would stay caught", row.past, row.reach);
             return Err(invalid(field("past"), problem));
         }
+        if row.spares == 0 {
+            return Err(invalid(field("spares"), "another could catch them as they're let go"));
+        }
         Ok(GrabDef {
             catches: Name::intern(&row.catches),
             holds: Name::intern(&row.holds),
@@ -145,6 +154,7 @@ pub(crate) fn compile(rows: &[GrabDocument], moves: &MoveSetDocument) -> Result<
             reach: row.reach,
             past: row.past,
             press: row.press,
+            spares: row.spares,
         })
     });
     defs.collect()
@@ -184,7 +194,7 @@ mod tests {
     const SEIZE: &str = include_str!("../test_content/seize.moves.ron");
     const ROW: &str = r#"        grabs: [(
             move: "seize", holds: "seize_hold", lets_go: "seize_lost",
-            ticks: 90, reach: 1.1, past: 1.4, press: 15,
+            ticks: 90, reach: 1.1, past: 1.4, press: 15, spares: 120,
         )],
 "#;
 
@@ -215,6 +225,7 @@ mod tests {
             reach: 1.1,
             past: 1.4,
             press: 15,
+            spares: 120,
         };
         assert_eq!(with.compile_grabs(&moves()).expect("good"), [seize]);
         assert_eq!(without.compile_grabs(&moves()).expect("none is good"), []);
@@ -253,6 +264,7 @@ mod tests {
                 let vault = Some("seize_hold".to_owned());
                 moves.traversal = Some(TraversalDocument { vault, ..TraversalDocument::default() });
             }),
+            ("`grabs[0].spares`", |rows, _| rows[0].spares = 0),
             ("`grabs[0].move`", |rows, _| rows[0].holds = rows[0].catches.clone()),
             ("`grabs[1].move`", |rows, _| {
                 let again = GrabDocument { holds: "dazed".to_owned(), ..rows[0].clone() };

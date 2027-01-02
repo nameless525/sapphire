@@ -44,8 +44,8 @@
 //! whole person goes home, and the figure solves contacts, joints and their limits. What the pose doesn't let go of
 //! ([`Member::led`]) stays with it to the bit, and holds what hangs from it.
 //!
-//! **All bodies go together,** once each part of whoever feels it is within 5 mm and 3° of the pose and stays there for a tick,
-//! or 60 ticks after the last blow. What's left fades over 12 more, at first as fast as they were coming home.
+//! **All bodies go together,** once each part of whoever feels it is within 5 mm and 3° of the pose, a hand that holds somebody
+//! within 5°, and stays there for a tick, or 60 ticks after the last blow. What's left fades over 12 more, at first as fast as they were coming home.
 //!
 //! **What's drawn is up to a tick late in the push, and never in the animation:** [`Response::pushed`] lays the last two
 //! ticks' offsets, blended, on the pose of the frame. So a blow looks the same at any frame rate.
@@ -513,7 +513,7 @@ impl Response {
         for (number, (place, states)) in self.people.iter_mut().zip(&self.states).enumerate() {
             let Some(person) = place else { continue };
             if person.has_bodies() && is_good && person.end(states) {
-                are_home &= person.is_home(states, |part| self.grips.is_hand(number * PARTS + part));
+                are_home &= person.is_home(states, |part| self.grips.holds(number * PARTS + part));
                 continue;
             }
             person.let_go();

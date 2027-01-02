@@ -347,7 +347,8 @@ pub struct ClearanceMeasures {
     /// garment was last posed rather than where the axis refit. 0 keeps the bounded search exact: it leaves
     /// tiles unread that the full search reads, so it rasters them later, and only a cell read between a
     /// pose and its axis's refit could see the difference. Every ordered spread reads none (a strand follows
-    /// the axes it reads in [`ClearanceSchedule`]'s order); only a part due by starving could.
+    /// the axes it reads in [`ClearanceSchedule`]'s order); only a part due by starving could, and a strand that
+    /// solves before its tick beside somebody, which reads the new pose.
     pub stale_reads: u32,
     /// Updates whose bounded solve differed from the full one in any bit ([`ClearanceSearch::Checked`]): 0.
     pub search_misses: u32,

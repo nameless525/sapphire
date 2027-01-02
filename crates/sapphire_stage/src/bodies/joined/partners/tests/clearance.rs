@@ -2,11 +2,11 @@
 //! a tail's end, which the springs go by, is up to 32 mm thick there, and more than the hair is: a strand that's clear may have
 //! its ball 15 mm in.
 //!
-//! **What it came to** (12 pairings on each tier, the phones also at 60 frames a second): with nobody told her hair hangs in the
-//! other by up to 58 mm, in five or six pairings of twelve all the time. Told, it's out to within 4.1 mm over ten seconds of the
-//! hold. What's left is in motion, where a strand doesn't solve every tick: as the arms come round up to 15 mm for some ticks on
-//! the desktops, 17 on the phones and 22 on Mobile-High at 60 frames a second, and 7 as the other reels from a blow towards her.
-//! In the first frames of a scene that begins in the hold it's up to 34.
+//! **What it came to** (12 pairings on each tier, the phones also at 60 frames a second): with the clearance told of nobody her
+//! hair hangs in the other by up to 58 mm, in five or six pairings of twelve all the time. Told, it's out to within 4.1 mm over
+//! ten seconds of the hold. What's left is in motion, where a strand doesn't solve every tick: as the arms come round up to 15
+//! mm for some ticks on the desktops, 17 on the phones and 22 on Mobile-High at 60 frames a second, and 7 as the other reels
+//! from a blow towards her. In the first frames of a scene that begins in the hold it's up to 34.
 
 use sapphire_assets::rig::CharacterRig;
 use sapphire_body::Blow;
@@ -121,7 +121,7 @@ fn her_hair_is_drawn_out_of_whoever_holds_her() {
     let pairings = [(ROWS[0], [0, 0], 0), (ROWS[1], [0, 1], 0), (ROWS[2], [0, 1], 0), (ROWS[2], [1, 0], 1)];
     for ((name, make), who, her) in pairings {
         let untold = while_held(Scene { is_told: false, ..make(who) }, her, TIERS[0]);
-        assert!(untold[1] > 0.012, "{name}, {who:?}: {untold:.4?} untold");
+        assert!(untold[0] > 0.012 && untold[1] > 0.012, "{name}, {who:?}: {untold:.4?} untold");
         for tier in TIERS {
             let [comes, held, reels] = while_held(make(who), her, tier);
             assert!(

@@ -39,6 +39,7 @@ use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticColli
 use sapphire_time::{SUBTICKS_PER_TICK, SimDuration, SimTime};
 
 use crate::ragdolls::RagdollBed;
+use crate::scene::joined::{EMBRACE, HANDSHAKE};
 
 /// The moves the scripts play, as the character's graph names them.
 const SHOW_MOVES: &str = include_str!("../../../content/lookdev/character/show.moves.ron");
@@ -108,7 +109,13 @@ pub enum GraphScript {
     /// [`Self::Handshake`] with the character's back against a wall ([`Self::bed`]): its clip has it in there, and with its hand
     /// in the other's it comes away from it (M7 I5).
     HandshakeWall,
+    /// As long as [`Self::Handshake`], the character and its partner have their arms round each other, 35 cm apart: their hair
+    /// and skirts keep out of each other (M7 R1).
+    Embrace,
 }
+
+/// How far apart two people shake hands, in metres.
+const TO_SHAKE: f32 = 0.75;
 
 /// How far behind where it otherwise stands [`GraphScript::HandshakeWall`]'s character does, in metres.
 const TO_THE_WALL: f32 = 0.475;
@@ -139,7 +146,7 @@ const FROM_FRONT: Vec2 = Vec2::new(0.0, 1.0);
 pub const TURN_TICK: u32 = 40;
 
 impl GraphScript {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Stand,
         Self::Walk,
         Self::Run,
@@ -158,6 +165,7 @@ impl GraphScript {
         Self::Handshake,
         Self::HandshakeStruck,
         Self::HandshakeWall,
+        Self::Embrace,
     ];
 
     pub fn name(self) -> &'static str {
@@ -180,6 +188,7 @@ impl GraphScript {
             Self::Handshake => "handshake",
             Self::HandshakeStruck => "handshake-struck",
             Self::HandshakeWall => "handshake-wall",
+            Self::Embrace => "embrace",
         }
     }
 
@@ -187,7 +196,16 @@ impl GraphScript {
     /// ([`Scene::stand_partner`](crate::Scene::stand_partner)).
     #[must_use]
     pub fn has_partner(self) -> bool {
-        matches!(self, Self::Handshake | Self::HandshakeStruck | Self::HandshakeWall)
+        self.hold().is_some()
+    }
+
+    /// How the two hold each other, and how far in front of the character its partner stands, in metres.
+    pub(crate) fn hold(self) -> Option<(Name, f32)> {
+        match self {
+            Self::Handshake | Self::HandshakeStruck | Self::HandshakeWall => Some((HANDSHAKE, TO_SHAKE)),
+            Self::Embrace => Some((EMBRACE, 0.35)),
+            _ => None,
+        }
     }
 
     /// What it stands on and against, if that isn't the stage's own ground. It has to be stood there
@@ -556,9 +574,15 @@ impl GraphShow {
         Some((hit, current.serial, lands))
     }
 
-    /// Whether the script has the character shake hands with its partner now.
-    pub(crate) fn shakes_hands(&self) -> bool {
-        self.script.has_partner() && (SHAKES_FROM..SHAKES_TO).contains(&self.tick)
+    /// How the script has the character and its partner hold each other now, if it does.
+    pub(crate) fn holds(&self) -> Option<Name> {
+        let (hold, _) = self.script.hold()?;
+        (SHAKES_FROM..SHAKES_TO).contains(&self.tick).then_some(hold)
+    }
+
+    /// How far in front of the character a partner stands, in metres.
+    pub(crate) fn partner_apart(&self) -> f32 {
+        self.script.hold().map_or(TO_SHAKE, |(_, apart)| apart)
     }
 
     /// The hit that the character takes in its partner's hold, once.

@@ -232,7 +232,7 @@ impl Scene {
     fn list_partner(&mut self, list: &mut List, root: Mat4, input: GraphInput) {
         self.own.partner_input = None;
         let Some(partner) = &self.own.partner else { return };
-        let (root, input) = Partner::frame(root, input);
+        let (root, input) = partner.frame(root, input);
         let world = self.ecs.world_mut();
         // A new renderer has the character's mesh under another handle.
         let mesh = world.get::<RenderMesh>(self.character).copied();

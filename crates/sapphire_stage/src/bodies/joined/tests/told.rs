@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use sapphire_anim::{MAX_OUTSIDE, Outside};
 
 use super::*;
+use crate::scene::joined::EMBRACE;
 
 fn told(stage: &Stage, who: usize) -> Vec<Outside> {
     let driver = stage.scene.world().get::<GraphDriver>(stage.people[who].entity).expect("spawned");
@@ -148,5 +149,42 @@ fn telling_hair_takes_nothing_from_the_heap() {
             assert_eq!(heap.allocations, 0, "frame {frame}");
         }
         assert!([2, 3].iter().all(|&who| told(&stage, who).len() == MAX_OUTSIDE));
+    }
+}
+
+/// The look-dev scene's embrace: each has their hands on the other, whose body their hair is told of, until they let go.
+#[test]
+fn the_look_dev_pair_embraces_and_lets_go() {
+    let clip = clip(SWAYS);
+    let table = ClipTable::new(0, [(TURNS, Clip::read(&clip).ok())].into_iter());
+    let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+    scene.play_graph(driver(&table), GraphShow::new(GraphScript::Embrace));
+    scene.add_partner(driver(&table)).expect("they're alike");
+    let body = body();
+    let book = HoldBook::shipped();
+    let hold = book.find(EMBRACE).expect("it ships");
+    for frame in 0..200 {
+        scene.step();
+        scene.animate_graph(&table, 1.0);
+        let mut drawn = scene.world_mut().query::<(&GraphDriver, &RenderTransform)>();
+        let mut both: Vec<_> = drawn.iter(scene.world()).collect();
+        // The character stands behind.
+        both.sort_by(|(_, a), (_, b)| a.0.w_axis.z.total_cmp(&b.0.w_axis.z));
+        let place = |(who, anchor): (usize, AnchorId)| {
+            let (driver, place) = both[who];
+            let at = body.anchor(anchor).expect("everybody's");
+            let joint = driver.pose_to_fit().model()[at.segment.index()];
+            place.0.transform_point3(joint.transform_point3(Vec3::from_array(at.point)))
+        };
+        let apart = hold.contacts().iter().map(|one| place(one.from).distance(place(one.to)));
+        let apart = apart.fold(0.0, f32::max);
+        let told = both.iter().filter(|(driver, _)| {
+            driver.springs.as_ref().is_some_and(|springs| springs.others().len() == MAX_OUTSIDE)
+        });
+        match (frame, told.count()) {
+            (..18 | 180.., told) => assert!(apart > 0.2 && told == 0, "{frame}: {apart} m, {told}"),
+            (80..138, told) => assert!(apart < 0.06 && told == 2, "{frame}: {apart} m, {told}"),
+            _ => {}
+        }
     }
 }

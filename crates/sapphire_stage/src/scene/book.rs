@@ -19,6 +19,8 @@ use thiserror::Error;
 
 /// Right palm to right palm.
 pub const HANDSHAKE: Name = Name::new("handshake");
+/// Arms round each other: one's round the other's waist, and the other's hands on their shoulders.
+pub const EMBRACE: Name = Name::new("embrace");
 
 /// From how far apart two people could reach each other at all, in metres. Whoever greets has to call somebody gone only
 /// farther off than that, or they'd be greeted again and again.
@@ -85,7 +87,7 @@ impl HoldBook {
         self.0.iter().find(|entry| entry.name == name)
     }
 
-    pub(super) fn find(&self, name: Name) -> Option<&Hold> {
+    pub(crate) fn find(&self, name: Name) -> Option<&Hold> {
         self.entry(name).map(|entry| &entry.hold)
     }
 
@@ -247,6 +249,16 @@ mod tests {
         let name = Name::new("hand_on_shoulder");
         assert_eq!(book.find(name), Some(&Hold::new(2, vec![hand]).expect("a hold")));
         assert_eq!(book.apart(name), Some((0.5, 0.65)));
+        let embrace = book.find(EMBRACE).expect("it's in it");
+        let them = embrace.contacts();
+        let goes = |from, to| them.iter().any(|one| (one.from, one.to) == (from, to));
+        let place = |who, name| (who, AnchorId::named(name).expect("a standard anchor"));
+        assert!(
+            goes(place(0, "palm_l"), place(1, "waist_r")) && goes(place(0, "palm_r"), place(1, "waist_l"))
+        );
+        assert!(goes(place(1, "palm_l"), place(0, "shoulder_top_r")));
+        assert!(goes(place(1, "palm_r"), place(0, "shoulder_top_l")));
+        assert_eq!((them.len(), book.apart(EMBRACE)), (4, None));
         assert_eq!(book.find(Name::new("a dance")), None);
     }
 

@@ -36,6 +36,7 @@ use sapphire_pipeline::cook::{Cook, CookReport};
 use sapphire_serialize::cooked::AlignedVec;
 
 use super::*;
+use crate::scene::joined::{EMBRACE, HoldBook};
 
 #[path = "../../../../../../tools/sapphire_pipeline/tests/support/characters.rs"]
 mod characters;
@@ -137,12 +138,7 @@ fn hand(from: (usize, &str), to: (usize, &str), slide: f32) -> HoldContact {
 }
 
 fn embrace() -> Vec<HoldContact> {
-    vec![
-        hand((0, "palm_l"), (1, "waist_r"), 0.05),
-        hand((0, "palm_r"), (1, "waist_l"), 0.05),
-        hand((1, "palm_l"), (0, "shoulder_top_r"), 0.05),
-        hand((1, "palm_r"), (0, "shoulder_top_l"), 0.05),
-    ]
+    HoldBook::shipped().find(EMBRACE).expect("it ships").contacts().to_vec()
 }
 
 fn side_by_side() -> Vec<HoldContact> {

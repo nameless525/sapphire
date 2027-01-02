@@ -372,3 +372,22 @@ fn a_strand_thats_clear_isnt_drawn_back_in_by_its_route() {
         assert!(deep(solve(Some(|_| None)), None).expect("whole").0 < CLEAR);
     }
 }
+
+/// One that hangs in somebody isn't kept there by being weighed again, where the search has a better place that isn't quite clear.
+#[test]
+fn a_strand_thats_in_somebody_isnt_kept_there() {
+    let along = Vec3::NEG_Y;
+    let route = Vec3::new(1.0, 0.0, 0.8);
+    let held = Relief { direction: route, rotation: Relief::rotation(along, route, 2.0) };
+    // A centimetre in where it hangs and for six degrees all round, and a millimetre further off.
+    let deep = |rotation: Quat, _: Loses<'_>| {
+        Some((if degrees_between(rotation, held.rotation) > 6.0 { 0.001 } else { 0.010 }, 0.0))
+    };
+    for bounded in [false, true] {
+        let way_out = Some(|_: Quat| None);
+        let since = Since::Ticks(2.0);
+        let turned =
+            super::super::choose(held, since, along, 1.0, 1.0, Some(route), bounded, deep, way_out).rotation;
+        assert!(deep(turned, None).expect("whole").0 < 0.002);
+    }
+}

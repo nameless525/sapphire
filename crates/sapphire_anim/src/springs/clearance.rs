@@ -2790,12 +2790,17 @@ fn choose(
     };
     if let Some(mut way_out) = way_out {
         best_cost = cost(turned(best.rotation), best_depths.0, best_depths.1);
-        // The place it hangs in was weighed with its route's cost too, and may be clear: then it stays.
-        let terms = turned(previous.rotation);
-        if let Some((present, ahead)) = depth(previous.rotation, None)
-            && cost(terms, present, ahead) < best_cost
-        {
-            (best_cost, best_depths, best) = (cost(terms, present, ahead), (present, ahead), previous);
+        // The place it hangs in was weighed with its route's cost too, and may be clear: then it stays. Where it's the best already
+        // it costs the same again.
+        if !(bounded && bits(previous.rotation) == bits(best.rotation)) {
+            let held = turned(previous.rotation);
+            let loses = |present: f32, ahead: f32| cost(held, present, ahead) >= best_cost;
+            let measured = depth(previous.rotation, bounded.then_some(&loses as &dyn Fn(f32, f32) -> bool));
+            if let Some((present, ahead)) = measured
+                && cost(held, present, ahead) < best_cost
+            {
+                (best_cost, best_depths, best) = (cost(held, present, ahead), (present, ahead), previous);
+            }
         }
         let mut try_out = |turn: Quat, best: &mut Relief| {
             let q = limited_turn(previous.rotation, (turn * best.rotation).normalize(), limit);

@@ -47,7 +47,14 @@ fn run(contacts: usize, strikes: &[(usize, usize)]) -> Vec<([[f32; 2]; 3], bool)
                     .then(|| Blow { velocity: Vec3::Z * 5.0, ..Blow::default() }),
             })
         });
-        response.step(&Tick { share: 1.0, epoch: 0, origin: Vec3::ZERO, members: &members, ties: &[] });
+        response.step(&Tick {
+            share: 1.0,
+            epoch: 0,
+            origin: Vec3::ZERO,
+            members: &members,
+            ties: &[],
+            ground: &[],
+        });
         let went = std::array::from_fn(|slot| {
             let now = response.pushed(key(slot), 1.0, &stands[slot]).unwrap_or(stands[slot]);
             let before = std::mem::replace(&mut drawn[slot], now);

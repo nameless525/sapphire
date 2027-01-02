@@ -9,7 +9,7 @@ use sapphire_physics::{
     ColliderId, Group, HeightField, PhysicsWorld, Pose, RayTally, Shape, StaticCollider, StaticShape,
 };
 
-const PURPOSES: [Purpose; 7] = [
+const PURPOSES: [Purpose; 8] = [
     Purpose::Foot,
     Purpose::Hold,
     Purpose::Step,
@@ -17,6 +17,7 @@ const PURPOSES: [Purpose; 7] = [
     Purpose::Camera,
     Purpose::Sound,
     Purpose::Raft,
+    Purpose::Body,
 ];
 
 /// A floor whose top is at height 0, 40 m across.
@@ -77,9 +78,9 @@ fn each_purpose_meets_the_props_it_says_it_does() {
     let mut ground = on_the_floor();
     place(&mut ground, &[crate_at(1, 0.0), can_at(2, 3.0)]);
     for purpose in PURPOSES {
-        use Purpose::{Camera, Fall, Foot, Hold, Raft, Sound, Step};
+        use Purpose::{Body, Camera, Fall, Foot, Hold, Raft, Sound, Step};
         let (heavy, light) = match purpose {
-            Foot | Step | Camera | Sound => (true, false),
+            Foot | Step | Camera | Sound | Body => (true, false),
             Fall => (true, true),
             Hold | Raft => (false, false),
         };

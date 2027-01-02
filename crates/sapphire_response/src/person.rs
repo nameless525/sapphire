@@ -253,6 +253,11 @@ impl Person {
         })
     }
 
+    /// Whether the pose keeps a part where it is, so that no wall does anything to it.
+    pub fn is_led(&self, place: usize) -> bool {
+        !self.is_free || self.led.has(SEGMENTS[place])
+    }
+
     /// Has a capsule of theirs thinner than the skin by `over`, if that's more than it is.
     pub fn lose(&mut self, [place, which]: [usize; 2], over: f32) {
         let lost = &mut self.lost[place][which];

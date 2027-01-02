@@ -12,7 +12,7 @@ use sapphire_physics::{
 };
 
 /// What each purpose met when whoever asked wrote their own filter.
-const PURPOSES: [(Purpose, QueryFilter); 7] = [
+const PURPOSES: [(Purpose, QueryFilter); 8] = [
     (Purpose::Foot, QueryFilter::new(Group::World.mask())),
     (Purpose::Hold, QueryFilter::new(Group::World.mask())),
     (Purpose::Step, QueryFilter::new(Group::World.mask())),
@@ -20,6 +20,7 @@ const PURPOSES: [(Purpose, QueryFilter); 7] = [
     (Purpose::Camera, QueryFilter::new(Group::World.mask().union(Group::CameraBlocker.mask()))),
     (Purpose::Sound, QueryFilter::new(Group::World.mask())),
     (Purpose::Raft, QueryFilter::new(Group::World.mask()).excluding_colliders(Group::Ice.mask())),
+    (Purpose::Body, QueryFilter::new(Group::World.mask())),
 ];
 
 /// Every collider document and every baked set under `folder`.

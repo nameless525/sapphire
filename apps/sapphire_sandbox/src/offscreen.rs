@@ -701,6 +701,10 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             }
             scene.set_powered_reactions(!options.powered_reactions_off);
             set_motion_tier(scene, quality.active().id, options);
+            if let Some(bed) = script.bed() {
+                let block = sapphire_stage::studio::upload_block(renderer)?;
+                scene.stand_bed(bed, block);
+            }
             if script.has_partner() {
                 scene
                     .stand_partner(content, playable.kind, options.springs != Some(false))

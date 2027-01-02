@@ -1,19 +1,20 @@
 //! Once a group is made and its members are in, a frame allocates nothing: posing, taking and letting go, waiting, leaving,
-//! giving way to a blow, and reading what happened.
+//! giving way to a blow, being told what stands around, and reading what happened.
 //! Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
-use sapphire_body::Blow;
+use sapphire_body::{Blow, Frame};
 use sapphire_contact::Source;
 use sapphire_contact_solver::{Scratch, Solution, Start};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_interaction::{
     Caps, Group, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews, Kept,
-    NoHold, Torn, What, Who, Work,
+    NoHold, Obstacle, Solid, Torn, What, Who, Work,
 };
+use sapphire_math::{Quat, Vec3};
 
 mod common;
 use common::*;
@@ -37,8 +38,16 @@ fn no_frame_allocates() {
     // The third can't be read at first, and so waits.
     let unread = unreadable();
     let Stage { groups, work, .. } = &mut stage;
+    // A full list, which is another in every frame.
+    let mut around = [Obstacle {
+        shape: Solid::Capsule { half: 1.0, radius: 0.1 },
+        at: Frame { translation: Vec3::new(-1.0, 1.0, 0.0), rotation: Quat::IDENTITY },
+        key: 0,
+    }; GroupSize::MOST_AROUND];
+    (0..).zip(&mut around).for_each(|(key, post)| post.key = key);
     let mut frame = |groups: &mut Groups, is_read: bool| {
         let (mut begun, mut opened) = (0, 0);
+        around[3].at.translation.z += 0.001;
         groups.settle(TICK, |_, _| ());
         for group in groups.groups() {
             for actor in &actors {
@@ -46,6 +55,7 @@ fn no_frame_allocates() {
                 let clip = if actor.who.number == 2 && !is_read { &unread } else { &actor.clip };
                 group.pose(member, actor.root, Some((clip, actor.stands)), TICK);
             }
+            group.stand_among(&around);
             group.solve(work);
             let (first, _) = group.members().next().expect("somebody");
             assert!(group.drawn(first).is_some() && group.is_drawn_anew());
@@ -63,7 +73,7 @@ fn no_frame_allocates() {
         for tick in 0..300 {
             // Two at once, and again once they're home.
             if tick == 50 || tick == 150 {
-                let blow = Blow { velocity: sapphire_math::Vec3::X * 3.0, ..Blow::default() };
+                let blow = Blow { velocity: Vec3::X * 3.0, ..Blow::default() };
                 assert!(actors[..2].iter().all(|actor| groups.strike(actor.who, blow)));
             }
             if tick == 100 {
@@ -106,8 +116,8 @@ fn the_work_for_a_group_is_as_large_as_planned() {
 }
 
 /// What the same page says a group keeps between two frames at most: its members' starts of 1,008 bytes, their poses
-/// without a push and with one, what's in force and noted, and as many holds as it takes, of all its members and with a
-/// contact each.
+/// without a push and with one, what's in force and noted, what stands around, and as many holds as it takes, of all its
+/// members and with a contact each.
 #[test]
 fn a_group_keeps_as_much_as_planned() {
     assert!(alloc::is_installed());
@@ -116,7 +126,7 @@ fn a_group_keeps_as_much_as_planned() {
     }
     assert_eq!(size_of::<Start>(), 1008);
     let body = Arc::new(people::person(1.0));
-    for (size, keeps) in [(GroupSize::Four, 156_160), (GroupSize::Six, 157_696)] {
+    for (size, keeps) in [(GroupSize::Four, 157_240), (GroupSize::Six, 158_776)] {
         let everybody: Vec<_> = (0..size.members() as u64).map(|number| (who(number), &body)).collect();
         let hold = Hold::new(everybody.len(), vec![handshake()]).expect("a hold");
         let mut groups = Groups::new(1, Caps { groups: 1, all_members: 6, size, responses: 0 });

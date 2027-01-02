@@ -630,6 +630,7 @@ struct Pair {
     apart: f32,
     /// What's drawn of each, where they stand.
     drawn: [Pose; 2],
+    wall: Option<Obstacle>,
 }
 
 impl Pair {
@@ -641,7 +642,7 @@ impl Pair {
         let hold = Hold::new(2, contacts.to_vec()).unwrap();
         groups.hold(&hold, &[0, 1].map(|n| (Self::name(n), &who[n].0)), Source::Authored).unwrap();
         let drawn = who.each_ref().map(|who| who.1);
-        let mut pair = Self { groups, work: Work::new(size), drawn, who, hold, apart };
+        let mut pair = Self { groups, work: Work::new(size), drawn, who, hold, apart, wall: None };
         (0..61).for_each(|_| pair.frame());
         pair
     }
@@ -666,6 +667,7 @@ impl Pair {
             let number = who.number as usize;
             group.pose(member, roots[number], Some((&self.who[number].1, [1.0; 4])), tick);
         }
+        group.stand_among(self.wall.as_slice());
         group.solve(&mut self.work);
         for (member, who) in group.members() {
             let mut drawn = *group.drawn(member).unwrap();
@@ -683,6 +685,16 @@ impl Pair {
             models[number][anchor.segment.index()].point(Vec3::from_array(anchor.point))
         };
         self.hold.contacts().iter().map(|contact| at(contact.from).distance(at(contact.to))).collect()
+    }
+
+    /// How far each capsule of one of them gets along `way`.
+    fn reach(&self, number: usize, way: Vec3) -> impl Iterator<Item = (SegmentId, f32)> {
+        let (body, model) = (&self.who[number].0, Body::in_model(&self.drawn[number]));
+        ProxyId::ALL.iter().map(move |&id| {
+            let proxy = body.proxy(id);
+            let at = |end| model[proxy.segment.index()].point(Vec3::from_array(end)).dot(way);
+            (proxy.segment, (at(proxy.a) + proxy.radius_a).max(at(proxy.b) + proxy.radius_b))
+        })
     }
 
     /// How deep the one is in the other, hands left out: a trunk, a head or a leg in another, and an arm in anything.
@@ -717,6 +729,17 @@ impl Pair {
 fn hand(from: (usize, &str), to: (usize, &str), kind: ContactKind) -> HoldContact {
     let [from, to] = [from, to].map(|(who, anchor)| (who, AnchorId::named(anchor).unwrap()));
     HoldContact { from, to, kind, facing: true, slide: 0.0, comes: 0, goes: 0, required: true }
+}
+
+/// The first one's palms on the other's waist, and the other's on the first one's shoulders.
+fn embrace() -> Vec<HoldContact> {
+    let touch = ContactKind::Touch;
+    vec![
+        hand((0, "palm_l"), (1, "waist_r"), touch),
+        hand((0, "palm_r"), (1, "waist_l"), touch),
+        hand((1, "palm_l"), (0, "shoulder_top_r"), touch),
+        hand((1, "palm_r"), (0, "shoulder_top_l"), touch),
+    ]
 }
 
 /// What a blow does to two who hold each other, over 75 ticks, against the same two whom nobody hits. Lengths are in metres.
@@ -826,16 +849,10 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
 #[test]
 fn hands_stay_on_whoever_is_hit() {
     let touch = ContactKind::Touch;
-    let embrace = vec![
-        hand((0, "palm_l"), (1, "waist_r"), touch),
-        hand((0, "palm_r"), (1, "waist_l"), touch),
-        hand((1, "palm_l"), (0, "shoulder_top_r"), touch),
-        hand((1, "palm_r"), (0, "shoulder_top_l"), touch),
-    ];
     let holds = [
         ("a palm on a shoulder", 0.5, vec![hand((0, "palm_r"), (1, "shoulder_top_l"), touch)], [30, 31, 36]),
         ("a palm on a breastbone", 0.45, vec![hand((0, "palm_r"), (1, "sternum"), touch)], [25, 30, 36]),
-        ("an embrace", 0.32, embrace, [24, 30, 36]),
+        ("an embrace", 0.32, embrace(), [24, 30, 36]),
     ];
     let mut wrong = Vec::new();
     for (name, apart, contacts, turns) in holds {
@@ -851,6 +868,86 @@ fn hands_stay_on_whoever_is_hit() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A wall stands 5 mm from the trunk of each of the six in turn, behind them or to their right, while they shake hands or embrace,
+/// and they're hit toward it as hard as the game does. Of neither does anything but a foot, which stands, go deeper than their pose
+/// has it: by a millimetre from in front, where half of them would be 4 cm in without a wall. Both are where they were once it's
+/// over, to the bit.
+///
+/// From the side the trunk drives an arm against the wall, by 13 mm at most. And what the other's body took of a capsule no wall
+/// gives back: the head of one of them, whose cheek is 13 mm in the other's as they embrace, is 11 mm in the wall.
+#[test]
+fn whoever_is_hit_toward_a_wall_stays_out_of_it() {
+    use SegmentId as S;
+    let handshake = vec![hand((0, "palm_r"), (1, "palm_r"), ContactKind::Grip)];
+    let reactions = RagdollReactions::shipped();
+    let (mut wrong, mut are_far) = (Vec::new(), 0);
+    for (name, apart, contacts) in [("a handshake", 0.8, handshake), ("an embrace", 0.32, embrace())] {
+        for (pair, struck) in everybody().chunks(2).flat_map(|pair| [(pair, 0), (pair, 1)]) {
+            for from in [Vec2::Y, Vec2::X] {
+                let [mut hit, mut quiet, mut bare] =
+                    [(); 3].map(|()| Pair::holding([&pair[0], &pair[1]], &contacts, apart));
+                let root = hit.root(struck);
+                let way = quat_rotate(root.rotation, Vec3::new(-from.x, 0.0, -from.y));
+                let trunk = |pair: &Pair| {
+                    let reach = pair.reach(struck, way);
+                    let trunk = reach.filter(|(id, _)| {
+                        matches!(id, S::Pelvis | S::Abdomen | S::Chest | S::Neck | S::Head)
+                    });
+                    trunk.map(|(_, far)| far).fold(f32::NEG_INFINITY, f32::max)
+                };
+                let face = trunk(&hit) + 0.005;
+                let middle = root.translation * (Vec3::ONE - way.abs()) + way * (face + 0.5) + Vec3::Y;
+                let wall = Obstacle {
+                    shape: Solid::Box { half: Vec3::splat(3.0) - way.abs() * 2.5 },
+                    at: Frame { translation: middle, rotation: Quat::IDENTITY },
+                    key: 1,
+                };
+                (hit.wall, quiet.wall) = (Some(wall), Some(wall));
+                // The pose comes away from it first.
+                for _ in 0..30 {
+                    [&mut hit, &mut quiet, &mut bare].into_iter().for_each(Pair::frame);
+                }
+                let place = Mat4::from_rotation_translation(root.rotation, root.translation);
+                let blow = reactions.strike(&HitTaken::new(from, None, 2, 0.0).unwrap(), &place);
+                for pair in [&mut hit, &mut bare] {
+                    assert!(pair.groups.strike(Pair::name(struck), blow));
+                }
+                let (mut without, mut deeper, mut deepest) = (f32::MIN, f32::MIN, S::Pelvis);
+                for _ in 0..75 {
+                    [&mut hit, &mut quiet, &mut bare].into_iter().for_each(Pair::frame);
+                    without = without.max(trunk(&bare) - face);
+                    for who in 0..2 {
+                        for ((id, far), (_, was)) in hit.reach(who, way).zip(quiet.reach(who, way)) {
+                            let by = far - was.max(face);
+                            if !matches!(id, S::LeftFoot | S::RightFoot) && by > deeper {
+                                (deeper, deepest) = (by, id);
+                            }
+                        }
+                    }
+                }
+                let most = match (name, pair[struck].name, from) {
+                    (_, _, Vec2::X) => 0.013,
+                    ("an embrace", "character", _) => 0.011,
+                    _ => 0.001,
+                };
+                are_far += usize::from(from == Vec2::Y && without > 0.035);
+                let line = format!(
+                    "{name}, {} hit from {from}: {:.1} mm deeper ({deepest:?}), and {:.1} mm in without a wall",
+                    pair[struck].name,
+                    deeper * 1e3,
+                    without * 1e3
+                );
+                eprintln!("{line}");
+                if deeper > most || hit.drawn != quiet.drawn {
+                    wrong.push(line);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(are_far >= 6, "{are_far} of 12 would be far in the wall, so this says less than it did");
 }
 
 #[test]

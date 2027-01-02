@@ -38,6 +38,8 @@ use sapphire_moves::MoveSetDocument;
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_time::{SUBTICKS_PER_TICK, SimDuration, SimTime};
 
+use crate::ragdolls::RagdollBed;
+
 /// The moves the scripts play, as the character's graph names them.
 const SHOW_MOVES: &str = include_str!("../../../content/lookdev/character/show.moves.ron");
 
@@ -103,7 +105,13 @@ pub enum GraphScript {
     /// [`Self::Handshake`], and the character is hit three times while it holds on ([`HANDSHAKE_HITS`]): it gives way and
     /// comes back, and doesn't let go (M7 D5).
     HandshakeStruck,
+    /// [`Self::Handshake`] with the character's back against a wall ([`Self::bed`]): its clip has it in there, and with its hand
+    /// in the other's it comes away from it (M7 I5).
+    HandshakeWall,
 }
+
+/// How far behind where it otherwise stands [`GraphScript::HandshakeWall`]'s character does, in metres.
+const TO_THE_WALL: f32 = 0.475;
 
 /// When [`GraphScript::Handshake`] takes the partner's hand, and when it lets go again, in ticks.
 pub const SHAKES_FROM: u32 = 20;
@@ -131,7 +139,7 @@ const FROM_FRONT: Vec2 = Vec2::new(0.0, 1.0);
 pub const TURN_TICK: u32 = 40;
 
 impl GraphScript {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Stand,
         Self::Walk,
         Self::Run,
@@ -149,6 +157,7 @@ impl GraphScript {
         Self::Knockdown,
         Self::Handshake,
         Self::HandshakeStruck,
+        Self::HandshakeWall,
     ];
 
     pub fn name(self) -> &'static str {
@@ -170,6 +179,7 @@ impl GraphScript {
             Self::Knockdown => "knockdown",
             Self::Handshake => "handshake",
             Self::HandshakeStruck => "handshake-struck",
+            Self::HandshakeWall => "handshake-wall",
         }
     }
 
@@ -177,7 +187,14 @@ impl GraphScript {
     /// ([`Scene::stand_partner`](crate::Scene::stand_partner)).
     #[must_use]
     pub fn has_partner(self) -> bool {
-        matches!(self, Self::Handshake | Self::HandshakeStruck)
+        matches!(self, Self::Handshake | Self::HandshakeStruck | Self::HandshakeWall)
+    }
+
+    /// What it stands on and against, if that isn't the stage's own ground. It has to be stood there
+    /// ([`Scene::stand_bed`](crate::Scene::stand_bed)).
+    #[must_use]
+    pub fn bed(self) -> Option<RagdollBed> {
+        (self == Self::HandshakeWall).then_some(RagdollBed::Wall)
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -429,8 +446,15 @@ impl GraphShow {
         let profile =
             simulation.add_controller_profile(&ControllerProfile::default()).expect("the default profile");
         let set = simulation.add_move_set(show_moves());
+        let position =
+            if script == GraphScript::HandshakeWall { Vec3::NEG_Z * TO_THE_WALL } else { Vec3::ZERO };
         let actor = simulation
-            .spawn(ActorSpawn { moves: Some(set), controller: Some(profile), ..ActorSpawn::default() })
+            .spawn(ActorSpawn {
+                position,
+                moves: Some(set),
+                controller: Some(profile),
+                ..ActorSpawn::default()
+            })
             .expect("an empty pool");
         // A spawn starts in the air, and its first tick finds the floor.
         simulation.step(&TickActions::NEUTRAL);

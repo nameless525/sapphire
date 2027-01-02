@@ -50,6 +50,8 @@ pub struct Stage {
     pub events: Vec<GroupEvent>,
     pub news: Vec<HoldEvent>,
     pub kept: Vec<(Who, Kept)>,
+    /// For how many frames the first group has had nothing new to draw.
+    pub rests: usize,
     /// How many ticks have gone by, of frames that everybody was posed in.
     ticks: u64,
 }
@@ -85,6 +87,7 @@ impl Stage {
             events: Vec::new(),
             news: Vec::new(),
             kept: Vec::new(),
+            rests: 0,
             ticks: 0,
         }
     }
@@ -148,6 +151,8 @@ impl Stage {
             (0..times).for_each(|_| group.solve(work));
             read(group, actors);
         }
+        let is_at_rest = groups.groups().first().is_some_and(|group| !group.is_drawn_anew());
+        self.rests = if is_at_rest { self.rests + 1 } else { 0 };
         groups.close();
         events.extend(groups.events());
         news.extend(groups.hold_events());

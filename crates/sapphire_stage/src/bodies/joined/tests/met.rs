@@ -1,7 +1,7 @@
 //! Groups beside what was made without knowing of them: reactions that a ragdoll holds, and props to stand on.
 
 use sapphire_ground::{PropNumber, Weight};
-use sapphire_physics::{Pose, Shape};
+use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_ragdoll::RagdollReactions;
 
 use super::*;
@@ -126,4 +126,68 @@ fn a_member_steps_on_a_crate_and_holds_on() {
             }
         }
     }
+}
+
+/// Two hold hands and their clocks stand, so nobody poses them. A crate pushed against the first one's arm moves it, and so
+/// does a wall that's put there: this is drawn in the same frame, and they're out of it. With all of it gone again they're back,
+/// and others who hold nobody never notice.
+#[test]
+fn what_comes_up_to_a_hold_at_rest_is_kept_out_of() {
+    let mut stage = Stage::pairs(SWAYS, 2);
+    stage.frames(3, 1.0);
+    stage.shake(0, 1);
+    stage.frames(60, 1.0);
+    stage.people.iter_mut().for_each(|person| person.runs = false);
+    stage.frames(30, 1.0);
+    let rest = [0, 1, 2, 3].map(|who| stage.drawn(who));
+    stage.frames(5, 1.0);
+    assert!([0, 1, 2, 3].map(|who| stage.drawn(who)) == rest, "they rest");
+
+    // How far over along X anything of the first one is: that's where their free arm hangs.
+    let over = |stage: &Stage| {
+        let ends = ProxyId::ALL.iter().flat_map(|&id| {
+            let proxy = *stage.body.proxy(id);
+            let place = stage.joint(0, proxy.segment.index());
+            [(proxy.a, proxy.radius_a), (proxy.b, proxy.radius_b)]
+                .map(|(end, radius)| place.transform_point3(end.into()).x + radius)
+        });
+        ends.fold(f32::MIN, f32::max)
+    };
+    let (bare, near) = (over(&stage), over(&stage) - 0.04);
+    let half = Vec3::new(0.3, 1.0, 0.3);
+    let at = |face: f32| Vec3::new(face + half.x, half.y, 0.0);
+    let crate_at = |face: f32| GroundProp {
+        number: PropNumber(1),
+        named: None,
+        shape: Shape::Box { half_extents: half },
+        pose: Pose::at(at(face)),
+        velocity: Vec3::ZERO,
+        spin: Vec3::ZERO,
+        weight: Weight::Heavy,
+    };
+    stage.props = vec![crate_at(bare + 0.02)];
+    stage.frames(5, 1.0);
+    // It's in their reach, so they're posed anew, but where they were.
+    assert!((over(&stage) - bare).abs() < 1e-5, "{} m, and it's only beside them", over(&stage) - bare);
+    let beside = stage.drawn(0);
+    stage.props = vec![crate_at(near)];
+    stage.frame(1.0);
+    assert!(stage.drawn(0) != beside, "in the frame that has it there");
+    stage.frames(60, 1.0);
+    assert!(over(&stage) < near + 0.002, "{} m in a crate", over(&stage) - near);
+    stage.props.clear();
+    stage.frames(60, 1.0);
+    assert!((over(&stage) - bare).abs() < 0.002, "{} m from where they were", over(&stage) - bare);
+
+    let wall = StaticCollider {
+        id: ColliderId(0),
+        shape: StaticShape::Convex(Shape::Box { half_extents: half }),
+        pose: Pose::at(at(near)),
+        memberships: Group::World.mask(),
+    };
+    stage.scene.stand_on(&PhysicsWorld::new(vec![wall], 0).expect("a world"));
+    stage.frames(60, 1.0);
+    assert!(over(&stage) < near + 0.002, "{} m in a wall", over(&stage) - near);
+    assert!(stage.hands(0, 1) < 0.005, "{} m apart", stage.hands(0, 1));
+    assert!([2, 3].map(|who| stage.drawn(who)) == rest[2..]);
 }

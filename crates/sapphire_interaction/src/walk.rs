@@ -178,6 +178,7 @@ impl Group {
         let count = members.iter().flatten().count();
         let members = members.map(|member| member.unwrap_or(first));
         let members = &members[..count];
+        // Nobody keeps out of anything, so what stands around is no matter.
         let problem = Problem { members, goals, obstacles: &[], keep_out: false, iterations };
         solve(&problem, scratch, solution).ok()
     }

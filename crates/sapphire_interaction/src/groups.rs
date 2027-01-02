@@ -33,6 +33,9 @@ impl GroupSize {
         }
     }
 
+    /// The most that may stand around a group ([`Group::stand_among`]), of any size.
+    pub const MOST_AROUND: usize = Room::SIX.obstacles;
+
     pub(crate) const fn seats(self) -> usize {
         self.members() + 2
     }

@@ -1668,6 +1668,13 @@ mod tests {
         assert_eq!(config.placement("sapphire_core"), Some(Placement::Runtime { layer: 0 }));
         assert_eq!(config.placement("sapphire_pipeline"), Some(Placement::Tool));
         assert!(config.crates["sapphire_core"].features.contains("mimalloc"));
+        // The two pages that count them leave out xtask and the vendored ones.
+        let ours = |name: &&String| name.starts_with("sapphire_") || name.starts_with("game_");
+        let count = format!(" {} crates", config.crates.keys().filter(ours).count());
+        for page in ["AGENTS.md", "README.md"] {
+            let text = std::fs::read_to_string(workspace::root().join(page)).unwrap();
+            assert!(text.contains(&count), "{page} doesn't say{count}");
+        }
     }
 
     #[test]

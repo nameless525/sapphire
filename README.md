@@ -106,7 +106,7 @@ cargo xtask run --platform desktop --release -- --look-dev hero  # the look-dev 
 
 ## Architecture
 
-Seventy-three crates in strict layers, which `cargo xtask check-layers` enforces: a crate depends only on the layers below it, and the shipping game never links the development tools.
+Sapphire is 73 crates in strict layers, which `cargo xtask check-layers` enforces: a crate depends only on the layers below it, and the shipping game never links the development tools.
 
 <p align="center"><img src="docs/media/architecture.svg" alt="The crate layers: L6 the game and its apps, L5 the stage, L4 the framework, L3 the subsystems, L2 the services, L1 the platform and L0 the foundation, with the tools and the development-only crates beside them" width="100%"></p>
 

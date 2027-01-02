@@ -67,22 +67,26 @@ pub const PLAYER_SETTINGS: &str = "settings";
 /// what M6 wrote beside it stays as M6 left it.
 pub const OWN_DIR: &str = "m7";
 
-/// How often a settings file is tried for when the disk won't give it, and the pause between: a tenth of a second
-/// in all, in case something else holds the file for a moment. It's spent before the first frame, and only then.
-const READ_TRIES: u32 = 5;
-const READ_PAUSE: Duration = Duration::from_millis(25);
+/// How often a file is tried for when the disk won't give it, and the pause between: a tenth of a second in all, in
+/// case something else holds it for a moment. It's spent only as the game starts, or starts again on an update.
+pub(crate) const READ_TRIES: u32 = 5;
+pub(crate) const READ_PAUSE: Duration = Duration::from_millis(25);
 
-/// What `read` gives, and again after a `pause` while the disk won't give the file.
-fn tried<T>(read: impl Fn() -> LoadedSettings<T>, mut pause: impl FnMut()) -> LoadedSettings<T> {
+/// What `read` gives, and again after a `pause` while it's `unread`: the disk won't give the file.
+pub(crate) fn tried<L>(read: impl Fn() -> L, unread: impl Fn(&L) -> bool, mut pause: impl FnMut()) -> L {
     let mut loaded = read();
     for _ in 1..READ_TRIES {
-        if !matches!(loaded.outcome, SettingsOutcome::Unreadable(_)) {
+        if !unread(&loaded) {
             break;
         }
         pause();
         loaded = read();
     }
     loaded
+}
+
+fn unread<T>(loaded: &LoadedSettings<T>) -> bool {
+    matches!(loaded.outcome, SettingsOutcome::Unreadable(_))
 }
 
 impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static> Kept<SettingsFile<T>> {
@@ -125,7 +129,7 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static>
             tracing::warn!(target: LOG_TARGET, dir = %dir.display(), %error, "no directory for the settings");
         }
         let file = SettingsFile::new(&dir, name, replace);
-        let own = tried(|| file.load(), &mut pause);
+        let own = tried(|| file.load(), unread, &mut pause);
         let mut kept = Self::new(file);
         match &own.outcome {
             SettingsOutcome::Missing => {}
@@ -140,7 +144,7 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static>
             }
         }
         let path = user_dir.join(format!("{name}.ron"));
-        let theirs = tried(|| SettingsFile::<T>::read_only(&path), &mut pause);
+        let theirs = tried(|| SettingsFile::<T>::read_only(&path), unread, &mut pause);
         match &theirs.outcome {
             SettingsOutcome::Missing => {}
             SettingsOutcome::Unreadable(error) => {

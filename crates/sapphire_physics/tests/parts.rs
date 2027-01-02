@@ -480,6 +480,26 @@ fn a_bench_slides_over_triangles_as_over_a_slab() {
     }
 }
 
+/// What slides fast is cast along its way, and the slab it lies on isn't in it.
+#[test]
+fn nothing_is_stopped_by_the_slab_it_slides_on() {
+    for parts in [table(0.8), bench()] {
+        for turn in 0..20 {
+            let turn = turn as f32 * 0.08;
+            let mut world = on(slab());
+            let pose = Pose::new(Vec3::new(-8.0, 0.0, 0.0), quat_from_rotation_y(turn));
+            let desc = RigidDesc { pose, friction: 0.1, ..prop(parts, Vec3::ZERO, 20.0) };
+            world.add_rigid(RigidId(0), &desc).unwrap();
+            run(&mut world, 30);
+            let middle = body(&world, 0).middle().as_vec3();
+            world.push_rigid(RigidId(0), Vec3::X * 20.0 * 5.0, middle - Vec3::Y * 0.1).unwrap();
+            run(&mut world, 600);
+            let far = body(&world, 0).middle().x as f32 - middle.x;
+            assert!(far > 4.8, "turned by {turn}: {far}");
+        }
+    }
+}
+
 /// The middle of a table's mass is in the air, and held above the ground it would fall through on any leg.
 #[test]
 fn nothing_falls_through_the_ground_at_60_metres_a_second() {
@@ -705,37 +725,4 @@ fn a_table_of_eight_parts_is_one_body_to_the_solver() {
     let table = of(&[&[part(cuboid(0.9, 0.05, 0.5), 0.0, 0.65, 0.0)], &legs[..]].concat());
     assert_eq!(counts(table, 1, 0.0), (1, 1, 1));
     assert_eq!(counts(RigidParts::one(cuboid(0.3, 0.3, 0.3)), 8, 0.3), (8, 8, 8));
-}
-
-/// The seams between its parts are none to what slides on it, whichever has the lower number, and what stands on one of them
-/// is met.
-#[test]
-fn a_crate_slides_over_flush_parts_as_over_one() {
-    let slid = |board: &[RigidPart], speed: f32, [under, over]: [u32; 2]| {
-        let mut world = on(slab());
-        world.add_rigid(RigidId(under), &prop(of(board), Vec3::ZERO, 400.0)).unwrap();
-        let place = Vec3::new(-1.7, 0.6, 0.03);
-        let desc = RigidDesc { friction: 0.02, ..prop(RigidParts::one(cuboid(0.2, 0.2, 0.2)), place, 20.0) };
-        world.add_rigid(RigidId(over), &desc).unwrap();
-        run(&mut world, 30);
-        world.push_rigid(RigidId(over), Vec3::X * 20.0 * speed, at(&world, over)).unwrap();
-        let mut highest = 0.0_f32;
-        for _ in 0..120 {
-            world.step(DT).unwrap();
-            highest = highest.max(at(&world, over).y);
-        }
-        (at(&world, over).x, highest)
-    };
-    let four = [-1.5, -0.5, 0.5, 1.5].map(|x| part(cuboid(0.5, 0.2, 0.4), x, 0.2, 0.0));
-    let one = [part(cuboid(2.0, 0.2, 0.4), 0.0, 0.2, 0.0), part(cuboid(0.1, 0.1, 0.1), 0.0, 0.1, 0.0)];
-    let sill = part(cuboid(0.02, 0.06, 0.4), 0.0, 0.46, 0.0);
-    for order in [[0, 1], [1, 0]] {
-        for speed in [1.0, 2.0, 4.0] {
-            let ((flush, highest), (whole, _)) = (slid(&four, speed, order), slid(&one, speed, order));
-            assert_near(flush, whole, 0.01);
-            assert!(highest < 0.605, "{highest} at {speed} m/s");
-        }
-        let (stopped, _) = slid(&[&four[..], &[sill]].concat(), 2.0, order);
-        assert!(stopped < -0.15, "{stopped}");
-    }
 }

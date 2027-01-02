@@ -204,7 +204,21 @@ public:
             Kick(around.system, around.step, a, b, at_a, at_b, settings, to, filter);
             return;
         }
-        if (b.GetShape()->GetType() == EShapeType::Convex || b.GetShape()->GetType() == EShapeType::Compound)
+        if (b.GetShape()->GetType() == EShapeType::Compound)
+        {
+            sCollideSharp(*b.GetShape(), at_b, *a.GetShape(), at_a, settings, to, [&](const Shape &part, Mat44Arg at, const SubShapeIDCreator &id, CollideShapeCollector &out) {
+                CollisionDispatch::sCollideShapeVsShape(a.GetShape(), &part, Vec3::sOne(), Vec3::sOne(), at_a, at, SubShapeIDCreator(), id, settings, out, filter);
+            });
+            return;
+        }
+        if (several && !b.IsStatic() && !IsKicker(b))
+        {
+            sCollideSharp(*a.GetShape(), at_a, *b.GetShape(), at_b, settings, to, [&](const Shape &part, Mat44Arg at, const SubShapeIDCreator &id, CollideShapeCollector &out) {
+                CollisionDispatch::sCollideShapeVsShape(&part, b.GetShape(), Vec3::sOne(), Vec3::sOne(), at, at_b, id, SubShapeIDCreator(), settings, out, filter);
+            });
+            return;
+        }
+        if (b.GetShape()->GetType() == EShapeType::Convex)
         {
             Deepest::sCollide(a, b, at_a, at_b, settings, to, filter);
             return;
@@ -225,6 +239,35 @@ public:
     }
 
 private:
+    // A solid's parts, and another solid. Jolt takes the edges of a box that falls for rounded, and where two parts lie flush
+    // that leaves a groove: what's small leans on both of them and is held up by neither. So here a box that's a part has
+    // sharp edges, as a static has. Of two solids of several parts only one's are sharp, and to anything else its own shape
+    // does (Parts::cRounded).
+    template <class Collides>
+    static void sCollideSharp(const Shape &solid, Mat44Arg at, const Shape &other, Mat44Arg other_at, const CollideShapeSettings &settings, CollideShapeCollector &to, const Collides &collides)
+    {
+        Deepest deepest(to);
+        AABox near = other.GetWorldSpaceBounds(other_at, Vec3::sOne());
+        near.ExpandBy(Vec3::sReplicate(settings.mMaxSeparationDistance));
+        const CompoundShape &whole = static_cast<const CompoundShape &>(solid);
+        for (uint i = 0; i < whole.GetNumSubShapes() && !deepest.ShouldEarlyOut(); ++i)
+        {
+            const CompoundShape::SubShape &part = whole.GetSubShape(i);
+            Mat44 part_at = at * part.GetLocalTransformNoScale(Vec3::sOne());
+            if (!near.Overlaps(part.mShape->GetWorldSpaceBounds(part_at, Vec3::sOne())))
+                continue;
+            SubShapeIDCreator id = whole.GetSubShapeIDFromIndex(int(i), SubShapeIDCreator());
+            if (part.mShape->GetSubType() != EShapeSubType::Box)
+            {
+                collides(*part.mShape, part_at, id, deepest);
+                continue;
+            }
+            BoxShape sharp(static_cast<const BoxShape &>(*part.mShape).GetHalfExtent(), 0.0f);
+            sharp.SetEmbedded();
+            collides(sharp, part_at, id, deepest);
+        }
+    }
+
     // A convex shape on one of triangles.
     static void sSlide(Around &around, const Shape &body, Mat44Arg body_at, const SubShapeIDCreator &part, const Shape &on, Mat44Arg at, const CollideShapeSettings &settings, CollideShapeCollector &to, const ShapeFilter &filter)
     {
@@ -361,31 +404,33 @@ public:
         Vec3 out = -hit.mPenetrationAxis.Normalized();
         bool seam = false;
         if (on.IsStatic())
-            seam = IsSeam([&](RVec3Arg from, Vec3Arg way, Met &met) { return Cast(body, from, way, met); }, base + hit.mContactPointOn2, out, cAside);
+            seam = IsSeam([&](RVec3Arg from, Vec3Arg way, Met &met) { return Cast(body, from, way, met); }, base + hit.mContactPointOn2, out);
         else if (on.GetShape()->GetType() == EShapeType::Compound)
-            seam = IsSeam([&](RVec3Arg from, Vec3Arg way, Met &met) { return CastOn(on, from, way, met); }, base + hit.mContactPointOn2, out, cRound);
+            seam = IsSeam([&](RVec3Arg from, Vec3Arg way, Met &met) { return CastOn(on, from, way, met); }, base + hit.mContactPointOn2, out, &hit.mSubShapeID2);
         if (!seam && body.GetShape()->GetType() == EShapeType::Compound)
-            seam = IsSeam([&](RVec3Arg from, Vec3Arg way, Met &met) { return CastOn(body, from, way, met); }, base + hit.mContactPointOn1, -out, cRound);
+            seam = IsSeam([&](RVec3Arg from, Vec3Arg way, Met &met) { return CastOn(body, from, way, met); }, base + hit.mContactPointOn1, -out, &hit.mSubShapeID1);
         return seam ? ValidateResult::RejectContact : ValidateResult::AcceptContact;
     }
 
 private:
-    // Whether what touches the ground at `touch`, where the ground pushes it `out`, only leans on a seam of it, no more than
-    // `reach` away. `cast` says what of the ground a ray meets first.
+    // Whether what touches the ground at `touch`, where the ground pushes it `out`, only leans on a seam of it. `cast` says
+    // what of the ground a ray meets first. Of a solid's parts, `touched` is the one it touches: one that reaches over it is
+    // the ground on both sides, and then it's a seam too.
     template <class Casts>
-    static bool IsSeam(const Casts &cast, RVec3Arg touch, Vec3Arg out, float reach)
+    static bool IsSeam(const Casts &cast, RVec3Arg touch, Vec3Arg out, const SubShapeID *touched = nullptr)
     {
         Vec3 aside(out.GetX(), 0.0f, out.GetZ());
         if (aside.LengthSq() < cUpright * cUpright || out.GetY() < -0.1f)
             return false;
         // Turned a little, since a ray along an edge between two triangles of a mesh can pass between them.
-        aside = reach * (aside + 0.1f * Vec3(-aside.GetZ(), 0.0f, aside.GetX())).Normalized();
+        aside = cAside * (aside + 0.1f * Vec3(-aside.GetZ(), 0.0f, aside.GetX())).Normalized();
         Ground here, there;
         if (!Find(cast, touch + aside, here) || !Find(cast, touch - aside, there))
             return false;
         if (max(here.height, there.height) < -cClear)
             return false; // it touches what stands on the ground
-        bool level = here.on != there.on && std::abs(here.height - there.height) <= cStep && here.normal.Dot(there.normal) >= cSameFace;
+        bool seam = here.on != there.on || (touched != nullptr && here.on != touched->GetValue());
+        bool level = seam && std::abs(here.height - there.height) <= cStep && here.normal.Dot(there.normal) >= cSameFace;
         if (!level || out.Dot(here.normal) >= cOnFace || out.Dot(there.normal) >= cOnFace)
             return false;
         // Just over the ground and the touch, so that a thin wall or a sill on the seam is met.
@@ -395,7 +440,6 @@ private:
     }
 
     static constexpr float cAside = 0.002f; // m to either side of the touch. A narrower crack isn't seen
-    static constexpr float cRound = cAside + cDefaultConvexRadius; // Jolt takes a solid box's edges for rounded, and a static's not
     static constexpr float cReach = 0.04f; // m over it and under it
     static constexpr float cStep = 0.02f; // m. A lower lip is slid over: at 6 m/s one of 1 cm would throw a crate 23 cm up
     static constexpr float cClear = 0.005f;
@@ -488,12 +532,12 @@ private:
     Bounds mBounds;
 };
 
-// Of an SjSolid, or of an SjSolidPart.
+// Of an SjSolid, or of an SjSolidPart. Jolt is told to take a box's edges for `rounded` by this much at most, in m.
 template <class From>
-const Shape *MakeShape(Placed &in, const From &from)
+const Shape *MakeShape(Placed &in, const From &from, float rounded = cDefaultConvexRadius)
 {
     Vec3 size = Load(from.size);
-    return from.shape == SJ_BOX    ? static_cast<const Shape *>(in.Make<BoxShape>(size, min(cDefaultConvexRadius, 0.5f * size.ReduceMin())))
+    return from.shape == SJ_BOX    ? static_cast<const Shape *>(in.Make<BoxShape>(size, min(rounded, 0.5f * size.ReduceMin())))
         : from.shape == SJ_SPHERE  ? in.Make<SphereShape>(size.GetX())
         : from.shape == SJ_CAPSULE ? in.Make<CapsuleShape>(size.GetX(), size.GetY())
                                    : in.Make<CylinderShape>(size.GetX(), size.GetY(), min(cDefaultConvexRadius, 0.5f * min(size.GetX(), size.GetY())));
@@ -521,8 +565,13 @@ struct Parts
     void Make(const SjSolidPart *from, uint count)
     {
         for (uint i = 0; i < count; ++i)
-            MakeShape(shapes[i], from[i]);
+            MakeShape(shapes[i], from[i], cRounded);
     }
+
+    // m. What falls fast is cast along its way, and meets a part's own shape there. Rounded by 5 cm, as a lone box is, two
+    // that lie flush take in a small cube that's thrown between them. Sharp, or nearly, a part that slides along a slab at
+    // 5 m/s is stopped by it.
+    static constexpr float cRounded = 0.01f;
 
     // As above, about the middle, which it finds. False too if one reaches too far.
     bool Weigh(const SjSolidPart *from, uint count, float kilograms, MassProperties &out)

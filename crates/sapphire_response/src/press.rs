@@ -301,7 +301,25 @@ mod tests {
         let_home(&skins, 0.005, |_, _| Vec3::NEG_X * 0.02, &mut apart);
         let skins = [upright(trunk, 0.0, [0.1; 2], 0.0), upright(PARTS + trunk, 0.2, [0.1; 2], 0.0)];
         let_home(&skins, 0.005, |part, _| Vec3::X * if part == trunk { 0.05 } else { -0.05 }, &mut apart);
+        // Nor does an arm go through its own trunk.
+        let skins = [upright(trunk, 0.0, [0.05; 2], 0.0), upright(hand - PARTS, 0.08, [0.03; 2], 0.0)];
+        let_home(
+            &skins,
+            0.005,
+            |part, _| if part == trunk { Vec3::ZERO } else { Vec3::NEG_X * 0.02 },
+            &mut apart,
+        );
         assert_eq!(apart.iter().count(), 0);
+        // Whoever's hand it is, of the first or of the second.
+        let skins =
+            [upright(hand - PARTS, 0.08, [0.03; 2], 0.0), upright(PARTS + trunk, 0.0, [0.05; 2], 0.0)];
+        let_home(
+            &skins,
+            0.005,
+            |part, _| if part < PARTS { Vec3::NEG_X * 0.02 } else { Vec3::ZERO },
+            &mut apart,
+        );
+        assert!(apart.has(hand - PARTS, PARTS + trunk));
     }
 
     #[test]

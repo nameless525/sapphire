@@ -23797,7 +23797,7 @@
         "D0"
       ],
       "record": "m7-plan.md#pkg-r0",
-      "specification": "**Physical response contracts.** Bring [Architecture §5](m7-architecture.md#contact-group-obligations) to what's built (no code). Who owns what, how long a list lives and what's capped is in `sapphire_interaction` and `sapphire_response`. §5 was written before them and describes more. [Active 0.5 owner-days](m7-delivery.md#job-r0).",
+      "specification": "**Physical response contracts.** Built: [Architecture §5](m7-architecture.md#contact-group-obligations) says what there is between the solver and the response, and what waits for whom (no code). Who owns what, how long a list lives and what's capped is in `sapphire_interaction` and `sapphire_response`. Whoever builds one of the things that wait changes its item there. [Active 0.5 owner-days](m7-delivery.md#job-r0).",
       "done_when": "each of its twelve items is built as it says, or says what of it waits and what brings that back.",
       "verification_and_fallback": "Read each item against the code.",
       "original_days": 0.5,

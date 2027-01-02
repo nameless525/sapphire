@@ -116,12 +116,111 @@ struct Seams
     CollideShapeResult later[cMaxLater];
 };
 
+// Jolt puts the touches of two bodies that push the same way together, and keeps four points of them: those furthest out and
+// furthest in, where a centimetre off counts for as much as a centimetre in. Of a solid of several parts those can all be
+// of one that's a little off, such as a tray's floor between its feet. Then nothing holds up the feet, and friction stops
+// the tray by what doesn't touch. So here a touch that's off goes if another that pushes the same way is nearer. It stays
+// if it will be well in by the end of the step: of a table that lands on one leg, the other three would sink.
+class Hanging final : public CollideShapeCollector
+{
+public:
+    // As many as two solids have pairs of parts. On triangles there can be more, and past it one that's off stays.
+    static constexpr uint cMaxOff = SJ_MAX_SOLID_PARTS * SJ_MAX_SOLID_PARTS;
+
+    Hanging(CollideShapeCollector &to, CollideShapeResult (&off)[cMaxOff], const Body &a, const Body &b, float step) :
+        CollideShapeCollector(to), mTo(to), mOff(off), mA(a), mB(b), mStep(step)
+    {
+    }
+
+    void AddHit(const CollideShapeResult &hit) override
+    {
+        Note(hit);
+        if (hit.mPenetrationDepth < -cTouches && mOffs < cMaxOff)
+            mOff[mOffs++] = hit;
+        else
+            Pass(hit);
+    }
+
+    // After the last of them.
+    void Flush()
+    {
+        for (uint i = 0; i < mOffs && !mTo.ShouldEarlyOut(); ++i)
+            if (!Hangs(mOff[i]))
+                Pass(mOff[i]);
+    }
+
+private:
+    static constexpr float cTouches = 1.0e-3f; // m. To Jolt all that's nearer counts the same (PruneContactPoints)
+    static constexpr float cSameWay = 0.996195f; // as Jolt has it, 5 degrees (mContactNormalCosMaxDeltaRotation)
+    static constexpr float cIn = 0.0035f; // m. What lies still comes 2.7 mm a step too, by the speed it falls with in one
+    static constexpr uint cMaxWays = 32; // as many as Jolt has manifolds for
+
+    void Pass(const CollideShapeResult &hit)
+    {
+        mTo.AddHit(hit);
+        if (mTo.ShouldEarlyOut())
+            ForceEarlyOut();
+    }
+
+    // Which of the known ways is the same as this one, or mKnown.
+    uint Find(Vec3Arg way) const
+    {
+        uint at = 0;
+        while (at < mKnown && way.Dot(mWays[at]) < cSameWay)
+            ++at;
+        return at;
+    }
+
+    void Note(const CollideShapeResult &hit)
+    {
+        Vec3 way = hit.mPenetrationAxis.NormalizedOr(Vec3::sZero());
+        uint at = Find(way);
+        if (at == mKnown)
+        {
+            if (mKnown == cMaxWays)
+                return;
+            mWays[mKnown] = way;
+            mDeepest[mKnown++] = hit.mPenetrationDepth;
+        }
+        mDeepest[at] = max(mDeepest[at], hit.mPenetrationDepth);
+    }
+
+    bool Hangs(const CollideShapeResult &hit) const
+    {
+        Vec3 way = hit.mPenetrationAxis.NormalizedOr(Vec3::sZero());
+        uint at = Find(way);
+        return at < mKnown && hit.mPenetrationDepth < mDeepest[at] - cTouches
+            && mStep * min(Comes(hit, hit.mShape1Face, way), Comes(hit, hit.mShape2Face, way)) < cIn - hit.mPenetrationDepth;
+    }
+
+    // How fast the two come together at most on this face of the touch, in m/s. The touch is on both its faces, and one of
+    // them may be a whole floor, whose far corners turn fast. What's round has none, only the point.
+    float Comes(const CollideShapeResult &hit, const CollideShapeResult::Face &face, Vec3Arg way) const
+    {
+        Vec3 b(mB.GetCenterOfMassPosition() - mA.GetCenterOfMassPosition());
+        auto comes = [&](Vec3Arg at) { return way.Dot(mA.GetPointVelocityCOM(at) - mB.GetPointVelocityCOM(at - b)); };
+        float most = face.empty() ? comes(hit.mContactPointOn1) : -FLT_MAX;
+        for (Vec3 at : face)
+            most = max(most, comes(at));
+        return most;
+    }
+
+    CollideShapeCollector &mTo;
+    CollideShapeResult (&mOff)[cMaxOff];
+    const Body &mA, &mB;
+    float mStep;
+    uint mOffs = 0, mKnown = 0;
+    Vec3 mWays[cMaxWays];
+    float mDeepest[cMaxWays];
+};
+
 // What a collision has of its world, by a body's user data.
 struct Around
 {
     const PhysicsSystem &system;
     float step; // s, that the world is going on
     Seams seams;
+    CollideShapeResult off[Hanging::cMaxOff];
 };
 
 class Smooth final : public CollideShapeCollector
@@ -196,6 +295,20 @@ public:
 
     static void sCollide(const Body &a, const Body &b, Mat44Arg at_a, Mat44Arg at_b, CollideShapeSettings &settings, CollideShapeCollector &to, const ShapeFilter &filter)
     {
+        if (a.GetShape()->GetType() != EShapeType::Compound && b.GetShape()->GetType() != EShapeType::Compound)
+        {
+            sTouch(a, b, at_a, at_b, settings, to, filter);
+            return;
+        }
+        Around &around = *reinterpret_cast<Around *>(uintptr_t(a.GetUserData()));
+        Hanging hanging(to, around.off, a, b, around.step);
+        sTouch(a, b, at_a, at_b, settings, hanging, filter);
+        hanging.Flush();
+    }
+
+private:
+    static void sTouch(const Body &a, const Body &b, Mat44Arg at_a, Mat44Arg at_b, CollideShapeSettings &settings, CollideShapeCollector &to, const ShapeFilter &filter)
+    {
         // `a` is one that falls, and so convex or of convex parts: Jolt hands over the one that moves more freely first.
         Around &around = *reinterpret_cast<Around *>(uintptr_t(a.GetUserData()));
         bool several = a.GetShape()->GetType() == EShapeType::Compound;
@@ -247,7 +360,6 @@ public:
         }
     }
 
-private:
     // A solid's parts, and another solid. Jolt takes the edges of a box that falls for rounded, and where two parts lie flush
     // that leaves a groove: what's small leans on both of them and is held up by neither. So here a box that's a part has
     // sharp edges, as a static has. To anything but another solid its own shape does (Parts::cRounded).
@@ -1070,7 +1182,7 @@ private:
     PhysicsSystem &mSystem;
     BodyInterface &mBodies;
     SphereShape mStandIn { 1.0f };
-    Around mAround { mSystem, 0.0f, {} };
+    Around mAround { mSystem, 0.0f, {}, {} };
     GroupTable mTable; // by number
     uint mFalling;
     Row<Solid> mSolids; // those that fall, then those that are driven

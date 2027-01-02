@@ -7,7 +7,9 @@ use std::f32::consts::FRAC_PI_2;
 
 use common::{DT, Rng};
 use glam::{DVec3, Quat, Vec3};
-use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z, quat_normalize, quat_rotate};
+use sapphire_math::det::{
+    quat_from_rotation_x, quat_from_rotation_y, quat_from_rotation_z, quat_normalize, quat_rotate,
+};
 use sapphire_math::float_state::FloatState;
 use sapphire_physics::rigid::{MAX_RIGID_BODIES, MAX_RIGID_PARTS, MAX_RIGID_SIZE};
 use sapphire_physics::{
@@ -501,6 +503,122 @@ fn nothing_is_stopped_by_the_slab_it_slides_on() {
             assert!(far > 4.8, "turned by {turn}: {far}");
         }
     }
+}
+
+/// On two runners as long as it is, its floor `gap` over the ground.
+fn sledge(gap: f32) -> RigidParts {
+    let runner = cuboid(0.3, gap / 2.0, 0.02);
+    of(&[
+        part(cuboid(0.3, 0.02, 0.2), 0.0, gap + 0.02, 0.0),
+        part(runner, 0.0, gap / 2.0, -0.15),
+        part(runner, 0.0, gap / 2.0, 0.15),
+    ])
+}
+
+/// How low the sledge in `world` is at its lowest.
+fn bottom(world: &PhysicsWorld) -> f32 {
+    let now = body(world, 0);
+    now.desc.parts.iter().map(|part| lowest(now, part)).fold(f32::MAX, f32::min)
+}
+
+/// A floor that hangs a little over the ground holds nothing up and brakes nothing. The runners do, and it goes as far as a
+/// board does.
+#[test]
+fn a_part_that_hangs_low_bears_nothing() {
+    for ground in [slab(), sheet_of(0.7)] {
+        for turn in [0.0, 0.3] {
+            let slides = |parts: RigidParts| {
+                let mut world = on(ground.clone());
+                let pose = Pose::new(Vec3::Y * 0.001, quat_from_rotation_y(turn));
+                let desc = RigidDesc { pose, friction: 0.05, ..prop(parts, Vec3::ZERO, 20.0) };
+                world.add_rigid(RigidId(0), &desc).unwrap();
+                run(&mut world, 60);
+                let (mut low, awake) = (bottom(&world), awake(&world));
+                let middle = body(&world, 0).middle().as_vec3();
+                world.push_rigid(RigidId(0), Vec3::X * 20.0 * 2.0, middle).unwrap();
+                for _ in 0..30 {
+                    run(&mut world, 1);
+                    low = low.min(bottom(&world));
+                }
+                (body(&world, 0).middle().x as f32 - middle.x, low, awake)
+            };
+            let layer = cuboid(0.3, 0.015, 0.2);
+            let (board, ..) = slides(of(&[part(layer, 0.0, 0.015, 0.0), part(layer, 0.0, 0.045, 0.0)]));
+            for gap in [0.002, 0.005, 0.01, 0.015, 0.019] {
+                let (far, low, awake) = slides(sledge(gap));
+                assert_near(far, board, 0.02);
+                assert!(
+                    low > -0.003 && awake == 0,
+                    "{gap} m over it: lowest at {low}, {awake} awake at rest"
+                );
+            }
+        }
+    }
+}
+
+/// Let go a little askew it comes to rest, and doesn't rock from one runner to the other for good.
+#[test]
+fn a_sledge_that_is_let_go_askew_comes_to_rest() {
+    let mut rng = Rng(5);
+    for turn in 0..30 {
+        let mut world = on(slab());
+        let (tilt, yaw) = (rng.range(-0.06, 0.06), rng.range(0.0, 6.0));
+        let rotation = quat_normalize(quat_from_rotation_z(tilt) * quat_from_rotation_y(yaw));
+        let pose = Pose::new(Vec3::Y * rng.range(0.1, 0.5), rotation);
+        world.add_rigid(RigidId(0), &RigidDesc { pose, ..prop(sledge(0.01), Vec3::ZERO, 30.0) }).unwrap();
+        run(&mut world, 180);
+        assert_eq!(awake(&world), 0, "round {turn}");
+    }
+}
+
+/// A plate with two rails on it bears by the rails, whoever comes first.
+#[test]
+fn what_lies_on_low_rails_lies_on_them() {
+    for high in [0.003, 0.01, 0.019] {
+        let rail = cuboid(0.5, high / 2.0, 0.02);
+        let top = 0.1 + high;
+        let rails = of(&[
+            part(cuboid(0.6, 0.05, 0.4), 0.0, 0.05, 0.0),
+            part(rail, 0.0, 0.1 + high / 2.0, -0.1),
+            part(rail, 0.0, 0.1 + high / 2.0, 0.1),
+        ]);
+        for (half, mass) in [(Vec3::splat(0.2), 20.0), (Vec3::new(0.1, 0.015, 0.14), 1.0)] {
+            for [under, over] in [[0, 1], [1, 0]] {
+                let mut world = on(slab());
+                world.add_rigid(RigidId(under), &prop(rails, Vec3::ZERO, 200.0)).unwrap();
+                let thing = RigidParts::one(Shape::Box { half_extents: half });
+                let place = Vec3::Y * (top + half.y + 0.001);
+                world.add_rigid(RigidId(over), &prop(thing, place, mass)).unwrap();
+                run(&mut world, 120);
+                let lies = at(&world, over).y - half.y;
+                assert_near(lies, top, 0.002);
+            }
+        }
+    }
+}
+
+/// What comes down fast on one leg meets the ground with its others in the same step, and they aren't forgotten for the
+/// first.
+#[test]
+fn a_table_that_lands_askew_goes_no_deeper_for_it() {
+    let mut rng = Rng(5);
+    let mut deep = 0.0;
+    for _ in 0..60 {
+        let mut world = on(slab());
+        let [x, z] = [(); 2].map(|()| rng.range(-0.06, 0.06));
+        let rotation = quat_normalize(quat_from_rotation_z(z) * quat_from_rotation_x(x));
+        let pose = Pose::new(Vec3::Y * rng.range(0.1, 0.5), rotation);
+        world.add_rigid(RigidId(0), &RigidDesc { pose, ..prop(table(0.8), Vec3::ZERO, 30.0) }).unwrap();
+        let middle = body(&world, 0).middle().as_vec3();
+        world.push_rigid(RigidId(0), Vec3::NEG_Y * 30.0 * 5.0, middle).unwrap();
+        let mut most = 0.0_f32;
+        for _ in 0..60 {
+            run(&mut world, 1);
+            most = most.max(-bottom(&world));
+        }
+        deep += most / 60.0;
+    }
+    assert!(deep < 0.025, "{deep} m in the ground, on average");
 }
 
 /// The middle of a table's mass is in the air, and held above the ground it would fall through on any leg.

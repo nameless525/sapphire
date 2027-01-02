@@ -450,7 +450,7 @@ fn as_ron(value: &Options) -> String {
 }
 
 /// The file can be read by the first write: what the player had stays but for what this launch changed, at
-/// that write and at the later ones, which don't look at the file again.
+/// that write and at the later ones, which don't look at the file again. It's kept aside as it was.
 #[test]
 fn a_file_read_at_the_second_look_loses_only_what_the_launch_changed() {
     let dir = TestDir::new("unread_second");
@@ -469,7 +469,48 @@ fn a_file_read_at_the_second_look_loses_only_what_the_launch_changed() {
     // The other key stays the player's.
     let keys = Keys { jump: "X".to_owned(), ..played().keys };
     assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, keys, ..played() });
-    assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.unread.1"]);
+    let aside = dir.path().join("settings.ron.unread.1");
+    assert_eq!(fs::read_to_string(aside).expect("kept aside"), as_ron(&played()));
+}
+
+/// Each launch that couldn't read the file keeps what it then finds, and the newest few stay.
+#[test]
+fn launch_after_launch_that_cant_read_the_file_keeps_the_newest_few() {
+    let dir = TestDir::new("unread_launches");
+    let damaged = dir.path().join("settings.ron.bad.1");
+    fs::write(&damaged, "damaged").expect("an older, damaged copy");
+    let mut text = as_ron(&played());
+    for launch in 1..=crate::KEPT_UNREAD + 2 {
+        let (file, chosen) = unread_launch(&dir);
+        let_go(file.path(), Some(&text));
+        keep(&file, &Options { volume: launch as f32 / 10.0, ..chosen }).expect("written");
+        let aside = dir.path().join(format!("settings.ron.unread.{launch}"));
+        assert_eq!(fs::read_to_string(aside).expect("kept aside"), text);
+        text = fs::read_to_string(file.path()).expect("read");
+        fs::remove_file(file.path()).expect("gone for the next launch to hold");
+    }
+    let copies = dir.listing().iter().filter(|name| name.contains(".unread.")).count();
+    assert_eq!(copies, crate::KEPT_UNREAD);
+    assert_eq!(fs::read_to_string(damaged).expect("untouched"), "damaged");
+}
+
+/// On a volume where a write's last step always fails, with the new file in its place, a launch's writes each fail.
+/// They still lay its changes over what it found, and make one copy of that, not one each.
+#[test]
+fn writes_that_fail_with_the_file_in_place_keep_one_copy() {
+    let dir = TestDir::new("unread_flush");
+    let (file, mut chosen) = unread_launch(&dir);
+    let_go(file.path(), Some(&as_ron(&played())));
+    let failing = SettingsFile { replace: Arc::new(faulty_replace(Step::SyncDir, Fault::Fail)), ..file };
+    for volume in [0.5, 0.75, 1.0] {
+        chosen.volume = volume;
+        keep(&failing, &chosen).expect_err("injected");
+        assert_eq!(self::file(&dir).load().value, Options { volume, ..played() });
+    }
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.unread.1"]);
+    let aside = dir.path().join("settings.ron.unread.1");
+    assert_eq!(fs::read_to_string(aside).expect("kept aside"), as_ron(&played()));
 }
 
 /// The game's rows, by its names: a group's and the remapped bindings' each go over alone, one that the launch set and
@@ -614,9 +655,9 @@ fn a_file_still_unreadable_is_moved_aside_whole() {
         chosen.volume = volume;
         keep(&file, &chosen).expect("written");
         assert_eq!(self::file(&dir).load().value, chosen);
-        assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.bad.1"]);
+        assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.unread.1"]);
     }
-    let inside = fs::read_to_string(dir.path().join("settings.ron.bad.1/inside")).expect("what was there");
+    let inside = fs::read_to_string(dir.path().join("settings.ron.unread.1/inside")).expect("what was there");
     assert_eq!(inside, "theirs");
 }
 
@@ -626,7 +667,7 @@ fn a_file_that_cant_be_moved_aside_fails_the_write_and_stays() {
     let dir = TestDir::new("unread_stuck");
     let (file, mut chosen) = unread_launch(&dir);
     // With no number left, there's no place to move it to.
-    let last = dir.path().join(format!("settings.ron.bad.{}", u64::MAX));
+    let last = dir.path().join(format!("settings.ron.unread.{}", u64::MAX));
     fs::write(&last, "the last number").expect("an old copy");
     let over_it = |_: &Path, _: &[u8]| panic!("written over what couldn't be read");
     let stuck = SettingsFile { replace: Arc::new(over_it), ..file.clone() };
@@ -655,6 +696,7 @@ fn a_file_damaged_at_the_second_look_is_repaired_under_the_changes() {
     assert_eq!(self::file(&dir).load().value, expected);
     let aside = dir.path().join("settings.ron.bad.1");
     assert_eq!(fs::read_to_string(aside).expect("kept aside"), damaged);
+    assert_eq!(dir.listing().len(), 3, "once: {:?}", dir.listing());
 
     chosen.subtitles = Some("small".to_owned());
     expected.subtitles.clone_from(&chosen.subtitles);
@@ -766,7 +808,7 @@ fn a_file_that_turned_up_and_cant_be_read_is_moved_aside_too() {
     hold(file.path());
     keep(&file, &chosen).expect("written");
     assert_eq!(self::file(&dir).load().value, chosen);
-    assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.bad.1", "theirs.ron"]);
+    assert_eq!(dir.listing(), ["settings.lock", "settings.ron", "settings.ron.unread.1", "theirs.ron"]);
 }
 
 /// A second look and its write are one turn of the writer's lock, as a plain write is: another copy of the game can't
@@ -810,17 +852,35 @@ fn a_file_another_program_has_open_waits_for_it() {
 
     let dir = TestDir::new("unread_windows");
     let file = file(&dir);
-    fs::write(file.path(), as_ron(&played())).expect("the player's file");
-    let held = fs::OpenOptions::new().read(true).share_mode(0).open(file.path()).expect("held");
-    let loaded = file.load();
-    assert!(matches!(loaded.outcome, SettingsOutcome::Unreadable(_)), "{:?}", loaded.outcome);
-    let chosen = Options { volume: 0.5, ..loaded.value };
-    keep(&file, &chosen).expect_err("still held");
-    drop(held);
-    assert_eq!(fs::read_to_string(file.path()).expect("let go"), as_ron(&played()));
-    keep(&file, &chosen).expect("written");
-    assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, ..played() });
-    assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+    let theirs = dir.path().join("theirs.ron");
+    fs::write(&theirs, as_ron(&played())).expect("another version's");
+    // Shared with nobody, or only with who renames or deletes it (`FILE_SHARE_DELETE`).
+    for share in [0, 4] {
+        let hold =
+            |path: &Path| fs::OpenOptions::new().read(true).share_mode(share).open(path).expect("held");
+        fs::write(file.path(), as_ron(&played())).expect("the player's file");
+        let before = dir.listing();
+        let held = hold(file.path());
+        let loaded = file.load();
+        assert!(matches!(loaded.outcome, SettingsOutcome::Unreadable(_)), "{:?}", loaded.outcome);
+        let chosen = Options { volume: 0.5, ..loaded.value };
+        keep(&file, &chosen).expect_err("still held");
+        drop(held);
+        assert_eq!(fs::read_to_string(file.path()).expect("let go"), as_ron(&played()));
+        assert_eq!(dir.listing().len(), before.len() + usize::from(share == 0), "only the lock is new");
+        keep(&file, &chosen).expect("written");
+        assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, ..played() });
+
+        // Another version's file waits in the same way.
+        fs::remove_file(file.path()).expect("gone");
+        let held = hold(&theirs);
+        file.take_over_at_write(&theirs);
+        keep(&file, &chosen).expect_err("still held");
+        assert!(!file.path().exists(), "nothing stands in for it");
+        drop(held);
+        keep(&file, &chosen).expect("written");
+        assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, ..played() });
+    }
 }
 
 #[test]

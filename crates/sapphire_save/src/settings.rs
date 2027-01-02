@@ -12,7 +12,7 @@ use sapphire_serialize::{DocumentError, from_ron, to_ron};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::aside::{keep_aside, replace_unreadable};
+use crate::aside::{Aside, is_there, keep_aside, replace_unreadable};
 use crate::lock::WriteLock;
 use crate::salvage::{self, Entry};
 use crate::{LOG_TARGET, Replace, Snapshot, check_name};
@@ -29,7 +29,7 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 /// | Has a field this version doesn't know | Its value, with that field ignored, and gone at the next write. Settings types don't deny unknown fields, unlike authored documents: a field a newer build wrote mustn't cost a downgrade the rest |
 /// | Lacks a field | The field's default, if the type says `#[serde(default)]`; otherwise as for a line that won't parse |
 /// | Won't parse: a bad line, a wrong type, a cut-off file, garbage, or a version newer than this build's | Every field that can still be read, and defaults for the rest. The file is copied to `<name>.ron.bad.<n>` with a log line, and replaced by what was read, so the next launch starts clean |
-/// | Can't be read: another program has it open, or its permissions don't let this one in | `T::default()`, and the file stays as it is. What a [`write`](Self::write) does then is in its docs |
+/// | Can't be read: another program has it open and doesn't share it, or its permissions don't let this one in | `T::default()`, and the file stays as it is. What a [`write`](Self::write) does then is in its docs |
 ///
 /// Reading fields by name out of a damaged file can't run an older version's migration, so a
 /// field that was renamed since keeps its default. A value that parses but makes no sense, a volume
@@ -68,7 +68,7 @@ struct Unread {
     /// What ever differed from the defaults, by [`salvage::note_changes`], and what's been put back since too: the
     /// player chose that.
     changed: BTreeSet<String>,
-    /// What the changes go over, as a document of this version, once a write with it has reached the disk.
+    /// What the changes go over, as a document of this version, once a write has put them in the file.
     found: Option<String>,
 }
 
@@ -177,7 +177,8 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     /// [`read_only`](Self::read_only) couldn't read that one and this launch goes on from the defaults. The
     /// next [`write`](Self::write) looks at `theirs` again, unless the settings have a file by then, and lays
     /// this launch's changes over what it holds. If it still can't be read, that's logged and the settings
-    /// start from the defaults. `theirs` stays as it is.
+    /// start from the defaults, unless it's only held, which fails the write as the settings' own file does.
+    /// `theirs` stays as it is.
     pub fn take_over_at_write(&self, theirs: &Path) {
         *self.unread() = Some(Unread { theirs: Some(theirs.to_owned()), ..Unread::default() });
     }
@@ -208,12 +209,17 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     ///
     /// | The file now | What's written |
     /// |---|---|
-    /// | Can be read | What it holds, with the changes over it |
-    /// | Is damaged | The same, once it's repaired as a load would |
-    /// | Still can't be read | The snapshot, once the file is renamed to `<name>.ron.bad.<n>`. If it can't be, as on Windows while another program has it open, the write fails and the file stays. The next write tries again |
+    /// | Can be read | What it holds, with the changes over it. The file is copied to `<name>.ron.unread.<n>` first |
+    /// | Is damaged | The same, once it's repaired as a load would, which copies it to `<name>.ron.bad.<n>` |
+    /// | Is held: on Windows another program has it open and doesn't share it | Nothing. The write fails, the file stays, and the next write looks again |
+    /// | Still can't be read | The snapshot, and the file is kept as `<name>.ron.unread.<n>`. If it can't be, it's as for one that's held |
     /// | Is gone | The snapshot |
     ///
-    /// Later writes lay the changes over the same fields, without another look.
+    /// Later writes lay the changes over the same fields, without another look and with no more copies, of which
+    /// the newest [`KEPT_UNREAD`](crate::KEPT_UNREAD) stay. They're for the player or a bug report: nothing reads them.
+    ///
+    /// The one moment with no file is when an unreadable one is replaced on a volume without hard links, where it has
+    /// to be renamed first.
     pub fn write(&self, snapshot: &Snapshot<Self>) -> io::Result<()> {
         let _lock = WriteLock::take(&self.lock_path);
         let unread = self.unread().clone();
@@ -239,42 +245,58 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
         let (found, unreadable) = match unread.found {
             Some(found) => (found, None),
             None => {
-                let LoadedSettings { value, outcome } = self.look_again(unread.theirs.as_deref());
-                let unreadable = match outcome {
-                    SettingsOutcome::Unreadable(error) => Some(error),
-                    _ => None,
-                };
+                let (value, unreadable) = self.look_again(unread.theirs.as_deref())?;
                 (to_ron(&value).map_err(io::Error::other)?, unreadable)
             }
         };
         let text = lay_over(&found, snapshot)?;
-        let write = || (self.replace)(&self.path, text.as_bytes());
-        match unreadable {
-            Some(error) => replace_unreadable(&self.path, &error, write)?,
-            None => write()?,
-        }
-        if let Some(unread) = &mut *self.unread() {
+        let written = match unreadable {
+            Some(why) => replace_unreadable(&self.path, &why, text.as_bytes(), &*self.replace),
+            None => (self.replace)(&self.path, text.as_bytes()),
+        };
+        if is_there(&written, &self.path, text.as_bytes())
+            && let Some(unread) = &mut *self.unread()
+        {
             unread.found = Some(found);
         }
-        Ok(())
+        written
     }
 
-    /// What the changes go over. [`SettingsOutcome::Unreadable`] means the file itself, which is in the way
-    /// of a write. If it's `theirs` that can't be read, that's only logged.
-    fn look_again(&self, theirs: Option<&Path>) -> LoadedSettings<T> {
+    /// What the changes go over, and why the file can't be read, if it still can't: a write has to keep it aside,
+    /// where one that can be read is kept aside here. An error is for a file that's only held, here or at `theirs`.
+    fn look_again(&self, theirs: Option<&Path>) -> io::Result<(T, Option<io::Error>)> {
         let own = read_whole(&self.path).unwrap_or_else(|Damaged { text, error }| self.repair(&text, &error));
-        let (SettingsOutcome::Missing, Some(path)) = (&own.outcome, theirs) else { return own };
+        match own.outcome {
+            SettingsOutcome::Unreadable(error) if is_held(&error) => Err(error),
+            SettingsOutcome::Unreadable(error) => Ok((own.value, Some(error))),
+            SettingsOutcome::Read => {
+                keep_aside(&self.path, Aside::Unread, "this launch couldn't read it at its start");
+                Ok((own.value, None))
+            }
+            SettingsOutcome::Missing => {
+                Ok((theirs.map_or_else(|| Ok(T::default()), Self::start_from)?, None))
+            }
+            // Its bytes are aside already.
+            SettingsOutcome::Repaired { .. } | SettingsOutcome::Salvaged { .. } => Ok((own.value, None)),
+        }
+    }
+
+    /// What another version's file holds, or the defaults if it can't be read, which is logged. An error is for
+    /// one that's only held.
+    fn start_from(path: &Path) -> io::Result<T> {
         let theirs = Self::read_only(path);
-        if let SettingsOutcome::Unreadable(error) = &theirs.outcome {
+        if let SettingsOutcome::Unreadable(error) = theirs.outcome {
+            if is_held(&error) {
+                return Err(error);
+            }
             tracing::error!(
                 target: LOG_TARGET,
                 file = %path.display(),
                 %error,
                 "still couldn't read the settings to start from, so they aren't taken over"
             );
-            return own;
         }
-        theirs
+        Ok(theirs.value)
     }
 
     fn unread(&self) -> MutexGuard<'_, Option<Unread>> {
@@ -292,7 +314,7 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
             ?dropped,
             "the settings wouldn't parse; kept what could be read"
         );
-        let kept_aside = keep_aside(&self.path, error);
+        let kept_aside = keep_aside(&self.path, Aside::Damaged, error);
         // A failure here leaves the damaged file for the next launch to repair again: this launch
         // has its value either way.
         // Not by `snapshot`, which would take these fields for this launch's changes.
@@ -311,6 +333,12 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
             outcome: SettingsOutcome::Repaired { kept_aside, error: error.to_owned(), dropped },
         }
     }
+}
+
+/// Whether a read failed only because another program has the file open and doesn't share it, or has locked a part
+/// of it, and so ends: Windows' `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`.
+fn is_held(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 /// A settings file that was read and won't parse.

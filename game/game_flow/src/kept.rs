@@ -98,8 +98,10 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static>
     /// Either file is tried for a tenth of a second while the disk won't give it. Then this launch goes on
     /// from the defaults to its end and writes nothing by itself. Its first change, which reading the flash
     /// notice is, has the write look at the file again and lay only what this launch changed over what's
-    /// there ([`SettingsFile::write`]), so the next launch has the player's settings. If the file still can't
-    /// be read, this version's own is moved aside, whole, and M6's isn't taken over, which is logged.
+    /// there ([`SettingsFile::write`]), so the next launch has the player's settings. This version's own file is
+    /// kept aside as it was. If the file still can't be read, what this launch has is written without it: this
+    /// version's own is kept aside all the same, and M6's isn't taken over, then or later, which is logged. If on
+    /// Windows another program only holds the file, the write fails, and the next change or the quit tries again.
     ///
     /// Call it with the job system up.
     pub fn load_settings(
@@ -572,7 +574,7 @@ mod tests {
         type Settings = Kept<SettingsFile<PlayerSettings>>;
         let write = |path: &Path, bytes: &[u8]| std::fs::write(path, bytes);
         for (name, held, after) in [
-            ("never-own", "m7/settings.ron", "m7/settings.ron.bad.1"),
+            ("never-own", "m7/settings.ron", "m7/settings.ron.unread.1"),
             ("never-m6", "settings.ron", "settings.ron"),
         ] {
             let dir = Dir::new(name);

@@ -47,8 +47,8 @@
 //! In the directory given: `<name>.ron` for settings, `<name>.a.sav` and `<name>.b.sav` for
 //! progress, `<file>.tmp` if a write died, `<name>.lock` so that a second copy of the game can't
 //! write at the same moment, and up to [`KEPT_ASIDE`] copies of damaged files as
-//! `<file>.bad.<n>`, the newest kept. Settings that still can't be read when they're written are
-//! renamed to that, since nothing can copy them.
+//! `<file>.bad.<n>`, the newest kept. Settings that a launch couldn't read are kept as
+//! `<name>.ron.unread.<n>` when it writes over them, up to [`KEPT_UNREAD`] of them.
 
 mod aside;
 mod lock;
@@ -63,7 +63,7 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use aside::KEPT_ASIDE;
+pub use aside::{KEPT_ASIDE, KEPT_UNREAD};
 pub use progress::{
     LoadError, LoadedSave, NewerSave, OtherSlot, ProgressStore, UnreadableSlot, WriteError, Written,
 };

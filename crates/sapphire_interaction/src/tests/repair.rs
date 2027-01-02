@@ -312,3 +312,24 @@ fn whoever_stays_is_still_mended() {
     let after = mended(&mut stage);
     assert!(before > 0.02 && after > 0.015, "{before} m, and {after} m once they're gone");
 }
+
+/// What a solve gives that gave up isn't to be shown. This one may hardly work, and the two are 20 cm into each other.
+#[test]
+fn a_repair_that_gives_up_isnt_laid_on() {
+    let mut stage = holding(1, &[]);
+    assert!(stage.groups.strike(who(0), blow(2, 0)));
+    stage.frames(3);
+    let group = &mut stage.groups.groups()[0];
+    let pushed = [0, 1].map(|slot| group.pushed_alone(group.seats[slot].as_ref()?));
+    let [Some(mut first), Some(second)] = pushed else { panic!("both are pushed") };
+    first[0].translation.z += 0.2;
+    for (seat, pushed) in group.seats.iter_mut().flatten().zip([first, second]) {
+        seat.pushed = Some(pushed);
+    }
+    let mut work = Work::with_room(Room { work: 1, ..Room::FOUR });
+    group.mend(&group.answers(), &mut work);
+    assert_eq!(work.counts.solves(Mend).gave_up, 1, "or this shows nothing");
+    for (seat, pushed) in group.seats.iter().flatten().zip([first, second]) {
+        assert!(seat.pushed.is_some_and(|now| is_same(&now, &pushed)));
+    }
+}

@@ -863,19 +863,32 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
 #[test]
 fn hands_stay_on_whoever_is_hit() {
     let touch = ContactKind::Touch;
+    // How far apart they stand, until when a palm may turn, and how much deeper a hand may go.
     let holds = [
-        ("a palm on a shoulder", 0.5, vec![hand((0, "palm_r"), (1, "shoulder_top_l"), touch)], [30, 31, 36]),
-        ("a palm on a breastbone", 0.45, vec![hand((0, "palm_r"), (1, "sternum"), touch)], [25, 30, 36]),
-        ("an embrace", 0.32, embrace(), [24, 30, 36]),
+        (
+            "a palm on a shoulder",
+            0.5,
+            vec![hand((0, "palm_r"), (1, "shoulder_top_l"), touch)],
+            [30, 31, 36],
+            0.0065,
+        ),
+        (
+            "a palm on a breastbone",
+            0.45,
+            vec![hand((0, "palm_r"), (1, "sternum"), touch)],
+            [25, 30, 36],
+            0.0015,
+        ),
+        ("an embrace", 0.32, embrace(), [24, 30, 36], 0.0035),
     ];
     let mut wrong = Vec::new();
-    for (name, apart, contacts, turns) in holds {
+    for (name, apart, contacts, turns, deep) in holds {
         for ((weight, ticks), turn) in WEIGHTS.into_iter().zip([24, 30, 36]).zip(turns) {
             hits(&contacts, apart, weight, |line, felt| {
                 eprintln!("{name}: {line}");
                 let [trunk, arm, hand] = felt.deeper;
                 let is_back = felt.back.iter().all(|&back| back <= ticks) && felt.hands_back <= turn;
-                let is_deep = trunk > 0.0005 || arm > 0.0015 || hand > 0.0065;
+                let is_deep = trunk > 0.0005 || arm > 0.0015 || hand > deep;
                 if felt.open > 0.0015 || is_deep || !is_back || !felt.is_home {
                     wrong.push(format!("{name}: {line}"));
                 }
@@ -887,8 +900,8 @@ fn hands_stay_on_whoever_is_hit() {
 
 /// Two who stand closer yet, as they embrace and while their hands still come to where they go, over 105 ticks of which 61 are
 /// over. Their answer has them deep in each other, so what the repair would do to it has to end with the push: nobody is a
-/// millimetre off as it does, where it was five. Before they hold, a hand comes open by far more than after, and an arm and a
-/// hand go in deeper.
+/// millimetre off as it does, and they'd be five if the repair didn't fade. Before they hold, a hand comes open by far more than
+/// after, and an arm and a hand go in deeper.
 #[test]
 fn a_recoil_ends_where_it_goes() {
     // For how long the hands come, how hard the hit is, and how far a hand may open and an arm and a hand go deeper.
@@ -900,7 +913,7 @@ fn a_recoil_ends_where_it_goes() {
         hits(&contacts, 0.26, weight, |line, felt| {
             eprintln!("{comes} ticks to come: {line}");
             let [trunk, arm_is, hand_is] = felt.deeper;
-            let is_deep = trunk > 0.001 || arm_is > arm || hand_is > hand;
+            let is_deep = trunk > 0.0005 || arm_is > arm || hand_is > hand;
             if felt.last > 0.001 || felt.open > open || is_deep || !felt.is_home {
                 wrong.push(format!("{comes} ticks to come: {line}"));
             }

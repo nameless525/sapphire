@@ -15,7 +15,7 @@
 //! **While a hold comes in or goes it's laid on by as much as the hold weighs.** At a part weight a contact may have two poses, and
 //! this would go from the one to the other in a tick. It's the contact that weighs most that counts: when a third one begins to
 //! take hold, the two who hold each other already go on as they were. Whoever has been torn out still counts until they're let go
-//! of, or whoever stays would be back in a wall in that tick.
+//! of, or whoever stays would be back in a wall in that tick. A hold that's fully in weighs exactly 1, which changes nothing.
 //!
 //! **Nothing but what's drawn knows of it:** neither the push's own next tick nor the next answer.
 
@@ -29,7 +29,8 @@ use crate::group::{Group, Lanes, Seat, Standing, Work, in_solve};
 use crate::leave::Pose;
 use crate::push::Answers;
 
-/// The most steps it takes, as many as an answer has for the work of one. Two or three are what it mostly takes.
+/// The most steps it takes: past eight the solver may work twice as much. Two or three are what it mostly takes, and one that
+/// isn't done by then is laid on as far as it came.
 const STEPS: u8 = 8;
 
 /// How far it may take anybody from where the push has them, in metres. With what ships it takes them up to 26 mm. Where two

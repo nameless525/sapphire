@@ -23,6 +23,8 @@
 //! **Steps don't tell what they're worth.** While somebody moves nearly every solve takes all eight, and a solver that stopped
 //! after seven would keep each bound on them. So it's also counted how many come to rest within them ([`Case::settled`]).
 //!
+//! **CI holds three systems' counts to each other** ([`Case::leave`]), as the bounds would let a difference pass.
+//!
 //! **What hangs on the last bits isn't pinned to one number,** or each such change would fail here. A solve may give up twice
 //! while a held ring comes, and a limb cross somebody once. How soon a ring is at rest is bounded by the two seconds that it has,
 //! and one or two of a case may miss that ([`Case::awake`]). For the rest no ring in [`Case::held`] missed anything in the 20
@@ -341,10 +343,14 @@ impl Case {
     fn play(&self, nudge: u32) -> usize {
         let rings = self.rings(nudge);
         let name = |from: usize| format!("{} from {from}", self.name);
+        let mut lines = String::new();
         for (from, did) in rings.iter().enumerate() {
             for ((phase, _), did) in PHASES.iter().zip(did) {
-                show(&name(from), phase, did);
+                lines += &show(&name(from), phase, did);
             }
+        }
+        if nudge == 0 {
+            self.leave(&lines);
         }
 
         let mut all = [Phase::default(); PHASES.len()];
@@ -440,6 +446,17 @@ impl Case {
         );
     }
 
+    /// Leaves what the rings did for CI, which holds three systems' to each other (`test-digests` in ci.yml). It's before anything
+    /// is looked at, so that a count past its bound is compared as well.
+    fn leave(&self, lines: &str) {
+        if let Some(dir) = std::env::var_os("SAPPHIRE_TEST_DIGEST_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("the digests' folder");
+            let file = format!("group-counts-{}", self.name.replace(' ', "-"));
+            std::fs::write(dir.join(file), lines).expect("the counts for other systems");
+        }
+    }
+
     /// Looks at one that holds, and says whether it's still solved once they stand.
     fn holds(&self, name: &str, did: &[Phase]) -> bool {
         let mut awake = false;
@@ -487,14 +504,19 @@ fn settled(did: &Did) -> u32 {
     did[..3].iter().map(|phase| phase.answers().settled).sum()
 }
 
-fn show(name: &str, phase: &str, did: &Phase) {
+/// Prints what a ring did in a phase, and gives what of it is the same on every system: whole numbers, and a gap in hundredths of
+/// a millimetre, all of answers that are worked out in scalars.
+///
+/// **A push isn't in it.** Its bodies are the physics crate's, whose bits are an architecture's own. No answer knows of it, but
+/// where a hand is drawn does. So the hands are left out of both phases that it can last into: it's over 73 ticks after the blow
+/// at the latest.
+fn show(name: &str, phase: &str, did: &Phase) -> String {
     let Phase { counts: c, met, others, widest, .. } = did;
     let a = did.answers();
     let [bad, look, walk] = [SolveFor::BadTry, SolveFor::Look, SolveFor::Walk].map(|by| c.solves(by).solves);
-    eprintln!(
+    let answers = format!(
         "{name}, {phase}: {} groups, {} members, {} holds; {} solves, {} near something, {} steps, {} settled, {} spent, {} held \
-         back, {} gave up, {} crossed, {} left out, {} um deep; {bad} bad, {look} looks, {walk} walks; {} pushed, {} um in a \
-         wall; {met} hands there, {others} not, {:.2} mm",
+         back, {} gave up, {} crossed, {} left out, {} um deep; {bad} bad, {look} looks, {walk} walks",
         c.groups,
         c.members,
         c.holds,
@@ -508,10 +530,14 @@ fn show(name: &str, phase: &str, did: &Phase) {
         a.crossing,
         a.most_left_out,
         a.deepest_um,
-        c.responses,
-        c.pushed_in_um,
-        widest * 1e3,
     );
+    let hands = format!("{met} hands there, {others} not, {:.2} mm", widest * 1e3);
+    eprintln!("{answers}; {} pushed, {} um in a wall; {hands}", c.responses, c.pushed_in_um);
+    if matches!(phase, "one is struck" | "they stop") {
+        format!("{answers}\n")
+    } else {
+        format!("{answers}; {hands}\n")
+    }
 }
 
 #[test]

@@ -22,12 +22,14 @@ const HOME: f32 = 2.5;
 /// Ticks from a blow for as long as somebody whose time stands still goes on: by then they're as far as it takes them.
 const RECOIL: u32 = 2;
 /// How near its pose every part has to be, and stay for a tick, for somebody's bodies to go.
-const HOME_AGAIN: Near = Near { metres: 0.005, radians: 3.0 * std::f32::consts::PI / 180.0 };
+pub(crate) const HOME_AGAIN: Near = Near { metres: 0.005, radians: 3.0 * std::f32::consts::PI / 180.0 };
 /// The same for a hand that holds somebody. It turns with what both arms are off, so it's the last to come home, and what's left
 /// of all the others would wait for it.
 const HOLDING: Near = Near { radians: 5.0 * std::f32::consts::PI / 180.0, ..HOME_AGAIN };
 /// And after so many ticks from the last blow they go wherever they are: a clip that swings twice a second is never near.
 const LONGEST: u32 = 60;
+/// From so many ticks after the last blow on all are on their way back, and nothing may keep an arm from it.
+const TURNED: u32 = 12;
 /// Over how many ticks what's left then fades.
 const FADE: u32 = 12;
 /// How far a part's place in the pose may go against the pelvis's in a tick, in metres, and how far it may turn, in radians a
@@ -176,6 +178,18 @@ impl Person {
 
     pub fn has_bodies(&self) -> bool {
         matches!(self.phase, Phase::Pushed { .. })
+    }
+
+    /// Whether they have bodies that are on their way back.
+    pub fn is_going_home(&self) -> bool {
+        matches!(self.phase, Phase::Pushed { since } if since > TURNED)
+    }
+
+    /// How far it is from a point of a part at `state` to where the pose has that point as this tick ends.
+    pub fn way_home(&self, place: usize, state: &PartState, point: Vec3) -> Vec3 {
+        let (to, own) =
+            (&self.to[place], quat_rotate(quat_conjugate(state.rotation), point - state.position));
+        to.position + quat_rotate(to.rotation, own) - point
     }
 
     /// Goes along with the pose to where it is as this tick ends. If that jumps, or the tick doesn't go on from the last one,

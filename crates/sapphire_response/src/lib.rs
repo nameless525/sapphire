@@ -30,7 +30,8 @@
 //! 2. *What the pose has in each other the bodies don't have.* An answer lets flesh give, and bodies as thick as the skin would
 //!    push each other out of an embrace. So the thicker of two people's capsules is thinner by what they overlap, and two parts
 //!    of one's own don't meet once they did. Neither changes back until everybody's home (`press`). Nor do they have what the
-//!    pose has in a wall (`walls`).
+//!    pose has in a wall (`walls`). From 12 ticks after a blow on an arm goes through whomever it would have to go through to
+//!    get home.
 //! 3. *Who holds whom* has a joint for it ([`Tie`]), where the pose has the hand and turned as it has it, give or take 10°. So
 //!    nothing tugs at what the pose has open. A hand doesn't meet what it's on, and one that grips an arm none of that arm, nor
 //!    does its forearm. The arms of two hands that hold each other do meet.
@@ -88,7 +89,7 @@ use sapphire_physics::dynamics::{
 
 use grip::Grips;
 pub use grip::{MAX_TIES, Tie};
-use person::Person;
+use person::{HOME_AGAIN, Person};
 use press::{Pairs, Skin};
 use rig::{PARTS, PELVIS};
 use walls::Walls;
@@ -299,6 +300,7 @@ impl Response {
         }
         self.gather(tick);
         self.grips.settle(tick.ties(), &self.people, self.states.as_flattened(), &mut self.apart);
+        self.let_home();
         self.make_room(tick.ground);
         let lost = if self.seat() { self.solve(tick).err() } else { Some(Lost::Refused) };
         self.end(tick, lost.is_none());
@@ -393,6 +395,21 @@ impl Response {
             self.new[place] = std::array::from_fn(|part| person.part(part).map(|_| states[part]));
             self.apart.forget(place);
         }
+    }
+
+    /// Lets arms through whomever a blow has put them on the wrong side of, once all are on their way back.
+    fn let_home(&mut self) {
+        self.skins.clear();
+        for (place, (person, states)) in self.people.iter().zip(&self.states).enumerate() {
+            let Some(person) = person.as_ref().filter(|person| person.is_going_home()) else { continue };
+            self.skins.extend(person.skins_at(place * PARTS, states));
+        }
+        let home = |part: usize, point| {
+            let (place, part) = (part / PARTS, part % PARTS);
+            let person = self.people[place].as_ref();
+            person.map_or(Vec3::ZERO, |person| person.way_home(part, &self.states[place][part], point))
+        };
+        press::let_home(&self.skins, HOME_AGAIN.metres, home, &mut self.apart);
     }
 
     /// Takes away what the pose has in each other as the tick ends, and in what stands around.

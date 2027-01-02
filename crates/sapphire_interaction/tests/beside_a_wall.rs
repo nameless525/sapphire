@@ -84,6 +84,8 @@ enum Told {
     /// Every sixth frame the wall is 40 cm thinner or thicker again behind its face, which stays, as a caller may cut a box to
     /// what's near. Its middle goes by 20 cm each time.
     Resized,
+    /// Twice a frame: how it is, and then with something far off besides.
+    Twice,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -311,8 +313,14 @@ fn run(case: Case) -> Seen {
                 at.translation.x += 0.2;
             }
             let there = wall_there.into_iter().chain(comes);
-            let there: Vec<_> = there.map(|one| Obstacle { at: moved.then(one.at), ..one }).collect();
+            let mut there: Vec<_> = there.map(|one| Obstacle { at: moved.then(one.at), ..one }).collect();
             if !there.is_empty() {
+                group.stand_among(&there);
+            }
+            if told == Told::Twice {
+                let at = Frame { translation: Vec3::X * 20.0, rotation: Quat::IDENTITY };
+                let far = Obstacle { shape: Solid::Capsule { half: 1.0, radius: 0.1 }, at, key: 7 };
+                there.push(far);
                 group.stand_among(&there);
             }
             group.solve(&mut work);
@@ -437,15 +445,18 @@ fn a_wall_told_in_another_size_hasnt_moved() {
 }
 
 /// A wall holds still the hand that a clip waves toward it. The clip goes by 30 to 45 mm a tick meanwhile, so the hand is as far
-/// from it, but it hasn't jumped, and isn't to be dragged along.
+/// from it, but it hasn't jumped, and isn't to be dragged along. In the last two it does move, and goes no faster than it may:
+/// 27 and 31 mm a tick where its clip's own way allows it nothing, and 35 and 33 where only the way that's seen counts.
 #[test]
-fn a_hand_waved_at_the_wall_lies_still() {
+fn a_hand_waved_at_the_wall_lies_still_or_goes_no_faster_than_it_may() {
     for (pair, wall, rate, most) in [
         (1, 0.25, 60.0, 6.0),
         (1, 0.30, 60.0, 12.0),
         (2, 0.25, 60.0, 4.0),
         (1, 0.25, 30.0, 6.0),
         (1, 0.25, 144.0, 6.0),
+        (0, 0.30, 60.0, 24.0),
+        (0, 0.40, 60.0, 28.5),
     ] {
         let case = Case { waves: 0.9, rate, ..shake(pair, wall, 0.0) };
         let Seen { went, in_wall, open, lost, .. } = run(case);
@@ -457,15 +468,18 @@ fn a_hand_waved_at_the_wall_lies_still() {
     }
 }
 
-/// A heavy box pushes the arm aside. Were the arm held back against it, the chest would give way, by 46 to 83 mm.
+/// A heavy box pushes the arm aside. Were the arm held back against it, the chest would give way, by 46 to 83 mm. Nor is it
+/// forgotten that the box moved as the group is told of something else before it solves.
 #[test]
 fn what_comes_at_an_arm_moves_the_arm() {
     for push in [10.0, 20.0, 30.0] {
-        let case = Case { push, ..shake(0, None, 0.0) };
-        let Seen { chest, open, lost, .. } = run(case);
-        eprintln!("{case:?}: the chest {chest:.1} mm off, {open:.2} mm open");
-        assert!(chest < 40.0, "{case:?}: a chest was {chest} mm off its clip");
-        assert_eq!(lost, 0, "{case:?}: they let go");
+        for told in [Told::Plainly, Told::Twice] {
+            let case = Case { push, told, ..shake(0, None, 0.0) };
+            let Seen { chest, open, lost, .. } = run(case);
+            eprintln!("{case:?}: the chest {chest:.1} mm off, {open:.2} mm open");
+            assert!(chest < 40.0, "{case:?}: a chest was {chest} mm off its clip");
+            assert_eq!(lost, 0, "{case:?}: they let go");
+        }
     }
 }
 

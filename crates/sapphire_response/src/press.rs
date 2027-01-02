@@ -42,6 +42,9 @@ pub(crate) const LEAST_RADIUS: f32 = 0.01;
 /// Two bodies that are nearer than this touch, in metres: the figure's solver leaves them some of it.
 const TOUCH: f32 = 0.002;
 
+/// An arm that has farther to go than this is caught on what it touches even if it doesn't have to go through it, in metres.
+const FAR: f32 = 0.05;
+
 /// Pairs of a figure's parts.
 #[derive(Clone, Debug)]
 pub(crate) struct Pairs {
@@ -182,8 +185,10 @@ pub(crate) fn find(skins: &mut [Skin], apart: &mut Pairs) {
 }
 
 /// Lets arms through what keeps them from home. `skins` are where the bodies are, and `home` is how far a part has to go from
-/// there, by its place in the figure and a point of it. Two that touch don't meet any more if the one has over `most` to go
-/// through the other.
+/// there, by its place in the figure and a point of it. Two that touch don't meet any more, until all bodies go, if the one has
+/// over `most` to go through the other. Nor do they if it's over [`FAR`] from home and that lies along the other: a forearm hung
+/// so for 15 ticks beside a wall. But what pushes an arm toward home by over `most` stays there: without the chest that did so a
+/// hand sank 92 mm into it.
 pub(crate) fn let_home(skins: &[Skin], most: f32, home: impl Fn(usize, Vec3) -> Vec3, apart: &mut Pairs) {
     for (b, other) in skins.iter().enumerate() {
         for one in &skins[..b] {
@@ -203,7 +208,8 @@ pub(crate) fn let_home(skins: &[Skin], most: f32, home: impl Fn(usize, Vec3) -> 
             let on = |skin: &Skin, share: f64| skin.capsule.a.lerp(skin.capsule.b, share).as_vec3();
             let (here, there) = (on(one, shares[0]), on(other, shares[1]));
             let go = home(parts[0], here) - home(parts[1], there);
-            if go.dot((there - here).normalize_or_zero()) > most {
+            let through = go.dot((there - here).normalize_or_zero());
+            if through > most || through > -most && go.length_squared() > FAR * FAR {
                 apart.insert(parts[0], parts[1]);
             }
         }
@@ -291,6 +297,10 @@ mod tests {
             assert!(goes(on, 0.08, 0.0, Vec3::NEG_X * 0.02));
             assert!(!goes(on, 0.08, 0.0, Vec3::NEG_X * 0.004), "that's home");
             assert!(!goes(on, 0.08, 0.0, Vec3::X * 0.02) && !goes(on, 0.08, 0.0, Vec3::Z * 0.02));
+            // From far off it goes along the other too, but not if the other pushes it home.
+            assert!(!goes(on, 0.08, 0.0, Vec3::Z * 0.049) && goes(on, 0.08, 0.0, Vec3::Z * 0.06));
+            assert!(goes(on, 0.08, 0.0, Vec3::new(0.004, 0.0, 0.06)));
+            assert!(!goes(on, 0.08, 0.0, Vec3::new(0.006, 0.0, 0.06)));
             assert!(!goes(on, 0.09, 0.0, Vec3::NEG_X * 0.02), "they don't touch");
             // Where flesh gives the bodies are thinner than the skin.
             assert!(!goes(on, 0.08, 0.01, Vec3::NEG_X * 0.02) && goes(on, 0.07, 0.01, Vec3::NEG_X * 0.02));

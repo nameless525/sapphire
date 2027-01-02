@@ -65,7 +65,8 @@ impl<T> Clone for SettingsFile<T> {
 struct Unread {
     /// Another version's file, which the settings start from while they have none of their own.
     theirs: Option<PathBuf>,
-    /// The fields that ever differed from the defaults, those put back since too: the player chose that.
+    /// What ever differed from the defaults, by [`salvage::note_changes`], and what's been put back since too: the
+    /// player chose that.
     changed: BTreeSet<String>,
     /// What the changes go over, as a document of this version, once a write with it has reached the disk.
     found: Option<String>,
@@ -182,16 +183,14 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     }
 
     /// Serializes `value` into plain bytes, for [`write`](Self::write) to put on disk later and
-    /// elsewhere. After a file that couldn't be read, this is also what notes the changed fields, whether the
-    /// snapshot is ever written or not.
+    /// elsewhere. After a file that couldn't be read, this is also what notes the changes, whether the snapshot
+    /// is ever written or not.
     pub fn snapshot(&self, value: &T) -> Result<Snapshot<Self>, DocumentError> {
         let text = to_ron(value)?;
         let mut changed = BTreeSet::new();
         if let Some(unread) = &mut *self.unread() {
             let defaults = to_ron(&T::default())?;
-            let defaults = salvage::data_entries(&defaults);
-            let chosen = salvage::data_entries(&text).into_iter().filter(|entry| !defaults.contains(entry));
-            unread.changed.extend(chosen.map(|entry| entry.name.to_owned()));
+            salvage::note_changes(&defaults, &text, &mut unread.changed);
             changed.clone_from(&unread.changed);
         }
         Ok(Snapshot { changed, ..Snapshot::new(text.into_bytes()) })
@@ -201,12 +200,15 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     /// stall for as long as the storage does: see the crate docs.
     ///
     /// After a [`load`](Self::load) that couldn't read the file, the snapshot's value started from the
-    /// defaults. So the first write looks again, and only the fields that were changed since, each whole, go
-    /// over what's there:
+    /// defaults. So the first write looks again, and only what was changed since goes over what's there: a field,
+    /// or in a group or a list of structs only the rows that were. A group's rows are its fields, and a list's are
+    /// its structs, each by what its first field holds, as a remapped binding goes by its name. What was set and
+    /// put back counts as changed. A choice that changes nothing can't be told from none, such as a reset of the
+    /// bindings in a launch that hasn't remapped any: what the file holds stays.
     ///
     /// | The file now | What's written |
     /// |---|---|
-    /// | Can be read | Its fields, with the changed ones over them |
+    /// | Can be read | What it holds, with the changes over it |
     /// | Is damaged | The same, once it's repaired as a load would |
     /// | Still can't be read | The snapshot, once the file is renamed to `<name>.ron.bad.<n>`. If it can't be, as on Windows while another program has it open, the write fails and the file stays. The next write tries again |
     /// | Is gone | The snapshot |
@@ -340,16 +342,14 @@ fn read_whole<T: Versioned + DeserializeOwned + TypePath + Default>(
     Err(Damaged { text: String::from_utf8_lossy(&bytes).into_owned(), error })
 }
 
-/// The document `found`, with the fields that `snapshot`'s launch has changed as `snapshot` has them.
+/// The document `found`, with what `snapshot`'s launch has changed as `snapshot` has it.
 fn lay_over<T: Versioned + Serialize + DeserializeOwned + TypePath>(
     found: &str,
     snapshot: &Snapshot<SettingsFile<T>>,
 ) -> io::Result<String> {
     let ours = std::str::from_utf8(&snapshot.bytes).map_err(io::Error::other)?;
-    let changed = |entry: &Entry<'_>| snapshot.changed.contains(entry.name);
-    let mut entries = salvage::data_entries(found);
-    entries.retain(|entry| !changed(entry));
-    entries.extend(salvage::data_entries(ours).into_iter().filter(changed));
+    let laid = salvage::lay_over(found, ours, &snapshot.changed);
+    let entries: Vec<_> = laid.iter().map(|(name, value)| Entry { name, value }).collect();
     from_ron::<T>(&document::<T>(&entries)).and_then(|value| to_ron(&value)).map_err(io::Error::other)
 }
 

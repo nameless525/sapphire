@@ -466,9 +466,104 @@ fn a_file_read_at_the_second_look_loses_only_what_the_launch_changed() {
     fs::remove_file(file.path()).expect("gone meanwhile");
     chosen.keys.jump = "X".to_owned();
     keep(&file, &chosen).expect("written");
-    // A field goes over whole, so the other key is the default too.
-    assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, keys: chosen.keys, ..played() });
+    // The other key stays the player's.
+    let keys = Keys { jump: "X".to_owned(), ..played().keys };
+    assert_eq!(self::file(&dir).load().value, Options { volume: 0.5, keys, ..played() });
     assert_eq!(dir.listing(), ["settings.lock", "settings.ron"]);
+}
+
+/// The game's rows, by its names: a group's and the remapped bindings' each go over alone, one that the launch set and
+/// took back included, which is what a reset does. What the launch never touched stays the player's.
+#[test]
+fn only_the_changed_rows_of_a_group_or_a_list_go_over() {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+    enum Hold {
+        #[default]
+        Hold,
+        Toggle,
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    enum Source {
+        Key(u16),
+        Pad(String),
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct Remapped {
+        binding: String,
+        source: Source,
+    }
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Subtitles {
+        shown: bool,
+        size: u8,
+        background: u8,
+        speakers: bool,
+    }
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Holds {
+        light: Hold,
+        heavy: Hold,
+        dodge: Hold,
+    }
+    #[derive(Clone, Debug, Default, PartialEq, TypePath, Serialize, Deserialize)]
+    #[type_path = "sapphire::save_test"]
+    struct Player {
+        subtitles: Subtitles,
+        holds: Holds,
+        remapped: Vec<Remapped>,
+    }
+    impl Versioned for Player {
+        const VERSION: u32 = 1;
+    }
+    let key = |binding: &str, key| Remapped { binding: binding.to_owned(), source: Source::Key(key) };
+    let pad = |binding: &str, button: &str| Remapped {
+        binding: binding.to_owned(),
+        source: Source::Pad(button.to_owned()),
+    };
+    // A name can hold whatever a document's own marks are.
+    let odd = key("odd/\"name\", (x: 1", 9);
+
+    let dir = TestDir::new("unread_rows");
+    let theirs = Player {
+        subtitles: Subtitles { shown: true, size: 2, background: 1, speakers: true },
+        holds: Holds { light: Hold::Hold, heavy: Hold::Toggle, dodge: Hold::Toggle },
+        remapped: vec![
+            key("jump.keyboard", 1),
+            pad("light.gamepad", "North"),
+            key("dodge.keyboard", 2),
+            odd.clone(),
+        ],
+    };
+    let file = SettingsFile::<Player>::new(dir.path(), "settings", durable_replace);
+    hold(file.path());
+    let mut chosen = file.load().value;
+    let_go(file.path(), Some(&to_ron(&theirs).expect("written out")));
+    let keep = |chosen: &Player| file.write(&file.snapshot(chosen).expect("snapshot")).expect("written");
+    let kept = || SettingsFile::<Player>::new(dir.path(), "settings", durable_replace).load().value;
+
+    chosen.subtitles.size = 1;
+    chosen.holds.light = Hold::Toggle;
+    chosen.remapped = vec![pad("light.gamepad", "West"), key("skill.keyboard", 3)];
+    keep(&chosen);
+    let mut expected = theirs;
+    expected.subtitles.size = 1;
+    expected.holds.light = Hold::Toggle;
+    expected.remapped = vec![
+        key("jump.keyboard", 1),
+        key("dodge.keyboard", 2),
+        odd,
+        pad("light.gamepad", "West"),
+        key("skill.keyboard", 3),
+    ];
+    assert_eq!(kept(), expected);
+
+    // The pad's bindings go back to the game's, and the size to what it was.
+    chosen.remapped.retain(|remapped| !remapped.binding.ends_with(".gamepad"));
+    chosen.subtitles.size = 0;
+    keep(&chosen);
+    expected.remapped.retain(|remapped| !remapped.binding.ends_with(".gamepad"));
+    expected.subtitles.size = 0;
+    assert_eq!(kept(), expected);
 }
 
 /// A file from an older version is upgraded before the changes go over it.

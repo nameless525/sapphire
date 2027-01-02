@@ -91,7 +91,7 @@ type Replace = Arc<dyn Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync>;
 /// ```
 pub struct Snapshot<S> {
     bytes: Vec<u8>,
-    /// After settings that couldn't be read, the fields changed by then: what a write lays over the file's.
+    /// After settings that couldn't be read, what was changed by then, which a write lays over the file's.
     changed: BTreeSet<String>,
     of: PhantomData<fn() -> S>,
 }

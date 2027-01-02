@@ -275,7 +275,9 @@ fn a_full_list_of_obstacles_costs_little_till_somebody_is_pressed() {
 /// and one is anything from 20 thousand operations to over a million.
 ///
 /// These are drawn, and a search finds dearer ones: with whole frames asked for in every row, and then changed little by
-/// little for the worse, 73 million, 39 and 18. All that was with arms that gave no more than their pose weights say.
+/// little for the worse, 73 million, 39 and 18. All that was with arms that gave no more than their pose weights say, and with
+/// nothing round them. With 16 obstacles 15 cm from a heap's middle, the dearest of a few dozen took 28 million in [`Room::SIX`] and 17
+/// in [`Room::FOUR`].
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;

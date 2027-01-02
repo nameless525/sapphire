@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use sapphire_body::{Blow, Body, Frame, Offset, SegmentId};
+use sapphire_body::{AnchorId, Blow, Body, Frame, Offset, SegmentId};
 use sapphire_contact::{
     ContactEnd, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS, Draft, GroupClock,
     GroupKey, GroupTick, MemberKey, Row,
@@ -305,6 +305,25 @@ pub struct Whereabouts<'a> {
     /// Their root, which their soles are level with.
     pub stands: Vec3,
     pub body: &'a Body,
+    pose: &'a Pose,
+}
+
+impl Whereabouts<'_> {
+    /// How high the top of their head is when they sit up: as far over their pelvis as it's from there in the pose they gave. So
+    /// it's the same for whoever bends over or lies down.
+    #[must_use]
+    pub fn sits_up_to(&self) -> f32 {
+        let crown = AnchorId::named("crown").and_then(|crown| self.body.anchor(crown));
+        let from_pelvis = crown.map_or(Vec3::ZERO, |crown| {
+            let (mut point, mut segment) = (crown.point.into(), crown.segment);
+            while let Some(parent) = segment.parent() {
+                point = self.pose[segment.index()].point(point);
+                segment = parent;
+            }
+            point
+        });
+        self.pelvis.y + from_pelvis.length()
+    }
 }
 
 /// Whether a solve could read it if it were near.
@@ -984,7 +1003,7 @@ impl Group {
             let Clip { root, pose, .. } = &seat.given_clip;
             let pelvis = root.then(pose[0]).translation;
             let can_tell = pelvis.is_finite() && root.translation.is_finite();
-            can_tell.then_some(Whereabouts { pelvis, stands: root.translation, body: &seat.body })
+            can_tell.then_some(Whereabouts { pelvis, stands: root.translation, body: &seat.body, pose })
         })
     }
 

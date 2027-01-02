@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use sapphire_body::{Frame, Offset};
+use sapphire_body::{Blow, Frame, Offset};
 use sapphire_interaction::{
     Caps, Group, GroupCounts, GroupEvent, GroupSize, Groups, Hold, HoldContact, HoldEvent, HoldKey, HoldNews,
     Kept, NoHold, Obstacle, Solid, What, Who, Work,
@@ -159,4 +159,38 @@ fn what_cant_be_read_leaves_nobody_without_a_pose() {
     stage.frame(TICK);
     stage.until("at rest", |stage| stage.is_at_rest());
     assert!(deep(&stage, -0.04) < 0.010);
+}
+
+/// A fight begun over is the same fight: the next group at the same wall takes the same blow to the bit, whatever the one
+/// before was in the middle of. That one was too deep in the wall for its bodies to have it, and the next ones went 3 cm into it.
+#[test]
+fn a_wall_is_there_again_after_a_restart() {
+    for face in [-0.10, -0.04, 0.0, 0.04] {
+        let blow = Blow { velocity: Vec3::NEG_Z * 5.0, spin: Vec3::ZERO };
+        let handshake_at_it = |stage: &mut Stage, first: usize, frames: usize| {
+            let hold = stage.hold(&[handshake()]);
+            stage.until_held(hold);
+            (0..first + frames).fold((f32::MIN, Vec::new()), |(most, mut drawn), frame| {
+                stage.tell(&[wall(face)]);
+                if frame == first {
+                    assert!(stage.groups.strike(who(0), blow));
+                }
+                stage.frame(TICK);
+                drawn.push([0, 1].map(|who| stage.actors[who].drawn));
+                (most.max(if frame < first { f32::MIN } else { deep(stage, face) }), drawn)
+            })
+        };
+        let places = [(0.0, 0.0, 0.0), (0.0, 0.75, PI)];
+        let (new, new_drawn) = handshake_at_it(&mut Stage::new(&places), 60, 90);
+        let mut stage = Stage::new(&places);
+        // The wall comes up in the frame of the blow, and the fight is over two frames later.
+        handshake_at_it(&mut stage, 0, 2);
+        stage.groups.restart(8);
+        stage.news.clear();
+        let (again, again_drawn) = handshake_at_it(&mut stage, 60, 90);
+        assert!(
+            again_drawn == new_drawn,
+            "face at {face}: {new} m in it at first, and {again} m after a restart"
+        );
+    }
 }

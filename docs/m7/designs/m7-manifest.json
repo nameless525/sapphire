@@ -61459,7 +61459,7 @@
     },
     "G9": {
       "scope": "Targets and real-time gates",
-      "checks": "Build and test macOS ARM64, Windows and Linux x86-64 including Deck, iOS and Android ARM64 plus the iOS simulator capability check (`!caps.multi_draw_indirect`). Require physical mobile evidence and zero extra physics OS threads. Use the [CPU ledger](m7-capacity.md#simulation-and-world-physics), qualifying R1–R19 where admitted. R20 exercises refusal of 96 T1 requests on a two-lane Deck capped at 64, before mutation. Enforce strict tick maxima `<1,000 µs` DL/DA and `<1,500 µs` ML, comfort `≤850/1,275 µs` respectively, plus each nested limit. Measure Apocalypse tails, correction, restore and recovery independently. From fresh OS launch through first correctly presented controllable world frame, enforce [R1 p95 limits](m7-capacity.md#launch-qualification) separately for immediate prepared Continue and empty-slot New Game at 10k and 100k years. Include loader work, reads, verification, retries and prewarm. Require full R2 and R3 traces per branch, including invalid cache recovery. Where R2 passthrough is unavailable, record why and qualify the validated portable fallback. Cold estimates impose no launch time limit. Time first-run notice, two-wipe replacement of an existing save and staged updates separately. Trace every present and loading hitch. Require independent [whole-frame bounds](m7-capacity.md#gpu-intervals) and evidence for every applicable pass ceiling. Enumerate [actual PSOs](m7-capacity.md#render-pipeline-and-pso-budget) under `100/90/70/45`, seal both waves before gameplay, with zero runtime compiles and zero compilation hitches. Measure the pacer, native scanout and QFT separately. Verify ML `6 MiB` staging plus `2.5 MiB` owners under pressure."
+      "checks": "Build and test macOS ARM64, Windows and Linux x86-64 including Deck (`M7-A` does without one), iOS and Android ARM64 plus the iOS simulator capability check (`!caps.multi_draw_indirect`). Require physical mobile evidence and zero extra physics OS threads. Use the [CPU ledger](m7-capacity.md#simulation-and-world-physics), qualifying R1–R19 where admitted. R20 exercises refusal of 96 T1 requests on a two-lane Deck capped at 64, before mutation. Enforce strict tick maxima `<1,000 µs` DL/DA and `<1,500 µs` ML, comfort `≤850/1,275 µs` respectively, plus each nested limit. Measure Apocalypse tails, correction, restore and recovery independently. The launch is judged from `M7-L` on, when [`ED3`](m7-plan.md#pkg-ed3)'s format is in. From fresh OS launch through first correctly presented controllable world frame, enforce [R1 p95 limits](m7-capacity.md#launch-qualification) separately for immediate prepared Continue and empty-slot New Game at 10k and 100k years. Include loader work, reads, verification, retries and prewarm. Require full R2 and R3 traces per branch, including invalid cache recovery. Where R2 passthrough is unavailable, record why and qualify the validated portable fallback. Cold estimates impose no launch time limit. Time first-run notice, two-wipe replacement of an existing save and staged updates separately. Trace every present and loading hitch. Require independent [whole-frame bounds](m7-capacity.md#gpu-intervals) and evidence for every applicable pass ceiling. Enumerate [actual PSOs](m7-capacity.md#render-pipeline-and-pso-budget) under `100/90/70/45`, seal both waves before gameplay, with zero runtime compiles and zero compilation hitches. Measure the pacer, native scanout and QFT separately. Verify ML `6 MiB` staging plus `2.5 MiB` owners under pressure."
     },
     "G10": {
       "scope": "Release and tool binaries",
@@ -61483,7 +61483,7 @@
         "S11"
       ],
       "focus": "All contacts simultaneously on six generated desktop figures (four on phones) under `I4`'s one solve for every row (`I4`'s time isn't measured yet and [waits](#timed-later) at `M7-A`; `≤320 µs` DL total with current decoder, compare `96.30–100.52 µs` 4L projection after AK8 including joins), adding mesh/procedural edges at `M7-B`; expose worst pin and frame on singular/dense rigs.",
-      "manual": "Artist review of authored proportions and response.",
+      "manual": "Artist review of authored proportions and response, [from `M7-B1`](#a-people).",
       "checkpoints": {
         "A": [
           "S1",
@@ -61528,7 +61528,7 @@
         "S11"
       ],
       "focus": "A timeline says who holds whom. It plays and ends without code of the game's for that one scene. At `M7-B` it goes on to the next, and a stale key, somebody who is in another scene already and a cast that lacks a role are refused.",
-      "manual": "Studio authoring ergonomics with real animators.",
+      "manual": "Studio authoring ergonomics with real animators, [from `M7-B1`](#a-people).",
       "checkpoints": {
         "A": [
           "S1",
@@ -61563,7 +61563,7 @@
         "S12"
       ],
       "focus": "Sweep chains against rotating partners and props; extend to B1 lattice and B2 desktop mesh. Preserve the skinned mobile path.",
-      "manual": "Long multi-layered character hairstyles under real gameplay motion.",
+      "manual": "Long multi-layered character hairstyles under real gameplay motion, [from `M7-B1`](#a-people).",
       "checkpoints": {
         "A": [
           "S12"
@@ -61601,7 +61601,7 @@
         "G10"
       ],
       "focus": "On every change run applicable invariants, compatibility fixtures and the five blocking gates, including the [D0 and ED12–ED14 bootstrap](m7-capacity.md#evidence-and-shedding) absence and failure controls before dependent components land. Record dependency impact, repeat invalidated tests and bind every receipt to the build. Reconcile actual license, binary, native and HAL inventories under G10. A passing PR subset leaves required target runs open.",
-      "manual": "Independent platform review of stripped artifacts, power, recovery and physical iOS and Android runs.",
+      "manual": "Independent platform review of stripped artifacts, power, recovery and physical iOS and Android runs, [first by Exit 11](#a-people).",
       "checkpoints": {
         "A": [],
         "B1": [],
@@ -62130,7 +62130,7 @@
         "S47"
       ],
       "focus": "At final include the release-candidate S47 ten-year rerun (64-shard `SREPLAY v6.1` `flags bit 1 = SPARSE_RLE_CHAIN`, `~210 MB` all-neutral minimum at the 1 min cadence, `43.8 d → 16.4 h` only under the [long-horizon conditions](#long-horizon-verification)) alongside S39. Attach `M7-A` playable sign-off, harden on device, and repeat on final build across canonical memory, PSO, GPU, and BW caps ([m7-capacity.md](m7-capacity.md#gpu-and-bandwidth-budgets), [m7-capacity.md](m7-capacity.md#mobile-low-unified-crossing)): TLSF (`<8%` frag and peak-to-live overhead), `34(42)/44(54) MiB` mega-buffer, `J4` (`12.0/8.0 MiB`), single-pass TBDR, M7 Pools `34.1875 MiB`, `768.0 KiB` Audio SPSC, `6 MiB` staging + `2.5 MiB` owners, honest WebGPU Core Uber-PSO shipping target `45 (51 ext) / 41 / 35 / 30` (ML `4×∪1×` union `36 <= 45` [`+9` spare], strictly `1` ML/MH compute `L6_SKINNING`; reconciled baseline `89 (92 ext) / 82 / 65 / 49`; `0.00 ms` hitches), [S39 launch qualification](m7-capacity.md#launch-qualification) (warm p95 and cold evidence per branch), fused GPU `p95` (`2.702–5.107 ms` std, `3.497–5.557 ms` worst; `3.994 ms` Split RC / `4.4084 ms` `DH`-Ultra), Peak BW `259.5/159.5/81.7 MB/fr` `DH`/`DL`/`MH` [E] (`270.386/165.623/85.195 MB/fr` with return traffic; all three stay open until captures count external traffic), complete-device `ML` `49,837,144 B` on a portal refresh frame, and `ML` crossing Scen A `1,082.509..1,192.463` / Scen B `1,069.441..1,179.395 MiB` (`≤1,392.3 MiB`).",
-      "manual": "Multi-hour human playtests across physical Snapdragon (Adreno) and Dimensity/Exynos (Mali) phone hardware.",
+      "manual": "Multi-hour human playtests across physical Snapdragon (Adreno) and Dimensity/Exynos (Mali) phone hardware, [from `M7-L`](#a-people).",
       "checkpoints": {
         "A": [
           "S39"

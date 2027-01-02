@@ -429,6 +429,9 @@ private:
             return false;
         if (max(here.height, there.height) < -cClear)
             return false; // it touches what stands on the ground
+        // A part that reaches well over the touch stands on it, as a table's top does on its leg.
+        if (here.on == there.on && max(here.height, there.height) > cOver)
+            return false;
         bool seam = here.on != there.on || (touched != nullptr && here.on != touched->GetValue());
         bool level = seam && std::abs(here.height - there.height) <= cStep && here.normal.Dot(there.normal) >= cSameFace;
         if (!level || out.Dot(here.normal) >= cOnFace || out.Dot(there.normal) >= cOnFace)
@@ -443,6 +446,7 @@ private:
     static constexpr float cReach = 0.04f; // m over it and under it
     static constexpr float cStep = 0.02f; // m. A lower lip is slid over: at 6 m/s one of 1 cm would throw a crate 23 cm up
     static constexpr float cClear = 0.005f;
+    static constexpr float cOver = 0.01f;
     static constexpr float cDeep = 0.05f; // a body that's further in needs all that holds it
     static constexpr float cUpright = 0.02f; // about a degree
     static constexpr float cSameFace = 0.998135f; // 3.5 degrees, under twice cOnFace's

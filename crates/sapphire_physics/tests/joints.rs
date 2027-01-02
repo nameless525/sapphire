@@ -5,7 +5,9 @@ mod common;
 
 use common::{DT, Rng};
 use glam::Vec3;
-use sapphire_math::det::{quat_from_rotation_x, quat_from_rotation_z, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::det::{
+    quat_from_rotation_x, quat_from_rotation_y, quat_from_rotation_z, quat_mul, quat_normalize, quat_rotate,
+};
 use sapphire_physics::{
     ColliderId, CollisionGroups, Group, PhysicsWorld, Pose, RigidBody, RigidDesc, RigidId, RigidLimits,
     RigidPart, RigidParts, Shape, StaticCollider, StaticShape,
@@ -298,5 +300,45 @@ fn a_sill_on_a_joint_stops_a_crate() {
     for order in [[0, 1], [1, 0]] {
         let (stopped, _) = slides(&[&four()[..], &[sill]].concat(), 0.0, 2.0, 0.02, order);
         assert!(stopped < -0.15, "{stopped}");
+    }
+}
+
+/// A leg isn't let go of for the thin top over it.
+#[test]
+fn a_leg_under_a_thin_top_meets_a_wall() {
+    let legs = [(-0.5, -0.25), (0.5, -0.25), (-0.5, 0.25), (0.5, 0.25)]
+        .map(|(x, z)| (Vec3::new(0.025, 0.225, 0.025), Vec3::new(x, 0.225, z)));
+    for thick in [0.01_f32, 0.02, 0.03] {
+        for gap in [0.002_f32, 0.006, 0.02] {
+            for speed in [0.5_f32, 1.5, 3.0] {
+                for turn in [0.0_f32, 0.05, 0.3] {
+                    let top = (Vec3::new(0.7, thick / 2.0, 0.4), Vec3::Y * (0.45 + thick / 2.0));
+                    // The top goes over it, and the legs don't.
+                    let wall =
+                        (Vec3::new(0.2, (0.45 - gap) / 2.0, 2.0), Vec3::new(1.2, (0.45 - gap) / 2.0, 0.0));
+                    let mut world = board(Made::Statics, &[wall]);
+                    let table = parts(&[&[top], &legs[..]].concat());
+                    let pose = Pose::new(Vec3::Y * 0.001, quat_from_rotation_y(turn));
+                    world.add_rigid(THING, &RigidDesc { friction: 0.1, ..prop(table, pose, 20.0) }).unwrap();
+                    for step in 0..90 {
+                        if step < 60 {
+                            let middle = thing(&world).middle().as_vec3();
+                            let way = if step == 0 { speed } else { 0.1 };
+                            world.push_rigid(THING, Vec3::X * 20.0 * way, middle).unwrap();
+                        }
+                        world.step(DT).unwrap();
+                    }
+                    let at = thing(&world).state;
+                    for (half, leg) in legs {
+                        let place = at.position.as_vec3() + quat_rotate(at.rotation, leg);
+                        let deep = deep_in(half, &Pose::new(place, at.rotation), wall);
+                        assert!(
+                            deep < 0.01,
+                            "{thick} m thick, {gap} m over the wall, {speed} m/s, {turn}: {deep} m in"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

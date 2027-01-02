@@ -11,8 +11,8 @@ pub(crate) const HARDLY: f32 = 1.0 / 16.0;
 /// Where a member's segments were as the solve began.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Began<R> {
-    at: [Vector<R>; SEGMENTS],
-    axes: [Axes<R>; SEGMENTS],
+    pub at: [Vector<R>; SEGMENTS],
+    pub axes: [Axes<R>; SEGMENTS],
 }
 
 impl<R: Real> Began<R> {
@@ -85,7 +85,7 @@ impl<R: Real> Began<R> {
     }
 
     /// The turn of segment `s` since it began, as its sine about its axis.
-    fn turned(&self, figure: &Figure<R>, s: usize) -> Vector<R> {
+    pub fn turned(&self, figure: &Figure<R>, s: usize) -> Vector<R> {
         let (then, now) = (&self.axes[s], &figure.axes[s]);
         let turns = (0..3).map(|k| then.0[k].cross(now.0[k]));
         turns.fold(Vector::default(), |sum, turn| sum + turn).times(R::of(0.5))

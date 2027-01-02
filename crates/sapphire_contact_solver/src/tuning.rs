@@ -208,4 +208,30 @@ pub(crate) const OFF_SQUARE: f32 = 0.05;
 /// sixtieth of a millimetre left, and cases settle as they do at the origin. At 1 km 14 of 24 do, at 10 one.
 pub(crate) const FARTHEST: f32 = 256.0;
 
+/// From how far a solve takes a free arm that lies against an obstacle on, it's a jump, as a share of its pace: 15 mm a tick.
+/// Half as far would make for fewer jumps, and slow arms down that go round at their own pace and that nobody would call a
+/// jump (`swing`). Of some 100 quiet handshakes beside a wall it moves 2, by up to 2.8 mm for a tick, and with the limit at
+/// [`ARM_ROUND`] at once it was 6, by up to 8.7 mm.
+pub(crate) const ARM_JUMPS: f32 = 0.3;
+/// Where the pull on an arm that jumps begins, as a share of its pace, and how firm it is, as a share of what its joints' own
+/// weights are. They settle from a third past it on, at 10 to 15 mm a tick.
+///
+/// Three pairs of shipped bodies in a handshake, 0.25 to 0.40 m from a wall, at 30, 60 and 144 frames a second. A jump is a
+/// run of ticks in which a free hand goes over 15 mm beyond its clip, and these had the pull begin at once:
+///
+/// | Begins at, firmness | Jumps, arms swinging by up to 9° | By 17° and 26° |
+/// |---|---|---|
+/// | none | 40 | 111 |
+/// | 0.3, 30 | 25 | 104 |
+/// | 0.2, 30 | 2 | 53 |
+/// | 0.2, 60 | 2 | 38 |
+/// | 0.15, 30 | 2 | 33 |
+/// | **0.15, 60** | 0 | 23 |
+/// | 0.15, 120 | 0 | 16 |
+/// | 0.1, 60 | 0 | 20 |
+///
+/// The last two have hands come farther out of each other. From [`ARM_JUMPS`] on it's 1 and 27.
+pub(crate) const ARM_ROUND: f32 = 0.15;
+pub(crate) const ARM_FIRM: f32 = 60.0;
+
 const DEGREE: f32 = std::f32::consts::PI / 180.0;

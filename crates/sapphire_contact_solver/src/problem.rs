@@ -130,6 +130,9 @@ pub struct Member<'a> {
     /// less. Whoever may go farther does, so a hand can be left to follow at once where a blow throws what it holds. Where
     /// that would open a hand that holds, what closes it comes before the rest of the step. It can still come open where
     /// somebody is hemmed in and finds no way out.
+    ///
+    /// An arm that holds nobody, lies against an obstacle and would go over three tenths of this goes slower, unless it has
+    /// no [`Self::start`]: at two to three tenths (`swing`).
     pub pace: Option<f32>,
 }
 

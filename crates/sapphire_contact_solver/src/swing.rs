@@ -109,14 +109,21 @@ impl<R: Real> Swings<R> {
         figure: &Figure<R>,
         drawn: &[Frame; SEGMENTS],
     ) -> Self {
-        let holds = |goal: &&Goal| !matches!(goal.kind, ContactKind::KeepOut | ContactKind::Support);
+        let of_arm = |segment| ARMS.iter().position(|arm| arm.contains(&segment));
+        let is_on_an_arm =
+            |site: &Site| matches!(site, Site::On { segment, .. } if of_arm(*segment).is_some());
+        // Somebody's weight on their soles holds nobody, and on a palm it does.
+        let holds = |goal: &&Goal| match goal.kind {
+            ContactKind::KeepOut => false,
+            ContactKind::Support => goal.ends.iter().any(is_on_an_arm),
+            ContactKind::Grip | ContactKind::Touch => true,
+        };
         let ends = goals.iter().filter(holds).flat_map(|goal| goal.ends);
         let mut held = ends.filter_map(|site| match site {
             Site::On { member: who, segment, .. } => (usize::from(who) == member).then_some(segment),
             Site::At(_) => None,
         });
         let Some(first) = held.next() else { return Self::default() };
-        let of_arm = |segment| ARMS.iter().position(|arm| arm.contains(&segment));
         let busy =
             std::iter::once(first).chain(held).filter_map(of_arm).fold(0, |arms, side| arms | 1 << side);
 
@@ -420,7 +427,14 @@ mod tests {
         let ends = [on(0, 1.0, "palm", Side::Left), on(1, 1.0, "elbow", Side::Left)];
         scene.add(goal(ContactKind::KeepOut, ends));
         assert_eq!(of(&left, &scene), 0b01, "a keep-out holds nobody");
-        scene.add(goal(ContactKind::Touch, ends));
-        assert_eq!(of(&left, &scene), 0, "the other has them by the elbow");
+        for kind in [ContactKind::Touch, ContactKind::Support] {
+            let mut scene = scene.clone();
+            scene.add(goal(kind, ends));
+            assert_eq!(of(&left, &scene), 0, "the other has them by the elbow, {kind:?}");
+        }
+        let palm = on(1, 1.0, "palm", Side::Left);
+        let Site::On { place, .. } = palm else { unreachable!() };
+        scene.add(goal(ContactKind::Support, [palm, Site::At(place)]));
+        assert_eq!(of(&left, &scene), 0, "they lean on it");
     }
 }

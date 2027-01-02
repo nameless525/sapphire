@@ -386,6 +386,10 @@ pub(crate) enum DebugDraw {
     /// The traversal view of that fight (M6 A20, [`game_combat::traversal_views`]): `dev` builds alone have it.
     #[cfg(feature = "dev")]
     Traversal,
+    /// The view of holds, of whoever takes hold of each other (M7 I7, [`sapphire_stage::hold_views`]): `dev` builds alone
+    /// have it.
+    #[cfg(feature = "dev")]
+    Holds,
 }
 
 impl DebugDraw {
@@ -401,10 +405,16 @@ impl DebugDraw {
                 "--debug-draw traversal draws the traversal probes, which only `dev` builds have (`--features dev`)"
                     .to_owned(),
             ),
+            #[cfg(feature = "dev")]
+            "holds" => Ok(Self::Holds),
+            #[cfg(not(feature = "dev"))]
+            "holds" => Err(
+                "--debug-draw holds draws who holds whom, which only `dev` builds do (`--features dev`)".to_owned(),
+            ),
             _ => DebugDrawDemo::parse(value).map(Self::Demo).ok_or_else(|| {
                 format!(
-                    "--debug-draw expects shapes, lines:<count>, volumes, colliders, combat or traversal (`dev` \
-                     builds), got {value:?}"
+                    "--debug-draw expects shapes, lines:<count>, volumes, colliders, combat, traversal or holds (the \
+                     last two in `dev` builds), got {value:?}"
                 )
             }),
         }
@@ -417,6 +427,9 @@ impl DebugDraw {
             Self::Views(_) => true,
             #[cfg(feature = "dev")]
             Self::Traversal => true,
+            // Two shake hands in look-dev too.
+            #[cfg(feature = "dev")]
+            Self::Holds => false,
         }
     }
 }
@@ -1913,6 +1926,11 @@ impl Options {
             Some(DebugDraw::Traversal) => {
                 sapphire_core::debug_draw::set_enabled(true);
                 game_combat::traversal_views::turn_on();
+            }
+            #[cfg(feature = "dev")]
+            Some(DebugDraw::Holds) => {
+                sapphire_core::debug_draw::set_enabled(true);
+                sapphire_stage::hold_views::turn_on();
             }
             None => {}
         }
@@ -8249,6 +8267,19 @@ mod tests {
         assert_eq!(parse(&replay).unwrap().0.debug_draw, Some(DebugDraw::Traversal));
         let error = parse(&["--debug-draw", "traversal"]).expect_err("no fight");
         assert!(error.contains("--replay or --record"), "{error}");
+    }
+
+    /// The view of holds (M7 I7) is a `dev` build's too, and needs no fight: a shipping build refuses it by name.
+    #[test]
+    fn only_a_dev_build_takes_the_view_of_holds() {
+        let parsed = parse(&["--look-dev", "hero", "--graph", "handshake", "--debug-draw", "holds"]);
+        #[cfg(feature = "dev")]
+        assert_eq!(parsed.unwrap().0.debug_draw, Some(DebugDraw::Holds));
+        #[cfg(not(feature = "dev"))]
+        {
+            let error = parsed.expect_err("a shipping build has no such view");
+            assert!(error.contains("holds") && error.contains("`dev`"), "{error}");
+        }
     }
 
     #[test]

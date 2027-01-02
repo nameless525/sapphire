@@ -16,7 +16,8 @@
 //!   of `judge`.
 //! - **What's drawn** of each member ([`Group::drawn`]), how fast that may change, and what somebody who leaves takes along
 //!   ([`Kept`]).
-//! - **What a frame did,** in numbers ([`GroupCounts`]). It logs none of them.
+//! - **What a frame did,** in numbers ([`GroupCounts`]), and where its contacts are drawn ([`Group::touches`]). It logs and
+//!   draws none of it.
 //!
 //! # Does not own
 //!
@@ -169,6 +170,7 @@ mod holds;
 mod judge;
 mod leave;
 mod push;
+mod touch;
 mod walk;
 
 #[cfg(test)]
@@ -181,3 +183,4 @@ pub use groups::{Caps, GroupSize, Groups};
 pub use hold::{Hold, HoldContact, HoldFault, HoldKey};
 pub use leave::{Kept, Torn};
 pub use sapphire_contact_solver::{Obstacle, Solid};
+pub use touch::{Touch, TouchState};

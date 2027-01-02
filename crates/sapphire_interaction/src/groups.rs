@@ -249,6 +249,12 @@ impl Groups {
         &mut self.groups
     }
 
+    /// The same to look at, between two frames too.
+    #[must_use]
+    pub fn all(&self) -> &[Group] {
+        &self.groups
+    }
+
     /// What the frame did, once all groups have solved and before [`Self::close`]: in `works`, which are all that they were
     /// solved in, in the groups as they are now, and in the calls since this was called last. Which group was solved in which
     /// of them changes nothing.

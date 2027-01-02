@@ -142,6 +142,15 @@ impl Scene {
         }
     }
 
+    /// Those who hold each other, as the last frame has them. Nobody in the middle of one.
+    #[cfg(feature = "dev")]
+    pub(crate) fn groups(&self) -> &[sapphire_interaction::Group] {
+        match (&self.finished, &self.joined) {
+            (Some(_), Joined::Here(joins)) => joins.groups().all(),
+            _ => &[],
+        }
+    }
+
     /// Ends every hold, as everyone in them is somewhere else at once: another zone, or a run that starts over.
     /// Allocates nothing.
     pub(super) fn end_groups(&mut self) {

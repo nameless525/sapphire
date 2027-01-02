@@ -1034,8 +1034,10 @@ impl Group {
         }
     }
 
-    /// What there is of it as a frame ends, at rest too.
-    pub(crate) fn counts(&self) -> GroupCounts {
+    /// What there is of it as a frame ends, at rest too. What was done for it is 0 here: its solves are counted with those of
+    /// all others ([`Groups::take_counts`](crate::Groups::take_counts)).
+    #[must_use]
+    pub fn counts(&self) -> GroupCounts {
         let (_, obstacles) = self.around_origin();
         GroupCounts {
             groups: 1,

@@ -508,7 +508,7 @@
 //!   candidates and climbing holds (`game_combat::traversal_views`); a shipping build refuses it.
 //!   `holds` (`dev` builds alone, M7 I7) draws who holds whom, with a fight or without one: how far
 //!   apart two places that touch are drawn, what people in a hold keep out of, and the holds that
-//!   somebody wants ([`sapphire_stage::hold_views`]).
+//!   somebody wants (`sapphire_stage::hold_views`).
 //! - `--fov <degrees>`: the camera's vertical field of view (default 43°), keeping the framing:
 //!   a narrow lens from farther away.
 //! - `--zoom <factor>`: start the orbit camera this factor of the framing's distance away.

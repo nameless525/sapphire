@@ -137,6 +137,17 @@ class Study(unittest.TestCase):
         self.assertAlmostEqual(risk.at_horizon(25,13,.02),.994227276)
         self.assertEqual(risk.delay(24,.02)['added_p90'],1)
 
+    def test_reference_written_in_the_template(self):
+        # The page compares each case with the 20-hour reference, whose weeks are written by hand.
+        row=self.cases[59,20,'current',False]
+        early,late=row['release']
+        parts=[round(engineering(59)/5,1),2*row['play_weeks'],sum(self.data['rosters']['current']['read_days'])/5,2]
+        self.assertAlmostEqual(sum(parts),early)
+        page=(study.ROOT/'template.html').read_text()
+        for text in (f'historical {early}–{late}-week',f'vs {early}–{late}<',f'({early}-z.release[0])',
+                     "['20 h reference',[%s]]" % ','.join(f'{n:g}' for n in parts)):
+            self.assertEqual(page.count(text),1,text)
+
     def test_published(self):
         self.assertEqual(render.render(self.data),(study.ROOT/'explorer.html').read_text())
 

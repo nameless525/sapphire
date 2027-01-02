@@ -116,14 +116,14 @@ async function verify(page, openPage) {
     assert.equal(await qualification.locator('a[href="' + target + '"]').count(), 1, target);
   }
   const release = delivery.locator(".release");
-  assert.match(await release.innerText(), /104.6–106.6 weeks at 10 h\/week/);
+  assert.match(await release.innerText(), /104.7–106.7 weeks at 10 h\/week/);
   await release.locator("summary").click();
   assert.deepEqual(await release.locator("tbody tr").evaluateAll(rows => rows.map(r => [...r.cells].map(c => c.textContent))), [
-    ["10 default", "30", "67.1–68.1", "104.6–106.6"],
-    ["15 conditional", "20", "57.1–58.1", "84.6–86.6"],
-    ["20 conditional", "15", "52.1–53.1", "74.6–76.6"],
-    ["24 conditional", "13", "50.1–51.1", "70.6–72.6"],
-    ["25 conditional", "12", "49.1–50.1", "68.6–70.6"]
+    ["10 default", "30", "67.2–68.2", "104.7–106.7"],
+    ["15 conditional", "20", "57.2–58.2", "84.7–86.7"],
+    ["20 conditional", "15", "52.2–53.2", "74.7–76.7"],
+    ["24 conditional", "13", "50.2–51.2", "70.7–72.7"],
+    ["25 conditional", "12", "49.2–50.2", "68.7–70.7"]
   ]);
   const schedule = await release.innerText();
   assert.match(schedule, /3,325\.5 owner-days over 200\.5 engineering days/);
@@ -141,7 +141,7 @@ async function verify(page, openPage) {
   for (const text of [job.split.lead_work, ...job.helpers.map(h => h.work), job.split.merge_check]) {
     assert((await delivery.innerText()).includes(text), "missing parallel assignment or merge check");
   }
-  assert.match(await delivery.innerText(), /Helper slot B09 · days \[165, 168\)/);
+  assert.match(await delivery.innerText(), /Helper slot B09 · days \[165\.5, 168\.5\)/);
   assert.equal(await delivery.locator('a[href="m7-delivery.md#job-lc9"]').count(), 1);
   await page.locator(".implementation summary").click();
   const checks = page.locator(".implementation");

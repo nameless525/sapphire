@@ -33,6 +33,12 @@ class ReleaseChecks(unittest.TestCase):
                 self.assertAlmostEqual(row['H']['ready_week'], r['comparable'][i]+200/168)
                 self.assertAlmostEqual(row['H']['seal_week'], row['S']['ready_week']+5.1)
 
+    def test_engineering_written_in_the_template(self):
+        work = self.data['engineering']
+        weeks = [f'{work[k]/5:g}' for k in ('before_S_days','after_signed_S_days')]
+        page = (study.HERE/'template.html').read_text(encoding='utf-8')
+        self.assertEqual(page.count('supplies {} and {} engineering weeks'.format(*weeks)),1)
+
     def test_reviewer_thresholds(self):
         r = self.data['rosters']
         for stage, target, minimum in [('S',20,5), ('H',40,9), ('H',20,26), ('H',28,13)]:

@@ -811,7 +811,10 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
 }
 
 /// Arithmetic reviewed for both deterministic simulation and reproducible cooks.
-const VECTOR_BANS: [&str; 10] = [
+const VECTOR_BANS: [&str; 13] = [
+    "glam::Vec2::rotate_angle",
+    "glam::Vec3::rotate_axis",
+    "glam::Vec3A::rotate_axis",
     "glam::Quat::is_normalized",
     "glam::Quat::mul_quat",
     "glam::Vec4::dot_into_vec",

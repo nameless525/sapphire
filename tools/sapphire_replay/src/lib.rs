@@ -86,7 +86,8 @@ pub struct Outcome {
     /// same fight on the new ones. The rest of the update is written all the same.
     pub left: Vec<String>,
     /// Replays whose new checksums an update takes on the same tables, and which aren't shown to give the same
-    /// fight: one line each, with where it first went another way. They are written, unless another replay fails, so look at them.
+    /// fight: one line each, with where it first went another way. They are written, unless another replay fails, so
+    /// look at them.
     pub changed: Vec<String>,
     /// Replays with nothing recorded for this architecture.
     pub unrecorded: Vec<String>,

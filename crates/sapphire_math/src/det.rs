@@ -42,9 +42,10 @@
 //! - **Anything that bakes into cooked data must match across architectures,** because one replay
 //!   file holds one hash of the move data for all of them: a cook uses scalar [`Vec3`], `f32`, `Mat3`
 //!   and `Affine3` (matrices of [`Vec3`]) with this module, never `Vec3A`, `Vec4`, `Affine3A` or `Quat`
-//!   arithmetic: [`quat_mul`], [`quat_conjugate`], [`quat_rotate`], [`quat_normalize`] and [`quat_is_normalized`] stand in for
-//!   `Quat`'s, which only carries values there, and [`quat_from_mat3`] for `Quat::from_mat3` and the
-//!   `normalize` after it, which a bake turning frames into rotations would otherwise reach. The simulation's `clippy.toml` bans the named methods
+//!   arithmetic: [`quat_mul`], [`quat_conjugate`], [`quat_rotate`], [`quat_normalize`] and
+//!   [`quat_is_normalized`] stand in for `Quat`'s, which only carries values there, and
+//!   [`quat_from_mat3`] for `Quat::from_mat3` and the `normalize` after it, which a bake turning
+//!   frames into rotations would otherwise reach. The simulation's `clippy.toml` bans the named methods
 //!   that differ, and tests pin the test content's hash (M2 G2) and tables baked from clips (M2 N1,
 //!   `sapphire_pipeline`'s `moves`). They can't ban `Quat`'s operators, so `quat * vec` in a bake is
 //!   still caught only by those tests.

@@ -31,7 +31,7 @@
 //! ([`RigidParts`]): a table's top and its legs.
 //!
 //! - **To the solver it's one body,** with the mass and the turning of all its parts. What slides over parts that lie flush
-//!   slides as over one.
+//!   slides as over one. See the limits below.
 //! - **To a query and a move each part is a body of the world,** numbered over the rigid body's own ID
 //!   ([`RigidId::part`]), so a hit says which. The first has the ID that a body of one part has. A query that leaves out
 //!   [`RigidId::body`] leaves out every part.
@@ -98,6 +98,14 @@
 //!   slowly, to be put back 10 cm at once.
 //! - A body a few centimetres thick, or one that lands on its very edge, can sink into a crack of under 2 mm between two
 //!   boxes.
+//! - Of bodies of several parts:
+//!   - A crack of 1 mm or more between two parts trips what slides over it, as one between two static boxes does: a crate at
+//!     4 m/s hops 19 cm. Half a millimetre doesn't.
+//!   - On a slope of 25 degrees or more a crate may hop 8 cm at a joint, as over static boxes that lie flush.
+//!   - Two in a heap can come to rest in each other. Of 240 heaps of 12 tables, benches, chairs and crates, 34 did by over
+//!     3 cm, and the worst by 8.
+//!   - One cube of 147 thrown down at 25 m/s went through a joint, and none at 15.
+//!   - One made of flush parts that itself slides over gaps between static boxes goes less far than one board.
 
 use glam::{DVec3, Quat, Vec3};
 use sapphire_colliders::{CollisionGroups, Group, GroupMask};

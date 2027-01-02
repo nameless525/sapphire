@@ -965,7 +965,7 @@ def parse(*, sources=None, _defer_design_check=None):
     total_days = round(sum(x["baseline_days"] for x in packages.values()), 2)
     require(sum(x["original_days"] for x in core_pkgs.values()) == 782.0 and
             sum(x["original_days"] for x in exp_pkgs.values()) == 1225.5, "Pre-integration budget changed")
-    require((core_days, exp_days, total_days) == (1444.5, 1859.0, 3303.5),
+    require((core_days, exp_days, total_days) == (1447.0, 1859.0, 3306.0),
             f"M7 effort drifted to {core_days} Core + {exp_days} Q/R/S = {total_days}")
 
     require(len(gates) == 38, f"Expected 38 spikes, found {len(gates)}")
@@ -2061,7 +2061,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         "Each interface receives half a day from its parent" +
         (f" except for these allocations in days ({split_prices})" if split_prices else "") +
         f". The transfers total {split_deduct:g} owner-days. A takes {split_a:g} days. "
-        f"The middle takes {split_mid:g} days with {split_idle:g} idle owner-days. H takes {split_h:g} days. This gives **{finish:g} days** with no change in total effort. "
+        f"The middle takes {split_mid:g} days with {split_idle:g} idle owner-day{'' if split_idle == 1 else 's'}. H takes {split_h:g} days. This gives **{finish:g} days** with no change in total effort. "
         f"V1–V4 are ready on days {v1:.1f}, {v2:.1f}, {v3:.1f} and {v4:.1f}. Verify actual interface costs before using this allocation.",
         "",
         "A pooled reserve alone implies no specific delay. These models omit external handoff waits, skill-specific availability, device queues and extra sign-off time. "

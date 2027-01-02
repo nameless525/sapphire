@@ -199,9 +199,9 @@ python3 -ISB designs/tools/m7_focus.py --suite needs --suite test_m7_impact_bulk
 <details>
 <summary>Plan, staffing and tests</summary>
 
-Verify the [8/30/4 assignments](m7-delivery.md) against the [split contracts](tools/integration/parallel.tsv). The 28 selected splits use 39 helper assignments. Charge half a lead day per helper in addition to the direct package budget. Keep the 75 interface prices inside those budgets. Check the middle team’s [adjacent skills](m7-acceleration.md#staffing-for-the-active-plan) in order (7 / 9 / 8 / 2 / 4). Verify 3,323 owner-days of work against 4,633 person-days of full-stage capacity.
+Verify the [8/30/4 assignments](m7-delivery.md) against the [split contracts](tools/integration/parallel.tsv). The 28 selected splits use 39 helper assignments. Charge half a lead day per helper in addition to the direct package budget. Keep the 75 interface prices inside those budgets. Check the middle team’s [adjacent skills](m7-acceleration.md#staffing-for-the-active-plan) in order (7 / 9 / 8 / 2 / 4). Verify 3,325.5 owner-days of work against 4,637 person-days of full-stage capacity.
 
-Check the joint LC0, ED7 and GK0 signature at S107.Q before starting [34 working days of production](m7-acceleration.md#deliver-content-in-parallel). Confirm all four deliveries (+6, +10, +15, +19), downstream completion (+23) and eleven full days of locale review. With immediate approvals, LC8 can start on day 137.5 and LC9 and AK20 both finish on day 174.5. Shift L32 and all 25.5 days of H work to actual signed S. Check the full engineering total of 200 working days separately from elapsed qualification.
+Check the joint LC0, ED7 and GK0 signature at S107.Q before starting [34 working days of production](m7-acceleration.md#deliver-content-in-parallel). Confirm all four deliveries (+6, +10, +15, +19), downstream completion (+23) and eleven full days of locale review. With immediate approvals, LC8 can start on day 138 and LC9 and AK20 both finish on day 175. Shift L32 and all 25.5 days of H work to actual signed S. Check the full engineering total of 200.5 working days separately from elapsed qualification.
 
 ```sh
 python3 -ISB designs/tools/m7_acceleration.py --json

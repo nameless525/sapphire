@@ -300,11 +300,11 @@ def optimize(net, work, team, finish, tail, floor, slack):
         return min(candidates, key=lambda pair: pair[0])[1]
     # Virtual due dates change dispatch priority only. Keep the predecessors
     # of early rehearsal builds visible even if far from the longest chain.
-    # The last three keep V1 to Q early in the 34-day plan.
+    # The last one keeps V1 to Q early in the 34-day plan.
     targets = [(0, 0, 0, 0, 0), (47, 36, 26, 14, 5), (60, 48, 34, 17, 7),
                (38, 25, 20, 10, 5), (70, 58, 45, 25, 10), (53, 43, 32, 22, 10),
                (35, 35, 35, 19, 3), (50, 49, 47, 25, 11), (30, 25, 25, 25, 6),
-               (39, 35, 29, 17, 2), (49, 48, 46, 27, 9), (52, 47, 46, 40, 0), (51, 46, 41, 40, 22)]
+               (39, 35, 29, 17, 2), (48, 46, 44, 39, 2)]
     dues = []
     for weights in targets:
         downstream = {}

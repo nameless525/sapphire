@@ -19,16 +19,16 @@ class ReleaseChecks(unittest.TestCase):
     def test_calendar_agreement(self):
         rows = self.data['scenarios']
         self.assertEqual(len(rows), 96)
-        defaults = {10:104.6, 15:84.6, 20:74.6, 24:70.6, 25:68.6, 30:64.6}
+        defaults = {10:104.7, 15:84.7, 20:74.7, 24:70.7, 25:68.7, 30:64.7}
         increments = dict(primary=0, relief_S=.8, relief_H=1.6, relief=2.4, fallback40=1.2, fallback59=5)
         for r in rows:
             if r['plan'] in increments and r['pace'][0] == r['pace'][1]:
                 start = defaults[r['pace'][0]] + increments[r['plan']]
                 self.assertEqual(r['comparable'], [round(start,1),round(start+2,1)])
             if r['plan'] == 'current' and r['pace']==(10,10):
-                self.assertEqual(r['comparable'], [122,124])
+                self.assertEqual(r['comparable'], [122.1,124.1])
             if r['plan'] == 'buffered' and r['pace']==(20,20):
-                self.assertEqual(r['comparable'], [82,84])
+                self.assertEqual(r['comparable'], [82.1,84.1])
             for i,row in enumerate(r['paths']):
                 self.assertAlmostEqual(row['H']['ready_week'], r['comparable'][i]+200/168)
                 self.assertAlmostEqual(row['H']['seal_week'], row['S']['ready_week']+5.1)
@@ -111,7 +111,7 @@ class ReleaseChecks(unittest.TestCase):
                                 (20,20),1,**kw)
         base = run()
         self.assertAlmostEqual(run(machines=12)['H']['ready_week']-base['H']['ready_week'],200/168)
-        self.assertAlmostEqual(run(gap=1,witness=.5,signatures=.5)['H']['ready_week'],74.6+200/168+4)
+        self.assertAlmostEqual(run(gap=1,witness=.5,signatures=.5)['H']['ready_week'],74.7+200/168+4)
         for key,kw in [('motion',dict(animation_tail=4)),('route',dict(ballot_minutes=12)),
                        ('soak',dict(serial_days=175.2))]:
             waves = run(**kw)
@@ -132,7 +132,7 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_production(self):
         rows = self.data['production']
-        self.assertEqual([r['scheduled_days'] for r in rows],[220.5,217,217])
+        self.assertEqual([r['scheduled_days'] for r in rows],[221,217.5,217.5])
         self.assertEqual([len(r['later_than_historical']) for r in rows],[16,0,0])
         self.assertEqual([len(r['later_than_active']) for r in rows],[19,19,19])
 

@@ -165,7 +165,7 @@ def build():
     report = reviews.report(tuple(range(1,27)), (20,25,28,30,35))
     work = report["engineering_days"]
     delivery = m7_delivery.build()
-    require(work == dict(before_S_days=174.5, after_signed_S_days=25.5)
+    require(work == dict(before_S_days=175, after_signed_S_days=25.5)
             and report["review_person_hours"] == 1012, "rebase study")
     calendars = {model.CONTENT_DAYS: work}
     for days, seats in model.FALLBACK_PAIRS.items():

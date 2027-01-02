@@ -17,7 +17,7 @@ import study
 
 def engineering(days):
     """Working days through L36. With 27 production days something else than content is longest."""
-    return max(195, 166 + days)
+    return max(195.5, 166.5 + days)
 
 
 class Study(unittest.TestCase):
@@ -97,14 +97,14 @@ class Study(unittest.TestCase):
                         self.assertGreaterEqual(last,max(w[k] for k in ('motion','soak','route')))
 
     def test_specific_paths(self):
-        self.assertEqual(self.cases[59,20,'current',False]['release'],[82,84])
-        for rate,goal in [(10,104.6),(15,84.6),(20,74.6),(24,70.6),(25,68.6),(30,64.6)]:
+        self.assertEqual(self.cases[59,20,'current',False]['release'],[82.1,84.1])
+        for rate,goal in [(10,104.7),(15,84.7),(20,74.7),(24,70.7),(25,68.7),(30,64.7)]:
             self.assertEqual(self.cases[34,rate,'expanded',False]['release'],[goal,round(goal+2,1)])
         p=self.cases[34,24,'expanded',False]
         self.assertEqual([r['weeks'] for r in p['flex']],[73.33,73.48])
         self.assertEqual([r['weeks'] for r in p['allowance']],[72.05,74.05])
         self.assertEqual(p['single'][0]['stages']['H']['controls'],'motion')
-        self.assertEqual(self.cases[34,20,'expanded',True]['release'],[70.5,72.5])
+        self.assertEqual(self.cases[34,20,'expanded',True]['release'],[70.6,72.6])
 
     def test_production_and_phases(self):
         for c in self.data['production']['cases']:
@@ -121,10 +121,10 @@ class Study(unittest.TestCase):
 
     def test_shift_bound(self):
         r=self.data['shift_test']
-        self.assertEqual(r['weekdays']['engineering_elapsed_days'],313)
+        self.assertEqual(r['weekdays']['engineering_elapsed_days'],315.5)
         self.assertEqual(r['staggered']['engineering_elapsed_days'],315.5)
-        self.assertEqual(r['staggered']['weekend_person_days'],1037.5)
-        self.assertEqual(r['fixed_week_lower_bound_days'],313)
+        self.assertEqual(r['staggered']['weekend_person_days'],1031)
+        self.assertEqual(r['fixed_week_lower_bound_days'],313.5)
 
     def test_attendance(self):
         for rate,scope in product(risk.CALENDAR,('site','continuity','long')):

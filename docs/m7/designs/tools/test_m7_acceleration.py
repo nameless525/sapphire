@@ -28,13 +28,13 @@ class AccelerationTests(unittest.TestCase):
         manifest = json.loads((model.m7.D / "m7-manifest.json").read_text())
         self.assertEqual(manifest["delivery"], live)
         self.assertEqual(manifest["global_critical_path"]["chain"], live["chain"])
-        self.assertEqual(manifest["global_critical_path"]["days"], 200)
+        self.assertEqual(manifest["global_critical_path"]["days"], 200.5)
         self.assertEqual(manifest["baseline_critical_path"]["days"], 232.5)
         self.assertEqual((model.m7.D / "m7-delivery.md").read_text(), m7_delivery.render(live))
-        self.assertEqual((live["days"], live["path"], live["engineering_path"]), (200, 200, 200))
+        self.assertEqual((live["days"], live["path"], live["engineering_path"]), (200.5, 200.5, 200.5))
         self.assertEqual((live["strategy"], live["content_days"]), ("8/30/4", 34))
         self.assertEqual((live["booked_days"], live["slot_days"], live["coordination_days"],
-                          live["effort"], live["envelope_days"]), (3666.5, 4633, 19.5, 3323, 3987.6))
+                          live["effort"], live["envelope_days"]), (3662, 4637, 19.5, 3325.5, 3990.6))
         self.assertEqual(live["jobs"].keys(), self.index.phase.keys())
         # The approved work splits are the smallest set that reaches the shortest path, and O5's. Its helper shortens
         # nothing, since what lies between O10 and FM1 is a day shorter: Q8 in place of Q17. That split is left to
@@ -68,14 +68,14 @@ class AccelerationTests(unittest.TestCase):
                      else (jobs[k]["start"], jobs[k]["end"]) for k in chain]
             self.assertTrue(all(a[1] == b[0] for a, b in zip(spans, spans[1:])))
             self.assertEqual(sum(b - a for a, b in spans), live["intervals"][stage]["path"])
-        self.assertEqual((live["production_start"], live["production_ready"]), (103.5, 137.5))
+        self.assertEqual((live["production_start"], live["production_ready"]), (104, 138))
         self.assertEqual(jobs["LC8"]["start"], live["production_ready"])
         self.assertEqual(live["chains"]["B"][-3:], ["Signed content", "LC8", "LC9"])
         self.assertEqual([live["receipts"][p]["receipt_ready_day"] for p in "AFLPQRSH"],
-                         [32, 106, 108.5, 108.5, 129.5, 164, 174.5, 200])
+                         [32.5, 103, 109, 109, 126, 164.5, 175, 200.5])
         for key in ("LC9", "AK20"):
             self.assertTrue(jobs[key]["critical"])
-            self.assertEqual(jobs[key]["end"], 174.5)
+            self.assertEqual(jobs[key]["end"], 175)
         self.assertEqual(jobs["L32"]["start"], live["receipts"]["S"]["receipt_ready_day"])
         self.assertEqual(jobs["L36"]["end"] - jobs["L32"]["start"], 25.5)
 
@@ -93,13 +93,13 @@ class AccelerationTests(unittest.TestCase):
         self.assertEqual([f["days"] for f in content["fallbacks"]], [40, 59])
         # The earlier team on the same splits. With fewer, the jobs would be ordered by other paths.
         legacy = self.pilot.solve(self.team, "pilot", custom=model.approved(self.pilot))
-        for case, slots, finish in zip(content["fallbacks"], (29, 24), (206, 225)):
+        for case, slots, finish in zip(content["fallbacks"], (29, 24), (206.5, 225.5)):
             self.assertTrue(case["replan_required"])
             self.assertEqual(case["effort"], content["effort"])
             self.assertEqual(sum(case["middle_counts"]), slots)
             study = model.Study(case["days"], self.index)
             trial = study.solve(model.paired(case["middle_counts"]), "pilot", custom=model.approved(study))
-            self.assertEqual((trial["days"], trial["path"], trial["effort"]), (finish, finish, 3323))
+            self.assertEqual((trial["days"], trial["path"], trial["effort"]), (finish, finish, 3325.5))
             self.assertEqual(trial["receipts"]["S"]["receipt_ready_day"], finish - 25.5)
             for p, receipt in legacy["receipts"].items():
                 for key in ("integration_finish_day", "receipt_ready_day"):
@@ -133,9 +133,9 @@ class AccelerationTests(unittest.TestCase):
             self.assertEqual(busy, old)
 
     def test_reproduce_both_official_calendars(self):
-        for mode, days, path, rehearsed in (("parent", 703.5, 232.5, 670), ("priced", 703, 232, 669)):
+        for mode, days, path, rehearsed in (("parent", 703.5, 232.5, 670), ("priced", 703.5, 232, 669.5)):
             a = self.base.solve(model.roster(5), mode)
-            self.assertEqual((a["days"], a["path"], a["effort"]), (days, path, 3303.5))
+            self.assertEqual((a["days"], a["path"], a["effort"]), (days, path, 3306))
             self.assertEqual(len(a["jobs"]), 486)
             self.assertEqual(a["receipts"]["S"]["receipt_ready_day"], rehearsed)
 
@@ -152,12 +152,12 @@ class AccelerationTests(unittest.TestCase):
         for gate in ("A.receipt", "H.ready"):
             ready = max(jobs[k].end for k in joined[gate])
             jobs[gate] = staffing.Assignment(ready, ready, None)
-        self.assertEqual(staffing.verify(jobs, joined, ticks), 2 * 703)
+        self.assertEqual(staffing.verify(jobs, joined, ticks), 2 * 703.5)
         summary = staffing.compare(self.index.packages, edges, phase)[0]
-        self.assertEqual((summary["optimized_days"], summary["lower_bound_days"]), (703.5, 703))
+        self.assertEqual((summary["optimized_days"], summary["lower_bound_days"]), (703.5, 703.5))
 
     def test_bottleneck_migration_and_minimality(self):
-        for study, n, path in ((self.base, 43, 181), (self.pilot, 27, 225)):
+        for study, n, path in ((self.base, 43, 181.5), (self.pilot, 27, 225.5)):
             retained = study.select("focus", 1)
             self.assertEqual(len(retained), n)
             work = model.tasks(self.index, True, retained, 1)
@@ -168,17 +168,17 @@ class AccelerationTests(unittest.TestCase):
                 slower = model.tasks(self.index, True, fewer, 1)
                 self.assertGreater(max(net.timing(slower)[0].values()), max(net.timing(work)[0].values()), key)
         self.assertEqual(len(self.base.candidates), 52)
-        self.assertEqual(self.base.solve(model.roster(32), "focus")["days"], 181)
+        self.assertEqual(self.base.solve(model.roster(32), "focus")["days"], 181.5)
 
     def test_batched_content_wait_and_every_booking(self):
         a = self.pilot.solve(self.team, "focus")
-        self.assertEqual((a["effort"], a["slot_days"], a["days"], a["floor"]), (3322.5, 4390, 225.5, 225))
+        self.assertEqual((a["effort"], a["slot_days"], a["days"], a["floor"]), (3325, 4394, 226, 225.5))
         self.assertEqual([a["receipts"][p]["receipt_ready_day"] for p in "AFLPQRS"],
-                         [32, 169, 171.5, 172.5, 174.5, 189.5, 200])
-        self.assertEqual(a["production_start"], 104)
+                         [32.5, 163.5, 170, 173.5, 175.5, 190, 200.5])
+        self.assertEqual(a["production_start"], 104.5)
         self.assertEqual(a["production_ready"], a["jobs"]["LC8"][1] / 2)
-        self.assertEqual(self.base.solve(self.team, "pilot", custom=self.plan)["path"], 200)
-        for lag, strict, charge, expected in [(83, False, 1, 249.5), (59, True, 1, 247), (59, False, 2, 235.5)]:
+        self.assertEqual(self.base.solve(self.team, "pilot", custom=self.plan)["path"], 200.5)
+        for lag, strict, charge, expected in [(83, False, 1, 250), (59, True, 1, 247.5), (59, False, 2, 236)]:
             trial = model.Study(lag, self.index, strict).solve(self.team, "pilot", charge, self.plan)
             self.assertEqual(trial["days"], expected)
             if strict:

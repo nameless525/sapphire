@@ -65,7 +65,7 @@ class IntegrationTests(unittest.TestCase):
         rev = manifest["estimate_revision"]
         self.assertEqual([rev[k] for k in ("affected_packages", "original_owner_days", "build_days",
                                           "verification_days", "revised_owner_days")],
-                         [289, 2007.5, 714.5, 581.5, 3303.5])
+                         [289, 2007.5, 716.5, 582, 3306])
         prices = (m7.D / "m7-estimates.md").read_text()
         self.assertEqual(prices, bridge.render_estimates(manifest))
         self.assertEqual(prices.count('<a id="estimate-'), 411)
@@ -122,11 +122,11 @@ class IntegrationTests(unittest.TestCase):
         # The early parts of R3, I20 and Q7 shift 2.5 days into A at no new cost.
         rows = [line.split(" | ") for line in prices.splitlines() if line.startswith("| M7-")]
         self.assertEqual(len(rows), len(m7.PHASES))
-        self.assertEqual(rows[0][6:10], ["2.5", "4.5", "126.0", "32"])
-        self.assertEqual(rows[-1][6:10], ["0.0", "2.5", "44.5", "200"])
+        self.assertEqual(rows[0][6:10], ["2.5", "4.5", "127.5", "32.5"])
+        self.assertEqual(rows[-1][6:10], ["0.0", "2.5", "44.5", "200.5"])
         totals = [sum(float(row[i].replace(",", "")) for row in rows) for i in range(5, 9)]
-        self.assertEqual(totals, [3303.5, 0, 19.5, 3323])
-        self.assertIn("3,987.6 owner-days", prices)
+        self.assertEqual(totals, [3306, 0, 19.5, 3325.5])
+        self.assertIn("3,990.6 owner-days", prices)
 
     def test_float_includes_parallel_ties_and_only_charges_finish_join_tail(self):
         edges, phase = self.index._edges, self.index.phase
@@ -150,7 +150,7 @@ class IntegrationTests(unittest.TestCase):
         after = m7.precedence_windows(edges, phase, late)
         self.assertEqual(after["D3"]["earliest_finish"], after["ED12"]["earliest_finish"] + 0.5)
         self.assertEqual(after["D3"]["earliest_finish"], windows["D3"]["earliest_finish"] + 0.5)
-        self.assertEqual(after["L36"]["earliest_finish"], 237.5)
+        self.assertEqual(after["L36"]["earliest_finish"], 238)
 
     def test_campaign_has_an_owner_for_each_offline_comparison(self):
         campaign = (m7.D / "m7-campaign.md").read_text().split('id="research-visits"')[1].split('id="qualification"')[0]

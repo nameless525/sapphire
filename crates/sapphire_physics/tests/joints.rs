@@ -70,10 +70,10 @@ fn board(made: Made, pieces: &[Piece]) -> PhysicsWorld {
     world
 }
 
-/// 6 m long and 40 cm thick, in two that meet at X = 0.
+/// So long and wide that a cube thrown down at 15 m/s doesn't roll off it, and 40 cm thick, in two that meet at X = 0.
 const FLUSH: [Piece; 2] = [
-    (Vec3::new(1.5, 0.2, 0.6), Vec3::new(-1.5, 0.2, 0.0)),
-    (Vec3::new(1.5, 0.2, 0.6), Vec3::new(1.5, 0.2, 0.0)),
+    (Vec3::new(4.0, 0.2, 4.0), Vec3::new(-4.0, 0.2, 0.0)),
+    (Vec3::new(4.0, 0.2, 4.0), Vec3::new(4.0, 0.2, 0.0)),
 ];
 const TOP: f32 = 0.4;
 
@@ -293,6 +293,52 @@ fn a_crate_slides_over_parts_that_overlap() {
     }
 }
 
+/// Half a millimetre is no gap, and 3 cm is a step.
+#[test]
+fn a_crack_is_slid_over_and_a_step_is_not() {
+    let two = |gap: f32, step: f32| {
+        let half = Vec3::new(1.0, 0.2 + step / 2.0, 0.4);
+        [
+            (Vec3::new(1.0 - gap, 0.2, 0.4), Vec3::new(-1.0 - gap, 0.2, 0.0)),
+            (half, Vec3::new(1.0, half.y, 0.0)),
+        ]
+    };
+    for order in [[0, 1], [1, 0]] {
+        let (whole, _) = slides(&WHOLE, 0.0, 2.0, 0.02, order);
+        let (far, _) = slides(&two(0.00025, 0.0), 0.0, 2.0, 0.02, order);
+        assert!((far - whole).abs() < 0.01, "{order:?}: {far} and {whole}");
+        let (stopped, _) = slides(&two(0.0, 0.03), 0.0, 2.0, 0.02, order);
+        assert!(stopped < -0.15, "{order:?}: {stopped}");
+    }
+}
+
+/// A crate that has come down hard lies 2 cm in the board, as the solver leaves it, and still isn't caught.
+#[test]
+fn a_crate_that_lies_deep_slides_over_joints() {
+    for down in [4.0, 6.0] {
+        let far = [&four()[..], &WHOLE].map(|pieces| {
+            let mut world = board(Made::Statics, &[]);
+            let under = prop(parts(pieces), Pose::IDENTITY, 2000.0);
+            world.add_rigid(BOARD, &RigidDesc { friction: 50.0, ..under }).unwrap();
+            let place = Vec3::new(-0.8, TOP + 0.25, 0.0);
+            let crated = prop(cuboid(Vec3::splat(0.2)), Pose::at(place), 20.0);
+            world.add_rigid(THING, &RigidDesc { friction: 0.0, damping: 0.0, ..crated }).unwrap();
+            world.push_rigid(THING, Vec3::NEG_Y * 20.0 * down, place).unwrap();
+            for _ in 0..30 {
+                world.step(DT).unwrap();
+            }
+            assert!(lowest(thing(&world)) < TOP - 0.015, "it isn't deep: {}", lowest(thing(&world)));
+            let at = thing(&world).state.position.as_vec3();
+            world.push_rigid(THING, Vec3::X * 20.0 * 2.0, at).unwrap();
+            for _ in 0..40 {
+                world.step(DT).unwrap();
+            }
+            thing(&world).state.position.x
+        });
+        assert!((far[0] - far[1]).abs() < 0.01, "down at {down} m/s: {far:?}");
+    }
+}
+
 /// A joint is let go of, and not what stands on one.
 #[test]
 fn a_sill_on_a_joint_stops_a_crate() {
@@ -300,6 +346,33 @@ fn a_sill_on_a_joint_stops_a_crate() {
     for order in [[0, 1], [1, 0]] {
         let (stopped, _) = slides(&[&four()[..], &[sill]].concat(), 0.0, 2.0, 0.02, order);
         assert!(stopped < -0.15, "{stopped}");
+    }
+}
+
+/// Every part of the board's stands where it is and as it's turned, whatever its shape.
+#[test]
+fn what_stands_on_a_turned_or_round_part_stays() {
+    let turned = quat_from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let foot =
+        RigidPart::new(Shape::Box { half_extents: Vec3::new(0.3, 0.05, 0.3) }, Pose::at(Vec3::Y * 0.05));
+    let long = Shape::Box { half_extents: Vec3::new(0.15, 0.04, 0.2) };
+    let log = |half_height: f32| Shape::Capsule { half_height, radius: 0.1 };
+    for (shape, pose) in [
+        (long, Pose::new(Vec3::Y * 0.25, turned)),
+        (log(0.2), Pose::new(Vec3::Y * 0.3, turned)),
+        (log(0.1), Pose::at(Vec3::Y * 0.2)),
+        (Shape::Sphere { radius: 0.15 }, Pose::at(Vec3::Y * 0.25)),
+    ] {
+        let mut world = board(Made::Statics, &[]);
+        let post = RigidParts::new(&[foot, RigidPart::new(shape, pose)]).unwrap();
+        world.add_rigid(BOARD, &prop(post, Pose::IDENTITY, 100.0)).unwrap();
+        let place = Pose::at(Vec3::Y * (TOP + 0.051));
+        world.add_rigid(THING, &prop(cuboid(Vec3::new(0.2, 0.05, 0.2)), place, 1.0)).unwrap();
+        for _ in 0..30 {
+            world.step(DT).unwrap();
+        }
+        let low = lowest(thing(&world));
+        assert!((low - TOP).abs() < 0.005, "{shape:?}: its lowest is at {low}");
     }
 }
 

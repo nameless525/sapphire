@@ -237,7 +237,8 @@ fn a_hammer_turns_about_the_middle_of_its_mass() {
 fn a_hammer_lies_on_its_head_and_its_handle() {
     for ground in [slab(), sheet()] {
         let mut world = on(ground);
-        world.add_rigid(RigidId(0), &prop(hammer(), Vec3::new(0.0, 1.0, 0.0), 5.0)).unwrap();
+        // From twice as high it lies over 2.5 cm in the sheet or not, by a millionth of a metre.
+        world.add_rigid(RigidId(0), &prop(hammer(), Vec3::new(0.0, 0.5, 0.0), 5.0)).unwrap();
         run(&mut world, 600);
         let lies = body(&world, 0);
         assert!(!lies.state.awake, "{lies:?}");

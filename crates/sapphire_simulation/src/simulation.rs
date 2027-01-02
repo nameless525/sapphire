@@ -12,7 +12,7 @@ use sapphire_dialogue::{DialogueError, DialogueSimulation};
 use sapphire_ecs::prelude::*;
 use sapphire_math::Pcg32;
 use sapphire_math::float_state::DefaultFloats;
-use sapphire_moves::{EnemyError, EnemyMind, MoveSet, MoveSetError};
+use sapphire_moves::{EnemyError, EnemyMind, GrabDef, MoveSet, MoveSetError};
 use sapphire_nav::Path;
 use sapphire_navmesh::NavMeshError;
 use sapphire_physics::{PhysicsWorld, WorldError};
@@ -37,7 +37,7 @@ use crate::cues::{CueEvent, CueQueue};
 use crate::dialogue::{DialogueEffect, DialogueEffectError, DialogueId, DialogueLibrary};
 use crate::encounter::{self, HeldCast, SimZone, ZoneCast, ZoneStartError};
 use crate::flags::Flags;
-use crate::grabs::{Grabs, Seizes};
+use crate::grabs::{Grabs, Seizes, rule};
 use crate::hits::{self, HitQuery, remove_hurtboxes};
 use crate::intents::{self, IntentRing};
 use crate::movement::{self, ActorTransform};
@@ -290,6 +290,7 @@ impl Simulation {
             .add_systems(
                 FixedCombat,
                 (
+                    rule::hold_still,
                     resolve::push_knockback,
                     movement::apply_root_motion,
                     props::step_props,
@@ -302,7 +303,7 @@ impl Simulation {
             .add_systems(FixedCombat, hits::sweep_hits.in_set(CombatSet::Hits))
             .add_systems(
                 FixedCombat,
-                (resolve::apply_hits, resolve::knock_props, resolve::fire_perfect_dodges)
+                (resolve::apply_hits, rule::settle_grabs, resolve::knock_props, resolve::fire_perfect_dodges)
                     .chain()
                     .in_set(CombatSet::Resolve),
             )
@@ -613,6 +614,17 @@ impl Simulation {
     /// hasn't got. A replay's `tables_hash` holds it.
     pub fn add_enemy(&mut self, id: MoveSetId, mind: EnemyMind) -> Result<(), EnemyError> {
         self.ecs.world_mut().resource_mut::<MoveLibrary>().set_mind(id, mind)
+    }
+
+    /// Gives the set `id` its kind's moves that catch somebody and hold them, between steps (M7 I6), in place of any it
+    /// had: what [`EnemyDocument::compile_grabs`](sapphire_moves::EnemyDocument::compile_grabs) makes of an
+    /// `.enemy.ron`'s, which a cooked kind doesn't hold, so whoever sets up a fight gives both. Refused if the set hasn't
+    /// got a row's moves. A replay's `tables_hash` holds them if there are any.
+    ///
+    /// From then on a touch of such a move holds whoever it catches, as the `grabs` module says, and
+    /// [`ActorView::seizes`] says who has whom.
+    pub fn set_grabs(&mut self, id: MoveSetId, grabs: Vec<GrabDef>) -> Result<(), EnemyError> {
+        self.ecs.world_mut().resource_mut::<MoveLibrary>().set_grabs(id, grabs)
     }
 
     /// [`Self::add_move_set`], from a cook's bytes, which must start 16-byte aligned.
@@ -1063,8 +1075,8 @@ impl Simulation {
     /// Stands a live actor at `place` between steps, at once, as a spawn there would stand: a checkpoint's
     /// return, the one way anything but its own movement or a zone's entry moves one. What it was doing stops:
     /// its move and that move's cinematic, its presses, its slide, what its swings remember having hit, its
-    /// controller's state and motion, and any hold it has of anybody or anybody has of it. Its capsule moves with
-    /// it, its hurtboxes follow on its next step, and it takes nothing from the heap. Its health and clock go on,
+    /// controller's state and motion, and any hold it has of anybody or anybody has of it. The last one doesn't
+    /// spare its party the next either. Its capsule moves with it, its hurtboxes follow on its next step, and it takes nothing from the heap. Its health and clock go on,
     /// and it keeps its aim, its brain and whether it prepares its jumps ([`Self::prepare_standing_jump`]). See
     /// [`crate::checkpoint`]. What happens next comes from its next step, and presentation sees it counted in
     /// [`ActorView::teleports`](crate::ActorView::teleports).
@@ -1450,7 +1462,8 @@ impl Simulation {
     /// does, and goes on until [`Self::release`], or until either of them is defeated, leaves the field (in a swap, or as
     /// a party forms), is put somewhere else ([`Self::teleport`], [`Self::enter_zone`]) or is despawned, or the run
     /// starts over. Nothing else ends it: it goes on however far apart they get, and through a hit, a broken poise, a
-    /// boss's next phase and the end of the move.
+    /// boss's next phase and the end of the move. What a move that catches begins is another matter
+    /// ([`Self::set_grabs`]): [`Seizes::until`] tells them apart, and [`Self::release`] ends either.
     ///
     /// Refused, with nothing changed, for somebody who isn't alive, is defeated or is off the field, for oneself, and
     /// for a holder who has hold of somebody already. Somebody held can be taken hold of again, by another or by taking
@@ -1462,7 +1475,9 @@ impl Simulation {
         let since = self.tick();
         let (mut grabs, actors, party, fighters) =
             self.seize.get_mut(self.ecs.world_mut()).expect(ACTORS_EXIST);
-        grabs.begin(holder, Seizes { whom, since, by }, (&actors, &party), |id| fighters.get(id).ok())
+        grabs.begin(holder, Seizes { whom, since, by, until: None }, (&actors, &party), |id| {
+            fighters.get(id).ok()
+        })
     }
 
     /// Has `holder` let go, between steps, and says whether it had hold of anybody: see [`Self::seize`].

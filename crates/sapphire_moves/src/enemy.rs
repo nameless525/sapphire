@@ -27,6 +27,9 @@
 //!         ),
 //!         // If it has one, its script: a `.luau`'s ID (M3 C2).
 //!         script: "...",
+//!         // Which of its moves catch whoever they touch (M7 I6), if any does: see [`GrabDocument`].
+//!         grabs: [(move: "seize", holds: "seize_hold", lets_go: "seize_lost",
+//!             ticks: 90, reach: 1.1, past: 1.4, press: 15, spares: 120)],
 //!     ),
 //! )
 //! ```
@@ -60,6 +63,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::brain::BrainDef;
 use crate::document::{BrainDocument, MoveSetDocument};
+use crate::grab::{self, GrabDef, GrabDocument};
 use crate::set::{MoveSet, MoveSetError};
 
 /// What a cooked enemy's file name ends with.
@@ -114,6 +118,10 @@ pub struct EnemyDocument {
     /// it, so nothing cooked changes, and a game that reads kinds from packs needs it added there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<AssetId>,
+    /// Its moves that catch somebody and hold them (M7 I6). Like its script, scenario documents read them from here,
+    /// the cooked kind doesn't hold them, and a game that reads kinds from packs needs them added there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grabs: Vec<GrabDocument>,
 }
 
 impl Versioned for EnemyDocument {
@@ -207,7 +215,7 @@ pub enum EnemyError {
     Damaged(String),
 }
 
-fn invalid(field: impl Into<String>, problem: impl Into<String>) -> EnemyError {
+pub(crate) fn invalid(field: impl Into<String>, problem: impl Into<String>) -> EnemyError {
     EnemyError::Invalid { field: field.into(), problem: problem.into() }
 }
 
@@ -299,10 +307,18 @@ impl EnemyDocument {
         Ok(())
     }
 
+    /// Its moves that catch, checked against its set of moves' document: what `Simulation::set_grabs` takes beside its
+    /// mind.
+    pub fn compile_grabs(&self, moves: &MoveSetDocument) -> Result<Vec<GrabDef>, EnemyError> {
+        grab::compile(&self.grabs, moves)
+    }
+
     /// Compiles it against its set of moves' document, which must be the one `moves` names: each brain
-    /// resolves against that set, the one it starts with first.
+    /// resolves against that set, the one it starts with first. Its grabs aren't in what this makes, and bad ones are
+    /// refused here as well, so that no cook lets them by.
     pub fn compile(&self, moves: &MoveSetDocument) -> Result<Enemy, EnemyError> {
         self.check()?;
+        self.compile_grabs(moves)?;
         let order =
             std::iter::once(&self.brain).chain(self.brains.keys().filter(|name| **name != self.brain));
         let mut brains = Vec::with_capacity(self.brains.len());

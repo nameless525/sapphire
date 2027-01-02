@@ -15,6 +15,8 @@ use sapphire_time::{LocalClock, SimTime};
 
 use crate::actions::{Buttons, Controls};
 use crate::actors::ActorTable;
+use crate::grabs::Grabs;
+use crate::grabs::rule::HELD_BACK;
 use crate::moves::{MoveLibrary, MoveRunner, MoveStats};
 
 /// Intents an actor can hold at once: one a tick for the deepest buffer (15 ticks), and one more.
@@ -170,21 +172,27 @@ impl From<Button> for Buttons {
 }
 
 /// [`crate::CombatSet::Intents`]: turns each actor's buttons into intents through its set's table, on
-/// their press edge, and records which are held.
+/// their press edge, and records which are held. Whoever a grab has hold of can't dodge or jump (M7 I6), so what those
+/// buttons press isn't kept, while [`Controls`] says that they're down as ever.
 pub(crate) fn press_intents(
     table: Res<'_, ActorTable>,
     library: Res<'_, MoveLibrary>,
+    grabs: Res<'_, Grabs>,
     mut stats: ResMut<'_, MoveStats>,
     mut actors: Query<'_, '_, (&Controls, &EntityClock, &MoveRunner, &mut IntentRing)>,
 ) {
-    for (_, entity) in table.iter() {
+    for (id, entity) in table.iter() {
         let Ok((controls, clock, runner, mut ring)) = actors.get_mut(entity) else { continue };
         let Some(set) = runner.set().and_then(|set| library.current(set)) else { continue };
         let pressed = controls.pressed();
+        let held_back = if grabs.is_held(id) { HELD_BACK } else { Buttons::NONE };
         let mut held = 0;
         for (bit, intent) in set.intents().iter().enumerate() {
             let Some(button) = intent.button else { continue };
             let button = Buttons::from(button);
+            if held_back.contains(button) {
+                continue;
+            }
             if controls.current.buttons.contains(button) {
                 held |= 1 << bit;
             }

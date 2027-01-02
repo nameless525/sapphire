@@ -47,7 +47,8 @@ use crate::zone::ZoneShelf;
 /// 8: M2 G7's party, which writes nothing without one. M3 P2's paths write nothing without a navmesh
 /// either, and none of what's recorded before them has one, so they left this where it was. So with M3
 /// L2's scripts, which write nothing in a world with no [`ScriptWorld`], and Q2's flags, which write
-/// nothing until one is set, and M7 I6's grabs, which write nothing while nobody has hold of anybody.
+/// nothing until one is set, and M7 I6's grabs, which write nothing while nobody has hold of anybody, under a tag of
+/// their own that goes up with what they write.
 /// 9: M3 S3b, a brain's `on`, `encounter` and `mind` each written in full, with a presence byte for the
 /// encounter (Z3c). 10: M6 A14, a controller's traversal mode, written in every state,
 /// with every recorded replay re-recorded in the same change. In this layout, a phase cue's times
@@ -622,8 +623,8 @@ pub(crate) fn legacy_state(world: &World) -> StateHasher {
 /// and numbers if it's on (M4 A6), every loaded
 /// dialogue's effects if there are any, what a zone says if there's one, a script's bytecode and cadence,
 /// if there's one of those, every shelved zone's digest (M3 W4), and last each kind of enemy's mind, by
-/// its set, if there are any (M3 B3). Opted-in standing
-/// jump preparation contributes the policy and setup actor IDs independently of any jump's live countdown.
+/// its set, if there are any (M3 B3), with the moves that catch of any kind that has some after them all (M7 I6).
+/// Opted-in standing jump preparation contributes the policy and setup actor IDs independently of any jump's live countdown.
 /// Each of those is a resource of `world`, or isn't there.
 pub(crate) fn tables_hash(world: &World, standing_jump_actors: &[ActorId]) -> u64 {
     let library = world.resource::<MoveLibrary>();
@@ -681,6 +682,7 @@ pub(crate) fn tables_hash(world: &World, standing_jump_actors: &[ActorId]) -> u6
         hasher.u32(set.raw());
         hasher.u64(hash);
     }
+    library.write_grabs(&mut hasher);
     hasher.finalize()
 }
 
@@ -985,14 +987,14 @@ mod sensitivity_tests {
         flips::<SoftLock>(&mut sim, swinging, "who it has", |lock| lock.target = ActorId::from_raw(99));
     }
 
-    /// A grab writes nothing until there is one, then who holds, whom, since when and by what; and the grabs of one tick
-    /// are the same state in whatever order they began.
+    /// A grab writes nothing until there is one, then who holds, whom, since when, by what and until when; and the grabs
+    /// of one tick are the same state in whatever order they began. So are those who are spared one after it.
     #[test]
     fn a_grab_is_in_the_checksum_while_there_is_one() {
         let (mut sim, swinging, dodging) = world();
         let third = sim.spawn(ActorSpawn::default()).unwrap();
         let without = sim.checksum();
-        let seizes = Seizes { whom: dodging, since: sim.tick(), by: Name::new("seize") };
+        let seizes = Seizes { whom: dodging, since: sim.tick(), by: Name::new("seize"), until: None };
         let with = |sim: &mut Simulation, grabs: &[(ActorId, Seizes)]| {
             sim.ecs_mut().world_mut().resource_scope(|world, mut held: Mut<'_, Grabs>| {
                 held.clear();
@@ -1015,6 +1017,8 @@ mod sensitivity_tests {
                 with(&mut sim, &[(swinging, Seizes { since: seizes.since + 1, ..seizes })]),
             ),
             ("by another move", with(&mut sim, &[(swinging, Seizes { by: Name::new("x"), ..seizes })])),
+            ("until a tick", with(&mut sim, &[(swinging, Seizes { until: Some(0), ..seizes })])),
+            ("until another", with(&mut sim, &[(swinging, Seizes { until: Some(1), ..seizes })])),
             ("a second", with(&mut sim, &[(swinging, seizes), back])),
         ];
         for (index, (what, sum)) in states.iter().enumerate() {
@@ -1022,8 +1026,21 @@ mod sensitivity_tests {
                 assert_ne!(sum, other_sum, "{what} and {other}");
             }
         }
-        assert_eq!(with(&mut sim, &[back, (swinging, seizes)]), states[6].1, "the other way round");
+        assert_eq!(with(&mut sim, &[back, (swinging, seizes)]), states[8].1, "the other way round");
         assert_eq!(with(&mut sim, &[]), without, "and nothing's left of them");
+
+        let mut spared = |whom, until| {
+            with(&mut sim, &[(swinging, Seizes { whom, until: Some(0), ..seizes })]);
+            let mut grabs = sim.ecs_mut().world_mut().resource_mut::<Grabs>();
+            grabs.spare_the_held(|holder, by| (holder == swinging && by == seizes.by).then_some(until));
+            assert!(grabs.release(swinging));
+            sim.checksum()
+        };
+        let sums = [without, spared(dodging, 1), spared(dodging, 2), spared(third, 1)];
+        for (index, sum) in sums.iter().enumerate() {
+            assert!(!sums[index + 1..].contains(sum), "{index} of {sums:?}");
+        }
+        assert_eq!(with(&mut sim, &[]), without, "a restart spares nobody");
     }
 
     /// Being on, the encounter that spawned it and which brain it fights with are written each in full, so no

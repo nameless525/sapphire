@@ -240,6 +240,11 @@ impl Party {
         self.formed.is_some_and(|formed| formed.active_slot().actor != id && formed.holds(id))
     }
 
+    /// Whether the two are one actor or both of this party, on the field or off it.
+    pub(crate) fn are_together(&self, one: ActorId, other: ActorId) -> bool {
+        one == other || self.formed.is_some_and(|formed| formed.holds(one) && formed.holds(other))
+    }
+
     /// Whether every member has fallen: the fight's over, as far as the simulation can tell.
     #[must_use]
     pub fn is_down(&self) -> bool {

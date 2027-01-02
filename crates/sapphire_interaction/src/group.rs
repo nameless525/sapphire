@@ -14,7 +14,7 @@ use sapphire_contact::{
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Problem, Report, Room, Scratch, Solid, Solution, Start, check_target, solve,
 };
-use sapphire_math::Vec3;
+use sapphire_math::{Vec3, det};
 
 use crate::approach::{Approaches, ramp_ticks};
 use crate::counts::{GroupCounts, SolveCounts, SolveFor};
@@ -333,7 +333,7 @@ fn is_readable(Obstacle { shape, at, .. }: &Obstacle) -> bool {
         Solid::Box { half } => half,
     };
     let is_sized = size.cmpge(Vec3::ZERO).all() && size.max_element() <= FARTHEST;
-    is_sized && at.translation.is_finite() && at.rotation.is_normalized()
+    is_sized && at.translation.is_finite() && det::quat_is_normalized(at.rotation)
 }
 
 /// Which of the solve's members each place is.

@@ -811,7 +811,11 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
 }
 
 /// Arithmetic reviewed for both deterministic simulation and reproducible cooks.
-const VECTOR_BANS: [&str; 6] = [
+const VECTOR_BANS: [&str; 10] = [
+    "glam::Quat::is_normalized",
+    "glam::Quat::mul_quat",
+    "glam::Vec4::dot_into_vec",
+    "glam::Vec4::is_normalized",
     "glam::Vec4::distance",
     "glam::Vec4::distance_squared",
     "glam::Vec4::mul_add",
@@ -2281,6 +2285,7 @@ mod tests {
             "glam::Affine3A::to_scale_rotation_translation",
             "glam::Vec3::slerp",
             "glam::Vec3::angle_between",
+            "glam::Vec3::mul_add",
             "sapphire_math::spring::damp",
         ] {
             assert!(bans.contains(ban), "{ban}");

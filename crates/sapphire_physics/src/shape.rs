@@ -26,7 +26,7 @@ impl Pose {
     }
 
     pub(crate) fn is_valid(self) -> bool {
-        self.position.is_finite() && self.rotation.is_finite() && self.rotation.is_normalized()
+        self.position.is_finite() && self.rotation.is_finite() && det::quat_is_normalized(self.rotation)
     }
 }
 

@@ -5,7 +5,7 @@ mod common;
 
 use common::Rng;
 use glam::{Quat, Vec3, Vec4};
-use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z};
+use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z, quat_is_normalized};
 use sapphire_math::float_state::FloatState;
 use sapphire_physics::rigid::MAX_RIGID_BODIES;
 use sapphire_physics::{
@@ -1642,7 +1642,7 @@ fn what_is_taken_can_be_solved() {
         world.step(between(1.0e-4, 0.1)).unwrap();
         for RigidBody { desc, state, .. } in world.rigid_bodies() {
             let numbers = state.position.is_finite() && state.velocity.is_finite() && state.spin.is_finite();
-            assert!(numbers && state.rotation.is_normalized(), "round {round}: {desc:?} is at {state:?}");
+            assert!(numbers && quat_is_normalized(state.rotation), "round {round}: {desc:?} is at {state:?}");
         }
     }
     assert!(taken > 2000, "{taken}");

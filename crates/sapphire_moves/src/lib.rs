@@ -630,7 +630,7 @@ mod tests {
         let halfway = blade.at(sub(3500));
         let (a, b) = (blade.samples()[3], blade.samples()[4]);
         assert!(halfway.offset().abs_diff_eq((a.offset() + b.offset()) * 0.5, 1e-6));
-        assert!(halfway.orientation().is_normalized());
+        assert!(det::quat_is_normalized(halfway.orientation()));
         let expected = det::quat_from_rotation_y(0.35);
         assert!(halfway.orientation().abs_diff_eq(expected, 1e-5), "{:?}", halfway.orientation());
     }

@@ -105,6 +105,7 @@ pub fn root_motion(clip: &ArchivedClip, position: f32) -> Option<Transform> {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_math::det;
     use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
 
     use super::*;
@@ -120,7 +121,7 @@ mod tests {
             .to_cooked()
             .unwrap();
             let pose = rest_pose(Skeleton::read(&bytes).unwrap());
-            assert!(pose[0].rotation.is_finite() && pose[0].rotation.is_normalized());
+            assert!(pose[0].rotation.is_finite() && det::quat_is_normalized(pose[0].rotation));
             assert!(pose[0].to_affine3a().is_finite());
         }
     }

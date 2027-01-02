@@ -62,7 +62,7 @@ impl Hands {
     }
 }
 
-/// What happens to them 5 s into their clips.
+/// What happens to them 5 s into their clips, or when it says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Then {
     Nothing,
@@ -72,6 +72,9 @@ enum Then {
     Restart,
     /// They and the wall are somewhere else from one frame to the next, turned a quarter.
     Teleport,
+    /// The clips stop so many seconds after they began. From then on nobody is given a pose, or they all are, each by a
+    /// thousandth of a millimetre from the last, so that their group can't rest.
+    Stop(f32, bool),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -128,6 +131,8 @@ struct Seen {
     open: f32,
     open_for: usize,
     lost: usize,
+    /// Where the left hands were in the end.
+    rests: [Vec3; 2],
     /// Everything that was drawn, from the first frame on.
     bits: Vec<u32>,
 }
@@ -239,6 +244,7 @@ fn run(case: Case) -> Seen {
         open: f32::MIN,
         open_for: 0,
         lost: 0,
+        rests: [Vec3::ZERO; 2],
         bits: Vec::new(),
     };
     // Where everything has gone to, and for how many frames more nobody is posed, or what's seen doesn't count.
@@ -252,7 +258,7 @@ fn run(case: Case) -> Seen {
         let seconds = frame as f32 / rate - STILL;
         if let Some(then) = next.take_if(|_| frame == happens) {
             match then {
-                Then::Nothing => {}
+                Then::Nothing | Then::Stop(..) => {}
                 Then::Pause => paused = second,
                 Then::Restart => {
                     groups.restart(2);
@@ -266,14 +272,19 @@ fn run(case: Case) -> Seen {
             }
         }
         let span = if paused > 0 { 0 } else { (GroupClock::SUBTICKS as f32 * 60.0 / rate) as u64 };
-        let mut now: Vec<Pose> = (0..2).map(|n| playing(&clips[n], n, seconds, swing)).collect();
+        let (stops, given) = if let Then::Stop(at, given) = then { (at, given) } else { (f32::MAX, true) };
+        let given = span > 0 && (given || seconds <= stops);
+        let mut now: Vec<Pose> = (0..2).map(|n| playing(&clips[n], n, seconds.min(stops), swing)).collect();
+        if seconds > stops {
+            now.iter_mut().for_each(|pose| pose[0].translation.y += (frame % 2) as f32 * 1e-6);
+        }
         let spread = waves * (0.5 - 0.5 * cos(2.0 * PI * seconds.max(0.0)));
         now[1][SegmentId::LeftUpperArm.index()].rotation *= quat_from_axis_angle(Vec3::Z, spread);
         groups.settle(span, |_, _| ());
         for group in groups.groups() {
             let members: Vec<_> = group.members().map(|(key, who)| (key, who.number as usize)).collect();
             for &(key, n) in &members {
-                group.pose(key, moved.then(stands[n]), (span > 0).then_some((&now[n], [1.0; 4])), span);
+                group.pose(key, moved.then(stands[n]), given.then_some((&now[n], [1.0; 4])), span);
             }
             let gone = (push * 1e-3 * 60.0 * seconds.max(0.0)).min(0.2);
             let comes = (push > 0.0).then_some(Obstacle {
@@ -304,6 +315,7 @@ fn run(case: Case) -> Seen {
         seen.chest = seen.chest.max(off[0].max(off[1]) * 1e3);
         let hand = |pose: &Pose| place(pose, SegmentId::LeftHand);
         let hands = [0, 1].map(|n| hand(&drawn[n]));
+        seen.rests = hands;
         let beyond = [0, 1].map(|n| hands[n] - hand(&now[n]));
         // The clips stand still in a pause.
         if paused > 0 {
@@ -428,6 +440,24 @@ fn what_comes_at_an_arm_moves_the_arm() {
         eprintln!("{case:?}: the chest {chest:.1} mm off, {open:.2} mm open");
         assert!(chest < 40.0, "{case:?}: a chest was {chest} mm off its clip");
         assert_eq!(lost, 0, "{case:?}: they let go");
+    }
+}
+
+/// An arm that's on its way round as the clips stop gets there, though nothing new is given and its group could rest. Were it
+/// to rest then, the arm would stay 73 to 141 mm from there.
+#[test]
+fn an_arm_gets_round_after_the_clips_stop() {
+    for (pair, wall, degrees, at) in
+        [(0, 0.28, 25.8_f32, 4.6), (0, 0.30, 17.2, 3.6), (1, 0.25, 25.8, 4.1), (2, 0.25, 25.8, 4.1)]
+    {
+        let case = shake(pair, wall, degrees.to_radians());
+        let [rests, goes_on] =
+            [false, true].map(|given| run(Case { then: Then::Stop(at, given), ..case }).rests);
+        for (n, (rests, goes_on)) in rests.iter().zip(goes_on).enumerate() {
+            let off = rests.distance(goes_on) * 1e3;
+            eprintln!("{case:?}, stopped after {at} s: hand {n} rests {off:.1} mm from where it would go");
+            assert!(off < 5.0, "{case:?}, stopped after {at} s: hand {n} rests {off} mm from there");
+        }
     }
 }
 

@@ -835,7 +835,7 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
             let [far, other] = felt.far;
             let is_far = (least..most).contains(&far) && other < 0.25 * far;
             let is_back = felt.back.iter().chain([&felt.hands_back]).all(|&back| back <= ticks);
-            if !is_far || !is_back || !felt.is_home || felt.open > 0.004 {
+            if !is_far || !is_back || !felt.is_home || felt.open > 0.003 {
                 wrong.push(line);
             }
         });
@@ -844,8 +844,9 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
 }
 
 /// A palm on a shoulder or on a breastbone goes with it, and two who embrace go together, whichever of the two is hit, light to
-/// heavy. No trunk goes into the other, and an arm between them by little. All are back in time, but for one thing: after a hit
-/// that isn't heavy a palm may turn for a little longer, as it does with what both arms are off.
+/// heavy. No hand opens by more than a millimetre and a half, no trunk goes into the other, and no arm between them by more than
+/// that either. All are back in time, but for one thing: after a hit that isn't heavy a palm may turn for a little longer, as it
+/// does with what both arms are off.
 #[test]
 fn hands_stay_on_whoever_is_hit() {
     let touch = ContactKind::Touch;
@@ -861,7 +862,7 @@ fn hands_stay_on_whoever_is_hit() {
                 eprintln!("{name}: {line}");
                 let [trunk, arm] = felt.deeper;
                 let is_back = felt.back.iter().all(|&back| back <= ticks) && felt.hands_back <= turn;
-                if felt.open > 0.01 || trunk > 0.001 || arm > 0.01 || !is_back || !felt.is_home {
+                if felt.open > 0.0015 || trunk > 0.0005 || arm > 0.0015 || !is_back || !felt.is_home {
                     wrong.push(format!("{name}: {line}"));
                 }
             });
@@ -875,8 +876,8 @@ fn hands_stay_on_whoever_is_hit() {
 /// has it: by a millimetre from in front, where half of them would be 4 cm in without a wall. Both are where they were once it's
 /// over, to the bit.
 ///
-/// From the side the trunk drives an arm against the wall, by 13 mm at most. And what the other's body took of a capsule no wall
-/// gives back: the head of one of them, whose cheek is 13 mm in the other's as they embrace, is 11 mm in the wall.
+/// From the side the trunk drives an arm against the wall, and that's 2 mm in it at most. The push alone has it 13 mm in, and in an
+/// embrace a head 11 mm, as what the other's body took of a capsule no wall gives back there.
 #[test]
 fn whoever_is_hit_toward_a_wall_stays_out_of_it() {
     use SegmentId as S;
@@ -927,11 +928,7 @@ fn whoever_is_hit_toward_a_wall_stays_out_of_it() {
                         }
                     }
                 }
-                let most = match (name, pair[struck].name, from) {
-                    (_, _, Vec2::X) => 0.013,
-                    ("an embrace", "character", _) => 0.011,
-                    _ => 0.001,
-                };
+                let most = if from == Vec2::X { 0.002 } else { 0.001 };
                 are_far += usize::from(from == Vec2::Y && without > 0.035);
                 let line = format!(
                     "{name}, {} hit from {from}: {:.1} mm deeper ({deepest:?}), and {:.1} mm in without a wall",

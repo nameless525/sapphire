@@ -23,7 +23,7 @@ const WAYS: [(Vec3, f32); 3] = [(Vec3::NEG_Z, 0.0), (Vec3::Z, 0.0), (Vec3::NEG_X
 /// How close a hold is, in metres.
 const HELD: f32 = 0.005;
 
-fn blow(weight: usize, way: usize) -> Blow {
+pub(super) fn blow(weight: usize, way: usize) -> Blow {
     let (along, twist) = WAYS[way];
     Blow { velocity: along * WEIGHTS[weight], spin: Vec3::Y * twist }
 }
@@ -46,7 +46,7 @@ fn drawn(stage: &Stage) -> [Pose; 2] {
     [stage.actors[0].drawn, stage.actors[1].drawn]
 }
 
-fn is_same(one: &Pose, other: &Pose) -> bool {
+pub(super) fn is_same(one: &Pose, other: &Pose) -> bool {
     let bits = |pose: &Pose| {
         pose.map(|f| (f.translation.to_array().map(f32::to_bits), f.rotation.to_array().map(f32::to_bits)))
     };

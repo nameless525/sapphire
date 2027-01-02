@@ -1,12 +1,12 @@
 //! From contacts and feet to what the solver is asked. Nothing else in the crate names an anchor of a body.
 
-use sapphire_body::{AnchorId, Body, EffectorId, SegmentId};
+use sapphire_body::{AnchorId, Body, EffectorId, Frame, SegmentId};
 use sapphire_contact::{
     ContactEnd, ContactFlags, ContactKey, ContactKind, ContactLoad, ContactSpec, Endpoint, MemberKey, Row,
 };
 use sapphire_contact_solver::{Goal, Place, Site};
 use sapphire_math::Vec3;
-use sapphire_math::det::quat_rotate;
+use sapphire_math::det::{quat_conjugate, quat_rotate};
 
 use crate::approach::{Approaches, out_of};
 use crate::leave::Pose;
@@ -218,6 +218,48 @@ pub(crate) fn list(
     }
     for figure in figures.iter().flatten() {
         stand(figure, taken[figure.key.slot()], goals);
+    }
+}
+
+/// Has contacts ask for what the `figures` have, however far from its place that is: each end stays as far from the other as it
+/// is, and turned to it as it is. They weigh what they did. The soles ask for that already. What grips is asked for its place
+/// alone: two hands in each other turn together, and turning them back would take both people along.
+pub(crate) fn as_they_are(figures: &Figures<'_>, goals: &mut [Goal]) {
+    /// From here on they're held apart along the line between them, in metres. Nearer than that the line says nothing.
+    const APART: f32 = 0.01;
+    let of = |lane: u8| figures.iter().flatten().find(|figure| figure.lane == lane);
+    for goal in goals {
+        let [
+            Site::On { member: one, segment: hand, place: acting },
+            Site::On { member: other, segment, place },
+        ] = &mut goal.ends
+        else {
+            continue;
+        };
+        let (Some(one), Some(other)) = (of(*one), of(*other)) else { continue };
+        let (hand, held) = (&one.segments[hand.index()], &other.segments[segment.index()]);
+        let on = |frame: &Frame, v| quat_rotate(quat_conjugate(frame.rotation), v);
+        let between = held.inverse().point(hand.point(acting.point)) - place.point;
+        let far = between.length();
+        if far > APART {
+            let way = between / far;
+            let back = on(hand, quat_rotate(held.rotation, -way));
+            *place = Place { normal: way, tangent: way.any_orthonormal_vector(), ..*place };
+            *acting = Place { normal: back, tangent: back.any_orthonormal_vector(), ..*acting };
+            goal.gap = far;
+        } else {
+            let seen = |v| on(held, quat_rotate(hand.rotation, v));
+            *place = Place {
+                point: place.point + between,
+                normal: -seen(acting.normal),
+                tangent: seen(acting.tangent),
+            };
+            goal.gap = 0.0;
+        }
+        goal.slide = 0.0;
+        if goal.kind == ContactKind::Grip {
+            goal.flags = ContactFlags::NONE;
+        }
     }
 }
 

@@ -123,7 +123,7 @@ These are separate checks with overlapping fixtures. Their totals should not be 
 
 ## Put the first pieces together
 
-Start with the existing [D0 release gate](m7-plan.md#pkg-d0). The [revised estimates](m7-estimates.md) include implementation and verification for 289 of the 411 packages, raising direct work from 2,007.5 to 3,302 owner-days. Coordinating [28 split packages](m7-acceleration.md#how-the-work-splits) brings the engineering total to 3,321.5.
+Start with the existing [D0 release gate](m7-plan.md#pkg-d0). The [revised estimates](m7-estimates.md) include implementation and verification for 289 of the 411 packages, raising direct work from 2,007.5 to 3,303.5 owner-days. Coordinating [28 split packages](m7-acceleration.md#how-the-work-splits) brings the engineering total to 3,323.
 
 **What can shorten delivery without changing how often people play?** The [timing study](release-study/continuity/README.md) identifies five weeks from fitting 34 days of content production into the 200-day engineering path and another 2.4 from assigning complete reads by working day. The [qualification plan](m7-qualification.md) projects 104.6–106.6 weeks at ten active hours a week. Validate the staffing and production handoffs. A faster [Continuity calendar](m7-life-trials.md#continuity-pace) needs separate evidence that more frequent visits preserve agency, memory and willingness to return. Start with 15 hours. Approval for one pace cannot cover another.
 

@@ -965,7 +965,7 @@ def parse(*, sources=None, _defer_design_check=None):
     total_days = round(sum(x["baseline_days"] for x in packages.values()), 2)
     require(sum(x["original_days"] for x in core_pkgs.values()) == 782.0 and
             sum(x["original_days"] for x in exp_pkgs.values()) == 1225.5, "Pre-integration budget changed")
-    require((core_days, exp_days, total_days) == (1443.0, 1859.0, 3302.0),
+    require((core_days, exp_days, total_days) == (1444.5, 1859.0, 3303.5),
             f"M7 effort drifted to {core_days} Core + {exp_days} Q/R/S = {total_days}")
 
     require(len(gates) == 38, f"Expected 38 spikes, found {len(gates)}")

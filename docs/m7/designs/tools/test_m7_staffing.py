@@ -837,7 +837,7 @@ class StaffingTests(CalendarChecks, unittest.TestCase):
 
 class LiveStaffingTests(CalendarChecks, unittest.TestCase):
     original = False
-    owner_days = 3302
+    owner_days = 3303.5
 
     def test_live_package_costs(self):
         self.assertEqual(len(self.packages), 411)
@@ -846,7 +846,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
                              row["original_days"] + row["build_days"] + row["verification_days"], key)
         self.assertEqual([sum(row[field] for row in self.packages.values())
                           for field in ("original_days", "build_days", "verification_days")],
-                         [2007.5, 713, 581.5])
+                         [2007.5, 714.5, 581.5])
         self.assertEqual(self.priced_summary["interface_owner_days"], 38.5)
         self.assertEqual(self.priced_summary["owner_days"], self.owner_days)
 
@@ -872,7 +872,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         self.assertFalse(any(self.phase[k] == "A" for k in parents))
         a, beside, serial, tail = (sum(self.ticks[k] for k in path) for path in (fixed, capture, mobile, h))
         middle = sum(self.ticks[k] for k, p in self.phase.items() if p not in ("A", "H"))
-        self.assertEqual((a, beside, serial, middle, tail), (82, 75, 71, 6282, 67))
+        self.assertEqual((a, beside, serial, middle, tail), (82, 75, 71, 6285, 67))
 
         def foundation(r, i):
             return max(a, beside + i, serial + r + i)
@@ -903,26 +903,27 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         self.assertLessEqual(continuous["bound_days"], self.priced_summary["positive_split_lower_bound_days"])
 
     def test_live_elapsed_times_and_receipt_windows(self):
-        for summary, jobs, fifo, days, a_end, h_ready, policy in (
-                (self.summary, self.jobs, 720.5, 703, 82, 1339, ("opening", 25)),
-                (self.priced_summary, self.priced_jobs, 723, 703, 82, 1338, ("windows", 28))):
+        for summary, jobs, fifo, days, a_end, h_ready, policy, above, earliest in (
+                (self.summary, self.jobs, 723.5, 703.5, 82, 1340, ("opening", 23), 0.5, set()),
+                (self.priced_summary, self.priced_jobs, 723, 703, 82, 1338, ("receipt", 28), 0, {"S"})):
             with self.subTest(fifo=fifo):
                 self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (a_end, h_ready))
                 self.assertEqual(max(job.end for job in jobs.values()), 2 * days)
                 self.assertEqual((summary["fifo_days"], summary["optimized_days"]), (fifo, days))
                 self.assertEqual(summary["optimized_idle_owner_days"], 5 * days - self.owner_days)
-                # Each calendar ends on its bound, so neither can be shorter.
-                self.assertEqual(summary["lower_bound_days"], days)
-                self.assertTrue(summary["elapsed_optimum_proven"])
+                # With fixed prices the calendar ends on its bound, so it can't be shorter. With all effort on the
+                # parents it ends half a day above it.
+                self.assertEqual(summary["lower_bound_days"], days - above)
+                self.assertEqual(summary["elapsed_optimum_proven"], not above)
                 middle = summary["intervals"]["B1-S"]
                 self.assertEqual((middle["policy"], middle["r_bonus_ticks"]), policy)
                 self.assertEqual(summary["receipt_h_deadline_day"], h_ready / 2)
                 self.assertEqual(summary["receipt_wait_days"], 0)
                 floors = summary["receipt_lower_bound_days"]
                 self.assertEqual(list(floors), m7.PHASES[1:-1])
-                # Q and S are as early as they can be.
+                # With fixed prices S is as early as it can be.
                 self.assertEqual({p for p in floors if summary["phase_receipts"][p]["receipt_ready_day"] == floors[p]},
-                                 {"Q", "S"})
+                                 earliest)
                 ready = work = 0
                 for p in m7.PHASES:
                     row = summary["phase_receipts"][p]

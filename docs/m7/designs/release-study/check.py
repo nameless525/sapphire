@@ -132,9 +132,9 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_production(self):
         rows = self.data['production']
-        self.assertEqual([r['scheduled_days'] for r in rows],[218,217,217])
+        self.assertEqual([r['scheduled_days'] for r in rows],[220.5,217,217])
         self.assertEqual([len(r['later_than_historical']) for r in rows],[16,0,0])
-        self.assertEqual([len(r['later_than_active']) for r in rows],[19,18,19])
+        self.assertEqual([len(r['later_than_active']) for r in rows],[19,19,19])
 
     def test_release_reservations(self):
         for name,expected in [('primary',1056),('relief',1160)]:

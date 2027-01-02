@@ -156,9 +156,9 @@ def engineering(index, days, active, previous, checks, full=False):
             require((lead,a/2,b/2)==(prev["lead"],prev["start"],prev["end"]) and
                     [s for s in (side,third) if s]==[x["slot"] for x in prev["helpers"]],
                     "Rebase active jobs")
-    # With 27 days something else than content is longest, half a day longer.
+    # With 27 days something else than content is longest, a day and a half longer than the formula gives.
     require(plan["production_start"]==103.5 and plan["production_ready"]==jobs["LC8"][1]/2 and
-            plan["floor"]==plan["path"]==plan["days"]==max(193.5,166+days),
+            plan["floor"]==plan["path"]==plan["days"]==max(195,166+days),
             "Schedule no longer hits the precedence bound")
     dates = {p:r["receipt_ready_day"] for p,r in receipts.items()}
     later_integrations = [p for p,r in receipts.items() if
@@ -217,7 +217,7 @@ def build(full=False):
     for mode,splits in [("active",model.approved(study)), ("all",study.candidates)]:
         work = model.tasks(study.index, True, splits, 1)
         floors[mode] = sum(max(n.timing(work)[0].values()) for n in study.net.values())/2
-    require(floors==dict(active=200,all=179.5), "Rebase engineering paths")
+    require(floors==dict(active=200,all=181), "Rebase engineering paths")
     ref = model.Study(model.LEGACY_CONTENT_DAYS,study.index)
     previous = ref.solve(model.paired(model.LEGACY_PAIRS), custom=model.approved(ref))
     return dict(no_content_paths=floors, cases=[dict(production=production(d,full),

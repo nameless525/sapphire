@@ -65,7 +65,7 @@ class IntegrationTests(unittest.TestCase):
         rev = manifest["estimate_revision"]
         self.assertEqual([rev[k] for k in ("affected_packages", "original_owner_days", "build_days",
                                           "verification_days", "revised_owner_days")],
-                         [289, 2007.5, 713, 581.5, 3302])
+                         [289, 2007.5, 714.5, 581.5, 3303.5])
         prices = (m7.D / "m7-estimates.md").read_text()
         self.assertEqual(prices, bridge.render_estimates(manifest))
         self.assertEqual(prices.count('<a id="estimate-'), 411)
@@ -125,8 +125,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(rows[0][6:10], ["2.5", "4.5", "126.0", "32"])
         self.assertEqual(rows[-1][6:10], ["0.0", "2.5", "44.5", "200"])
         totals = [sum(float(row[i].replace(",", "")) for row in rows) for i in range(5, 9)]
-        self.assertEqual(totals, [3302, 0, 19.5, 3321.5])
-        self.assertIn("3,985.8 owner-days", prices)
+        self.assertEqual(totals, [3303.5, 0, 19.5, 3323])
+        self.assertIn("3,987.6 owner-days", prices)
 
     def test_float_includes_parallel_ties_and_only_charges_finish_join_tail(self):
         edges, phase = self.index._edges, self.index.phase

@@ -231,9 +231,9 @@ class WorkLookupTests(unittest.TestCase):
         catalog = {r["id"]: r for r in m7_fieldbook.work_catalog()}
         jobs = self.index.delivery["jobs"]
         self.assertEqual(catalog.keys(), jobs.keys())
-        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3302)
-        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3321.5)
-        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3321.5)
+        self.assertEqual(sum(r["days"] or 0 for r in catalog.values()), 3303.5)
+        self.assertEqual(sum(catalog[k]["planned_days"] for k in self.index.packages), 3323)
+        self.assertEqual(sum(j["effort"] for j in jobs.values()), 3323)
         self.assertEqual(sum(j["coordination_days"] for j in jobs.values()), 19.5)
         self.assertEqual(sum(bool(j["split"]) for j in jobs.values()), 28)
         for key, job in jobs.items():

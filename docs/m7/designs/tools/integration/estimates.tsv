@@ -6,7 +6,7 @@ D3	6.5	7.0	4.0	Move queries, bodies and props onto Jolt, props of several parts 
 D4	3.0	0.0	0.0	-
 D5	3.0	1.0	1.0	Force a full group, one contact too many and a seat that somebody new takes.
 D6	2.0	0.0	0.0	-
-D7	6.5	3.5	2.0	Move reciprocal mass and friction updates inside native substeps, bring the table of pairs and its point records, guard display sampling and compare momentum and strip crossings with the hook disabled.
+D7	6.5	4.0	2.0	Move reciprocal mass and friction updates inside native substeps, bring the softer shells, the table of pairs and its point records, guard display sampling and compare momentum and strip crossings with the hook disabled.
 D8	0.5	0.0	0.0	-
 D9	0.5	0.5	0.5	Share the native visitor, skip inconsistent snapshots and compare the next step with drawing toggled during cache rotation.
 D10	3.0	0.0	0.0	-
@@ -65,7 +65,7 @@ L8	3.0	1.0	1.0	Wire shared field derivatives into contact rendering and compare 
 L9	3.0	1.5	1.0	Separate transform reservations from shared textures, bind one held sample and reject stale geometry, competing drivers and duplicate paused advances.
 L10	3.0	2.0	1.5	Add continuous geometric witnesses independent of field estimates and test hidden crossings, tangential drift and changes of provider or triangle.
 L11	3.0	3.0	2.0	Integrate periodic decoded fitting and atomic revision checks, then test negative pivots, mask parity, singular approaches and exact keys.
-L12	3.0	4.0	2.0	Follow who rests on whom to the ground, split mass across both transfers and certify triangle intervals with cubic bounds, testing floating cycles, conservation and a violation missed by sampled heights.
+L12	3.0	5.0	2.0	Follow who rests on whom to the ground, report and hide whoever can't be posed (the record of what was asked for, its two counters and a safe exit), split mass across both transfers and certify triangle intervals with cubic bounds, testing floating cycles, conservation and a violation missed by sampled heights.
 L13	3.0	0.5	1.0	Reuse fixed-goal coefficients for enabled chains and verify subdivided impulses, invalid mass handling and blended volume across four rates.
 L14	0.5	0.0	0.0	-
 L15	3.0	1.0	1.0	Time directional propagation against direct scans only after matching disconnected masks, then measure complete actor costs with changed eligibility.

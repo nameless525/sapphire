@@ -17,7 +17,7 @@ import study
 
 def engineering(days):
     """Working days through L36. With 27 production days something else than content is longest."""
-    return max(193.5, 166 + days)
+    return max(195, 166 + days)
 
 
 class Study(unittest.TestCase):
@@ -123,7 +123,7 @@ class Study(unittest.TestCase):
         r=self.data['shift_test']
         self.assertEqual(r['weekdays']['engineering_elapsed_days'],313)
         self.assertEqual(r['staggered']['engineering_elapsed_days'],315.5)
-        self.assertEqual(r['staggered']['weekend_person_days'],879)
+        self.assertEqual(r['staggered']['weekend_person_days'],1037.5)
         self.assertEqual(r['fixed_week_lower_bound_days'],313)
 
     def test_attendance(self):

@@ -132,9 +132,9 @@ Each wave needs its own sealed build. Before enrollment clear its scripted refer
 
 ### Engineering and production sensitivity
 
-The [delivery solver](../tools/m7_acceleration.py) retains the same 28 package splits, 75 interfaces and 3,321.5 owner-days. With 34 production days, LC9 and AK20 both finish on day 174.5. Faster production alone cannot advance S. Reserve eight opening, 30 middle and four final engineers separately from production and assessment.
+The [delivery solver](../tools/m7_acceleration.py) retains the same 28 package splits, 75 interfaces and 3,323 owner-days. With 34 production days, LC9 and AK20 both finish on day 174.5. Faster production alone cannot advance S. Reserve eight opening, 30 middle and four final engineers separately from production and assessment.
 
-After signed local S107.Q approval, deliver complete batches at working days +6, +10, +15 and +19. Reserve 17 writers, 17 art and sound staff, 32 translators, an English studio and nine independent locale reviewers. Finish downstream work by +23 and retain all eleven review days. Test neighboring content, translation handoffs, recordings, retakes and recooks before committing. Peak production staffing reaches 66 excluding the studio. Confirm ordered evidence too. Q acting inputs finish on day 124, six working days before the Q receipt.
+After signed local S107.Q approval, deliver complete batches at working days +6, +10, +15 and +19. Reserve 17 writers, 17 art and sound staff, 32 translators, an English studio and nine independent locale reviewers. Finish downstream work by +23 and retain all eleven review days. Test neighboring content, translation handoffs, recordings, retakes and recooks before committing. Peak production staffing reaches 66 excluding the studio. Confirm ordered evidence too. Q acting inputs finish on day 127.5, two working days before the Q receipt.
 
 | Production | Middle engineers | Engineering days | Finish at 10 h, primary review |
 |---|---:|---:|---:|
@@ -148,11 +148,11 @@ Rebook the whole affected schedule on fallback. See the [batch and staffing anal
 
 | Team A / middle / H | Middle seat distribution in [plan order](../m7-acceleration.md) | Engineering days | Later ordered receipts vs 59-day schedule | AK15 finish → Q receipt |
 |---|---|---:|---:|---|
-| 8 / 24 / 4, 51-day content | 6, 7, 6, 1, 4 | 218 | 16 | 136 → 178.5 |
-| 8 / 26 / 4, 51-day content | 6, 7, 7, 2, 4 | 217 | 0 | 130.5 → 135.5 |
-| 8 / 26 / 4, 51-day content | 6, 8, 7, 1, 4 | 217 | 0 | 131.5 → 140 |
+| 8 / 24 / 4, 51-day content | 6, 7, 6, 1, 4 | 220.5 | 16 | 132 → 172.5 |
+| 8 / 26 / 4, 51-day content | 6, 7, 7, 2, 4 | 217 | 0 | 136 → 137 |
+| 8 / 26 / 4, 51-day content | 6, 8, 7, 1, 4 | 217 | 0 | 134 → 147.5 |
 
-The second option leaves five days after AK15 for Q acting and any other blocking evidence, and the third eight and a half. The best case gained 1.6 weeks against 225 days. All three lag the 200-day plan. Qualify specialists and prove each batch, including all nine text locales and voice work, before repricing. A later signature or failed Q session can consume the benefit.
+The second option leaves one day after AK15 for Q acting and any other blocking evidence, and the third thirteen and a half. The best case gained 1.6 weeks against 225 days. All three lag the 200-day plan. Qualify specialists and prove each batch, including all nine text locales and voice work, before repricing. A later signature or failed Q session can consume the benefit.
 
 ## 4. A single repeat can cost more than the review savings
 

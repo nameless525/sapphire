@@ -303,7 +303,8 @@ def optimize(net, work, team, finish, tail, floor, slack):
     targets = [(0, 0, 0, 0, 0), (47, 36, 26, 14, 5), (60, 48, 34, 17, 7),
                (38, 25, 20, 10, 5), (70, 58, 45, 25, 10), (53, 43, 32, 22, 10),
                (35, 35, 35, 19, 3), (50, 49, 47, 25, 11), (30, 25, 25, 25, 6),
-               (39, 35, 29, 17, 2)]
+               (39, 35, 29, 17, 2), (49, 48, 46, 27, 9), (52, 47, 46, 40, 0), (51, 46, 41, 40, 22)]
+    dues = []
     for weights in targets:
         downstream = {}
         for k in net.keys:
@@ -320,7 +321,17 @@ def optimize(net, work, team, finish, tail, floor, slack):
                         for k in net.keys}
             jobs = dispatch(net, work, team, net.priority_order(priority))
             candidates.append((quality(jobs), jobs))
+        dues.append(downstream)
     shortest = min(score[0] for score, _ in candidates)
+    if floor < shortest <= floor + 2:
+        # Two chains that share people can miss the bound by half a day here too. Nudge the same orders.
+        for downstream in dues:
+            draw = random.Random(0).random
+            for _ in range(60):
+                jobs = dispatch(net, work, team, net.priority_order(
+                    {k: (-downstream[k] - work[k][0] - 8 * draw(), -tail[k], net.rank[k]) for k in net.keys}))
+                candidates.append((quality(jobs), jobs))
+        shortest = min(score[0] for score, _ in candidates)
 
     def rank(pair):
         (elapsed, ends), _ = pair

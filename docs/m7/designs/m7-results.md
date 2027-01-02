@@ -8,7 +8,7 @@
 
 **Inspect a consequence.** Begin with [the interrupted delivery](m7-afternoon.html). Use [the study guide](m7-valley.md) to compare 8,192 winters, an altered street law, a late warning and a forty-year transport continuation. Compare [current native measurements](m7-kernel-evidence.md) separately from the older fixed-cost ledger. The examples test what a visitor can observe, what another person can decide and what an author can prove.
 
-The [implementation register](m7-integration.md) connects the research to the actual package and acceptance rows. Start with [one visit](m7-campaign.md#research-visits) for a worked route across the five pillars. The [revised estimates](m7-estimates.md) add 713 owner-days of implementation and 581.5 of verification across 289 packages. The other 122 retain their previous estimates. Direct effort rises from 2,007.5 to **3,302 owner-days**. In the [8/30/4 delivery plan](m7-delivery.md), 39 helper assignments in 28 packages add 19.5 days for coordination. Engineering totals **3,321.5 owner-days**, or **3,985.8** with the 20% reserve.
+The [implementation register](m7-integration.md) connects the research to the actual package and acceptance rows. Start with [one visit](m7-campaign.md#research-visits) for a worked route across the five pillars. The [revised estimates](m7-estimates.md) add 714.5 owner-days of implementation and 581.5 of verification across 289 packages. The other 122 retain their previous estimates. Direct effort rises from 2,007.5 to **3,303.5 owner-days**. In the [8/30/4 delivery plan](m7-delivery.md), 39 helper assignments in 28 packages add 19.5 days for coordination. Engineering totals **3,323 owner-days**, or **3,987.6** with the 20% reserve.
 
 ## What changed
 
@@ -83,7 +83,7 @@ The [active schedule](m7-delivery.md) takes **200 working days (40 weeks)** from
 | Stage | Engineers | Working days | Next gate |
 |---|---:|---:|---|
 | A | 8 | 32 | Obtain `A.receipt` on desktop and physical phones. |
-| B1–S | 30 | 142.5 | Reach V1–V4 on days 108, 114, 115 and 174.5 before evidence waits. |
+| B1–S | 30 | 142.5 | Reach V1–V4 on days 106, 108.5, 108.5 and 174.5 before evidence waits. |
 | H | 4 | 25.5 | Start after S sign-off. Seal the final candidate after L36. |
 
 The graph retains 2,707 unique scheduling edges and 75 early interfaces. Separately, 121 declared links from 46 M6 inputs reach 74 packages or interfaces directly. Another 194 links cover 75 additional source rows.
@@ -92,9 +92,9 @@ The graph retains 2,707 unique scheduling edges and 75 early interfaces. Separat
 
 | Five interchangeable owners, half-day starts | Engineering duration |
 |---|---|
-| Parent estimates | 703 days (140.6 weeks), on the 703-day lower bound. R receipt on day 663. |
+| Parent estimates | 703.5 days (140.7 weeks), half a day above the 703-day lower bound. R receipt on day 663.5. |
 | [Priced interfaces](m7-schedule.md#priced-interfaces) move 38.5 days from parents | 703 days (140.6 weeks), on the 703-day lower bound. R receipt on day 663. |
-| [Alternative allocation](tools/test_m7_positive_split.py) moves 42.5 days from parents | 702 days (140.4 weeks) with every interface priced, which is the lower bound across such splits. R receipt on day 662. |
+| [Alternative allocation](tools/test_m7_positive_split.py) moves 43.5 days from parents | 702 days (140.4 weeks) with every interface priced, which is the lower bound across such splits. R receipt on day 662. |
 
 **Before L32**, complete all non-H work and obtain signed S108 rehearsals for both arms and signed S125. At each stage sign S125 after both S108 decisions and independent animation review. Use a fresh final cohort on the release candidate after L36. [Recheck affected evidence](m7-campaign.md#qualification) when the build, signatures or campaign lock change.
 

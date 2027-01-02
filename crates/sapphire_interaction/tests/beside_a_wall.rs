@@ -441,7 +441,7 @@ fn a_free_arm_goes_round_slowly() {
     }
 }
 
-/// A wall of which another part is told is where it was, and the arms beside it may go no faster for that.
+/// A wall told in another size is where it was, and the arms beside it may go no faster for that.
 #[test]
 fn a_wall_told_in_another_size_hasnt_moved() {
     for (pair, wall, degrees) in [(0, 0.28, 8.6_f32), (0, 0.30, 17.2), (1, 0.25, 8.6), (2, 0.25, 17.2)] {
@@ -450,8 +450,8 @@ fn a_wall_told_in_another_size_hasnt_moved() {
 }
 
 /// A wall holds still the hand that a clip waves toward it. The clip goes by 30 to 45 mm a tick meanwhile, so the hand is as far
-/// from it, but it hasn't jumped, and isn't to be dragged along. In the last two it does move, and goes no faster than it may:
-/// 27 and 31 mm a tick where its clip's own way allows it nothing, and 35 and 33 where only the way that's seen counts.
+/// from it, but it hasn't jumped, and isn't to be dragged along. In the last two it does move, by 21 and 27 mm a tick at most.
+/// It would be 27 and 31 if its clip's own way allowed it nothing, and 35 and 33 if only the way that's seen counted.
 #[test]
 fn a_hand_waved_at_the_wall_lies_still_or_goes_no_faster_than_it_may() {
     for (pair, wall, rate, most) in [

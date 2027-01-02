@@ -39,6 +39,7 @@
 //!
 //! - **Who leaves** stops whatever it's doing, with nothing more of it read: its move is over, its buffered
 //!   presses and any counter window are gone, a push stops, and its capsule and hurtboxes leave the world.
+//!   Whoever it has hold of is let go of, and whoever has hold of it lets go: who comes in isn't held.
 //! - **Who comes in** stands where that one stood, facing as it faced and in the same state on the ground or
 //!   in the air, gets its capsule at that place, takes over its [`Controls`] so a button held across the
 //!   swap isn't a press, and its [`WarpTarget`]. Whoever was aiming at the one who left aims at this one,
@@ -103,6 +104,7 @@ use crate::controller::{
     CharacterController, CharacterWorld, ControllerDrive, ControllerEvents, ControllerState, TraversalMode,
 };
 use crate::cues::{About, CueEvent, CueFrom, CueQueue, PARTY_DEFEATED, PARTY_SWAP};
+use crate::grabs::Grabs;
 use crate::intents::IntentRing;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner, WarpTarget};
@@ -495,6 +497,7 @@ pub(crate) fn settle_swaps(
     library: Res<'_, MoveLibrary>,
     timeline: Res<'_, TimelineRun>,
     mut characters: ResMut<'_, CharacterWorld>,
+    mut grabs: ResMut<'_, Grabs>,
     mut actors: Query<'_, '_, Member<'_>>,
     mut brains: Query<'_, '_, &mut Brain>,
     mut locks: Query<'_, '_, &mut SoftLock>,
@@ -529,6 +532,7 @@ pub(crate) fn settle_swaps(
         handover
     });
     characters.despawned(leaving);
+    grabs.end(leaving);
 
     let Ok(mut member) = actors.get_mut(incoming) else { return };
     if let Some(handover) = &handover {
@@ -627,6 +631,7 @@ pub(crate) fn form(world: &mut World, members: &[ActorId], tuning: PartyTuning) 
         let entity = world.resource::<ActorTable>().entity(actor).ok_or(PartyError::NotAlive { actor })?;
         leave_field(query.get_mut(world, entity).expect("every pooled entity has all of these"));
         world.resource_mut::<CharacterWorld>().despawned(actor);
+        world.resource_mut::<Grabs>().end(actor);
     }
     let formed = Formed { slots, active: 0, tuning, swaps: 0, forced_swaps: 0, down: false };
     world.resource_mut::<Party>().formed = Some(formed);

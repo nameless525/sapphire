@@ -37,6 +37,7 @@ use crate::cues::{CueEvent, CueQueue};
 use crate::dialogue::{DialogueEffect, DialogueEffectError, DialogueId, DialogueLibrary};
 use crate::encounter::{self, HeldCast, SimZone, ZoneCast, ZoneStartError};
 use crate::flags::Flags;
+use crate::grabs::{Grabs, Seizes};
 use crate::hits::{self, HitQuery, remove_hurtboxes};
 use crate::intents::{self, IntentRing};
 use crate::movement::{self, ActorTransform};
@@ -177,8 +178,17 @@ type ResolveParams = (
     ResMut<'static, WorldClock>,
     Res<'static, MoveLibrary>,
     ResMut<'static, HitQuery>,
+    ResMut<'static, Grabs>,
     Query<'static, 'static, ActorState<'static>>,
     ResMut<'static, CharacterWorld>,
+);
+
+/// What [`Grabs::begin`] reads and changes.
+type SeizeParams = (
+    ResMut<'static, Grabs>,
+    Res<'static, ActorTable>,
+    Res<'static, Party>,
+    Query<'static, 'static, &'static Fighter>,
 );
 
 /// One combat world with no window and no GPU. See the [crate docs](crate).
@@ -186,6 +196,8 @@ pub struct Simulation {
     ecs: Ecs,
     /// Resolves spawns and despawns asked for between steps.
     resolve: SystemState<ResolveParams>,
+    /// Begins a grab between steps.
+    seize: SystemState<SeizeParams>,
     stats: SimStats,
     physics_budget: Duration,
     /// How often its fight has started over, for [`RunKey`]. Not hashed.
@@ -213,6 +225,7 @@ impl Simulation {
         world.insert_resource(TraversalStats::default());
         world.insert_resource(CueQueue::default());
         world.insert_resource(HitQuery::new());
+        world.insert_resource(Grabs::with_capacity(config.max_actors));
         world.insert_resource(AppliedHits::default());
         world.insert_resource(ResolveStats::default());
         world.insert_resource(SlowMotion::default());
@@ -302,10 +315,12 @@ impl Simulation {
         ecs.startup();
 
         let resolve = SystemState::new(ecs.world_mut());
+        let seize = SystemState::new(ecs.world_mut());
         let stats = SimStats { budget: config.step_budget, ..SimStats::default() };
         Self {
             ecs,
             resolve,
+            seize,
             stats,
             physics_budget: config.physics_budget,
             run_generation: 0,
@@ -343,6 +358,7 @@ impl Simulation {
         *world.resource_mut::<TraversalStats>() = TraversalStats::default();
         *world.resource_mut::<CueQueue>() = CueQueue::default();
         world.resource_mut::<HitQuery>().reset();
+        world.resource_mut::<Grabs>().clear();
         world.resource_mut::<AppliedHits>().0.clear();
         *world.resource_mut::<ResolveStats>() = ResolveStats::default();
         *world.resource_mut::<SlowMotion>() = SlowMotion::default();
@@ -353,7 +369,7 @@ impl Simulation {
             body.restart();
             hits::overhead::clear_result(world, None);
         }
-        let (requests, table, clock, _, _, actors, characters) =
+        let (requests, table, clock, _, _, _, actors, characters) =
             self.resolve.get_mut(world).expect(ACTORS_EXIST);
         actors::restart_pool(requests, table, clock, characters, actors);
         let world = self.ecs.world_mut();
@@ -1047,10 +1063,10 @@ impl Simulation {
     /// Stands a live actor at `place` between steps, at once, as a spawn there would stand: a checkpoint's
     /// return, the one way anything but its own movement or a zone's entry moves one. What it was doing stops:
     /// its move and that move's cinematic, its presses, its slide, what its swings remember having hit, its
-    /// controller's state and motion. Its capsule moves with it, its hurtboxes follow on its next step, and it
-    /// takes nothing from the heap. Its health and clock go on, and it keeps its aim, its brain and whether it
-    /// prepares its jumps ([`Self::prepare_standing_jump`]). See [`crate::checkpoint`]. What happens next comes
-    /// from its next step, and presentation sees it counted in
+    /// controller's state and motion, and any hold it has of anybody or anybody has of it. Its capsule moves with
+    /// it, its hurtboxes follow on its next step, and it takes nothing from the heap. Its health and clock go on,
+    /// and it keeps its aim, its brain and whether it prepares its jumps ([`Self::prepare_standing_jump`]). See
+    /// [`crate::checkpoint`]. What happens next comes from its next step, and presentation sees it counted in
     /// [`ActorView::teleports`](crate::ActorView::teleports).
     ///
     /// Moving it is a change of state as any other, so a replay has to make the same call at the same tick:
@@ -1232,10 +1248,10 @@ impl Simulation {
     /// Removes an actor between steps, at once, and returns whether it was alive. Its ID is never
     /// used again.
     pub fn despawn(&mut self, id: ActorId) -> bool {
-        let (mut requests, table, clock, library, hits, actors, characters) =
+        let (mut requests, table, clock, library, hits, grabs, actors, characters) =
             self.resolve.get_mut(self.ecs.world_mut()).expect(ACTORS_EXIST);
         let alive = requests.despawn(id, &table);
-        actors::resolve_actor_requests(requests, table, clock, library, hits, actors, characters);
+        actors::resolve_actor_requests(requests, table, clock, library, hits, grabs, actors, characters);
         if alive {
             self.cut_body(id);
             timeline::end_with_its_move(self.ecs.world_mut());
@@ -1244,9 +1260,9 @@ impl Simulation {
     }
 
     fn resolve_requests(&mut self) {
-        let (requests, table, clock, library, hits, actors, characters) =
+        let (requests, table, clock, library, hits, grabs, actors, characters) =
             self.resolve.get_mut(self.ecs.world_mut()).expect(ACTORS_EXIST);
-        actors::resolve_actor_requests(requests, table, clock, library, hits, actors, characters);
+        actors::resolve_actor_requests(requests, table, clock, library, hits, grabs, actors, characters);
     }
 
     /// Runs one fixed step on `actions`: the only way time moves. Allocates nothing on this thread
@@ -1427,6 +1443,31 @@ impl Simulation {
         let Some(entity) = world.resource::<ActorTable>().entity(id) else { return false };
         world.get_mut::<MoveRunner>(entity).expect("every pooled entity has a runner").force(name);
         true
+    }
+
+    /// Has `holder` take hold of `whom`, between steps, and says whether it did: a rule of the fight, which
+    /// [`ActorView::seizes`] tells presentation of. `by` names the move that does it. It changes nothing that either
+    /// does, and goes on until [`Self::release`], or until either of them is defeated, leaves the field (in a swap, or as
+    /// a party forms), is put somewhere else ([`Self::teleport`], [`Self::enter_zone`]) or is despawned, or the run
+    /// starts over. Nothing else ends it: it goes on however far apart they get, and through a hit, a broken poise, a
+    /// boss's next phase and the end of the move.
+    ///
+    /// Refused, with nothing changed, for somebody who isn't alive, is defeated or is off the field, for oneself, and
+    /// for a holder who has hold of somebody already. Somebody held can be taken hold of again, by another or by taking
+    /// hold of who holds them.
+    ///
+    /// It's in the checksum for as long as it lasts, and nothing records this call, so a replay has to make the same
+    /// one at the same tick.
+    pub fn seize(&mut self, holder: ActorId, whom: ActorId, by: Name) -> bool {
+        let since = self.tick();
+        let (mut grabs, actors, party, fighters) =
+            self.seize.get_mut(self.ecs.world_mut()).expect(ACTORS_EXIST);
+        grabs.begin(holder, Seizes { whom, since, by }, (&actors, &party), |id| fighters.get(id).ok())
+    }
+
+    /// Has `holder` let go, between steps, and says whether it had hold of anybody: see [`Self::seize`].
+    pub fn release(&mut self, holder: ActorId) -> bool {
+        self.ecs.world_mut().resource_mut::<Grabs>().release(holder)
     }
 
     /// Gives a live actor something for warp windows to bend toward, between steps. Whoever does
@@ -1896,6 +1937,7 @@ pub(crate) fn view(world: &World, id: ActorId, entity: Entity) -> ActorView {
         fighter,
         brain,
         soft_lock: *actor.get::<SoftLock>().expect("every pooled entity has a soft lock"),
+        seizes: world.resource::<Grabs>().of(id),
         controls: *actor.get::<Controls>().expect("every pooled entity has controls"),
         off_field: world.resource::<Party>().is_off_field(id),
         teleports: actor.get::<Teleports>().expect("every pooled entity has a count").0,

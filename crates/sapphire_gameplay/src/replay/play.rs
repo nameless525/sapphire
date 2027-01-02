@@ -485,9 +485,10 @@ impl Player {
 /// actions, so it can only say what a run on one set of tables did. When a live edit replaces a set
 /// ([`Self::tune_move_set`]), the file stops at the last tick played on what it recorded, and the run goes
 /// on, unrecorded: what's written still plays back to what happened, up to there, and it never claims
-/// more. Writing each revision into the file would hold the rest too, but at the cost of a new format,
-/// its bytes in every file and a player that replaces sets, for sessions nobody can reproduce once the
-/// documents move on, so that waits for someone who needs them.
+/// more. An edit of what's simulated rather than of a table ([`Self::edit`]) ends it the same way. Writing
+/// each revision into the file would hold the rest too, but at the cost of a new format, its bytes in every
+/// file and a player that replaces sets, for sessions nobody can reproduce once the documents move on, so
+/// that waits for someone who needs them.
 ///
 /// **A game's run outlives its file** ([`Self::go_on_past_limit`], M3 G1). A file holds at most
 /// [`MAX_TICKS`]. A recording made to be a file refuses a step there, but a game records every run in
@@ -523,6 +524,10 @@ impl Recording {
     }
 
     /// Configures the tick-zero world before recording its exact tables.
+    ///
+    /// **`setup` is for tables.** State that it changes as well, by a teleport or a grab, isn't refused, as
+    /// [`Self::edit`] would end a file for it: binding a body changes state too. The file doesn't say that it was
+    /// changed, so a [`Player`] without the same setup starts, and differs from the first tick on.
     pub fn tuned_with_setup(
         scenario: &Scenario,
         config: SimConfig,
@@ -618,13 +623,16 @@ impl Recording {
         changed
     }
 
-    /// Changes the simulation between steps by `edit`, and ends the file if that moved its `tables_hash`, as
-    /// [`Self::tune_move_set`] does: what a reloaded script goes through, from a crate gameplay can't see.
+    /// Changes the simulation between steps by `edit`, and ends the file if that moved its `tables_hash` or its
+    /// `checksum`, as [`Self::tune_move_set`] does: what a reloaded script goes through, from a crate gameplay
+    /// can't see, and what somebody's teleport or grab does. A file holds neither kind, so past one it wouldn't
+    /// play back. What it can hold has a method of its own, such as [`Self::return_to_checkpoint`].
     pub fn edit<R>(&mut self, edit: impl FnOnce(&mut Simulation) -> R) -> R {
         let _floats = DefaultFloats::hold();
-        let before = self.tracked.sim.tables_hash();
+        let identity = |sim: &Simulation| (sim.tables_hash(), sim.checksum());
+        let before = identity(&self.tracked.sim);
         let result = edit(&mut self.tracked.sim);
-        if self.tracked.sim.tables_hash() != before && self.edited_at.is_none() {
+        if identity(&self.tracked.sim) != before && self.edited_at.is_none() {
             self.edited_at = Some(self.recorder.ticks());
         }
         result

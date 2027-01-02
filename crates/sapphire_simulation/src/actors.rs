@@ -25,6 +25,7 @@ use crate::brain::Brain;
 use crate::controller::{CharacterController, CharacterWorld, ProfileId};
 use crate::crowd::Crowd;
 use crate::faction::Faction;
+use crate::grabs::{Grabs, Seizes};
 use crate::hits::{HitQuery, MAX_HURTBOXES};
 use crate::intents::IntentRing;
 use crate::movement::ActorTransform;
@@ -304,12 +305,14 @@ type ActorStateItem<'w> = (
 
 /// `FixedPost`, and straight after a spawn or despawn between steps: resolves everything queued, in
 /// the order it was asked for.
+#[allow(clippy::too_many_arguments, reason = "a system's parameters read as what it touches")]
 pub(crate) fn resolve_actor_requests(
     mut requests: ResMut<'_, ActorRequests>,
     mut table: ResMut<'_, ActorTable>,
     mut world_clock: ResMut<'_, WorldClock>,
     library: Res<'_, MoveLibrary>,
     mut hits: ResMut<'_, HitQuery>,
+    mut grabs: ResMut<'_, Grabs>,
     mut actors: Query<'_, '_, ActorState<'_>>,
     mut characters: ResMut<'_, CharacterWorld>,
 ) {
@@ -320,6 +323,7 @@ pub(crate) fn resolve_actor_requests(
             requests.free.push(entity);
             characters.despawned(id);
             hits.forget_actor(id);
+            grabs.end(id);
         }
     }
     for PendingSpawn { id, entity, spawn } in requests.spawns.drain(..) {
@@ -453,6 +457,8 @@ pub struct ActorView {
     pub brain: Brain,
     /// Who it has soft-locked, if it does that: see [`crate::Simulation::give_soft_lock`].
     pub soft_lock: SoftLock,
+    /// Whom it has hold of, if anybody: see [`crate::Simulation::seize`].
+    pub seizes: Option<Seizes>,
     /// Its input as its last step read it: its stick, in the world's directions, is where it's
     /// pointing, for [`crate::targeting`].
     pub controls: Controls,

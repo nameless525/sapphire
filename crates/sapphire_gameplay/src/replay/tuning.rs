@@ -135,6 +135,7 @@ impl LiveMoves {
 mod tests {
     use sapphire_colliders::ColliderSet;
     use sapphire_core::Name;
+    use sapphire_math::Vec3;
     use sapphire_moves::MoveSetDocument;
     use sapphire_physics::PhysicsWorld;
 
@@ -147,6 +148,7 @@ mod tests {
     use super::*;
     use crate::ActorSpawn;
     use crate::ControllerProfile;
+    use crate::Place;
     use crate::Tuned;
 
     /// The script of someone tuning a move: a light press every so often.
@@ -249,6 +251,59 @@ mod tests {
             Player::new(Replay::decode(&replay.encode()).expect("reads"), &SCENARIOS).expect("starts");
         player.run_to_end();
         assert_eq!(player.finish().trail, played.trail);
+    }
+
+    /// Fifty ticks of a fight, an `edit`, fifty more, and what the file then holds, which plays back to what
+    /// happened. Returns where the edit ended it.
+    fn edited_halfway(edit: impl FnOnce(&mut Simulation, [ActorId; 2])) -> Option<u32> {
+        let mut source = find_script("fight").expect("listed");
+        let mut recording = Recording::new(duel(), duel().config).expect("sets up");
+        let mut everyone = recording.simulation().actors().map(|actor| actor.id);
+        let two = [(); 2].map(|()| everyone.next().expect("a duel has two"));
+        drop(everyone);
+        for _ in 0..50 {
+            recording.step(&mut source).expect("short");
+        }
+        let tables = recording.simulation().tables_hash();
+        recording.edit(|sim| edit(sim, two));
+        assert_eq!(recording.simulation().tables_hash(), tables, "no edit of a table");
+        for _ in 0..50 {
+            recording.step(&mut source).expect("the fight goes on");
+        }
+        let edited_at = recording.edited_at();
+        let (replay, played) = recording.finish();
+        assert_eq!(replay.ticks(), edited_at.unwrap_or(100));
+        let mut player =
+            Player::new(Replay::decode(&replay.encode()).expect("reads"), &SCENARIOS).expect("starts");
+        player.run_to_end();
+        assert_eq!(player.finish().trail, played.trail);
+        edited_at
+    }
+
+    /// What's simulated can change with no table changed, and no file can say that it did.
+    #[test]
+    fn an_edit_of_the_state_ends_the_file_as_an_edit_of_a_table_does() {
+        let seize = |sim: &mut Simulation, [holder, whom]: [ActorId; 2]| {
+            assert!(sim.seize(holder, whom, Name::new("seize")));
+        };
+        assert_eq!(edited_halfway(seize), Some(50));
+        let teleport = |sim: &mut Simulation, [actor, _]: [ActorId; 2]| {
+            sim.teleport(actor, Place { position: Vec3::X * 3.0, yaw: 0.0 }).expect("it can");
+        };
+        assert_eq!(edited_halfway(teleport), Some(50));
+        let force_move = |sim: &mut Simulation, [actor, _]: [ActorId; 2]| {
+            assert!(sim.force_move(actor, Name::new("light_1")));
+        };
+        assert_eq!(edited_halfway(force_move), Some(50));
+    }
+
+    #[test]
+    fn an_edit_that_does_nothing_leaves_it_recording() {
+        assert_eq!(edited_halfway(|_, _| ()), None);
+        let refused = |sim: &mut Simulation, [actor, _]: [ActorId; 2]| {
+            assert!(!sim.seize(actor, actor, Name::new("seize")) && !sim.release(actor));
+        };
+        assert_eq!(edited_halfway(refused), None);
     }
 
     #[test]

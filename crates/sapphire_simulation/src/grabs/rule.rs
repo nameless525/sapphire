@@ -20,7 +20,8 @@
 //!
 //! **A dodge that came too late counts.** One pressed in the very step of the catch, or still waiting for its window
 //! then, would have gone through it a moment earlier. It's the first press against the hold, and both together are one.
-//! One that has started and isn't untouchable yet, which takes a frozen or a slowed clock, doesn't count: it plays on.
+//! One that started a dodge on an earlier step, which isn't untouchable yet, doesn't count: the dodge plays on. With a
+//! dodge that's untouchable from tick 1 on, as the shipped ones are, that takes a frozen or a slowed clock.
 //!
 //! **It ends** when its time is up, of which each press of dodge takes some; when they're more than `past` apart, across
 //! the ground or in height; when whoever holds takes a blow that isn't absorbed or is cut out of the move that holds;

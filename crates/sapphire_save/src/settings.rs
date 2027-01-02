@@ -24,7 +24,7 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 ///
 /// | The file | What the game gets |
 /// |---|---|
-/// | Is missing | `T::default()`. One that turns up later is like one that can't be read |
+/// | Is missing | `T::default()`. One that turns up before the first write is then like one that couldn't be read |
 /// | Parses, at this version or an older one | Its value, upgraded by the type's [`Versioned`] chain |
 /// | Has a field this version doesn't know | Its value, with that field ignored, and gone at the next write. Settings types don't deny unknown fields, unlike authored documents: a field a newer build wrote mustn't cost a downgrade the rest |
 /// | Lacks a field | The field's default, if the type says `#[serde(default)]`; otherwise as for a line that won't parse |

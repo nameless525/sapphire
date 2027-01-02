@@ -940,6 +940,48 @@ fn every_write_holds_the_lock() {
     keep(&file, &Options { volume: 0.5, ..chosen }).expect("after a second look");
     file.load();
     keep(&file, &played()).expect("a plain one");
+    fs::remove_file(file.path()).expect("gone");
+    file.load();
+    keep(&file, &played()).expect("a first one");
+}
+
+/// Two copies of the game have found no file. The second's first write waits for its turn of the lock while the first
+/// makes one, and looks for it only then.
+#[test]
+fn a_first_write_looks_for_a_file_in_its_own_turn() {
+    let dir = TestDir::new("first_turn");
+    let second = file(&dir);
+    let chosen = Options { volume: 0.5, ..second.load().value };
+    let snapshot = second.snapshot(&chosen).expect("snapshot");
+    std::thread::scope(|scope| {
+        let lock = fs::File::create(&second.lock_path).expect("the lock");
+        lock.lock().expect("the first's turn");
+        let write = scope.spawn(|| second.write(&snapshot));
+        // Time to look too early. On a slow machine the test shows less, and never fails for it.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(second.path(), as_ron(&played())).expect("the first's");
+        drop(lock);
+        write.join().expect("ran").expect("written");
+    });
+    assert_eq!(file(&dir).load().value, Options { volume: 0.5, ..played() });
+}
+
+/// A new player's first write fails on a full disk, and a backup puts a file there before the next. That one looks too.
+#[test]
+fn a_first_write_that_failed_leaves_the_look_to_the_next() {
+    let dir = TestDir::new("first_fails");
+    let full = std::sync::atomic::AtomicBool::new(true);
+    let file = SettingsFile::<Options>::new(dir.path(), "settings", move |path, bytes| {
+        if full.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        durable_replace(path, bytes)
+    });
+    let chosen = Options { volume: 0.5, ..file.load().value };
+    keep(&file, &chosen).expect_err("full");
+    fs::write(file.path(), as_ron(&played())).expect("a backup's");
+    keep(&file, &chosen).expect("written");
+    assert_eq!(file.load().value, Options { volume: 0.5, ..played() });
 }
 
 /// What could be read of a damaged file is the launch's own value: a field put at its default is kept.

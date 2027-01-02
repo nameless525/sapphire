@@ -224,7 +224,8 @@ fn weight(before: &[Row], row: &Row, share: f32) -> f32 {
     former + (row.weight().share() - former) * share
 }
 
-/// The same of the contact that weighs most, of those on people at both ends. Whoever has just left counts until they're let go of.
+/// The same of the contact that weighs most, of those on people at both ends. Whoever has just left counts until they're let go
+/// of, if they left a ghost.
 pub(crate) fn most_weight([before, rows]: [&[Row]; 2], share: f32) -> f32 {
     let is_on_people = |row: &&Row| {
         let spec = row.contact().spec();

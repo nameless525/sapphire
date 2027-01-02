@@ -8,6 +8,19 @@
 //!
 //! Neither changes back until all bodies go: what got thicker again would throw whoever lies in it.
 //!
+//! # Who's in the way home
+//!
+//! While a hand still comes to somebody, a blow may put an arm on the wrong side of them. In an embrace it's mostly the hand that
+//! comes, on the other's arm or between that and the chest. With a palm on a breastbone it's the struck one's free hand, on the
+//! other's pelvis. Nothing took it out again. The pose went on, and the hand hung there, 3 to 28 cm off, until all bodies went
+//! after 60 ticks. So from 3 ticks after a blow on, when all are on their way back, an arm goes through what keeps it from home
+//! ([`let_home`]). It did that at the end as it was.
+//!
+//! Where two stand in a hold that's fully in, with a wall beside them or none, this changed no bit in 300 blows. That's since an
+//! arm has to have over 5 mm to go: from 1 mm on, some changed. What the pose has in each other is off the bodies, so two that
+//! touch have little way left through each other. Nothing guarantees it, and where they walk or others hold on to them some blows
+//! do change.
+//!
 //! # Known limit: a capsule gets thinner all round
 //!
 //! What a hand on somebody's back takes off it, their front loses too, and there may be somebody in front. A hold that's firm
@@ -21,16 +34,22 @@
 //! out: in shipped embraces whose hands are still coming they go deeper by 8.9 mm instead of 5.7 at 0.32 m, and by 6.3 instead of
 //! 3.7 at 0.26 m, on average. What it takes is an allowance for each pair of capsules, where this has one radius for each capsule.
 
-use sapphire_body::{Capsule, Nearest};
+use sapphire_body::{Capsule, Nearest, SegmentId};
 use sapphire_contact::MemberKey;
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_rotate;
 use sapphire_physics::dynamics::{Limb, PartState};
 
-use crate::rig::PARTS;
+use crate::rig::{PARTS, SEGMENTS};
 
 /// The thinnest that a capsule gets, in metres. Two of which one would have to be thinner don't meet instead.
 pub(crate) const LEAST_RADIUS: f32 = 0.01;
+
+/// Two bodies that are nearer than this touch, in metres: the figure's solver leaves them some of it.
+const TOUCH: f32 = 0.002;
+
+/// An arm that has farther to go than this is caught on what it touches even if it doesn't have to go through it, in metres.
+const FAR: f32 = 0.05;
 
 /// Pairs of a figure's parts.
 #[derive(Clone, Debug)]
@@ -123,6 +142,15 @@ impl Skin {
         self.capsule.radius_a.min(self.capsule.radius_b) as f32
     }
 
+    /// Whether it's of an arm.
+    fn is_of_an_arm(&self) -> bool {
+        use SegmentId::*;
+        matches!(
+            SEGMENTS[self.part % PARTS],
+            LeftUpperArm | RightUpperArm | LeftForearm | RightForearm | LeftHand | RightHand
+        )
+    }
+
     /// Whether it's worth to look closely.
     fn may_meet(&self, other: &Self) -> bool {
         let far = self.reach + other.reach;
@@ -157,6 +185,38 @@ pub(crate) fn find(skins: &mut [Skin], apart: &mut Pairs) {
                 apart.insert(parts[0], parts[1]);
             } else {
                 skins[thick].over = skins[thick].over.max(over);
+            }
+        }
+    }
+}
+
+/// Lets arms through what keeps them from home. `skins` are where the bodies are, and `home` is how far a part has to go from
+/// there, by its place in the figure and a point of it. Two that touch don't meet any more, until all bodies go, if the one has
+/// over `most` to go through the other. Nor do they if it's over [`FAR`] from home and that lies along the other: a forearm hung
+/// so for 15 ticks beside a wall. But what pushes an arm toward home by over `most` stays there: without the chest that did so a
+/// hand sank 92 mm into it.
+pub(crate) fn let_home(skins: &[Skin], most: f32, home: impl Fn(usize, Vec3) -> Vec3, apart: &mut Pairs) {
+    for (b, other) in skins.iter().enumerate() {
+        for one in &skins[..b] {
+            let parts = [one.part, other.part];
+            let is_ones_own = parts[0] / PARTS == parts[1] / PARTS;
+            if is_ones_own
+                || !(one.is_of_an_arm() || other.is_of_an_arm())
+                || !one.may_meet(other)
+                || apart.has(parts[0], parts[1])
+            {
+                continue;
+            }
+            let Nearest { gap, shares } = one.capsule.nearest(&other.capsule);
+            if gap as f32 + one.lost + other.lost > TOUCH {
+                continue;
+            }
+            let on = |skin: &Skin, share: f64| skin.capsule.a.lerp(skin.capsule.b, share).as_vec3();
+            let (here, there) = (on(one, shares[0]), on(other, shares[1]));
+            let go = home(parts[0], here) - home(parts[1], there);
+            let through = go.dot((there - here).normalize_or_zero());
+            if through > most || through > -most && go.length_squared() > FAR * FAR {
+                apart.insert(parts[0], parts[1]);
             }
         }
     }
@@ -225,6 +285,57 @@ mod tests {
         let deep = vec![upright(0, 0.0, [0.05; 2], 0.0), upright(PARTS, 0.02, [0.04; 2], 0.0)];
         assert_eq!(overs(deep, &mut apart), [0.0, 0.0]);
         assert_eq!(apart.iter().collect::<Vec<_>>(), [[0, PARTS]]);
+    }
+
+    /// A hand in front of an arm, whose home is behind that, beside it or as far in front.
+    #[test]
+    fn a_hand_goes_through_what_keeps_it_from_home_and_through_nothing_else() {
+        let place = |id| SEGMENTS.iter().position(|&it| it == id).expect("a part");
+        let (arm, hand) = (place(SegmentId::LeftUpperArm), PARTS + place(SegmentId::RightHand));
+        let trunk = place(SegmentId::Chest);
+        let goes = |on: usize, x: f32, lost: f32, way: Vec3| {
+            let mut apart = Pairs::with_room(2);
+            let skins = [upright(on, 0.0, [0.05; 2], lost), upright(hand, x, [0.03; 2], 0.0)];
+            let_home(&skins, 0.005, |part, _| if part == hand { way } else { Vec3::ZERO }, &mut apart);
+            apart.has(on, hand)
+        };
+        for on in [arm, trunk] {
+            assert!(goes(on, 0.08, 0.0, Vec3::NEG_X * 0.02));
+            assert!(!goes(on, 0.08, 0.0, Vec3::NEG_X * 0.004), "that's home");
+            assert!(!goes(on, 0.08, 0.0, Vec3::X * 0.02) && !goes(on, 0.08, 0.0, Vec3::Z * 0.02));
+            // From far off it goes along the other too, but not if the other pushes it home.
+            assert!(!goes(on, 0.08, 0.0, Vec3::Z * 0.049) && goes(on, 0.08, 0.0, Vec3::Z * 0.06));
+            assert!(goes(on, 0.08, 0.0, Vec3::new(0.004, 0.0, 0.06)));
+            assert!(!goes(on, 0.08, 0.0, Vec3::new(0.006, 0.0, 0.06)));
+            assert!(!goes(on, 0.09, 0.0, Vec3::NEG_X * 0.02), "they don't touch");
+            // Where flesh gives the bodies are thinner than the skin.
+            assert!(!goes(on, 0.08, 0.01, Vec3::NEG_X * 0.02) && goes(on, 0.07, 0.01, Vec3::NEG_X * 0.02));
+        }
+        // Both go the same way, and two trunks are on no wrong side of each other.
+        let mut apart = Pairs::with_room(2);
+        let skins = [upright(arm, 0.0, [0.05; 2], 0.0), upright(hand, 0.08, [0.03; 2], 0.0)];
+        let_home(&skins, 0.005, |_, _| Vec3::NEG_X * 0.02, &mut apart);
+        let skins = [upright(trunk, 0.0, [0.1; 2], 0.0), upright(PARTS + trunk, 0.2, [0.1; 2], 0.0)];
+        let_home(&skins, 0.005, |part, _| Vec3::X * if part == trunk { 0.05 } else { -0.05 }, &mut apart);
+        // Nor does an arm go through its own trunk.
+        let skins = [upright(trunk, 0.0, [0.05; 2], 0.0), upright(hand - PARTS, 0.08, [0.03; 2], 0.0)];
+        let_home(
+            &skins,
+            0.005,
+            |part, _| if part == trunk { Vec3::ZERO } else { Vec3::NEG_X * 0.02 },
+            &mut apart,
+        );
+        assert_eq!(apart.iter().count(), 0);
+        // Whoever's hand it is, of the first or of the second.
+        let skins =
+            [upright(hand - PARTS, 0.08, [0.03; 2], 0.0), upright(PARTS + trunk, 0.0, [0.05; 2], 0.0)];
+        let_home(
+            &skins,
+            0.005,
+            |part, _| if part < PARTS { Vec3::NEG_X * 0.02 } else { Vec3::ZERO },
+            &mut apart,
+        );
+        assert!(apart.has(hand - PARTS, PARTS + trunk));
     }
 
     #[test]

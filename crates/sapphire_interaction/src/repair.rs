@@ -15,7 +15,8 @@
 //! **While a hold comes in or goes it's laid on by as much as the hold weighs.** At a part weight a contact may have two poses, and
 //! this would go from the one to the other in a tick. It's the contact that weighs most that counts: when a third one begins to
 //! take hold, the two who hold each other already go on as they were. Whoever has been torn out still counts until they're let go
-//! of, or whoever stays would be back in a wall in that tick. A hold that's fully in weighs exactly 1, which changes nothing.
+//! of, or whoever stays would be back in a wall in that tick. One who's elsewhere at once (`Torn::Moved`) doesn't: nobody lets
+//! go of them, and this ends in that frame. A hold that's fully in weighs exactly 1, which changes nothing.
 //!
 //! **Nothing but what's drawn knows of it:** neither the push's own next tick nor the next answer.
 

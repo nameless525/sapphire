@@ -652,8 +652,8 @@ struct Pair {
 }
 
 impl Pair {
-    /// Their hands have come to where they go.
-    fn holding(pair: [&Someone; 2], contacts: &[HoldContact], apart: f32) -> Self {
+    /// They were told to hold each other so many `ticks` ago.
+    fn holding(pair: [&Someone; 2], contacts: &[HoldContact], apart: f32, ticks: usize) -> Self {
         let size = GroupSize::Four;
         let mut groups = Groups::new(1, Caps { groups: 1, size, all_members: 2, responses: 1 });
         let who = pair.map(|one| (Arc::new(one.body.clone()), one.stands));
@@ -661,7 +661,7 @@ impl Pair {
         groups.hold(&hold, &[0, 1].map(|n| (Self::name(n), &who[n].0)), Source::Authored).unwrap();
         let drawn = who.each_ref().map(|who| who.1);
         let mut pair = Self { groups, work: Work::new(size), drawn, who, hold, apart, wall: None };
-        (0..61).for_each(|_| pair.frame());
+        (0..ticks).for_each(|_| pair.frame());
         pair
     }
 
@@ -776,21 +776,25 @@ struct Felt {
     deeper: [f32; 3],
     /// How far a joint of either is off in the last tick before both are home.
     last: f32,
+    /// How far a joint of either is off at most once 40 ticks are over.
+    late: f32,
     is_home: bool,
 }
 
+/// After how many ticks somebody is hit in a hold that's fully in.
+const HELD: usize = 61;
 /// How hard a hit is: light, medium or heavy.
 const WEIGHTS: [u8; 3] = [0, 1, 2];
 /// From in front of whoever's hit, from their left and from behind.
 const SIDES: [Vec2; 3] = [Vec2::Y, Vec2::X, Vec2::NEG_Y];
 
-/// Each two of the six with the one hit and then the other, and what the hit does to them.
-fn hits(contacts: &[HoldContact], apart: f32, weight: u8, mut each: impl FnMut(String, &Felt)) {
+/// Each two of the six with the one hit and then the other, `after` so many ticks in the hold, and what the hit does to them.
+fn hits(contacts: &[HoldContact], apart: f32, after: usize, weight: u8, mut each: impl FnMut(String, &Felt)) {
     let reactions = RagdollReactions::shipped();
     for (pair, struck) in everybody().chunks(2).flat_map(|pair| [(pair, 0), (pair, 1)]) {
         let pair = [&pair[0], &pair[1]];
         for from in SIDES {
-            let [mut hit, mut quiet] = [(); 2].map(|()| Pair::holding(pair, contacts, apart));
+            let [mut hit, mut quiet] = [(); 2].map(|()| Pair::holding(pair, contacts, apart, after));
             let Frame { translation, rotation } = hit.root(struck);
             let place = Mat4::from_rotation_translation(rotation, translation);
             let blow = HitTaken::new(from, None, weight, 0.0).unwrap();
@@ -802,6 +806,7 @@ fn hits(contacts: &[HoldContact], apart: f32, weight: u8, mut each: impl FnMut(S
                 open: 0.0,
                 deeper: [0.0; 3],
                 last: 0.0,
+                late: 0.0,
                 is_home: false,
             };
             for tick in 1..=75 {
@@ -829,6 +834,9 @@ fn hits(contacts: &[HoldContact], apart: f32, weight: u8, mut each: impl FnMut(S
                 }
                 for ((deeper, now), without) in felt.deeper.iter_mut().zip(hit.deep()).zip(quiet.deep()) {
                     *deeper = deeper.max(now - without);
+                }
+                if tick > 40 {
+                    felt.late = felt.late.max(farthest);
                 }
                 if hit.drawn != quiet.drawn {
                     felt.last = farthest;
@@ -861,7 +869,7 @@ fn whoever_is_hit_in_a_handshake_comes_back() {
     let mut wrong = Vec::new();
     let bounds = [(0.012, 0.03, 24), (0.022, 0.045, 30), (0.035, 0.065, 36)];
     for (weight, (least, most, ticks)) in WEIGHTS.into_iter().zip(bounds) {
-        hits(&contacts, 0.8, weight, |line, felt| {
+        hits(&contacts, 0.8, HELD, weight, |line, felt| {
             eprintln!("{line}");
             let [far, other] = felt.far;
             let is_far = (least..most).contains(&far) && other < 0.25 * far;
@@ -902,7 +910,7 @@ fn hands_stay_on_whoever_is_hit() {
     let mut wrong = Vec::new();
     for (name, apart, contacts, turns, deep) in holds {
         for ((weight, ticks), turn) in WEIGHTS.into_iter().zip([24, 30, 36]).zip(turns) {
-            hits(&contacts, apart, weight, |line, felt| {
+            hits(&contacts, apart, HELD, weight, |line, felt| {
                 eprintln!("{name}: {line}");
                 let [trunk, arm, hand] = felt.deeper;
                 let is_back = felt.back.iter().all(|&back| back <= ticks) && felt.hands_back <= turn;
@@ -923,17 +931,49 @@ fn hands_stay_on_whoever_is_hit() {
 #[test]
 fn a_recoil_ends_where_it_goes() {
     // For how long the hands come, how hard the hit is, and how far a hand may open and an arm and a hand go deeper.
+    //
+    // The arm's 2 mm of the light hit were 1.5, and the hand's 2 were 5.5, until an arm was let home 3 ticks after a hit and not
+    // 12. One hit needs more than 1.5: wren, struck from [1, 0], where an arm goes 1.9 mm deeper and went 1.0. What that bought:
+    // her hand hung on the other's arm, jumped 23 mm in the 14th tick and was 38 mm off in the next. Now nobody is over 11 mm off
+    // from the 11th on.
     let cases =
-        [(0, 2, [0.001, 0.0015, 0.0035]), (105, 0, [0.009, 0.0015, 0.0055]), (105, 2, [0.02, 0.005, 0.006])];
+        [(0, 2, [0.001, 0.0015, 0.0035]), (105, 0, [0.009, 0.002, 0.002]), (105, 2, [0.02, 0.005, 0.006])];
     let mut wrong = Vec::new();
     for (comes, weight, [open, arm, hand]) in cases {
         let contacts: Vec<_> = embrace().iter().map(|&contact| HoldContact { comes, ..contact }).collect();
-        hits(&contacts, 0.26, weight, |line, felt| {
+        hits(&contacts, 0.26, HELD, weight, |line, felt| {
             eprintln!("{comes} ticks to come: {line}");
             let [trunk, arm_is, hand_is] = felt.deeper;
             let is_deep = trunk > 0.0005 || arm_is > arm || hand_is > hand;
             if felt.last > 0.001 || felt.open > open || is_deep || !felt.is_home {
                 wrong.push(format!("{comes} ticks to come: {line}"));
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// While a hand still comes to somebody a blow may put it on the wrong side of them, such as between an arm and the chest, and
+/// the pose goes on without it. It gets out of there again: 40 ticks after the blow nobody has a joint over 5 mm off, where a
+/// hand hung 3 to 28 cm off until all bodies went after 60.
+#[test]
+fn nobodys_hand_is_caught_while_a_hold_comes_in() {
+    let chest = vec![hand((0, "palm_r"), (1, "sternum"), ContactKind::Touch)];
+    let cases = [
+        ("a palm on a breastbone", 0.45, &chest, 35, 0),
+        ("an embrace", 0.32, &embrace(), 35, 0),
+        ("an embrace", 0.32, &embrace(), 50, 2),
+        ("an embrace", 0.26, &embrace(), 15, 2),
+    ];
+    let mut wrong = Vec::new();
+    for (name, apart, contacts, after, weight) in cases {
+        let contacts: Vec<_> =
+            contacts.iter().map(|&contact| HoldContact { comes: 105, ..contact }).collect();
+        hits(&contacts, apart, after, weight, |line, felt| {
+            let line = format!("{name}, {after} ticks in: {:.1} mm off late, {line}", felt.late * 1e3);
+            eprintln!("{line}");
+            if felt.late > 0.005 || !felt.is_home {
+                wrong.push(line);
             }
         });
     }
@@ -957,7 +997,7 @@ fn whoever_is_hit_toward_a_wall_stays_out_of_it() {
         for (pair, struck) in everybody().chunks(2).flat_map(|pair| [(pair, 0), (pair, 1)]) {
             for from in [Vec2::Y, Vec2::X] {
                 let [mut hit, mut quiet, mut bare] =
-                    [(); 3].map(|()| Pair::holding([&pair[0], &pair[1]], &contacts, apart));
+                    [(); 3].map(|()| Pair::holding([&pair[0], &pair[1]], &contacts, apart, HELD));
                 let root = hit.root(struck);
                 let way = quat_rotate(root.rotation, Vec3::new(-from.x, 0.0, -from.y));
                 let trunk = |pair: &Pair| {

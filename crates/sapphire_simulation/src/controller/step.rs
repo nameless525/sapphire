@@ -17,7 +17,7 @@ use super::{
 };
 use super::{climb, glide, horizontal, swim, tires};
 use crate::movement::ActorTransform;
-use crate::props::{Met, prop_of};
+use crate::props::{Met, gives, prop_of};
 
 /// Moves one tick may make, each after turning along what the last one hit.
 const MAX_SLIDES: usize = 4;
@@ -711,7 +711,7 @@ impl Tick<'_> {
     fn follows(&self, met: &Met, aimed: Vec3) -> Vec3 {
         let Some(prop) = self.world.rigid_body(met.prop) else { return Vec3::ZERO };
         let into = -met.normal;
-        let gives = prop.state.velocity.dot(into) * self.world_pace;
+        let gives = gives(prop, met.point).dot(into) * self.world_pace;
         flat(into * gives.min(aimed.dot(into)).max(0.0))
     }
 

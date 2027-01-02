@@ -6,13 +6,17 @@ use sapphire_jolt_sys as sys;
 use sapphire_jolt_sys::Status;
 
 use super::{NativeShape, convex, entry};
-use crate::rigid::{GRAVITY, MAX_RIGID_BODIES, MAX_RIGID_SIZE, RigidDesc, RigidLimits, RigidState};
+use crate::rigid::{
+    GRAVITY, MAX_RIGID_BODIES, MAX_RIGID_PARTS, MAX_RIGID_SIZE, RigidDesc, RigidLimits, RigidPart,
+    RigidParts, RigidState,
+};
 use crate::shape::{Pose, Shape};
 use crate::stats::SolverCounts;
 use crate::world::BodyEntry;
 
 const _: () = assert!(sys::STATIC_FRICTION == crate::rigid::STATIC_FRICTION);
 const _: () = assert!(sys::MAX_SOLID_SIZE == MAX_RIGID_SIZE);
+const _: () = assert!(sys::MAX_SOLID_PARTS == MAX_RIGID_PARTS);
 
 /// The first number that's no rigid body's.
 const FIRST_STATIC: u32 = MAX_RIGID_BODIES;
@@ -69,7 +73,9 @@ impl NativeSolids {
     ) -> Result<Self, Status> {
         let entries: Vec<sys::Entry> = statics.map(entry).collect();
         let driven = limits.characters.saturating_mul(2);
-        let room = sys::Room { falling: limits.bodies, first_static: FIRST_STATIC, driven };
+        // None has fewer than two parts.
+        let wholes = limits.bodies.min(limits.parts / 2);
+        let room = sys::Room { falling: limits.bodies, first_static: FIRST_STATIC, driven, wholes };
         let first_character = FIRST_STATIC.saturating_add(entries.len() as u32);
         let config = sys::WorldConfig {
             max_bodies: first_character.saturating_add(driven),
@@ -104,7 +110,17 @@ impl NativeSolids {
     }
 
     pub(crate) fn add(&mut self, number: u32, desc: &RigidDesc) -> Result<(), Status> {
-        self.put(number, &solid(desc))
+        let Some(parts) = several(&desc.parts) else { return self.put(number, &solid(desc)) };
+        // SAFETY: a `Solid`, and as many parts as the count says, all valid for the call.
+        checked(unsafe {
+            sys::sj_solids_put_parts(
+                self.world,
+                number,
+                &solid(desc),
+                parts.as_ptr(),
+                desc.parts.len() as u32,
+            )
+        })
     }
 
     /// The numbers of the solids a character is: its own shape, and the one that kicks.
@@ -222,8 +238,22 @@ impl NativeSolids {
     }
 }
 
+/// A body's parts as the solver takes them, where it has several. Past their count they say nothing.
+fn several(parts: &RigidParts) -> Option<[sys::SolidPart; MAX_RIGID_PARTS]> {
+    let mut all = [sys::SolidPart::default(); MAX_RIGID_PARTS];
+    for (to, &RigidPart { shape, pose, share }) in all.iter_mut().zip(parts.iter()) {
+        let sys::Convex { size, shape } = convex(&shape);
+        let (position, rotation) = (pose.position.to_array(), pose.rotation.to_array());
+        *to = sys::SolidPart { position, rotation, size, shape, share };
+    }
+    (parts.len() > 1).then_some(all)
+}
+
 fn solid(desc: &RigidDesc) -> sys::Solid {
-    let sys::Convex { size, shape } = convex(&desc.shape);
+    let sys::Convex { size, shape } = match &desc.parts[..] {
+        [only] => convex(&only.shape),
+        _ => sys::Convex { size: [0.0; 3], shape: sys::SHAPE_PARTS },
+    };
     let filter = without_kicks(desc.groups.filter);
     let heavy = desc.groups.filter.intersects(Group::Character.mask());
     sys::Solid {
@@ -260,10 +290,24 @@ fn kicker(own: sys::Convex) -> sys::Convex {
     }
 }
 
-/// Whether the solver takes a body like this one, given room for it.
-pub(crate) fn takes_rigid(desc: &RigidDesc) -> bool {
-    // SAFETY: a `Solid`, valid for the call.
-    super::start().is_ok() && unsafe { sys::sj_solid_check(&solid(desc)) == Status::OK }
+/// The middle of a body's mass in its own space, if it's one that the solver takes, given room for it.
+pub(crate) fn middle_of(desc: &RigidDesc) -> Option<Vec3> {
+    super::start().ok()?;
+    let mut middle = [0.0; 3];
+    let status = match several(&desc.parts) {
+        // SAFETY: a `Solid`, valid for the call.
+        None => unsafe { sys::sj_solid_check(&solid(desc)) },
+        // SAFETY: a `Solid`, as many parts as the count says and three numbers, all valid for the call.
+        Some(parts) => unsafe {
+            sys::sj_solid_check_parts(
+                &solid(desc),
+                parts.as_ptr(),
+                desc.parts.len() as u32,
+                middle.as_mut_ptr(),
+            )
+        },
+    };
+    (status == Status::OK).then_some(middle.into())
 }
 
 /// Whether the solver takes a body like this one, moving like this, for a character.

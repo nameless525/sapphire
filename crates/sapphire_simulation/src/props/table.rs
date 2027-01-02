@@ -9,7 +9,7 @@ use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
 use sapphire_physics::{PhysicsWorld, Pose, RigidBody, RigidDesc, RigidId, RigidLimits, Shape, WorldError};
-use sapphire_zone::props::MAX_PROPS;
+use sapphire_zone::props::{MAX_PROP_PARTS, MAX_PROPS};
 
 use super::{PropDesc, is_heavy};
 use crate::controller::CharacterWorld;
@@ -68,6 +68,8 @@ pub struct Prop {
     pub name: Option<Name>,
     /// [`PropDesc::light`]: characters walk through it.
     pub light: bool,
+    /// Its own, which sits at [`Self::now`]. Of several parts it's the first one's, **and that part sits somewhere else**:
+    /// in the prop's own space, where its [`RigidPart::pose`](sapphire_physics::RigidPart::pose) says, which isn't told here.
     pub shape: Shape,
     /// kg.
     pub mass: f32,
@@ -76,7 +78,7 @@ pub struct Prop {
     /// step.
     pub before: Option<Pose>,
     pub now: Pose,
-    /// m/s, of its middle.
+    /// m/s, of the middle of its mass.
     pub velocity: Vec3,
     /// rad/s, about each axis of the world.
     pub spin: Vec3,
@@ -108,7 +110,7 @@ impl Prop {
             id,
             name,
             light: !is_heavy(body.desc.groups),
-            shape: body.desc.shape,
+            shape: body.desc.parts[0].shape,
             mass: body.desc.mass,
             before: None,
             now: place(body),
@@ -131,6 +133,10 @@ fn place(body: &RigidBody) -> Pose {
 pub enum PropError {
     #[error("a world has room for {room} props, and this one has {held}, so {adding} more don't fit")]
     NoRoom { adding: usize, held: usize, room: usize },
+    #[error(
+        "a world's props have up to {room} parts together, and this one's have {held}, so {adding} more don't fit"
+    )]
+    NoRoomForParts { adding: usize, held: usize, room: usize },
     /// Out of [`PropDesc`]'s ranges, or in a world the solver can't have.
     #[error(transparent)]
     Refused(#[from] WorldError),
@@ -141,6 +147,7 @@ pub enum PropError {
 struct Holder {
     id: PropId,
     name: Option<Name>,
+    parts: usize,
 }
 
 /// A world's props: see the [module docs](self).
@@ -190,6 +197,11 @@ impl Props {
     /// How many slots are taken.
     pub(crate) fn held(&self) -> usize {
         self.holders.iter().flatten().count()
+    }
+
+    /// How many parts those have.
+    fn parts(&self) -> usize {
+        self.holders.iter().flatten().map(|holder| holder.parts).sum()
     }
 
     /// None slides or rolls, in a step that moved none.
@@ -284,6 +296,7 @@ impl PropMaker {
         desc: &PropDesc,
     ) -> Result<PropId, PropError> {
         Self::check_room(world.1, 1)?;
+        Self::check_parts(world.1, desc.parts.len())?;
         let slot = world.1.free().next().expect("there's room");
         self.put(zone, world, name, slot, &check(slot, desc)?)
     }
@@ -298,7 +311,9 @@ impl PropMaker {
         Self::check_room(props, adding.len())?;
         let checked =
             adding.zip(props.free()).map(|((name, desc), slot)| Ok((name, slot, check(slot, &desc)?)));
-        for (name, slot, desc) in checked.collect::<Result<Vec<_>, WorldError>>()? {
+        let checked = checked.collect::<Result<Vec<_>, WorldError>>()?;
+        Self::check_parts(props, checked.iter().map(|(.., desc)| desc.parts.len()).sum())?;
+        for (name, slot, desc) in checked {
             self.put(zone, (&mut *physics, &mut *props), Some(name), slot, &desc)?;
         }
         Ok(())
@@ -321,7 +336,7 @@ impl PropMaker {
         physics.add_rigid(slot, desc).expect("it was checked, and the slot is free");
         let id = PropId { zone, slot: slot.0, serial: self.made };
         self.made = self.made.checked_add(1).expect("fewer than 2³² props");
-        props.holders[slot.0 as usize] = Some(Holder { id, name });
+        props.holders[slot.0 as usize] = Some(Holder { id, name, parts: desc.parts.len() });
         let body = physics.rigid_body(slot).expect("it has just gone in");
         let at = props.there.partition_point(|prop| prop.id.slot < slot.0);
         props.there.insert(at, Prop::new(id, name, body));
@@ -335,12 +350,21 @@ impl PropMaker {
         }
         Ok(())
     }
+
+    fn check_parts(props: &Props, adding: usize) -> Result<(), PropError> {
+        let held = props.parts();
+        if held + adding > MAX_PROP_PARTS {
+            return Err(PropError::NoRoomForParts { adding, held, room: MAX_PROP_PARTS });
+        }
+        Ok(())
+    }
 }
 
 /// What the solver is given of a prop, or why it won't take it, before anything is made for it.
 fn check(slot: RigidId, desc: &PropDesc) -> Result<RigidDesc, WorldError> {
     let rigid = desc.rigid();
-    if rigid.is_valid() { Ok(rigid) } else { Err(WorldError::InvalidRigidBody(slot)) }
+    rigid.check(slot)?;
+    Ok(rigid)
 }
 
 /// [`FixedPost`], once nothing more moves or knocks a prop: keeps where each is, for drawing.

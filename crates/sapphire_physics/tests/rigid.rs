@@ -16,7 +16,7 @@ use sapphire_physics::{
 use xxhash_rust::xxh3::Xxh3;
 
 const DT: f32 = 1.0 / 60.0;
-const LIMITS: RigidLimits = RigidLimits { bodies: 64, pairs: 2048, contacts: 1024, characters: 4 };
+const LIMITS: RigidLimits = RigidLimits { bodies: 64, parts: 0, pairs: 2048, contacts: 1024, characters: 4 };
 const PLAYER: BodyId = BodyId(1);
 const HALF: Shape = Shape::Box { half_extents: Vec3::splat(0.5) };
 const PROPS: QueryFilter = QueryFilter::new(Group::Prop.mask());
@@ -32,7 +32,7 @@ fn light() -> CollisionGroups {
 
 fn prop(shape: Shape, position: Vec3, groups: CollisionGroups, mass: f32) -> RigidDesc {
     RigidDesc {
-        shape,
+        parts: shape.into(),
         pose: Pose::at(position),
         groups,
         mass,
@@ -549,7 +549,7 @@ fn a_character_kicks_a_light_one_aside_and_is_never_moved_by_it() {
 /// How far a body's lowest point is over 0.
 fn bottom(body: &RigidBody) -> f32 {
     let RigidState { position, rotation, .. } = body.state;
-    lowest(&body.desc.shape, Pose::new(position.as_vec3(), rotation))
+    lowest(&body.desc.parts[0].shape, Pose::new(position.as_vec3(), rotation))
 }
 
 /// Walked and run into for 5 m, square on and askew, a light crate slides. Against a capsule, whose round foot touches it
@@ -625,7 +625,7 @@ fn inside(world: &PhysicsWorld, id: u32) -> f32 {
     let body = world.rigid_body(RigidId(id)).unwrap();
     let player = world.body_pose(PLAYER).unwrap().position;
     let from = (player - body.state.position.as_vec3()).with_y(0.0);
-    let half_extents = match body.desc.shape {
+    let half_extents = match body.desc.parts[0].shape {
         Shape::Box { half_extents } => half_extents,
         Shape::Sphere { radius } => return 0.35 + radius - from.length(),
         Shape::Capsule { .. } => panic!("a ball or a box"),
@@ -1423,7 +1423,7 @@ fn one_too_many_is_refused_and_changes_nothing() {
     let limits = RigidLimits { bodies: 2, characters: 1, ..LIMITS };
     let mut world = PhysicsWorld::new(vec![slab()], 8).unwrap().with_rigid_bodies(&limits).unwrap();
     let good = a_crate(Vec3::new(0.0, 0.5, 0.0));
-    assert!(good.is_valid());
+    good.check(RigidId(1)).unwrap();
     world.add_rigid(RigidId(1), &good).unwrap();
     add_player(&mut world, Vec3::new(5.0, 0.0, 0.0));
     let another = BodyDesc { id: BodyId(2), ..world.bodies().next().unwrap() };
@@ -1444,13 +1444,13 @@ fn one_too_many_is_refused_and_changes_nothing() {
         RigidDesc { restitution: 1.5, ..good },
         RigidDesc { damping: f32::INFINITY, ..good },
         RigidDesc { spin_damping: -0.1, ..good },
-        RigidDesc { shape: Shape::Sphere { radius: 0.0 }, ..good },
-        RigidDesc { shape: Shape::Sphere { radius: 100.1 }, ..good },
-        RigidDesc { shape: Shape::Box { half_extents: Vec3::splat(0.001) }, mass: 0.1, ..good },
+        RigidDesc { parts: Shape::Sphere { radius: 0.0 }.into(), ..good },
+        RigidDesc { parts: Shape::Sphere { radius: 100.1 }.into(), ..good },
+        RigidDesc { parts: Shape::Box { half_extents: Vec3::splat(0.001) }.into(), mass: 0.1, ..good },
         RigidDesc { pose: Pose::at(Vec3::splat(f32::NAN)), ..good },
         RigidDesc { pose: Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)), ..good },
     ] {
-        assert!(!bad.is_valid(), "{bad:?}");
+        assert!(matches!(bad.check(RigidId(0)), Err(WorldError::InvalidRigidBody(RigidId(0)))), "{bad:?}");
         let refused = world.add_rigid(RigidId(0), &bad);
         assert!(matches!(refused, Err(WorldError::InvalidRigidBody(RigidId(0)))), "{bad:?}: {refused:?}");
     }
@@ -1490,7 +1490,7 @@ fn one_too_many_is_refused_and_changes_nothing() {
 fn a_world_says_what_room_it_has() {
     let mut world = PhysicsWorld::new(vec![slab()], 4).unwrap();
     assert_eq!(world.rigid_limits(), None);
-    let limits = RigidLimits { bodies: 2, pairs: 64, contacts: 64, characters: 1 };
+    let limits = RigidLimits { bodies: 2, parts: 0, pairs: 64, contacts: 64, characters: 1 };
     world.make_rigid_room(&limits).unwrap();
     assert_eq!(world.rigid_limits(), Some(limits));
     assert!(matches!(world.make_rigid_room(&limits), Err(WorldError::HasRigidBodies)));
@@ -1693,7 +1693,7 @@ fn every_body_changes_its_groups_at_once() {
 
 #[test]
 fn a_step_that_drops_contacts_says_so() {
-    let limits = RigidLimits { bodies: 64, pairs: 64, contacts: 8, characters: 0 };
+    let limits = RigidLimits { bodies: 64, parts: 0, pairs: 64, contacts: 8, characters: 0 };
     let mut world = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&limits).unwrap();
     for id in 0..64_u8 {
         let place = Vec3::new(f32::from(id % 8) * 1.5, 0.49, f32::from(id / 8) * 1.5);
@@ -1754,7 +1754,7 @@ fn a_pair_that_touches_with_two_surfaces_counts_two_contacts() {
 #[test]
 fn pairs_go_on_in_the_room_that_contacts_leave() {
     for (contacts, fits) in [(128, true), (64, false)] {
-        let limits = RigidLimits { bodies: 64, pairs: 4, contacts, characters: 0 };
+        let limits = RigidLimits { bodies: 64, parts: 0, pairs: 4, contacts, characters: 0 };
         let mut world = PhysicsWorld::new(vec![slab()], 0).unwrap().with_rigid_bodies(&limits).unwrap();
         for id in 0..64_u8 {
             let place = Vec3::new(f32::from(id % 8) * 1.5, 0.49, f32::from(id / 8) * 1.5);
@@ -1793,7 +1793,7 @@ fn the_bytes_have_every_rigid_body_and_nothing_without_one() {
         (0, RigidDesc { damping: 0.1, ..good }),
         (0, RigidDesc { spin_damping: 0.1, ..good }),
         (0, RigidDesc { groups: light(), ..good }),
-        (0, RigidDesc { shape: Shape::Sphere { radius: 0.5 }, ..good }),
+        (0, RigidDesc { parts: Shape::Sphere { radius: 0.5 }.into(), ..good }),
         (0, a_crate(Vec3::new(3.0, 0.5, 0.1))),
     ] {
         assert_ne!(of(0, good), of(id, other), "{other:?}");

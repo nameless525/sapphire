@@ -27,6 +27,8 @@ const HZ: f32 = 60.0;
 
 #[path = "impact_tests.rs"]
 mod impact_tests;
+#[path = "part_tests.rs"]
+mod part_tests;
 
 fn cube(size: f32) -> Shape {
     Shape::Box { half_extents: Vec3::splat(size * 0.5) }
@@ -320,7 +322,7 @@ fn heavy_crates_are_climbed_on() {
 
 /// The lowest point of a cube.
 fn bottom(prop: &RigidBody) -> f32 {
-    prop.state.position.as_vec3().y - reach_down(&prop.desc.shape, prop.state.rotation)
+    prop.state.position.as_vec3().y - reach_down(prop)
 }
 
 /// 3 kg, square on and askew, walked and run into over 5 m.
@@ -1241,8 +1243,8 @@ fn a_refused_prop_changes_nothing() {
         PropDesc { mass: f32::NAN, ..good },
         PropDesc { mass: 0.0, ..good },
         PropDesc { friction: 101.0, ..good },
-        PropDesc { shape: Shape::Sphere { radius: 0.0 }, ..good },
-        PropDesc { shape: small, mass: 0.1, ..good },
+        PropDesc { parts: Shape::Sphere { radius: 0.0 }.into(), ..good },
+        PropDesc { parts: small.into(), mass: 0.1, ..good },
         PropDesc { pose: Pose::at(Vec3::X * 2.0e6), ..good },
     ] {
         for refused in [sim.add_prop(&bad), sim.add_prop_in(shelved, &bad)] {
@@ -1276,10 +1278,10 @@ fn a_zones_ranges_are_the_solvers() {
         (MASSES, |desc, value| desc.mass = value),
         (FRICTIONS, |desc, value| desc.friction = value),
         (RESTITUTIONS, |desc, value| desc.restitution = value),
-        (EXTENTS, |desc, value| desc.shape = Shape::Sphere { radius: value }),
-        (EXTENTS, |desc, value| desc.shape = Shape::Box { half_extents: Vec3::new(1.0, value, 1.0) }),
-        (EXTENTS, |desc, value| desc.shape = Shape::Capsule { half_height: value, radius: 0.5 }),
-        (EXTENTS, |desc, value| desc.shape = Shape::Capsule { half_height: 0.5, radius: value }),
+        (EXTENTS, |desc, value| desc.parts = Shape::Sphere { radius: value }.into()),
+        (EXTENTS, |desc, value| desc.parts = Shape::Box { half_extents: Vec3::new(1.0, value, 1.0) }.into()),
+        (EXTENTS, |desc, value| desc.parts = Shape::Capsule { half_height: value, radius: 0.5 }.into()),
+        (EXTENTS, |desc, value| desc.parts = Shape::Capsule { half_height: 0.5, radius: value }.into()),
     ];
     for (index, (range, set)) in set.into_iter().enumerate() {
         let (low, high) = (*range.start(), *range.end());

@@ -8,7 +8,9 @@ use std::alloc::System;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::solids::{GROUND, PROP, Solids, character, falling, flat, floor, place, sheet};
+use common::solids::{
+    GROUND, PROP, Solids, character, config, falling, falling_only, flat, floor, place, sheet,
+};
 use common::{GRAVITY, Held, Random, Statics, UPRIGHT, World, at, body, memory, pile};
 use sapphire_core::alloc::{self, CountingAllocator};
 use sapphire_jolt_sys::*;
@@ -121,8 +123,9 @@ fn a_step_and_a_cast_allocate_nothing() {
 fn solids() {
     const COUNT: u32 = 60;
     let (slab, field, mesh) = (floor(), flat(80, 0.25), sheet(40, 0.25));
-    let solids = Solids::new(
-        COUNT,
+    let solids = Solids::try_new(
+        &config(COUNT + 6),
+        &Room { wholes: COUNT / 3, ..falling_only(COUNT) },
         &[
             (&slab, place([0.0, -5.0, 0.0]), GROUND),
             (&field, place([-20.0, 0.0, -10.0]), GROUND),
@@ -132,7 +135,17 @@ fn solids() {
             (&mesh, place([5.0, 0.0, 5.0]), GROUND),
             (&mesh, place([15.0, 0.0, 5.0]), GROUND),
         ],
-    );
+    )
+    .unwrap();
+    // A flat table on seven legs, as many parts as there can be.
+    let parts: [SolidPart; MAX_SOLID_PARTS] = std::array::from_fn(|i| {
+        let around = i as f32;
+        let (position, size) = match i {
+            0 => ([0.0, 0.5, 0.0], [0.7, 0.05, 0.7]),
+            _ => ([0.18 * around - 0.72, 0.25, 0.5 * (around % 3.0 - 1.0)], [0.05, 0.25, 0.05]),
+        };
+        SolidPart { position, rotation: UPRIGHT, size, shape: SHAPE_BOX, share: 0.0 }
+    });
     let (mut random, mut room) = (Random(21), solids.room());
     let mut there = [false; COUNT as usize];
     let (moved, counts) = counted(|| {
@@ -144,6 +157,14 @@ fn solids() {
             if *is_there && step % 3 == 0 {
                 assert_eq!(solids.take(number), Status::OK);
                 *is_there = false;
+            } else if !*is_there && number % 3 == 1 {
+                let whole = falling(SHAPE_PARTS, [0.0; 3], pose);
+                // SAFETY: a `Solid`, and as many parts as the count says, all valid for the call.
+                let put = unsafe {
+                    sj_solids_put_parts(solids.world.0, number, &whole, parts.as_ptr(), 2 + (step % 4 * 2))
+                };
+                assert_eq!(put, Status::OK);
+                *is_there = true;
             } else if !*is_there {
                 let solid = match number % 5 {
                     0 if step % 2 == 0 => {
@@ -157,7 +178,7 @@ fn solids() {
                 };
                 assert_eq!(solids.put(number, &solid), Status::OK);
                 *is_there = true;
-            } else if number.is_multiple_of(5) {
+            } else if number.is_multiple_of(5) && number % 3 != 1 {
                 assert_eq!(solids.drive(number, &pose, [2.0, 0.0, 0.0]), Status::OK);
                 assert_eq!(solids.set_groups(number, GROUND, PROP), Status::OK);
             } else {

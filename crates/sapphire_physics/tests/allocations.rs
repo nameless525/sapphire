@@ -17,9 +17,11 @@ use common::{CHARACTERS, Script, world};
 use glam::Vec3;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_jolt_sys::{Memory, Status, sj_memory};
+use sapphire_physics::rigid::MAX_RIGID_PARTS;
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, MoveOptions, PhysicsWorld, Pose,
-    QueryFilter, RayTally, RigidDesc, RigidId, RigidLimits, Shape, ShapeHit, StaticCollider, StaticShape,
+    QueryFilter, RayTally, RigidDesc, RigidId, RigidLimits, RigidPart, RigidParts, Shape, ShapeHit,
+    StaticCollider, StaticShape,
 };
 
 #[global_allocator]
@@ -404,7 +406,8 @@ fn rigid_bodies_never_allocate_and_match_a_plain_list() {
             pose: Pose::at(Vec3::NEG_Y * 0.5),
             memberships: Group::World.mask(),
         };
-        let limits = RigidLimits { bodies: COUNT as u32, pairs: 1024, contacts: 512, characters: 2 };
+        let limits =
+            RigidLimits { bodies: COUNT as u32, parts: 0, pairs: 1024, contacts: 512, characters: 2 };
         PhysicsWorld::new(vec![floor], 4).unwrap().with_rigid_bodies(&limits).unwrap()
     };
     let (mut world, mut other) = (zone(), zone());
@@ -432,7 +435,7 @@ fn rigid_bodies_never_allocate_and_match_a_plain_list() {
                         _ => Shape::Capsule { half_height: 0.3, radius: 0.2 },
                     };
                     let desc = RigidDesc {
-                        shape,
+                        parts: shape.into(),
                         pose: Pose::at(place),
                         groups: CollisionGroups::new(Group::Prop.mask(), Group::World | Group::Prop),
                         mass: 10.0,
@@ -478,4 +481,61 @@ fn rigid_bodies_never_allocate_and_match_a_plain_list() {
         "{slept} steps asleep, {added} in and {removed} out"
     );
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in 10,000 steps");
+}
+
+/// As many parts as a world has room for, from the first step on: eight to a table, all coming down on each other at once,
+/// pushed about, taken out and put back.
+#[test]
+fn bodies_of_many_parts_never_allocate() {
+    const COUNT: u32 = 24;
+    let _alone = alone();
+    let half_extents = Vec3::new(30.0, 0.5, 30.0);
+    let floor = StaticCollider {
+        id: ColliderId(0),
+        shape: StaticShape::Convex(Shape::Box { half_extents }),
+        pose: Pose::at(Vec3::NEG_Y * 0.5),
+        memberships: Group::World.mask(),
+    };
+    let parts = COUNT * MAX_RIGID_PARTS as u32;
+    let limits = RigidLimits { bodies: COUNT, parts, pairs: 2048, contacts: 1024, characters: 0 };
+    let mut world = PhysicsWorld::new(vec![floor], 0).unwrap().with_rigid_bodies(&limits).unwrap();
+    let parts: [RigidPart; MAX_RIGID_PARTS] = std::array::from_fn(|at| match at {
+        0 => RigidPart::new(Shape::Box { half_extents: Vec3::new(0.7, 0.05, 0.5) }, Pose::at(Vec3::Y * 0.55)),
+        _ => {
+            let (x, z) = ((at - 1) as f32 * 0.2 - 0.6, (at % 2) as f32 * 0.8 - 0.4);
+            RigidPart::new(Shape::Capsule { half_height: 0.2, radius: 0.05 }, Pose::at(Vec3::new(x, 0.25, z)))
+        }
+    });
+    let desc = |id: u32| RigidDesc {
+        parts: RigidParts::new(&parts).unwrap(),
+        pose: Pose::at(Vec3::new((id % 4) as f32 * 1.2, 0.1 + (id / 4) as f32 * 0.7, 0.0)),
+        groups: CollisionGroups::new(Group::Prop.mask(), Group::World | Group::Prop | Group::Character),
+        mass: 20.0,
+        friction: 0.5,
+        restitution: 0.0,
+        damping: 0.05,
+        spin_damping: 0.05,
+    };
+    let counts = counted(|| {
+        for id in 0..COUNT {
+            world.add_rigid(RigidId(id), &desc(id)).unwrap();
+        }
+        for step in 0..1200_u32 {
+            world.step(common::DT).unwrap();
+            assert_eq!(world.take_stats().rigid_steps_overflowed, 0);
+            let id = RigidId(step % COUNT);
+            if step % 10 == 9 {
+                let at = world.rigid_body(id).unwrap().state.position.as_vec3();
+                world.push_rigid(id, Vec3::new(20.0, 60.0, 10.0), at).unwrap();
+            }
+            if step % 50 == 49 {
+                assert!(world.remove_rigid(id));
+                world.add_rigid(id, &desc(id.0)).unwrap();
+            }
+        }
+        world.restart_rigid_bodies();
+        world.step(common::DT).unwrap();
+    });
+    assert_eq!(world.rigid_bodies().len(), COUNT as usize);
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ from the first step on");
 }

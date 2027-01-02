@@ -163,6 +163,11 @@ pub enum WorldError {
     /// [`RigidDesc`](crate::rigid::RigidDesc) has the ranges.
     #[error("rigid body {}'s shape, pose, mass or surface is out of range, or it's too small to turn", .0.0)]
     InvalidRigidBody(RigidId),
+    /// Its parts would each do, and not together or for a body like this.
+    #[error("rigid body {}: {problem}", id.0)]
+    InvalidRigidParts { id: RigidId, problem: &'static str },
+    #[error("the world's rigid bodies of several parts have up to {capacity} together")]
+    TooManyRigidParts { capacity: u32 },
     #[error("a push of rigid body {} isn't finite or is out of range", .0.0)]
     InvalidPush(RigidId),
     #[error("the world holds at most {capacity} characters among its rigid bodies")]
@@ -488,12 +493,12 @@ impl PhysicsWorld {
         }
     }
 
-    /// Where a body is, a rigid one too.
+    /// Where a body is, a rigid one's part too. Where a rigid one itself is, is [`Self::rigid_body`]'s to say.
     pub fn body_pose(&self, id: BodyId) -> Option<Pose> {
         Some(self.body(id)?.pose())
     }
 
-    /// A body's shape, a rigid one's too.
+    /// A body's shape, or that of a rigid one's part.
     pub fn body_shape(&self, id: BodyId) -> Option<Shape> {
         Some(self.body(id)?.shape)
     }

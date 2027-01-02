@@ -31,7 +31,8 @@ enum
     SJ_BAD_WORLD = 9,
     SJ_BAD_BODY = 10,          // no such body in this world
     SJ_TOO_MANY_WORLDS = 11,
-    SJ_WORLD_FULL = 12,        // max_bodies are in it, or a figure or solids, or bodies where those are to go
+    SJ_WORLD_FULL = 12,        // max_bodies are in it, or a figure or solids, or bodies where those are to go, or all the
+                               // solids of several parts that it has room for
     SJ_STATIC_BODY = 13,       // a velocity for a static body
     SJ_STEP_OVERFLOW = 14,     // the step ran, but dropped contacts that didn't fit: SjStepReport::overflow says which
     SJ_BUFFER_TOO_SMALL = 15,
@@ -84,7 +85,7 @@ typedef struct SjBuildInfo
     uint32_t size_hit;
 } SjBuildInfo;
 
-#define SJ_ABI_VERSION 12u
+#define SJ_ABI_VERSION 13u
 
 enum
 {

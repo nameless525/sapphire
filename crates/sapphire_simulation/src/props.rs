@@ -149,7 +149,8 @@ impl PropDesc {
         } else {
             CollisionGroups::new(BEARS | Group::Prop, among | Group::Character | FALLEN)
         };
-        RigidDesc { shape, pose, groups, mass, friction, restitution, damping, spin_damping }
+        let parts = shape.into();
+        RigidDesc { parts, pose, groups, mass, friction, restitution, damping, spin_damping }
     }
 }
 
@@ -180,7 +181,13 @@ fn room(actors: u32) -> RigidLimits {
     let of = |each: u32, character: u32, most: u32| {
         actors.saturating_mul(character).saturating_add(bodies * each).min(most)
     };
-    RigidLimits { bodies, pairs: of(32, 16, 262_144), contacts: of(16, 8, 131_072), characters: actors }
+    RigidLimits {
+        bodies,
+        parts: 0,
+        pairs: of(32, 16, 262_144),
+        contacts: of(16, 8, 131_072),
+        characters: actors,
+    }
 }
 
 /// Whether these are the groups of a character's capsule, and not of a defeated one's.
@@ -231,13 +238,13 @@ impl Push {
         if into <= 0.0 || gap <= 0.0 || self.time <= 0.0 {
             return None;
         }
-        let RigidDesc { shape, mass, friction, .. } = body.desc;
+        let RigidDesc { parts, mass, friction, .. } = body.desc;
         let force = (self.force * (gap / speed).min(1.0)).min(mass * gap / self.time) * into;
         let drag = (friction * STATIC_FRICTION).sqrt() * mass * GRAVITY;
         let middle = body.state.position.as_vec3();
         // The push at `up` and the drag at 0 turn it about its middle by `force * (up - low) + drag * low`, `low` being
         // how far its underside is under that.
-        let low = reach_down(&shape, body.state.rotation);
+        let low = reach_down(&parts[0].shape, body.state.rotation);
         let up = low * (1.0 - drag / force).max(0.0);
         let point = Vec3::new(met.point.x, middle.y - low + up, met.point.z);
         Some((way * (force * self.time), point))

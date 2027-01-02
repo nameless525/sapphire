@@ -14,6 +14,12 @@ pub const MOTION_KINEMATIC: u32 = 2;
 /// goes aside, and so does what's against something that it doesn't push itself.
 pub const SHAPE_CYLINDER: u32 = 5;
 
+/// [`Solid::shape`] of one of several parts, whose `size` is 0: [`sj_solids_put_parts`] has them.
+pub const SHAPE_PARTS: u32 = 6;
+
+/// The most parts of a solid.
+pub const MAX_SOLID_PARTS: usize = 8;
+
 /// The friction of every static, whose restitution is 0.
 pub const STATIC_FRICTION: f32 = 0.5;
 
@@ -47,9 +53,27 @@ pub struct Solid {
     pub angular_damping: f32,
 }
 
+/// One of a solid's parts. They hold together and never meet each other.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SolidPart {
+    /// m, of its middle, in the solid's own space.
+    pub position: [f32; 3],
+    /// As [`Pose::rotation`], its squared length within 1e-3 of 1.
+    pub rotation: [f32; 4],
+    /// As [`Solid::size`].
+    pub size: [f32; 3],
+    /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE) or
+    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE).
+    pub shape: u32,
+    /// How much of the solid's mass it has, against the others' shares: 0 to 1,000,000. 0 for every part, and each has as
+    /// much as it has volume, so what two of them share counts twice. It's 0 for all of them or for none.
+    pub share: f32,
+}
+
 /// The solids a world will hold, and how its bodies are numbered: those that fall from 0, the statics from
 /// `first_static`, and then the solids that are only ever driven. What a step gives depends on the numbers, and so on
-/// `falling` only if `first_static` does, and not on `driven`.
+/// `falling` only if `first_static` does, and not on `driven` or `wholes`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Room {
@@ -59,6 +83,8 @@ pub struct Room {
     pub first_static: u32,
     /// Kinematic ones.
     pub driven: u32,
+    /// At most `falling`: how many of those that fall may be of several parts at once.
+    pub wholes: u32,
 }
 
 /// How a dynamic solid stands and moves.
@@ -76,11 +102,12 @@ pub struct Moved {
 const _: () = {
     assert!(size_of::<Solid>() == 88);
     assert!(size_of::<Moved>() == 72);
-    assert!(size_of::<Room>() == 12);
+    assert!(size_of::<Room>() == 16);
+    assert!(size_of::<SolidPart>() == 48);
 };
 
 // The contract is the crate's: a pointer that isn't null points to its type for the call, as many as the counts say, and
-// an impulse and a point to three numbers.
+// an impulse, a point and a middle to three numbers.
 unsafe extern "C" {
     /// Makes that room in a world with no bodies, and puts in the statics, in their order. A world whose `max_bodies` is
     /// less than `first_static`, the statics and the driven together is [`Status::WORLD_FULL`].
@@ -98,6 +125,26 @@ unsafe extern "C" {
     /// Puts a solid in, awake if it's dynamic and still if it isn't. [`Status::TAKEN`] if there's one of that number, and
     /// [`Status::BAD_BODY`] if there's no room of that number, or it's for a driven one and this is dynamic.
     pub fn sj_solids_put(world: u64, number: u32, solid: *const Solid) -> Status;
+    /// [`sj_solid_check`] for a dynamic solid of 2 to [`MAX_SOLID_PARTS`] parts, none of which reaches further than
+    /// [`MAX_SOLID_SIZE`] from the solid's place along any of its axes. Its own shape is [`SHAPE_PARTS`]. Where it is, here
+    /// and in all that follows, is where its own space begins, wherever in it its mass lies, and `middle`, in that space,
+    /// is the middle of its mass. Its velocity is that of its middle, as it is for a solid of one shape. A kinematic
+    /// cylinder pushes it wherever it touches it, not level or aside.
+    pub fn sj_solid_check_parts(
+        solid: *const Solid,
+        parts: *const SolidPart,
+        count: u32,
+        middle: *mut f32,
+    ) -> Status;
+    /// Puts one in. [`Status::WORLD_FULL`] if as many as the room's `wholes` are in, and otherwise as
+    /// [`sj_solids_put`].
+    pub fn sj_solids_put_parts(
+        world: u64,
+        number: u32,
+        solid: *const Solid,
+        parts: *const SolidPart,
+        count: u32,
+    ) -> Status;
     /// Takes one out, and wakes what's near it.
     pub fn sj_solids_take(world: u64, number: u32) -> Status;
     /// Changes what a solid is in and what it meets, and wakes what's near it.

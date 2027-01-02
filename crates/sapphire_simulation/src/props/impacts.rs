@@ -140,8 +140,14 @@ pub(super) fn feel(physics: &PhysicsWorld, props: &mut Props, impacts: &mut Impa
         // Something bears it, as nothing does in the air.
         if given.y > 0.5 * fall {
             let place = Pose::new(body.state.position.as_vec3(), body.state.rotation);
-            let ground =
-                goes_over(physics, body.id, &body.desc.shape, &place, body.state.velocity, body.state.spin);
+            let ground = goes_over(
+                physics,
+                body.id,
+                &body.desc.parts[0].shape,
+                &place,
+                body.state.velocity,
+                body.state.spin,
+            );
             (prop.slides, prop.rolls) = ground;
         }
     }
@@ -158,7 +164,7 @@ pub(super) fn feel(physics: &PhysicsWorld, props: &mut Props, impacts: &mut Impa
         let groups = body.desc.groups.filter | Group::Character;
         let ask = |back: Vec3| {
             let from = Pose::new(prop.now.position + back, prop.now.rotation);
-            against(physics, body.id, &body.desc.shape, from, -way, back.length() + reach, groups)
+            against(physics, body.id, &body.desc.parts[0].shape, from, -way, back.length() + reach, groups)
         };
         // Between two things, that far out may be in the other one.
         let found = ask(back).filter(|hit| !hit.started_overlapping).or_else(|| ask(Vec3::ZERO));

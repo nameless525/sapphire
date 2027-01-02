@@ -320,7 +320,7 @@ fn heavy_crates_are_climbed_on() {
 
 /// The lowest point of a cube.
 fn bottom(prop: &RigidBody) -> f32 {
-    prop.state.position.as_vec3().y - reach_down(&prop.desc.shape, prop.state.rotation)
+    prop.state.position.as_vec3().y - reach_down(&prop.desc.parts[0].shape, prop.state.rotation)
 }
 
 /// 3 kg, square on and askew, walked and run into over 5 m.

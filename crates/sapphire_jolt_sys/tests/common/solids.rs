@@ -96,7 +96,7 @@ pub fn flat(side: u32, spacing: f32) -> Held {
 
 /// Room for `count` solids and none that's only driven, the statics numbered after them.
 pub fn falling_only(count: u32) -> Room {
-    Room { falling: count, first_static: count, driven: 0 }
+    Room { falling: count, first_static: count, driven: 0, wholes: 0 }
 }
 
 /// A world of solids, and what [`Solids::moved`] last said.

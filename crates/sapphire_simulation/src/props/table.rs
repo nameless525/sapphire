@@ -108,7 +108,7 @@ impl Prop {
             id,
             name,
             light: !is_heavy(body.desc.groups),
-            shape: body.desc.shape,
+            shape: body.desc.parts[0].shape,
             mass: body.desc.mass,
             before: None,
             now: place(body),
@@ -340,7 +340,8 @@ impl PropMaker {
 /// What the solver is given of a prop, or why it won't take it, before anything is made for it.
 fn check(slot: RigidId, desc: &PropDesc) -> Result<RigidDesc, WorldError> {
     let rigid = desc.rigid();
-    if rigid.is_valid() { Ok(rigid) } else { Err(WorldError::InvalidRigidBody(slot)) }
+    rigid.check(slot)?;
+    Ok(rigid)
 }
 
 /// [`FixedPost`], once nothing more moves or knocks a prop: keeps where each is, for drawing.

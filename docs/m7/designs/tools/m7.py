@@ -1806,6 +1806,11 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
     split_prices = ", ".join(f"`{k}` {ticks[k] / 2:g}" for k in PARTS if ticks[k] != 1)
     split_deduct = sum(ticks[k] for k in PARTS) / 2
     above = finish - priced["positive_split_lower_bound_days"]
+    over = staffed["optimized_days"] - staffed["lower_bound_days"]
+    # test_m7_acceleration holds that calendar to this one's rules and to the bound.
+    shorter = (f"The [calendar with production in it](m7-acceleration.md#decision) keeps every rule of this one and ends on day "
+               f"{staffed['lower_bound_days']:g}, so that's the shortest and the solver here misses it by "
+               f"{over:g}. " if over else "")
     proof = f"finishes {above:g} days above" if above else "matches"
     priced_ticks = m7_staffing.price_interfaces(packages, joined)
     priced_a_extra_half = sum(priced_ticks[k] for k in PARTS if phase[k] == "A")
@@ -2011,7 +2016,7 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         f"**Constructive schedule.** With all effort on parents, half-day starts and five interchangeable owners, the [assignment solver](tools/m7_staffing.py) "
         f"reduces elapsed work from {staffed['fifo_days']:.1f} days in ready-queue order to **{staffed['optimized_days']:.1f} days ({staffed['optimized_weeks']:.1f} weeks)**. "
         f"The independently checked lower bound in this model is {staffed['lower_bound_days']:.1f} days. "
-        f"A takes at least {a_lb:.1f} days. Its {a_req_half} owner half-days including forced idle time require at least {(a_req_half + 4) // 5} half-days across five owners, and its longest path requires {timing['a_path'] * 2:g} half-days. "
+        f"{shorter}A takes at least {a_lb:.1f} days. Its {a_req_half} owner half-days including forced idle time require at least {(a_req_half + 4) // 5} half-days across five owners, and its longest path requires {timing['a_path'] * 2:g} half-days. "
         f"The middle needs at least {floors['B1-S']['lower_bound_days']:.1f} days in whole half-day slots and H needs {floors['H']['lower_bound_days']:.1f}. "
         "The previous bounds ignore packing or relax interface accounting. "
         "Run `python3 -ISB designs/tools/m7_staffing.py --json` for start, end and owner for every package. Times use half-days from M6 handoff.",

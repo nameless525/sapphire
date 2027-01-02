@@ -139,6 +139,23 @@ class AccelerationTests(unittest.TestCase):
             self.assertEqual(len(a["jobs"]), 486)
             self.assertEqual(a["receipts"]["S"]["receipt_ready_day"], rehearsed)
 
+    def test_five_owners_reach_their_bound(self):
+        """The calendar with production in it is one without it too, and no calendar is shorter."""
+        staffing, edges, phase = model.staff, self.index._edges, self.index.phase
+        plan = self.pilot.solve(model.roster(5), "parent")
+        self.assertEqual((plan["content_days"], plan["splits"]), (59, {}))
+        joined = model.m7.release_barriers(edges, phase)
+        ticks = staffing.durations(self.index.packages, joined)
+        jobs = {k: staffing.Assignment(a, b, slot or None) for k, (slot, a, b, *helpers) in plan["jobs"].items()
+                if not any(helpers)}
+        self.assertEqual(joined.keys() - jobs.keys(), {"A.receipt", "H.ready"})
+        for gate in ("A.receipt", "H.ready"):
+            ready = max(jobs[k].end for k in joined[gate])
+            jobs[gate] = staffing.Assignment(ready, ready, None)
+        self.assertEqual(staffing.verify(jobs, joined, ticks), 2 * 703)
+        summary = staffing.compare(self.index.packages, edges, phase)[0]
+        self.assertEqual((summary["optimized_days"], summary["lower_bound_days"]), (703.5, 703))
+
     def test_bottleneck_migration_and_minimality(self):
         for study, n, path in ((self.base, 43, 181), (self.pilot, 27, 225)):
             retained = study.select("focus", 1)

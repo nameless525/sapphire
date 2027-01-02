@@ -912,7 +912,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
                 self.assertEqual((summary["fifo_days"], summary["optimized_days"]), (fifo, days))
                 self.assertEqual(summary["optimized_idle_owner_days"], 5 * days - self.owner_days)
                 # With fixed prices the calendar ends on its bound, so it can't be shorter. With all effort on the
-                # parents it ends half a day above it.
+                # parents it ends half a day above it, and another calendar on it (test_m7_acceleration).
                 self.assertEqual(summary["lower_bound_days"], days - above)
                 self.assertEqual(summary["elapsed_optimum_proven"], not above)
                 middle = summary["intervals"]["B1-S"]

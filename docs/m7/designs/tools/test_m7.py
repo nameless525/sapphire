@@ -628,7 +628,8 @@ class M7SpecificationTests(unittest.TestCase):
         self.assertEqual(parent["phase_receipts"]["F"]["receipt_ready_day"], 205)
         self.assertFalse(priced["positive_split_optimum_proven"])
         # With fixed prices the calendar ends on its lower bound, so it can't be shorter. With all effort on the
-        # parents it ends half a day above the same bound. Other splits save a day.
+        # parents it ends half a day above the same bound, which another calendar reaches (test_m7_acceleration). Other
+        # splits save a day.
         self.assertTrue(priced["elapsed_optimum_proven"])
         self.assertEqual((parent["optimized_days"], parent["lower_bound_days"]), (703.5, 703.0))
         self.assertEqual(priced["optimized_days"], priced["lower_bound_days"])

@@ -92,7 +92,7 @@ The graph retains 2,707 unique scheduling edges and 75 early interfaces. Separat
 
 | Five interchangeable owners, half-day starts | Engineering duration |
 |---|---|
-| Parent estimates | 703.5 days (140.7 weeks), half a day above the 703-day lower bound. R receipt on day 663.5. |
+| Parent estimates | 703.5 days (140.7 weeks), half a day above the 703-day lower bound. The [calendar with production in it](m7-acceleration.md#decision) reaches that bound, so 703 is the shortest. R receipt on day 663.5. |
 | [Priced interfaces](m7-schedule.md#priced-interfaces) move 38.5 days from parents | 703 days (140.6 weeks), on the 703-day lower bound. R receipt on day 663. |
 | [Alternative allocation](tools/test_m7_positive_split.py) moves 43.5 days from parents | 702 days (140.4 weeks) with every interface priced, which is the lower bound across such splits. R receipt on day 662. |
 

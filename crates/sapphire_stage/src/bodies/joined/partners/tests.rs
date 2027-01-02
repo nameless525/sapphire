@@ -237,12 +237,15 @@ impl Scene {
                 one.springs.read_again();
             }
             if *is_told {
-                let others = shown.iter().filter(|other| other.key != shown[at].key);
-                let mut nearest = Nearest::of(group.key(), Some(&shown[at]), others, one.springs.others());
+                let (group, own) = (group.key(), Some(&shown[at]));
                 if *keeps_keys {
+                    let others = shown.iter().filter(|other| other.key != shown[at].key);
+                    let mut nearest = Nearest::of(group, own, others, one.springs.others());
                     nearest.others.iter_mut().for_each(|one| one.key = one.key >> COUNTS << COUNTS);
+                    one.springs.set_others(&nearest.others[..nearest.count]);
+                } else {
+                    tell_of(group, own, shown.iter(), &mut one.springs);
                 }
-                one.springs.set_others(&nearest.others[..nearest.count]);
             }
             let world_from_model = Affine3A::from_rotation_translation(one.at.rotation, one.at.translation);
             one.springs.update(
@@ -415,11 +418,29 @@ fn whoever_turns_about_has_nobody_go_through_their_hair() {
     let second = |is_told: bool, keeps_keys: bool| {
         let mut scene = Scene { is_told, keeps_keys, ..Scene::beside([1, 0], 0.4) };
         (0..180).for_each(|_| scene.frame());
+        let mut last = keys(scene.who[0].springs.others());
         scene.who[0].at.rotation = quat_from_axis_angle(Vec3::Y, PI);
+        let mut new = |scene: &Scene| {
+            let now = keys(scene.who[0].springs.others());
+            let new = now.iter().filter(|key| !last.contains(key)).count();
+            last = now;
+            new
+        };
         scene.frame();
-        let before = scene.tails(0);
+        let (before, at_first) = (scene.tails(0), new(&scene));
         scene.frame();
-        before.iter().zip(scene.tails(0)).map(|(before, after)| before.distance(after)).fold(0.0, f32::max)
+        let went = before.iter().zip(scene.tails(0)).map(|(before, after)| before.distance(after));
+        let went = went.fold(0.0, f32::max);
+        let after = [(); 2].map(|()| {
+            let new = new(&scene);
+            scene.frame();
+            new
+        });
+        if is_told && !keeps_keys {
+            // What's on her other side has one new key, and no other in the frames after.
+            assert!(at_first > MAX_OUTSIDE / 2 && after == [0; 2], "{at_first} and {after:?} new keys");
+        }
+        went
     };
     let [alone, told, kept] = [(false, false), (true, false), (true, true)].map(|(a, b)| second(a, b));
     assert!(told < alone + 0.005, "{told} m, and {alone} with nobody there");
@@ -432,7 +453,12 @@ fn place(slot: u8, generation: u32) -> MemberKey {
 
 /// Aster as she's made, as the member `slot`.
 fn stands(slot: u8, x: f32, z: f32) -> Shown {
-    let body = Arc::clone(&made()[1].body);
+    stands_at_size(slot, x, z, 1.0)
+}
+
+/// Aster drawn `size` times as large.
+fn stands_at_size(slot: u8, x: f32, z: f32, size: f32) -> Shown {
+    let body = Arc::new(made()[1].body.at_size(size).expect("a size"));
     let at = Frame { translation: Vec3::new(x, 0.0, z), rotation: Quat::IDENTITY };
     Shown { key: place(slot, 0), model: *body.rest(), body, at }
 }
@@ -464,26 +490,62 @@ fn of_several_the_nearest_parts_are_told() {
     let left_out: Vec<_> = everything.filter(|one| !some.contains(one)).collect();
     assert_eq!((some.len(), left_out.len()), (MAX_OUTSIDE, 2 * MAX_OUTSIDE));
     assert!(left_out.iter().all(|one| far(one) >= farthest));
+    // Of three at the same place the sixteen nearest end between two that are as near as each other.
+    let all = [1, 2, 3].map(|slot| stands(slot, 0.3, 0.1));
+    let [a, b, c] = &all;
+    let some = told(&own, &[a, b, c], &[]);
+    for order in [[a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
+        assert_eq!(told(&own, &order, &[]), some);
+    }
+}
+
+fn keys(told: &[Outside]) -> Vec<u64> {
+    told.iter().map(|one| one.key).collect()
 }
 
 /// Two who breathe beside her change nothing of whom she's told, though which parts are nearest changes. Another who comes
-/// nearer by more does.
+/// nearer by more does. How far that is hangs on nobody's size.
 #[test]
 fn whom_shes_told_of_stays_as_they_breathe() {
-    let own = stands(0, 0.0, 0.0);
-    let keys = |told: &[Outside]| told.iter().map(|one| one.key).collect::<Vec<_>>();
-    let at = |by: f32| [stands(1, 0.35 + by, 0.0), stands(2, -0.35 + by, 0.0)];
+    for size in [0.25, 1.0] {
+        stays_as_they_breathe(size);
+    }
+}
+
+fn stays_as_they_breathe(size: f32) {
+    let own = stands_at_size(0, 0.0, 0.0, size);
+    let at =
+        |by: f32| [(1, 0.35), (2, -0.35)].map(|(slot, x)| stands_at_size(slot, x * size + by, 0.0, size));
     let named = |who: &[Shown; 2], last: &[Outside]| told(&own, &[&who[0], &who[1]], last);
     let first = named(&at(0.0), &[]);
     let (mut last, mut changes) = (first.clone(), 0);
     for step in 0..120 {
         let who = at(0.02 * sin(step as f32 * PI / 30.0));
         last = named(&who, &last);
-        assert_eq!(keys(&last), keys(&first), "{step}");
+        assert_eq!(keys(&last), keys(&first), "{step} at {size}");
         changes += usize::from(keys(&named(&who, &[])) != keys(&first));
     }
-    assert!(changes > 20, "nothing would have changed");
+    assert!(changes > 20, "at {size} {changes} would have changed");
     assert_ne!(keys(&named(&at(0.15), &last)), keys(&first));
+}
+
+/// One that goes over 25 cm between two frames has one new key from then on, and one that goes less far keeps its own, whatever
+/// size she is.
+#[test]
+fn a_jump_makes_one_new_key() {
+    for size in [0.5, 1.0, 2.0] {
+        let own = stands_at_size(0, 0.0, 0.0, size);
+        let first = told(&own, &[&stands(1, 0.4, 0.0)], &[]);
+        for (goes, jumps) in [(0.2, 0), (0.3, 1)] {
+            let there = stands(1, 0.4 + goes, 0.0);
+            let mut last = first.clone();
+            for frame in 0..3 {
+                last = told(&own, &[&there], &last);
+                let new: Vec<_> = keys(&first).iter().map(|key| key + jumps).collect();
+                assert_eq!(keys(&last), new, "{goes} m at {size}, frame {frame}");
+            }
+        }
+    }
 }
 
 /// A part's key is nobody else's, nor that of whoever was in their place or their group before, and a trunk's comes after every

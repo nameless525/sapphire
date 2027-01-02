@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use sapphire_anim::{MAX_OUTSIDE, Outside};
+use sapphire_anim::{MAX_OUTSIDE, Outside, SpringBones};
 use sapphire_body::{Body, Frame, ProxyId, SegmentId};
 use sapphire_contact::{GroupKey, MemberKey};
 use sapphire_interaction::Group;
@@ -83,10 +83,20 @@ pub(super) fn tell(group: &Group, parts: &mut [Part<'_>]) {
     }
     for (own, part) in shown.iter().zip(parts) {
         let Some(springs) = &mut part.driver.springs else { continue };
-        let others = own.iter().flat_map(|own| shown.iter().flatten().filter(|one| one.key != own.key));
-        let nearest = Nearest::of(group.key(), own.as_ref(), others, springs.others());
-        springs.set_others(&nearest.others[..nearest.count]);
+        tell_of(group.key(), own.as_ref(), shown.iter().flatten(), springs);
     }
+}
+
+/// Tells `springs`, which are `own`'s, of everybody else of `shown`, the members of `group`, or of nobody if `own` isn't one.
+fn tell_of<'a>(
+    group: GroupKey,
+    own: Option<&'a Shown>,
+    shown: impl Iterator<Item = &'a Shown>,
+    springs: &mut SpringBones,
+) {
+    let others = shown.filter(|one| own.is_some_and(|own| one.key != own.key));
+    let nearest = Nearest::of(group, own, others, springs.others());
+    springs.set_others(&nearest.others[..nearest.count]);
 }
 
 /// The nearest of everybody else's capsules, in a member's space.
@@ -155,6 +165,9 @@ impl Nearest {
 }
 
 /// The key of the part `rank` of `member`, who has never jumped.
+///
+/// The group's run isn't in it. Another tier starts a new one, and if that falls between one hold's end and the next, two keys
+/// may be the same: [`JUMPS`] tells most of those apart.
 fn key(rank: usize, group: GroupKey, member: MemberKey) -> u64 {
     // Of a generation the lower part, which takes a while to come round.
     let parts = [

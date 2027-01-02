@@ -40,8 +40,9 @@ pub struct SolveCounts {
     pub steps: u32,
     /// How many came to rest.
     pub settled: u32,
-    /// How many neither did nor took all their steps nor gave up, with nobody held back: they had spent the work that they may
-    /// take. One that had and has somebody held back isn't told apart from one that ended for that, and isn't here.
+    /// How many neither did nor took all their steps nor gave up, with nobody held back and no [free arm](Report::swings) on its
+    /// way round its body: they had spent the work that they may take. One that had and has either isn't told apart from one
+    /// that ended for that, and isn't here.
     pub spent: u32,
     /// In how many somebody was stopped on their way by their pace.
     pub held_back: u32,
@@ -93,10 +94,11 @@ impl SolveCounts {
             Err(_) => return Self { refused: 1, ..one },
         };
         let (gave_up, held_back) = (report.gave_up != 0, report.held_back != 0);
+        let is_on_its_way = held_back || report.swings != 0;
         Self {
             steps: report.iterations.into(),
             settled: report.settled.into(),
-            spent: (report.iterations < iterations && !report.settled && !gave_up && !held_back).into(),
+            spent: (report.iterations < iterations && !report.settled && !gave_up && !is_on_its_way).into(),
             held_back: held_back.into(),
             crossing: (report.crossing != 0).into(),
             gave_up: gave_up.into(),
@@ -231,6 +233,7 @@ mod tests {
         past_limits: [0.0; _],
         root_stopped: 0,
         held_back: 0,
+        swings: 0,
         crossing: 0,
         left_out: 0,
         gave_up: 0,
@@ -291,6 +294,7 @@ mod tests {
                 Ok(Report { iterations: 3, held_back: 0b1, ..NOTHING }),
                 SolveCounts { steps: 3, held_back: 1, ..one },
             ),
+            (Ok(Report { iterations: 3, swings: 0b10, ..NOTHING }), SolveCounts { steps: 3, ..one }),
             (Ok(Report { iterations: 8, ..NOTHING }), SolveCounts { steps: 8, ..one }),
             (
                 Ok(Report { iterations: 3, gave_up: 0b110, ..NOTHING }),
@@ -321,10 +325,10 @@ mod tests {
             Ok(Report { deepest: 0.002, past_limit: 0.01, left_out: 3, gave_up: 1, ..NOTHING }),
         ));
         let sums = SolveCounts {
-            solves: 10,
+            solves: 11,
             without_room: 1,
             refused: 1,
-            steps: 36,
+            steps: 39,
             settled: 1,
             spent: 1,
             held_back: 2,

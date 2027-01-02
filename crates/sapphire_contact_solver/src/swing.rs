@@ -263,6 +263,9 @@ mod tests {
         poses: Vec<[u32; 3]>,
         /// In how many solves that arm lay against the wall from the start.
         against: usize,
+        /// Who had an arm on its way as a solve ended, and how many ended before they were asked to with nothing to say why.
+        on_their_way: u8,
+        unsaid: usize,
     }
 
     /// Two who shake hands, their left arms swinging by `swing` radians at 0.7 Hz, and a wall so far to the second's left,
@@ -272,7 +275,7 @@ mod tests {
         let (arm, hand) = (SegmentId::LeftUpperArm, SegmentId::LeftHand.index());
         let mut work = Work::<f32>::new(Room::EIGHT);
         work.lets_arms_jump = lets_arms_jump;
-        let mut seen = Seen { most: 0.0, poses: Vec::new(), against: 0 };
+        let mut seen = Seen { most: 0.0, poses: Vec::new(), against: 0, on_their_way: 0, unsaid: 0 };
         let (mut starts, mut drawn, mut was) = (Vec::new(), Vec::new(), None::<Vec3>);
         for frame in 0..(rate * 5.0) as usize {
             let seconds = frame as f32 / rate;
@@ -283,7 +286,10 @@ mod tests {
                 let wave = sin(seconds * 0.7 * 2.0 * PI + n as f32);
                 turn(target, arm, Vec3::X, swing * seconds.min(1.0) * wave);
             }
-            scene.problem(8, |problem| work.solve(problem)).expect("it's solved");
+            let ended = scene.problem(8, |problem| work.solve(problem)).expect("it's solved");
+            seen.on_their_way |= ended.swings;
+            let is_short = ended.iterations < 8 && !ended.settled;
+            seen.unsaid += usize::from(is_short && ended.gave_up | ended.held_back | ended.swings == 0);
             starts = (0..2).map(|member| Some(work.start(member))).collect();
             drawn = work.figures.iter().map(Figure::frames).collect();
             seen.against += usize::from(work.swings[1].against != 0);
@@ -304,11 +310,18 @@ mod tests {
         for (wall, swing, rate) in
             [(0.20, 0.1, 60.0), (0.22, 0.3, 60.0), (0.20, 0.3, 30.0), (0.20, 0.3, 144.0), (0.16, 0.3, 60.0)]
         {
-            let [jumps, goes] =
-                [true, false].map(|lets| beside_a_wall(Some(wall), swing, rate, lets).most * 1e3);
+            let seen = [true, false].map(|lets| beside_a_wall(Some(wall), swing, rate, lets));
+            let [jumps, goes] = [0, 1].map(|n| seen[n].most * 1e3);
             eprintln!("{wall} m, {swing} rad, {rate} fps: {jumps:.1} mm a tick without, {goes:.1} with");
             assert!(jumps > 30.0, "{wall} m, {swing} rad, {rate} fps: nothing jumps, {jumps} mm");
             assert!(goes < 20.0, "{wall} m, {swing} rad, {rate} fps: {goes} mm a tick");
+            // It's said of the second, whose arm it is, and of nobody where none is held back.
+            assert_eq!(
+                seen.each_ref().map(|seen| seen.on_their_way),
+                [0, 0b10],
+                "{wall} m, {swing} rad, {rate} fps"
+            );
+            assert_eq!(seen.map(|seen| seen.unsaid), [0, 0], "{wall} m, {swing} rad, {rate} fps");
         }
     }
 

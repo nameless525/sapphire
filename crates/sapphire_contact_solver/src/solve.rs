@@ -40,6 +40,8 @@ pub(crate) struct Ended {
     pub gave_up: u8,
     /// Who has gone as far as they may, or as somebody of their part may.
     pub held_back: u8,
+    /// Who has a free arm that's held back and isn't there yet.
+    pub swings: u8,
     /// Who is of a part that took a step which still took something through something else.
     pub crossing: u8,
     pub left_out: usize,
@@ -226,6 +228,16 @@ impl<R: Real> Work<R> {
 
     /// Solves the problem that was taken in, with the arms that [`Self::take`] gave.
     fn run(&mut self, iterations: u8, mut swings: [Swings<R>; MEMBERS]) -> Ended {
+        let mut ended = self.take_steps(iterations, &mut swings);
+        if ended.held_back != 0 {
+            // No step asks for that while somebody is held back, as none settles then.
+            ended.swings = self.swinging(&swings);
+        }
+        ended
+    }
+
+    /// As many steps as it takes, `iterations` at most.
+    fn take_steps(&mut self, iterations: u8, swings: &mut [Swings<R>; MEMBERS]) -> Ended {
         let began = std::array::from_fn(|m| self.figures.get(m).map(Began::of).unwrap_or_default());
         if iterations > 0 {
             unlock(&mut self.figures, &self.limits, &self.rows.aims, &self.pace);
@@ -246,17 +258,21 @@ impl<R: Real> Work<R> {
                 if self.going_on == 0 {
                     self.press_touched();
                 }
-            } else if ended.held_back == 0 && !self.swing_on(&swings) {
-                ended.settled = stands && self.rows.met();
-            } else if stands {
-                return ended;
+            } else {
+                if ended.held_back == 0 {
+                    ended.swings = self.swinging(swings);
+                    ended.settled = ended.swings == 0 && stands && self.rows.met();
+                }
+                if stands && (ended.held_back | ended.swings) != 0 {
+                    return ended;
+                }
             }
             if ended.settled || ended.gave_up != 0 || ended.iterations == iterations || self.has_spent_all() {
                 return ended;
             }
             self.deepest = self.pairs.deepest;
             let is_final = ended.iterations + 1 == iterations;
-            let Some(still) = self.go(left_out, is_final, &began, &mut swings, &mut ended, &mut went) else {
+            let Some(still) = self.go(left_out, is_final, &began, swings, &mut ended, &mut went) else {
                 return ended;
             };
             stands = still;
@@ -407,10 +423,12 @@ impl<R: Real> Work<R> {
         }
     }
 
-    /// Whether anybody has an arm that gets no farther in this solve and isn't there yet.
-    fn swing_on(&self, swings: &[Swings<R>; MEMBERS]) -> bool {
-        let all = self.figures.iter().zip(swings.iter().zip(&self.pace));
-        all.into_iter().any(|(figure, (swings, pace))| pace.is_some_and(|pace| swings.go_on(figure, pace)))
+    /// Who has an arm that gets no farther in this solve and isn't there yet, a bit each.
+    fn swinging(&self, swings: &[Swings<R>; MEMBERS]) -> u8 {
+        let all = self.figures.iter().zip(swings.iter().zip(&self.pace)).enumerate();
+        all.fold(0, |who, (m, (figure, (swings, pace)))| {
+            who | u8::from(pace.is_some_and(|pace| swings.go_on(figure, pace))) << m
+        })
     }
 
     /// Works out how stiff each joint is this time, and what each row wants.

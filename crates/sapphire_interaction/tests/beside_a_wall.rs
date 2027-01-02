@@ -12,7 +12,7 @@ use std::sync::Arc;
 use sapphire_body::{AnchorId, Body, Frame, ProxyId, SegmentId};
 use sapphire_contact::{ContactKind, GroupClock, Source};
 use sapphire_interaction::{
-    Caps, GroupSize, Groups, Hold, HoldContact, HoldNews, Obstacle, Solid, Who, Work,
+    Caps, GroupSize, Groups, Hold, HoldContact, HoldNews, Obstacle, Solid, SolveFor, Who, Work,
 };
 use sapphire_math::det::{cos, quat_from_axis_angle, sin};
 use sapphire_math::{Quat, Vec3};
@@ -144,6 +144,8 @@ struct Seen {
     open: f32,
     open_for: usize,
     lost: usize,
+    /// How many solves are said to have spent their work.
+    spent: u32,
     /// Where the left hands were in the end.
     rests: [Vec3; 2],
     /// Everything that was drawn, from the first frame on.
@@ -257,6 +259,7 @@ fn run(case: Case) -> Seen {
         open: f32::MIN,
         open_for: 0,
         lost: 0,
+        spent: 0,
         rests: [Vec3::ZERO; 2],
         bits: Vec::new(),
     };
@@ -328,6 +331,7 @@ fn run(case: Case) -> Seen {
                 drawn[n] = *group.drawn(key).expect("they have a pose");
             }
         }
+        seen.spent += groups.take_counts([&mut work]).solves(SolveFor::Answer).spent;
         groups.close();
         seen.lost += groups.hold_events().iter().filter(|event| event.what != HoldNews::Begun).count();
         let numbers = |frame: &Frame| {
@@ -410,13 +414,14 @@ fn run(case: Case) -> Seen {
 /// go that fast themselves. All of these jumped, by 35 to 41 mm.
 fn goes_round(case: Case) {
     let seen = run(case);
-    let Seen { most, in_wall, open, lost, .. } = seen;
+    let Seen { most, in_wall, open, lost, spent, .. } = seen;
     eprintln!("{case:?}: {most:.1} mm a tick, {in_wall:.2} mm in the wall, {open:.2} mm open");
     let may = if case.swing < 0.4 { 18.0 } else { 21.0 };
     assert!(most < may, "{case:?}: a free hand went {most} mm in a tick");
     assert!(in_wall < 0.25, "{case:?}: {in_wall} mm deep in the wall");
     assert!(open < 0.5, "{case:?}: the hands that hold are {open} mm apart");
     assert_eq!(lost, 0, "{case:?}: they let go");
+    assert_eq!(spent, 0, "{case:?}: an arm on its way is told as one whose solve had no work left");
 }
 
 /// Every pair, at the distances where their arms have two places to rest.

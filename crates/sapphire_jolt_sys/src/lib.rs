@@ -122,7 +122,7 @@ statuses! {
 }
 
 /// The version of the functions and types here.
-pub const ABI_VERSION: u32 = 11;
+pub const ABI_VERSION: u32 = 12;
 
 /// How the library says it was built. Every flag is 0 or 1.
 #[repr(C)]
@@ -161,6 +161,7 @@ pub struct BuildInfo {
     pub size_velocity: u32,
     pub size_body_desc: u32,
     pub size_step_report: u32,
+    pub size_world_counts: u32,
     pub size_convex: u32,
     pub size_place: u32,
     pub size_field: u32,
@@ -210,6 +211,7 @@ pub const EXPECTED_BUILD: BuildInfo = BuildInfo {
     size_velocity: size_of::<Velocity>() as u32,
     size_body_desc: size_of::<BodyDesc>() as u32,
     size_step_report: size_of::<StepReport>() as u32,
+    size_world_counts: size_of::<WorldCounts>() as u32,
     size_convex: size_of::<Convex>() as u32,
     size_place: size_of::<Place>() as u32,
     size_field: size_of::<Field>() as u32,
@@ -256,7 +258,7 @@ impl BuildInfo {
             cache_line_size broadphase_reserve asserts profiler debug_renderer object_stream fp_exceptions
             allocators_disabled cpp_exceptions rtti simd fused size_object_layer size_body_id size_body size_vec3
             size_rvec3 size_transformed_shape size_memory size_world_config size_pose size_velocity size_body_desc
-            size_step_report size_convex size_place size_field size_entry size_cast size_hit
+            size_step_report size_world_counts size_convex size_place size_field size_entry size_cast size_hit
         }
         Ok(())
     }
@@ -290,7 +292,9 @@ pub struct Memory {
 pub struct WorldConfig {
     /// 1 to 65,536.
     pub max_bodies: u32,
-    /// 4 to 262,144: pairs with touching bounds.
+    /// 4 to 262,144: pairs near each other that room is made for. A step remembers them, 40 bytes each, in one block
+    /// with their contacts, whose share is for four points each. So it has more pairs than this wherever contacts are
+    /// fewer or smaller, and overflows with them only once the block is full.
     pub max_body_pairs: u32,
     /// 4 to 131,072: touching pairs the solver takes, 504 bytes each.
     pub max_contact_constraints: u32,
@@ -351,6 +355,18 @@ pub struct StepReport {
     pub temp_peak: u64,
     /// Bytes of it there are.
     pub temp_capacity: u64,
+}
+
+/// What a world's last step worked on.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldCounts {
+    /// Bodies awake now, those that are driven among them.
+    pub awake: u32,
+    /// Pairs near enough to touch, which may be more than [`WorldConfig::max_body_pairs`].
+    pub pairs: u32,
+    /// Pairs of surfaces near enough for a contact, at most [`WorldConfig::max_contact_constraints`].
+    pub contacts: u32,
 }
 
 /// A static shape, which only Jolt looks inside.
@@ -485,6 +501,8 @@ unsafe extern "C" {
     pub fn sj_world_destroy(world: u64) -> Status;
     /// Moves the world on by `seconds`, 0.0001 to 0.1, on this thread and without the heap.
     pub fn sj_world_step(world: u64, seconds: f32, out: *mut StepReport) -> Status;
+    /// Goes over every pair, so it's for a test or a tool and not for each step. Changes nothing, without the heap.
+    pub fn sj_world_counts(world: u64, out: *mut WorldCounts) -> Status;
     /// Writes the whole state as bytes: the same bytes for the same state, in any process. `out_size` gets what
     /// it takes, and `buffer` may be null when `capacity` is 0. Uses the heap.
     pub fn sj_world_state(world: u64, buffer: *mut u8, capacity: u64, out_size: *mut u64) -> Status;

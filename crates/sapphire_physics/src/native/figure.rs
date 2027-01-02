@@ -11,6 +11,7 @@ use crate::dynamics::{
     Ball, FigureDesc, FigureError, FigureRoom, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, Led,
     Limb, MAX_GROUND_PIECES, MAX_JOINTS, MAX_PARTS, Met, Part, PartSet, PartShape, PartState, Push,
 };
+use crate::stats::SolverCounts;
 
 const _: () = assert!(
     MAX_PARTS == sys::MAX_PARTS && MAX_JOINTS == sys::MAX_JOINTS && MAX_GROUND_PIECES == sys::MAX_PIECES
@@ -373,6 +374,10 @@ impl NativeFigure {
         }
         // SAFETY: as many pieces as the count says, valid for the call.
         checked(unsafe { sys::sj_figure_ground(self.world, pieces.as_ptr(), count as u32) })
+    }
+
+    pub(crate) fn counts(&mut self) -> SolverCounts {
+        super::counts(self.world)
     }
 
     pub(crate) fn step(

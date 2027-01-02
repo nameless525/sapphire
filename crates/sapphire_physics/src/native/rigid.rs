@@ -8,6 +8,7 @@ use sapphire_jolt_sys::Status;
 use super::{NativeShape, convex, entry};
 use crate::rigid::{GRAVITY, MAX_RIGID_BODIES, MAX_RIGID_SIZE, RigidDesc, RigidLimits, RigidState};
 use crate::shape::{Pose, Shape};
+use crate::stats::SolverCounts;
 use crate::world::BodyEntry;
 
 const _: () = assert!(sys::STATIC_FRICTION == crate::rigid::STATIC_FRICTION);
@@ -192,6 +193,10 @@ impl NativeSolids {
             Status::STEP_OVERFLOW => Ok(false),
             status => Err(status),
         }
+    }
+
+    pub(crate) fn counts(&self) -> SolverCounts {
+        super::counts(self.world)
     }
 
     /// Hands `each` the bodies that are awake or have been since this was last called, in the order of their numbers.

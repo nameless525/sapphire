@@ -61,5 +61,10 @@ sapphire_save.workspace = true
 # The benchmark district's builder (M5 B5), handed to the scenarios that stand on it, as the replay runner does.
 sapphire_synthetic_zone.workspace = true
 
+[[example]]
+name = "bodies_bench"
+# Its tests hold what its scenes work on.
+test = true
+
 [lints]
 workspace = true

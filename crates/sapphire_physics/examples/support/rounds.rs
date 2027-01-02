@@ -1,11 +1,11 @@
 //! What a bench's alternating rounds add up to, shared by `sapphire_physics`' bench and
 //! `sapphire_gameplay`'s, which include this file.
 //!
-//! A round's steps are read together, never column by column: reducing each column to its least across the
-//! rounds made `worst` the least of the rounds' slowest steps, and let a median and a percentile come from
-//! different rounds. So a row says two things. Every step of every round as one set, where `worst` is the
-//! slowest there was, with how far the rounds' medians spread; and the quietest round, the one with the least
-//! median, whole, as what the code costs with the least else going on.
+//! A round's steps are read together, never column by column: reducing each column to its least across the rounds
+//! made `worst` the least of the rounds' slowest steps, and let a median and a percentile come from different rounds.
+//! So a row says two things. Every step of every round as one set, where `worst` is the slowest there was, with how
+//! far the rounds' medians and percentiles spread; and the quietest round, the one with the least median, whole, as
+//! what the code costs with the least else going on.
 
 use std::fmt;
 use std::time::Duration;
@@ -60,6 +60,10 @@ impl Rounds {
             all: Times::of(&mut self.all, self.high.1),
             steps: self.all.len(),
             medians: (median(quietest), self.each.iter().map(median).max().expect("a round ran")),
+            highs: (
+                self.each.iter().map(|times| times.high).min().expect("a round ran"),
+                self.each.iter().map(|times| times.high).max().expect("a round ran"),
+            ),
             quietest: (index + 1, *quietest),
         }
     }
@@ -74,6 +78,8 @@ pub struct Summary {
     pub steps: usize,
     /// The least and most of the rounds' medians.
     pub medians: (Duration, Duration),
+    /// The least and most of the rounds' higher percentiles.
+    pub highs: (Duration, Duration),
     /// The round with the least median, counting from 1, and that round's own numbers.
     pub quietest: (usize, Times),
 }
@@ -82,15 +88,17 @@ pub struct Summary {
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let micros = |time: Duration| time.as_secs_f64() * 1e6;
-        let Self { high, all, steps, medians, quietest: (number, quietest) } = self;
+        let Self { high, all, steps, medians, highs, quietest: (number, quietest) } = self;
         write!(
             f,
-            "all {steps} steps: median {:.2} ({:.2} to {:.2} by round), {high} {:.2}, worst {:.2}; \
+            "all {steps} steps: median {:.2} ({:.2} to {:.2} by round), {high} {:.2} ({:.2} to {:.2}), worst {:.2}; \
              quietest round, {number}: median {:.2}, {high} {:.2}, worst {:.2}",
             micros(all.median),
             micros(medians.0),
             micros(medians.1),
             micros(all.high),
+            micros(highs.0),
+            micros(highs.1),
             micros(all.worst),
             micros(quietest.median),
             micros(quietest.high),
@@ -126,6 +134,7 @@ mod tests {
         assert_eq!(summary.all.worst, us(500), "the slowest step of them all");
         assert_eq!(summary.steps, 303);
         assert_eq!(summary.medians, (us(2), us(4)));
+        assert_eq!(summary.highs, (us(2), us(4)));
         assert_eq!(summary.all.median, us(3));
         assert_eq!(summary.quietest.0, 2, "the second, counting from 1");
         assert_eq!(summary.quietest.1.median, us(2));

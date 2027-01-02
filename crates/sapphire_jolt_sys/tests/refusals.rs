@@ -215,6 +215,7 @@ fn a_null_pointer_is_refused() {
             sj_world_create(ptr::null(), &mut handle),
             sj_world_create(&config, ptr::null_mut()),
             sj_world_step(world.0, common::STEP, ptr::null_mut()),
+            sj_world_counts(world.0, ptr::null_mut()),
             sj_world_state(world.0, ptr::null_mut(), 0, ptr::null_mut()),
             sj_world_state(world.0, ptr::null_mut(), 1, &mut handle),
             sj_body_add(world.0, ptr::null(), &mut handle),
@@ -225,7 +226,7 @@ fn a_null_pointer_is_refused() {
             sj_body_set_velocity(world.0, falling, ptr::null()),
         ]
     };
-    assert_eq!(statuses, [Status::NULL_POINTER; 13]);
+    assert_eq!(statuses, [Status::NULL_POINTER; 14]);
     assert_eq!(handle, 0);
     assert_eq!(world.state(), state);
 }

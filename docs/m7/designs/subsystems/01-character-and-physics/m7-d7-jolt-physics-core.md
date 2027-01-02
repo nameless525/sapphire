@@ -6,6 +6,8 @@ Track D (`D0`–`D10`) embeds MIT [Jolt Physics v5.7.0](https://github.com/jrouw
 
 ## 1. World Isolation, Execution Hooks & Crate Layering
 
+The sizes of a group's world here are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](../../m7-architecture.md#contact-group-obligations).
+
 Compile one static library per target slice with double-precision positions and cross-platform determinism enabled, serving three strictly isolated classes of world (the simulation's, one a ragdoll and one a group), each world with its own `JPH::PhysicsSystem`, body namespace, queues, and prepaid scratch arena ([parallel & physics](../../m7-architecture.md#parallel-and-physics)). Only L4 gameplay mutates authoritative simulation state; presentation worlds consume read-only snapshots and never write simulation or replay bits. Performance tiers govern presentation only; `SimulationProfile` pins all gameplay capacities and solver inputs.
 
 | World & Owner | Clock, Solver & Initial Scratch (DH/DL/MH/ML) | Contents & Isolation Boundaries |
@@ -76,6 +78,8 @@ target_compile_options(Jolt PUBLIC "SHELL:-ffp-model=precise -ffp-contract=off")
 - **Compile-time & registration checks:** Assert `sizeof(JPH::ObjectLayer) == 8` and fail compilation unless both `JPH_DOUBLE_PRECISION` and `JPH_CROSS_PLATFORM_DETERMINISTIC` are defined in `bridge.cpp`. Call `JPH::VerifyJoltVersionID()` against `JPH_VERSION_ID` and compare the linked fingerprint and independently generated Rust/C++ ABI descriptors (field meaning, width, offset, alignment, array stride, target slice, patch identity) before registration. Validate world authority, run epoch, tick, full handle generation, geometry revision, finiteness, length products, aliasing, axis normalization, and angular limits on entry—rejecting stale slot reuse, swapped body/mask fields, and cross-world handle substitution.
 
 ### 2.2 Zero-Allocation Arenas (`R6`) & Bounded `SapphireJobSystem`
+
+`GroupScratch` and `GroupPersistent` here are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](../../m7-architecture.md#contact-group-obligations).
 
 **The solver runs on the step's own thread.** What this section says of workers, lanes, waves, rings and stores [waits](../../m7-plan.md#physics-now): more threads come when a [step with bodies](../../m7-acceptance.md#bodies-bench) misses its line, or with [`SC9`](../../m7-plan.md#pkg-sc9), and equal bytes for any number of workers come with them. Zero allocation and the world's limits hold now. A body over a limit is refused. A step over its contact limit is published and counted until `NW2`.
 
@@ -335,6 +339,8 @@ Carry the world-instance token and run epoch beside every 64-bit `BodyHandle(slo
 
 ## 4. Active Response in `GroupPhysicsWorld` (`D5`–`D8`)
 
+The double shells here, their contacts kept apart and the table of pairs are the plan's, right once `D7`'s soft props come. What's built, with the floor under a moment of inertia, is in [Architecture §5](../../m7-architecture.md#contact-group-obligations).
+
 ### 4.1 Core & Dual-Shell Policy
 
 - Track I supplies signed target `max(-(cA + cB), g + garmentA + garmentB - absorb*(restA + restB))` (garment fit applied once; preserve requested, target, achieved, and saturated gaps; frozen/infeasible rows never certify locks). Set `r_core = max(0.012 m, radius - compression_m)` and `r_outer = radius` (`12 mm` typical compliant, `1 mm` hard, up to `28 mm` stout abdomen at `0.295 m` radius); reject inverted shells. Resolve `c = r_outer − r_core` individually per standard endpoint, keeping the 12 mm floor off detail proxies. Use the signed skin-to-proxy conversion in [D1](m7-d1-contact-posing.md) before building joint frames and recheck core feasibility.
@@ -385,7 +391,7 @@ What a blow must look like by posture. Only people who stand have been struck so
     - **A drive never pulls against its own limit.** A clip goes past a body's limits, by up to 69° at a shoulder, and a target past a limit shakes the limb by about 1.5° a step. So where a ragdoll is told how to stand, the same call opens its limits as far (`Body::limits_widened_to`): a start, each frame's target together with the one before it, and a powered one let loose. A joint is made anew, in place, only when its limits have moved. The others keep what the solver had.
   - **Check the converted limits at cook (specified, not built).** Test them against the authored limits on a grid of poses, and narrow them until they accept no pose past an authored bound. Then check that every pose target of K is still reachable. Reject the rig for Bodies when either check fails. This is for a group's bodies on Jolt's own joint. A ragdoll's need no conversion.
 - **Self filtering.** Give each ragdoll a distinct valid native `CollisionGroup::GroupID` and each part a distinct subgroup in its rig's shared filter table. Reusing the logical group ID [can suppress cross-rig pairs](https://github.com/jrouwe/JoltPhysics/blob/v5.7.0/Jolt/Physics/Collision/GroupFilterTable.h#L96-L120). After parent suppression, explicitly enable required self keep-outs or reject contradictory policy. Test matching part indices across identical and different rigs.
-- <a id="pushes"></a>**Blows and pushes.** Route `SceneEvent::Impact`/`Scene::apply_impulse` once per event (128 across four owed ticks, independent cursors), as `strike` before a step. **As built:** `Figure::step` hands out how hard each pair of parts, and each part and the ground, pushed in it (`Push`: the sum on the part, the sum of the sizes, and the middle of the points). Patch (a)'s reader finds them after the step in the cached contacts, where the solver leaves each point's own normal impulse. Nothing is written while it solves. The sums are in `f64` and in the cache's own order, which is always the same on one thread, and the list is sorted by part and by what it met. More threads would need another way.
+- <a id="pushes"></a>**Blows and pushes.** Route `SceneEvent::Impact`/`Scene::apply_impulse` once per event (128 across four owed ticks, independent cursors), as `strike` before a step. **As built:** `Figure::step` hands out how hard each pair of parts, and each part and the ground, pushed in it (`Push`: the sum on the part, the sum of the sizes, and the middle of the points). Patch (a)'s reader finds them after the step in the cached contacts, where the solver leaves each point's own normal impulse. Nothing is written while it solves. The sums are in `f64` and in the cache's own order, which is always the same on one thread, and the list is sorted by part and by what it met. More threads would need another way. Nobody asks for the pushes yet. [`D6`](../../m7-plan.md#pkg-d6) is the first that does, and `Q21` and `D7` take them from there.
   - **Not in it:** friction, a joint's pull, what puts positions right, a swept hit in the step it was swept, and what a led part carries against the ground.
   - **A step with more pairs or contacts than room has none** and says `overflowed`. Jolt may keep an old impulse for a contact it had no room to solve. Don't draw that step.
   - This takes the place of a tap of `23,552 B` in patch (c), which was for several threads and two collision steps in one update. The kit keeps its [prototype](../../tools/jolt/patches/README.md). [`GroupPersistent`](#scratch-accounting) keeps those bytes for the pushes until D5 measures: they hold 420 of 56 B. Six people in a heap had at most 241 contacts, and two parts that touch at several points are one push.
@@ -409,6 +415,8 @@ What a blow must look like by posture. Only people who stand have been struck so
 - Publish previously committed envelopes via `jph_soft_sample_height_grid` / `surface_height(patch, uv)` before K (ML retains `L12` analytic support) and stream group-local `f32×3` positions plus octahedral `snorm16×2` smooth normals in `FramePacket` (`16 B/vtx`, explicit scalar offsets 0/4/8/12). For linearly interpolated display on one unchanged settled triangle, [D4’s cubic residual test](m7-d4-deformation.md#triangle-interval) checks the interval between endpoints. It cannot certify the actual soft substeps, tangential drift or a changing triangle. On a missed bound use a validated synchronized sample or suppress the incompatible presentation. Never edit the committed support or feed a display correction into Jolt.
 
 ## 5. Four-Tier Budgets & Package Mapping
+
+The sizes of a group's world here are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](../../m7-architecture.md#contact-group-obligations).
 
 Aligned with [Capacity](../../m7-capacity.md#simulation-and-world-physics) and [Close-contact budgets](../../m7-capacity.md#close-contact-and-wardrobe); qualification runs against [Acceptance](../../m7-acceptance.md#spike-gates) (`S1`–`S12`, `S17`–`S20`, `G1`–`G10`).
 

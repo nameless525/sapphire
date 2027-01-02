@@ -656,8 +656,8 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-d5) · [Full requirements](m7-plan.md#pkg-d5) · [Effort](m7-estimates.md#estimate-d5)
 
-- **Lead** · prepare 19.5–20, implement 20–22. Pin the I2 binding, Springs fixture, D2's group world and its pushes. Build 19-segment drives, what holds, recoil and impact routing.
-- **A02** · 20–21.5. Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room.
+- **Lead** · prepare 19.5–20, implement 20–22. Pin the I2 binding, Springs fixture and D2's group world. Build 19-segment drives, what holds, recoil and impact routing.
+- **A02** · 20–21.5. Draw no step that ran out of room, and say so. The pushes of both steps are D6's to match to the logical contacts.
 - **Lead** · integrate 22–22.5, verify 22.5–23.5. Join both steps. Force a full group, one contact more than there is room for, and a seat that somebody new takes. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11.
 
 ### <a id="split-i11"></a>I11 · A01

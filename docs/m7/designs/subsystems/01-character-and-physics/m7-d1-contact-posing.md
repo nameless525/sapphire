@@ -15,6 +15,8 @@ Track I (`I0`–`I19`; `I20` focal LOD & profiling in [D11](m7-d11-audio-camera-
 
 ### 2.1 Body Profile (`Physique`, `sapphire_body`, `VERSION = 1`)
 
+The double shells here and what tells their contacts apart are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](../../m7-architecture.md#contact-group-obligations).
+
 Cooked as `<kind>.sphysique` for every humanoid **mesh** (`AssetKind::Physique = 83`, shared schema in [Architecture §4](../../m7-architecture.md#physique-and-prop-schema); metres, radians, kg; points segment-local). Its ID is the mesh's sub-asset `physique`, so a reader finds it from the mesh it draws, never from the skeleton: five shipped kinds share the Lancer's skeleton and are five bodies. It names its skeleton, and `Body::new` refuses it on another and gives `None` for the cook's "none", so whoever has a `Body` has every segment, capsule and standard anchor. Masses and joints are the skeleton's ragdoll's, so those five weigh the same until one has a ragdoll of its own, and their limits are the same but where a mesh's document sets one. As built (`I2`), v1 holds only what `I2` fills in:
 
 ```rust
@@ -301,6 +303,8 @@ Six members, 1 solved group, `2` converged sweeps. The post-`AK8` schedule targe
 
 ### 5.2 Presentation & Group Scratch Partition
 
+The sizes of Group Scratch here are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](../../m7-architecture.md#contact-group-obligations).
+
 The tier-aware Presentation Scratch arena (`1.53125 / 1.0625 / 0.578125 / 0.359375 MiB` DH/DL/MH/ML; full arena ledger in [m7-capacity.md](../../m7-capacity.md#close-contact-and-wardrobe)) splits into three non-aliasing typed regions, leaving the `0.5 MiB`/group Group Scratch (`1 MiB` DH/DL, `0.5 MiB` MH, `0` ML) exclusively to Jolt `GroupPhysicsWorld`:
 
 | Region | DH / DL / MH / ML | Ownership & Internal Layout |
@@ -347,7 +351,7 @@ Phases, baseline days, and prerequisites live in [m7-plan.md](../../m7-plan.md#t
 | **[I4](../../m7-plan.md#pkg-i4)** | The group's pose solver (§3.2), `sapphire_contact_solver`. **Built:** contacts, limits, straight arms, keeping bodies apart, starts, the report, lanes, a test that counts what a solve costs, and the calls of `AK13` and of `D5`'s repair as tests. Its time isn't measured: the aim is `S9`'s `≤12.0 µs/member`, and each case's ceiling is in operations (`src/operations.rs`). `src/lanes.rs` says how to time it. [K5](../02-rendering-and-world/m7-d16-studio-anime-animation.md#limb-lock) covers a positive hinge and free spine only. [Checks](../../m7-integration.md#work-i4) |
 | **[I5](../../m7-plan.md#pkg-i5)** | `sapphire_interaction`: members, order, a clock on drawn time (`GroupInterval`, at most four ticks a frame), an origin near the group, contacts committed each tick and one solve a frame, zero-tick freeze, ungrouped byte parity. [Checks](../../m7-integration.md#work-i5) |
 | **[I6](../../m7-plan.md#pkg-i6)** | `Scene::hold` and `Scene::let_go`, the only way in, for scenes too, `IkControls::set_held`, single break authority per level/tick, generation-keyed `ContactEvent` emission in one list. [Checks](../../m7-integration.md#work-i6) |
-| **[I7](../../m7-plan.md#pkg-i7)** | Counters of what groups do in `GroupCounts`, and a dev-only A20 view of contacts, their gaps, what stands around and a scene's holds. Each touch's push is in `Response`, for [`Q21`](m7-d11-audio-camera-lod-tooling.md) and [`D7`](m7-d7-jolt-physics-core.md). |
+| **[I7](../../m7-plan.md#pkg-i7)** | Counters of what groups do in `GroupCounts`, and a dev-only A20 view of contacts, their gaps, what stands around and a scene's holds. Forces aren't in it: `Figure::step` can hand them out, and [`D6`](m7-d7-jolt-physics-core.md#pushes) is the first that asks. |
 | **[I8](../../m7-plan.md#pkg-i8)** | Built in `I4`'s solve: the root's reach of `0.25 m` and `20°`, facing, wrists, ankles and limits are its rows. The repair after a push is [`D5`](m7-d7-jolt-physics-core.md)'s, `contact-ring-6` is `I11`'s, a plan for pinned wrists `AK9`'s and `GroupLod` `I20`'s. |
 | **[I9](../../m7-plan.md#pkg-i9)** | `seats` and `holds` in the half of a `.prop.ron` that's only drawn, by name and on the shapes of its parts (`Zone::VERSION` 36), swept backrest test, `place_prop`, `add_zone_props`. |
 | **[I10](../../m7-plan.md#pkg-i10)** | Holds on a prop's place or the world within reach, a moving prop taking the hand along, then somebody who sits (`≤12` probes/member, prop patches, partner anchors). Who rests on whom down to the ground is [`L12`](m7-d4-deformation.md)'s. |

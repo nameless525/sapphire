@@ -119,7 +119,7 @@ Register the calendar model, acceleration, exact start and end, control and emit
 | Four steps of the simulation in one frame, and a whole frame that catches up | `4.000 ms`, and `8.1/11.2 ms` DL/ML | `I11` | G4 |
 | A tick of the simulation at its dearest | Under `1,000 µs` DL and DA, under `1,500 µs` ML. For comfort `850` and `1,275 µs` | `I11` | G9, Exit 6, [the tick](m7-capacity.md#simulation-and-world-physics) |
 | A whole frame at p95, CPU and GPU | `8/12`, `12/14`, `12/13` and `22/26 ms` DH/DL/MH/ML, and in the district `11.4 ms` of GPU on DH | `I11` | G9, [the frame](m7-capacity.md#frame-and-stage-limits) |
-| A frame's stages | DL/ML: physics in a step `0.7/1.2 ms`, animation and IK `1.5/3.0`, secondary motion and streaming each `0.5/1.0` at their worst frame, the game's side `6.0/13.6`, drawing `4.0/8.0`, and the others in the table | `I11` | M6, [the same section](m7-capacity.md#frame-and-stage-limits) |
+| A frame's stages | DL/ML: physics in a step `0.7/1.2 ms`, animation and IK `1.5/3.0`, secondary motion and streaming each `0.5/1.0` at their worst frame, a phone's [first frame of hair and cloth](m7-m6-carryover.md#c050) among them, the game's side `6.0/13.6`, drawing `4.0/8.0`, and the others in the table | `I11` | M6, [the same section](m7-capacity.md#frame-and-stage-limits) |
 | A frame's passes on the GPU | Each pass's ceiling in the table | `I11` | G9, [the same section](m7-capacity.md#frame-and-stage-limits) |
 | A fight that starts over | `1 ms` at its worst, on every tier | `I11` | M6, [the same section](m7-capacity.md#frame-and-stage-limits) |
 | A load screen's worst frame | Two of the tier's own: `33.3 ms`, and `66.7 ms` on ML | `I11` | [M4](../../m4-exit-run.md), which M6 kept |
@@ -320,6 +320,8 @@ At each required target the whole Jolt benchmark step must meet **p95 ≤100 µs
 
 <details>
 <summary>38 spikes · Consumers, stop criteria and fallbacks</summary>
+
+The sizes of a group's world in `D2`'s row are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](m7-architecture.md#contact-group-obligations).
 
 | Spike | Blocked consumers | Stop line & release criteria | Fallback & recovery |
 |---|---|---|---|

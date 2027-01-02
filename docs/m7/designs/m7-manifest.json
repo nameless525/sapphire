@@ -5279,7 +5279,7 @@
             "slot": 2,
             "start": 20.0,
             "end": 21.5,
-            "work": "Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room."
+            "work": "Draw no step that ran out of room, and say so. The pushes of both steps are D6's to match to the logical contacts."
           }
         ],
         "split": {
@@ -5288,8 +5288,8 @@
           "side": 1.5,
           "extra": 0.0,
           "tail": 1.0,
-          "lead_work": "Pin the I2 binding, Springs fixture, D2's group world and its pushes. Build 19-segment drives, what holds, recoil and impact routing.",
-          "side_work": "Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room.",
+          "lead_work": "Pin the I2 binding, Springs fixture and D2's group world. Build 19-segment drives, what holds, recoil and impact routing.",
+          "side_work": "Draw no step that ran out of room, and say so. The pushes of both steps are D6's to match to the logical contacts.",
           "extra_work": "-",
           "merge_check": "Join both steps. Force a full group, one contact more than there is room for, and a seat that somebody new takes. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11."
         }
@@ -22388,9 +22388,9 @@
         "D1"
       ],
       "record": "m7-plan.md#pkg-d2",
-      "specification": "**A world for a group, and six active ragdolls in it.** Build the group's world that [D5](#pkg-d5) steps, in `sapphire_physics` and its bridge: up to six rigs of bodies and joints in one world, each part falling, held or led, a table of which parts meet, and how hard each touch pushed. `Figure`, the ragdoll's world, grows into it, and a ragdoll is a group of one that falls as before, to the bit. Physics knows nothing of characters. Then benchmark 6 interlocked 19-body ragdolls (`I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`) in this `GroupPhysicsWorld` (`Q=512`, `C=512`, exclusive **`GroupScratch <= 512 KiB`** [`441.09 KiB` budget; `298,240 B` measured on real Jolt 5.7.0 with six ragdolls, one soft body and the splitter on, [`J6`](tools/jolt_v2/README.md)] separated from `GroupPersistent` [`~237 KiB/group` = `15`p in `PersPhys` incl. the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) & `1,749 B` `SoftContactPairOverride` `108×76`]) with 1:60 grips and two steps of `1/120 s` a tick. The spike's soft mattress is [D7](#pkg-d7)'s, with the soft bodies. **Stop** >0.24/0.17 ms DH/DL stress, >5 mm grip, >1.5 mm push-out, >2 mm pierce, >2 mm/s jitter, or 10-min blow-up. [Active 2.0 owner-days](m7-delivery.md#job-d2). **Integration** Price the pushes in the six-rig spike.",
+      "specification": "**A world for a group, and six active ragdolls in it.** Build the group's world that [D5](#pkg-d5) steps, in `sapphire_physics` and its bridge: up to six rigs of bodies and joints in one world, each part falling, held or led, a table of which parts meet, and how hard each touch pushed. `Figure`, the ragdoll's world, grows into it, and a ragdoll is a group of one that falls as before, to the bit. Physics knows nothing of characters. Then benchmark 6 interlocked 19-body ragdolls in this `GroupPhysicsWorld` ([its limits as built](m7-architecture.md#contact-group-obligations)) with 1:60 grips and two steps of `1/120 s` a tick. The spike's soft mattress is [D7](#pkg-d7)'s, with the soft bodies. **Stop** >0.24/0.17 ms DH/DL stress, >5 mm grip, >1.5 mm push-out, >2 mm pierce, >2 mm/s jitter, or 10-min blow-up. [Active 2.0 owner-days](m7-delivery.md#job-d2). **Integration** Price the pushes in the six-rig spike.",
       "done_when": "ragdolls fall as they did, to the bit, and the rigid half of `spike-d2-active-ragdoll-softbed` clears stop lines and `<=0.18/0.13 ms` cap targets. **Regression** Exercise exactly as many contacts as a group has room for, and one more: that step says so and hands out no pushes.",
-      "verification_and_fallback": "Keep private until the [joined checks](#first-shipping-build). Run 10-min 1:60 stress. Verify `GroupScratch` fits inside `512 KiB` and `GroupPersistent` (`~237 KiB`) is charged cleanly to `PersPhys`. Also test the admitted DL roster separately. Fallback: tune controls/masses on unchanged fixture. **Recovery** Keep the group unadmitted if either point or memory limits fail. [S1](m7-integration.md#work-d2)",
+      "verification_and_fallback": "Keep private until the [joined checks](#first-shipping-build). Run 10-min 1:60 stress. Verify that a group's world takes [all its memory](m7-capacity.md#group-contacts) before its first step. Also test the admitted DL roster separately. Fallback: tune controls/masses on unchanged fixture. **Recovery** Keep the group unadmitted if either point or memory limits fail. [S1](m7-integration.md#work-d2)",
       "original_days": 0.5,
       "build_days": 0.5,
       "verification_days": 1.0,
@@ -22493,13 +22493,13 @@
         "ED14"
       ],
       "record": "m7-plan.md#pkg-d5",
-      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and needs nothing of `D3`. A blow in the game on somebody who is held, and bodies that the simulation has solved, come once [`I6`](#pkg-i6) has holds in a fight. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, [what holds led and every other segment pulled by its own strength](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#segment-drives), once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until [`R3`](#pkg-r3) brings live springs in M7-B1. After a push, mend what it left open with `I4`'s own solve, from the pose that was pushed, and turn the late palm back with it. Give each pair an allowance, so that a hand on a back doesn't thin the chest for everybody. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
+      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. It steps the [group's world that D2 builds](#pkg-d2) and needs nothing of `D3`. A blow in the game on somebody who is held, and bodies that the simulation has solved, come once [`I6`](#pkg-i6) has holds in a fight. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (17 with a body, single shells, room and memory all taken at the start, [as built](m7-architecture.md#contact-group-obligations), and the soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, [what holds led and every other segment pulled by its own strength](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#segment-drives), once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until [`R3`](#pkg-r3) brings live springs in M7-B1. After a push, mend what it left open with `I4`'s own solve, from the pose that was pushed, and turn the late palm back with it. Give each pair an allowance, so that a hand on a back doesn't thin the chest for everybody. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Draw no step that ran out of room. The pushes wait for [`D6`](#pkg-d6).",
       "done_when": "a response that's taken away ends within `G6`'s bound, whoever is hit while their clip plays is under 5 mm and 1° off it after 24, 30 and 36 ticks (light, medium, heavy), supine recoil avoids bed slide, and sim digests match. `1/N` joins them with the solver's [second thread](#physics-now). **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives. Strike one of a pair who stand on a stair, and see that no sole leaves its step by the mend. Repeat 720°/s rotation and 25 mm oscillation without feeding recoil back.",
       "verification_and_fallback": "Test pose order, masked drives, limp, hitstop, and 0–4 tick catch-up against single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else (`<=30 mm` pelvis). Its ticks go between the last two quiet poses. Fallback: serial step, or no response: the hit as it is now, and the hands stay on. **Recovery** Refuse the group before stepping if any bound exceeds its reservation. [S1](m7-integration.md#work-d5)",
       "original_days": 3.0,
       "build_days": 1.0,
       "verification_days": 1.0,
-      "estimate_basis": "Match the pushes of both steps, then force a full group, one contact too many and a seat that somebody new takes.",
+      "estimate_basis": "Force a full group, one contact too many and a seat that somebody new takes.",
       "scenarios": [
         "S1",
         "S2",
@@ -22543,7 +22543,7 @@
         "I6"
       ],
       "record": "m7-plan.md#pkg-d6",
-      "specification": "**Grips that open.** In `sapphire_response`, where [two who hold each other](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#held-bodies) have joints and thinner bodies since `D5`, read each grip's own pull and each step's [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes). Send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), let a hold say when it opens, and add what grips did to `GroupCounts`. Softer shells and the table of pairs (`SoftContactPairOverride`) come with [`D7`](#pkg-d7)'s soft props, which need their places. [Active 2.0 owner-days](m7-delivery.md#job-d6).",
+      "specification": "**Grips that open.** In `sapphire_response`, where [two who hold each other](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#held-bodies) have joints and thinner bodies since `D5`, read each grip's own pull and each step's [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes). `Figure::step` hands the pushes out, and `Response` doesn't ask for them before this. Match those of both steps to the logical contacts, and keep them where [`Q21`](#pkg-q21) and [`D7`](#pkg-d7) can take them. Send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), let a hold say when it opens, and add what grips did to `GroupCounts`. Softer shells and the table of pairs (`SoftContactPairOverride`) come with [`D7`](#pkg-d7)'s soft props, which need their places. [Active 2.0 owner-days](m7-delivery.md#job-d6).",
       "done_when": "somebody held by the wrist who runs off is free on the tick that the rule says, once, and the isolated `G7`, `G8` and `S1`–`S9` fixtures pass (`<=5 mm` held error, 10-min soak). Carry the fixture identities into I11 for A and D7 for the B soft-prop rerun.",
       "verification_and_fallback": "Check pulls at, under and over the limit, one tick, two in a row and interrupted. Toggle a resting grip without moving bodies. Fallback: a grip that only the game or its scene opens.",
       "original_days": 2.0,
@@ -22970,7 +22970,7 @@
         "A20"
       ],
       "record": "m7-plan.md#pkg-i7",
-      "specification": "**Contact counters & debug view.** Count what groups do each frame in `GroupCounts`, which `Scene::hold_counts` gives: groups, members, holds, solves by what they're for with their steps, those that gave up or had somebody held back, the deepest overlap, joints past a limit, responses, and what found no room, each apart: a solve, a contact, a hold, a blow and a tick of a push. The gaps and depths are in the solver's report already. Add one dev-only A20 view: each contact's two ends and its gap, what stands around the group, and a scene's holds, what's wanted and what came of it. Forces aren't in it. Each touch's push is in `Response`, where [`Q21`](#pkg-q21) and [`D7`](#pkg-d7) take it. [Active 1.0 owner-days](m7-delivery.md#job-i7).",
+      "specification": "**Contact counters & debug view.** Count what groups do each frame in `GroupCounts`, which `Scene::hold_counts` gives: groups, members, holds, solves by what they're for with their steps, those that gave up or had somebody held back, the deepest overlap, joints past a limit, responses, and what found no room, each apart: a solve, a contact, a hold, a blow and a tick of a push. The gaps and depths are in the solver's report already. Add one dev-only A20 view: each contact's two ends and its gap, what stands around the group, and a scene's holds, what's wanted and what came of it. Forces aren't in it: `Figure::step` can hand them out, and [`D6`](#pkg-d6) is the first that asks. [Active 1.0 owner-days](m7-delivery.md#job-i7).",
       "done_when": "the counts and gaps agree with independent FK on known poses, and release draws nothing.",
       "verification_and_fallback": "Compare residuals with independent FK. Fallback: the counters without the view.",
       "original_days": 1.0,
@@ -23711,7 +23711,7 @@
         "Q21.audio_profile"
       ],
       "record": "m7-plan.md#pkg-q21",
-      "specification": "**Physics-driven acoustic coupling.** Land early L2 **`Q21.audio_profile`** (`M7-B1`, decoupling `UX5`/`WL9`). Migrate the U9 Score v3 reader to v4, preserving v1/v2 upgrades. Own the rational beat clock and map `D6`/`O5`/`O7` skin wetness, `R4`/`L17` cloth rustle, `D7`/`L12` creaks, vocals on `O4`'s breath and `L37`, and fixture vehicle/debris cues (live M5/M9 in C) to A6 presentation cues. At each owed `GroupClock` tick sample the cooked vocal envelope and U14/A24 five-viseme fallback at the admitted source cursor. Route jaw output through `O2` alone (`<=0.04 ms` CPU on 6). [Active 9.0 owner-days](m7-delivery.md#job-q21). **Integration** Advance the 64-slot ring even on silent ticks. Take each touch's push from `Response`, which reads it after every step. Sum post-solve impulses by full region key before eviction and material thresholds. Start four-tick cooldown only for up to eight winners ranked by impulse then ascending key. Advance source, AK4 or fallback visemes and captions through silent starvation outside G1.",
+      "specification": "**Physics-driven acoustic coupling.** Land early L2 **`Q21.audio_profile`** (`M7-B1`, decoupling `UX5`/`WL9`). Migrate the U9 Score v3 reader to v4, preserving v1/v2 upgrades. Own the rational beat clock and map `D6`/`O5`/`O7` skin wetness, `R4`/`L17` cloth rustle, `D7`/`L12` creaks, vocals on `O4`'s breath and `L37`, and fixture vehicle/debris cues (live M5/M9 in C) to A6 presentation cues. At each owed `GroupClock` tick sample the cooked vocal envelope and U14/A24 five-viseme fallback at the admitted source cursor. Route jaw output through `O2` alone (`<=0.04 ms` CPU on 6). [Active 9.0 owner-days](m7-delivery.md#job-q21). **Integration** Advance the 64-slot ring even on silent ticks. Take each touch's push from `Response`, which has asked for it after every step since [`D6`](#pkg-d6). Sum post-solve impulses by full region key before eviction and material thresholds. Start four-tick cooldown only for up to eight winners ranked by impulse then ascending key. Advance source, AK4 or fallback visemes and captions through silent starvation outside G1.",
       "done_when": "`contact-group-6` cues, wet crossfade, creak, cooldown, and jaw sync pass with `G8`, silent pause, and 0 redraw triggers, and a known impulse reads as the same push at one and at two sub-steps. **Regression** Reverse a 512-region storm and require ten quarter-unit hits to outrank isolated units. Count refusals, verify silent ticks, nonextending merges, half-range refresh and wrap. Check RMS, vectors, vocal priority and starvation recovery against held G1 cursors.",
       "verification_and_fallback": "Test split substeps, mixed clocks, 24-voice global steals, channel limits, LOD swap and freeze (`<=40 µs` for 6). Fallback: defer speculative dispatch to end-of-tick arbitration. **Recovery** Beyond 256 events rescan by key in constant space and drop elapsed speech frames on recovery. [S22](m7-integration.md#work-q21)",
       "original_days": 3.0,
@@ -38030,9 +38030,9 @@
       ],
       "passages": [
         "L5",
-        "L36",
-        "L285",
-        "L289-L290"
+        "L38",
+        "L289",
+        "L293-L294"
       ],
       "scenarios": {
         "S17": [
@@ -38061,9 +38061,9 @@
       "groups": [],
       "passages": [
         "L5",
-        "L36",
-        "L285-L290",
-        "L302"
+        "L38",
+        "L289-L294",
+        "L306"
       ],
       "scenarios": {
         "S17": [
@@ -38091,7 +38091,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L388"
+        "L394"
       ],
       "scenarios": {
         "S1": [
@@ -38128,14 +38128,14 @@
       ],
       "groups": [],
       "passages": [
-        "L36",
-        "L166",
-        "L168-L169",
-        "L177-L179",
-        "L285-L288",
-        "L292-L297",
-        "L299-L300",
-        "L302"
+        "L38",
+        "L170",
+        "L172-L173",
+        "L181-L183",
+        "L289-L292",
+        "L296-L301",
+        "L303-L304",
+        "L306"
       ],
       "scenarios": {
         "S17": [
@@ -38164,7 +38164,7 @@
       ],
       "groups": [],
       "passages": [
-        "L388"
+        "L394"
       ],
       "scenarios": {
         "S1": [
@@ -38191,9 +38191,9 @@
       ],
       "groups": [],
       "passages": [
-        "L388",
-        "L393",
-        "L409"
+        "L394",
+        "L399",
+        "L415"
       ],
       "scenarios": {
         "S12": [
@@ -38222,8 +38222,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L36",
-        "L166"
+        "L38",
+        "L170"
       ],
       "scenarios": {
         "S17": [
@@ -38249,9 +38249,9 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L158",
-        "L292",
-        "L347"
+        "L160",
+        "L294",
+        "L351"
       ],
       "scenarios": {
         "S9": [
@@ -38280,11 +38280,11 @@
       ],
       "groups": [],
       "passages": [
-        "L124",
-        "L151",
-        "L158",
+        "L126",
+        "L153",
         "L160",
-        "L347"
+        "L162",
+        "L351"
       ],
       "scenarios": {
         "S1": [
@@ -38312,7 +38312,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L292"
+        "L294"
       ],
       "scenarios": {
         "S10": [
@@ -38344,7 +38344,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L123"
+        "L125"
       ],
       "scenarios": {
         "S11": [
@@ -38368,11 +38368,11 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L151",
-        "L158",
+        "L153",
         "L160",
-        "L292",
-        "L335"
+        "L162",
+        "L294",
+        "L339"
       ],
       "scenarios": {
         "S1": [
@@ -38400,8 +38400,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L151",
-        "L188-L190"
+        "L153",
+        "L190-L192"
       ],
       "scenarios": {
         "S14": [
@@ -38547,9 +38547,9 @@
       "groups": [],
       "passages": [
         "L10",
-        "L65",
         "L67",
-        "L323-L342"
+        "L69",
+        "L325-L344"
       ],
       "scenarios": {
         "S12": [
@@ -38578,8 +38578,8 @@
       ],
       "groups": [],
       "passages": [
-        "L173",
-        "L192-L193"
+        "L175",
+        "L194-L195"
       ],
       "scenarios": {
         "S12": [
@@ -38605,10 +38605,10 @@
       "groups": [],
       "passages": [
         "L10",
-        "L189-L190",
-        "L192-L200",
-        "L202",
-        "L472"
+        "L191-L192",
+        "L194-L202",
+        "L204",
+        "L474"
       ],
       "scenarios": {
         "S12": [
@@ -38633,10 +38633,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L195-L196",
-        "L199",
-        "L202",
-        "L224"
+        "L197-L198",
+        "L201",
+        "L204",
+        "L226"
       ],
       "scenarios": {
         "S12": [
@@ -38662,13 +38662,13 @@
       "groups": [],
       "passages": [
         "L10",
-        "L189-L190",
-        "L192-L200",
-        "L202",
-        "L207",
+        "L191-L192",
+        "L194-L202",
+        "L204",
         "L209",
-        "L224",
-        "L472"
+        "L211",
+        "L226",
+        "L474"
       ],
       "scenarios": {
         "S12": [
@@ -38688,10 +38688,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L200",
         "L202",
-        "L224",
-        "L472"
+        "L204",
+        "L226",
+        "L474"
       ],
       "scenarios": {
         "S12": [
@@ -38713,11 +38713,11 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L200",
         "L202",
-        "L207",
-        "L224",
-        "L472"
+        "L204",
+        "L209",
+        "L226",
+        "L474"
       ],
       "scenarios": {
         "S3": [

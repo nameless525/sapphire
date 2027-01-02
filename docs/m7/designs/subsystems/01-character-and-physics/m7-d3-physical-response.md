@@ -51,6 +51,8 @@ pub struct ChainCollision { pub layers: u16, pub owners: u8, pub max_external: u
 
 ### 3.1 Response Execution (Steps 1–8)
 
+The double shells here and the contacts kept apart by shape are the plan's, right once `D7`'s soft props come. What's built is in [Architecture §5](../../m7-architecture.md#contact-group-obligations).
+
 Execute the steps that [§8](../../m7-architecture.md#presentation) gives to a tick once per owed tick (`0–4` from `GroupInterval`, distinct from legacy 16-substep spring limits; zero ticks leave all response state and cursors untouched, with the group's clock on drawn time per D1; held body poses still advance eligible secondary ticks; silent seek replays from checkpoints). Route each tick-stamped impact once by `(run, gen, tick, track, occurrence)`, preserve release-before-reacquire, reserve 4-tick lifecycle storage, and reject over-cap activations pre-mutation.
 
 - <a id="crossing-wind"></a>**Wind for grouped motion.** Keep the [M6 ungrouped sample](https://github.com/nameless525/sapphire/blob/b04f89ad8e1fe7f6fb8923bb4ec8050885b7c98d/crates/sapphire_stage/src/animate.rs#L65-L100) for parity. Each responsive character samples the previous packet’s camera-selected `Y1` field once at mid-body at the current presented time. [`Y3` applies air × chain response](https://github.com/nameless525/sapphire/blob/b04f89ad8e1fe7f6fb8923bb4ec8050885b7c98d/crates/sapphire_anim/src/springs/wind.rs#L1-L13) during substeps, skipping calm air and zero response.

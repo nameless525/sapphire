@@ -31,7 +31,7 @@ import m7_acceleration as model
 PLANS = {
     59: ((10,20,30,40), (6,7,6,1,4),
          "433444344111 443446344 4434634441 4444444611 44N3434111 46444464 6446N1111 644N34111"),
-    51: ((8,16,24,32), (6,7,6,3,4),
+    51: ((8,16,24,32), (6,7,7,2,4),
          "34344461 3443644 34N4411 4443461111 4444436 444446111 444446111 4464N 4N34411 64334441"),
     40: ((6,12,18,23), (6,9,8,2,4),
          "333N 4344311 434441 4344411 444441 444441 4446111 4646 4N41 63344 63444 644411 6444111 64N"),
@@ -156,9 +156,9 @@ def engineering(index, days, active, previous, checks, full=False):
             require((lead,a/2,b/2)==(prev["lead"],prev["start"],prev["end"]) and
                     [s for s in (side,third) if s]==[x["slot"] for x in prev["helpers"]],
                     "Rebase active jobs")
-    # With 27 days something else than content is longest, half a day longer.
-    require(plan["production_start"]==103.5 and plan["production_ready"]==jobs["LC8"][1]/2 and
-            plan["floor"]==plan["path"]==plan["days"]==max(193.5,166+days),
+    # With 27 days something else than content is longest, two days longer than the formula gives.
+    require(plan["production_start"]==104 and plan["production_ready"]==jobs["LC8"][1]/2 and
+            plan["floor"]==plan["path"]==plan["days"]==max(195.5,166.5+days),
             "Schedule no longer hits the precedence bound")
     dates = {p:r["receipt_ready_day"] for p,r in receipts.items()}
     later_integrations = [p for p,r in receipts.items() if
@@ -217,7 +217,7 @@ def build(full=False):
     for mode,splits in [("active",model.approved(study)), ("all",study.candidates)]:
         work = model.tasks(study.index, True, splits, 1)
         floors[mode] = sum(max(n.timing(work)[0].values()) for n in study.net.values())/2
-    require(floors==dict(active=200,all=179.5), "Rebase engineering paths")
+    require(floors==dict(active=200.5,all=181.5), "Rebase engineering paths")
     ref = model.Study(model.LEGACY_CONTENT_DAYS,study.index)
     previous = ref.solve(model.paired(model.LEGACY_PAIRS), custom=model.approved(ref))
     return dict(no_content_paths=floors, cases=[dict(production=production(d,full),

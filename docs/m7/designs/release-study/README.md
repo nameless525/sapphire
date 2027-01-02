@@ -2,7 +2,7 @@
 
 [Qualification schedule](../m7-qualification.md) · [Offline calculator](calculator.html) · [Production and 300-hour study analysis](continuity/README.md) · [Delivery plan](../m7-delivery.md) · [Release order](../m7-schedule.md#release-sequence) · [Reproduce the analysis](#reproduce)
 
-**Plan for 104.6–106.6 weeks from verified M6 handoff**, plus uncovered waits. At the unchanged ten-hour player week, 34-day content production and an 8/30/4 engineering team move readiness five weeks earlier. Booking independent readers by working day saves another 2.4 weeks. Together these reduce the previous 112–114 weeks by 7.4. Rehearse the handoffs and confirm actual availability. All 20 checkpoints remain open.
+**Plan for 104.7–106.7 weeks from verified M6 handoff**, plus uncovered waits. At the unchanged ten-hour player week, 34-day content production and an 8/30/4 engineering team move readiness five weeks earlier. Booking independent readers by working day saves another 2.4 weeks. Together these reduce the previous 112.1–114.1 weeks by 7.4. Rehearse the handoffs and confirm actual availability. All 20 checkpoints remain open.
 
 **Validate 15 hours first.** Only three 300-hour Continuity histories can change pace, one in rehearsal (S) and two in final (H). The other 55 stay at ten hours a week or less. Every faster option requires independent validation and approval of its exact calendar, access, rest and reserves **before qualification recruitment and the common lock**. Use one pace in both waves. Without timely approval keep ten.
 
@@ -12,22 +12,22 @@ These are first-pass projections under full engineering availability. This study
 
 | Continuity h/week | Starts × days | Play weeks per wave | Signed S | H seal after L36 | Comparable finish | With main reference runs¹ |
 |---:|---:|---:|---:|---:|---:|---:|
-| **10 default** | 2 × 5 | 30 | 67.1–68.1 | 72.2–73.2 | **104.6–106.6** | **105.79–107.79** |
-| 15 | 3 × 5 | 20 | 57.1–58.1 | 62.2–63.2 | 84.6–86.6 | 85.79–87.79 |
-| 20 | 4 × 5 | 15 | 52.1–53.1 | 57.2–58.2 | 74.6–76.6 | 75.79–77.79 |
-| 24 | 4 × 6 | 13 | 50.1–51.1 | 55.2–56.2 | 70.6–72.6 | 71.79–73.79 |
-| 25 | 5 × 5 | 12 | 49.1–50.1 | 54.2–55.2 | 68.6–70.6 | 69.79–71.79 |
+| **10 default** | 2 × 5 | 30 | 67.2–68.2 | 72.3–73.3 | **104.7–106.7** | **105.89–107.89** |
+| 15 | 3 × 5 | 20 | 57.2–58.2 | 62.3–63.3 | 84.7–86.7 | 85.89–87.89 |
+| 20 | 4 × 5 | 15 | 52.2–53.2 | 57.3–58.3 | 74.7–76.7 | 75.89–77.89 |
+| 24 | 4 × 6 | 13 | 50.2–51.2 | 55.3–56.3 | 70.7–72.7 | 71.89–73.89 |
+| 25 | 5 × 5 | 12 | 49.2–50.2 | 54.3–55.3 | 68.7–70.7 | 69.89–71.89 |
 
 ¹ Twenty-four separate machines running the 24 continuous 100-hour references in each wave at real time, 24/7. Add 200/168 weeks in total before script reads. Twelve machines double this wait. The comparable column uses the same exclusions as the [historical projection](../m7-integrated-review.md#book-the-human-trials). Neither column pays for uncovered enrollment, extra seeds, branches, approvals, study validation, lost time or fixes. Add actual waits only where they delay a dependency. Do not stack these savings with the earlier review and pacing examples in [acceleration](../m7-acceleration.md).
 
-### How the default reaches 104.6 weeks
+### How the default reaches 104.7 weeks
 
-* **Engineering to S** takes 174.5 working days, or 34.9 weeks, through LC9 and AK20. This includes [four production handoffs](../m7-acceleration.md#deliver-content-in-parallel).
+* **Engineering to S** takes 175 working days, or 35 weeks, through LC9 and AK20. This includes [four production handoffs](../m7-acceleration.md#deliver-content-in-parallel).
 * **Rehearsal** needs two days for scripts, 30 weeks of play, 1–2 weeks to last recall and four days of human reading after joint admission. At five working days per service week this takes 32.2–33.2 weeks. Sign only after every applicable gate clears.
 * **H engineering** starts after signed S. L32 through L36 take 25.5 working days, or 5.1 weeks.
 * **Final** needs one day for scripts, 30 weeks of play, 1–2 weeks to last recall and six days of human reading after joint admission. H's two Continuity players run concurrently. The wave takes 32.4–33.4 weeks.
 
-Across both waves this gives 40 engineering weeks, 2.6 review weeks, 60 play weeks and 2–4 recall weeks. For each other common pace use the larger of ten weeks and `ceil(300 / pace)` per wave. At 24 hours, 12 weeks leave 12 active hours, so reserve week 13. At 30 hours the 100-hour studies also control the finish. The resulting 64.6–66.6 weeks are a stress test only. Mixed S/H rates are also outside qualification.
+Across both waves this gives 40.1 engineering weeks, 2.6 review weeks, 60 play weeks and 2–4 recall weeks. For each other common pace use the larger of ten weeks and `ceil(300 / pace)` per wave. At 24 hours, 12 weeks leave 12 active hours, so reserve week 13. At 30 hours the 100-hour studies also control the finish. The resulting 64.7–66.7 weeks are a stress test only. Mixed S/H rates are also outside qualification.
 
 ## 1. Spend capacity where the wait actually is
 
@@ -53,23 +53,23 @@ The [original campaign](../m7-campaign.md#production) and [life studies](../m7-l
 
 | Relief choice | S / H human readers | Added weeks | Review windows + standby hours | Finish at 10 h |
 |---|---:|---:|---:|---:|
-| Neither | 12 / 28 | 0 | 1,056 + 224 | 104.6–106.6 |
-| S only | 10 / 28 | 0.8 | 1,088 + 192 | 105.4–107.4 |
-| H only | 12 / 18 | 1.6 | 1,128 + 152 | 106.2–108.2 |
-| Both | 10 / 18 | 2.4 | 1,160 + 120 | 107–109 |
+| Neither | 12 / 28 | 0 | 1,056 + 224 | 104.7–106.7 |
+| S only | 10 / 28 | 0.8 | 1,088 + 192 | 105.5–107.5 |
+| H only | 12 / 18 | 1.6 | 1,128 + 152 | 106.3–108.3 |
+| Both | 10 / 18 | 2.4 | 1,160 + 120 | 107.1–109.1 |
 
 ### Historical weekly comparisons
 
-The older 8/24/4 team and 59-day content plan required 45 engineering weeks. These archived scenarios retain that schedule. The 12/20 plan used six script readers per wave and held 1,280 hours. The four-reader comparison reserved 1,200 hours. Its projected finish with main runs was 123.19–125.19.
+The older 8/24/4 team and 59-day content plan required 45.1 engineering weeks. These archived scenarios retain that schedule. The 12/20 plan used six script readers per wave and held 1,280 hours. The four-reader comparison reserved 1,200 hours. Its projected finish with main runs was 123.29–125.29.
 
 | Reviewers S / H | Weekly hours each | Script weeks S / H | Human weeks S / H | Total review weeks | Finish at 10 h play |
 |---|---:|---:|---:|---:|---:|
-| 4 / 4 historical | 20 | 2 / 2 | 2 / 9 | 15 | 122–124 |
-| 6 / 8 | 28 | 1 / 1 | 1 / 3 | 6 | 113–115 |
-| 6 / 12 | 30 | 1 / 1 | 1 / 2 | 5 | 112–114 |
-| 10 / 18 | 20 | 1 / 1 | 1 / 2 | 5 | 112–114 |
-| 12 / 20 previous | 20 | 1 / 1 | 1 / 2 | 5 | 112–114 |
-| 6 / 26 | 28 | 1 / 1 | 1 / 1 | 4 | 111–113 |
+| 4 / 4 historical | 20 | 2 / 2 | 2 / 9 | 15 | 122.1–124.1 |
+| 6 / 8 | 28 | 1 / 1 | 1 / 3 | 6 | 113.1–115.1 |
+| 6 / 12 | 30 | 1 / 1 | 1 / 2 | 5 | 112.1–114.1 |
+| 10 / 18 | 20 | 1 / 1 | 1 / 2 | 5 | 112.1–114.1 |
+| 12 / 20 previous | 20 | 1 / 1 | 1 / 2 | 5 | 112.1–114.1 |
+| 6 / 26 | 28 | 1 / 1 | 1 / 1 | 4 | 111.1–113.1 |
 
 **Why 10 and 18 are lower bounds.** S contains five histories each requiring over ten hours per person. Nobody can take two in one 20-hour week. Ten independent readers are necessary even though eight have 160 aggregate hours. H requires 664 hours in two weeks. Seventeen readers have the raw hours but each can take at most three of the 52 long reads in 40 hours. Eighteen are necessary. For a single 20-hour H week the same argument requires 52 readers. [Exact packing](reviews.py) finds feasible allocations at all three thresholds. It minimizes the peak over interchangeable, fixed pairs. The historical four-person calendar minimizes transfers after finding the fastest whole-week booking. Both yield the same dates.
 
@@ -102,7 +102,7 @@ The 9,650 active person-hours include both sides of interviews and core review. 
 1. **Preregister the comparison before recruiting validation participants.** Define what would be an unacceptable change in sustained enjoyment, agency, unaided recall, voluntary revisits, missed sessions, access, fatigue and completion. Include delayed consequences, absence from the world and the ability to stop voluntarily. Have independent people choose defensible margins and a design with adequate precision. A nonsignificant difference alone cannot establish equivalence. See [Lakens on equivalence testing](https://pmc.ncbi.nlm.nih.gov/articles/PMC5502906/).
 2. **Use a separate, representative study.** Start with feasibility of 15 h, then evaluate higher paces if justified. Compare randomized parallel groups with 10 h under matched builds, devices, language access, prior experience and recall delays. Avoid seeing the same story twice. Preserve uncued isolation and comparable distribution of sessions. Include participants who could be excluded by the faster cadence. Record withdrawals and failed starts. Preregister missing-data sensitivity and stop rules. A short dry run can reveal operational problems but cannot validate 300-hour retention. See [pilot study guidance](https://www.bmj.com/content/355/bmj.i5239).
 3. **Keep the slow schedule if the evidence is inconclusive.** Require the prespecified intervals to fit the margins across critical outcomes, no new quality failures, and independent approval of pacing, rest, accessibility, comparability and sustainable voluntary participation for the chosen cap before the common lock. Three qualifying Continuity histories cannot establish this. Spacing affects delayed recall in [experiments on learning facts](https://pubmed.ncbi.nlm.nih.gov/19076480/). That motivates the comparison and supplies no game-specific effect size. Participation stays voluntary. No pilot hours, people, revealed materials or ratings count toward qualification.
-4. **Charge the time.** A full parallel comparison with a ten-hour control takes at least 31–32 weeks through recall plus preparation and analysis. Even a deadline as late as S engineering readiness at week 34.9 would require a start by week **2.9–3.9**, earlier by all overhead. Work back from the actual common-lock deadline. The active plan starts LC8 at week 27.5 and finishes LC9 at week 34.9. A representative early build cannot be assumed. If approval waits on a new 31-week study starting at S readiness, the 30-week gain has already disappeared. Every ten additional control participants cost 3,000 active player hours plus observation alone.
+4. **Charge the time.** A full parallel comparison with a ten-hour control takes at least 31–32 weeks through recall plus preparation and analysis. Even a deadline as late as S engineering readiness at week 35 would require a start by week **3–4**, earlier by all overhead. Work back from the actual common-lock deadline. The active plan starts LC8 at week 27.6 and finishes LC9 at week 35. A representative early build cannot be assumed. If approval waits on a new 31-week study starting at S readiness, the 30-week gain has already disappeared. Every ten additional control participants cost 3,000 active player hours plus observation alone.
 5. **Set the fallback before any lock.** The 15 h option beats the default only if its extra critical wait is under 20 weeks. At 20, 24 and 25 hours the corresponding thresholds are 30, 34 and 36 weeks. If 20 hours already has timely approval, the 24 and 25 hour options save only four and six additional weeks. Select a single independently approved pace for S and H before the common lock or retain ten. Never switch pace for H alone, change an active cohort, cherry-pick outcomes or reuse S evidence after a lock change.
 
 Use the actual final active second plus **168–336 hours** for each uncued recall. The modeled endpoints have no cushion on one side. Prefer an interior appointment with reserved backup inside the window if validated independently. Recompute collisions and release timing for real calendars, including holidays and delays. A missed recall cannot be replaced by cues, recordings or another participant.
@@ -120,7 +120,7 @@ Each wave needs its own sealed build. Before enrollment clear its scripted refer
 | S123 natural motion | Through last play + unfinished capture processing and blind review | Validate integrity privately as material arrives. Leave final ranking, eligible blind comparisons and unresolved findings until all required material exists. |
 | Other independent evidence | Time until the slowest applicable job completes | Protect dedicated hardware. Track S120, G1–G10, S39, S44, S47, S86, S101–S116, S117–S124 and the remaining exits individually. Input any uncovered waits. |
 
-**Example.** With independently approved 20 h Continuity, the active review roster and 24 machines, the S108 lane takes 17.80–18.80 weeks after S seal and 18.00–19.00 after H seal. Add a week for extra controls and enrollment, half a week for admission and half a week for approvals **per wave**, and 75.79–77.79 becomes **79.79–81.79**. These placeholders show exposure to delay. They carry no measured probability. One additional week of panel backlog inside an existing two-week gap adds zero to release. A week after the last controlling approval moves the date a full week.
+**Example.** With independently approved 20 h Continuity, the active review roster and 24 machines, the S108 lane takes 17.80–18.80 weeks after S seal and 18.00–19.00 after H seal. Add a week for extra controls and enrollment, half a week for admission and half a week for approvals **per wave**, and 75.89–77.89 becomes **79.89–81.89**. These placeholders show exposure to delay. They carry no measured probability. One additional week of panel backlog inside an existing two-week gap adds zero to release. A week after the last controlling approval moves the date a full week.
 
 ### Concrete capacity checks
 
@@ -132,27 +132,27 @@ Each wave needs its own sealed build. Before enrollment clear its scripted refer
 
 ### Engineering and production sensitivity
 
-The [delivery solver](../tools/m7_acceleration.py) retains the same 28 package splits, 75 interfaces and 3,321.5 owner-days. With 34 production days, LC9 and AK20 both finish on day 174.5. Faster production alone cannot advance S. Reserve eight opening, 30 middle and four final engineers separately from production and assessment.
+The [delivery solver](../tools/m7_acceleration.py) retains the same 28 package splits, 75 interfaces and 3,325.5 owner-days. With 34 production days, LC9 and AK20 both finish on day 175. Faster production alone cannot advance S. Reserve eight opening, 30 middle and four final engineers separately from production and assessment.
 
-After signed local S107.Q approval, deliver complete batches at working days +6, +10, +15 and +19. Reserve 17 writers, 17 art and sound staff, 32 translators, an English studio and nine independent locale reviewers. Finish downstream work by +23 and retain all eleven review days. Test neighboring content, translation handoffs, recordings, retakes and recooks before committing. Peak production staffing reaches 66 excluding the studio. Confirm ordered evidence too. Q acting inputs finish on day 124, six working days before the Q receipt.
+After signed local S107.Q approval, deliver complete batches at working days +6, +10, +15 and +19. Reserve 17 writers, 17 art and sound staff, 32 translators, an English studio and nine independent locale reviewers. Finish downstream work by +23 and retain all eleven review days. Test neighboring content, translation handoffs, recordings, retakes and recooks before committing. Peak production staffing reaches 66 excluding the studio. Confirm ordered evidence too. Q acting inputs finish on day 126, the day of the ordered Q receipt, which then waits for the viewing.
 
 | Production | Middle engineers | Engineering days | Finish at 10 h, primary review |
 |---|---:|---:|---:|
-| 34 days | 30 | 200 | 104.6–106.6 |
-| 40-day fallback | 29 | 206 | 105.8–107.8 |
-| 59-day fallback | 24 | 225 | 109.6–111.6 |
+| 34 days | 30 | 200.5 | 104.7–106.7 |
+| 40-day fallback | 29 | 206.5 | 105.9–107.9 |
+| 59-day fallback | 24 | 225.5 | 109.7–111.7 |
 
-Rebook the whole affected schedule on fallback. See the [batch and staffing analysis](continuity/README.md). The 59-day fallback keeps daily review. The previous 112–114 weeks also used weekly review.
+Rebook the whole affected schedule on fallback. See the [batch and staffing analysis](continuity/README.md). The 59-day fallback keeps daily review. The previous 112.1–114.1 weeks also used weekly review.
 
 **Archived 51-day comparison.** This experiment used ten writers for four eight-day sets, a final eight-day downstream handoff and all 11 days of locale review. It held eight art/sound staff, 16 translators, nine text reviewers and a studio. The translators had no gap between 24,000-word batches.
 
 | Team A / middle / H | Middle seat distribution in [plan order](../m7-acceleration.md) | Engineering days | Later ordered receipts vs 59-day schedule | AK15 finish → Q receipt |
 |---|---|---:|---:|---|
-| 8 / 24 / 4, 51-day content | 6, 7, 6, 1, 4 | 218 | 16 | 136 → 178.5 |
-| 8 / 26 / 4, 51-day content | 6, 7, 7, 2, 4 | 217 | 0 | 130.5 → 135.5 |
-| 8 / 26 / 4, 51-day content | 6, 8, 7, 1, 4 | 217 | 0 | 131.5 → 140 |
+| 8 / 24 / 4, 51-day content | 6, 7, 6, 1, 4 | 221 | 16 | 133 → 178 |
+| 8 / 26 / 4, 51-day content | 6, 7, 7, 2, 4 | 217.5 | 0 | 135 → 136.5 |
+| 8 / 26 / 4, 51-day content | 6, 8, 7, 1, 4 | 217.5 | 0 | 134 → 140.5 |
 
-The second option leaves five days after AK15 for Q acting and any other blocking evidence, and the third eight and a half. The best case gained 1.6 weeks against 225 days. All three lag the 200-day plan. Qualify specialists and prove each batch, including all nine text locales and voice work, before repricing. A later signature or failed Q session can consume the benefit.
+The second option leaves a day and a half after AK15 for Q acting and any other blocking evidence, and the third six and a half days. The best case gained 1.6 weeks against 225.5 days. All three lag the 200.5-day plan. Qualify specialists and prove each batch, including all nine text locales and voice work, before repricing. A later signature or failed Q session can consume the benefit.
 
 ## 4. A single repeat can cost more than the review savings
 

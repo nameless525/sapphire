@@ -32,12 +32,12 @@ async function verify(page, openPage) {
     const read = selector => document.querySelector(selector).textContent;
     expect(b.work.filter(w => w.delivery.split).length === 28, "wrong number of parallel assignments");
     expect(b.work.reduce((n, w) => n + w.delivery.helpers.length, 0) === 39, "wrong number of helpers");
-    expect(b.work.reduce((n, w) => n + w.delivery.effort, 0) === 3321.5, "job costs do not reconcile");
-    expect(b.work.reduce((n, w) => n + (w.id === w.owner ? w.planned_days : 0), 0) === 3321.5,
+    expect(b.work.reduce((n, w) => n + w.delivery.effort, 0) === 3325.5, "job costs do not reconcile");
+    expect(b.work.reduce((n, w) => n + (w.id === w.owner ? w.planned_days : 0), 0) === 3325.5,
       "package costs must include the interfaces exactly once");
-    expect(b.calendar.days === 200 && b.calendar.effort === 3321.5 && b.calendar.strategy === "8/30/4",
+    expect(b.calendar.days === 200.5 && b.calendar.effort === 3325.5 && b.calendar.strategy === "8/30/4",
       "wrong engineering calendar");
-    expect(b.work.filter(w => ["AK20", "LC9"].includes(w.id)).every(w => w.delivery.end === 174.5),
+    expect(b.work.filter(w => ["AK20", "LC9"].includes(w.id)).every(w => w.delivery.end === 175),
       "S readiness no longer ties");
     for (const card of b.designs) {
       select("D" + card.id);
@@ -107,7 +107,7 @@ async function verify(page, openPage) {
   await on("work/LC9");
   const delivery = page.locator(".delivery");
   assert.match(await delivery.innerText(), /Active 8\/30\/4 plan/);
-  assert.match(await delivery.innerText(), /Lead slot B08 · days \[164, 174\.5\)/);
+  assert.match(await delivery.innerText(), /Lead slot B08 · days \[164\.5, 175\)/);
   assert.match(await delivery.innerText(), /16 owner-days planned · 15 direct \+ 1 coordination/);
   assert.match(await delivery.innerText(), /S108/);
   const qualification = delivery.locator(".qualification");
@@ -116,17 +116,17 @@ async function verify(page, openPage) {
     assert.equal(await qualification.locator('a[href="' + target + '"]').count(), 1, target);
   }
   const release = delivery.locator(".release");
-  assert.match(await release.innerText(), /104.6–106.6 weeks at 10 h\/week/);
+  assert.match(await release.innerText(), /104.7–106.7 weeks at 10 h\/week/);
   await release.locator("summary").click();
   assert.deepEqual(await release.locator("tbody tr").evaluateAll(rows => rows.map(r => [...r.cells].map(c => c.textContent))), [
-    ["10 default", "30", "67.1–68.1", "104.6–106.6"],
-    ["15 conditional", "20", "57.1–58.1", "84.6–86.6"],
-    ["20 conditional", "15", "52.1–53.1", "74.6–76.6"],
-    ["24 conditional", "13", "50.1–51.1", "70.6–72.6"],
-    ["25 conditional", "12", "49.1–50.1", "68.6–70.6"]
+    ["10 default", "30", "67.2–68.2", "104.7–106.7"],
+    ["15 conditional", "20", "57.2–58.2", "84.7–86.7"],
+    ["20 conditional", "15", "52.2–53.2", "74.7–76.7"],
+    ["24 conditional", "13", "50.2–51.2", "70.7–72.7"],
+    ["25 conditional", "12", "49.2–50.2", "68.7–70.7"]
   ]);
   const schedule = await release.innerText();
-  assert.match(schedule, /3,321\.5 owner-days over 200 engineering days/);
+  assert.match(schedule, /3,325\.5 owner-days over 200\.5 engineering days/);
   assert.match(schedule, /34 working days after signed S107\.Q/);
   assert.match(schedule, /signed S and all non-H approvals.*25\.5 working days/);
   assert.match(schedule, /approval before recruitment and the common lock/);
@@ -141,7 +141,7 @@ async function verify(page, openPage) {
   for (const text of [job.split.lead_work, ...job.helpers.map(h => h.work), job.split.merge_check]) {
     assert((await delivery.innerText()).includes(text), "missing parallel assignment or merge check");
   }
-  assert.match(await delivery.innerText(), /Helper slot B09 · days \[165, 168\)/);
+  assert.match(await delivery.innerText(), /Helper slot B09 · days \[165\.5, 168\.5\)/);
   assert.equal(await delivery.locator('a[href="m7-delivery.md#job-lc9"]').count(), 1);
   await page.locator(".implementation summary").click();
   const checks = page.locator(".implementation");

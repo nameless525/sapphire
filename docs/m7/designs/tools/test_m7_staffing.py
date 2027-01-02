@@ -837,7 +837,7 @@ class StaffingTests(CalendarChecks, unittest.TestCase):
 
 class LiveStaffingTests(CalendarChecks, unittest.TestCase):
     original = False
-    owner_days = 3302
+    owner_days = 3306
 
     def test_live_package_costs(self):
         self.assertEqual(len(self.packages), 411)
@@ -846,7 +846,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
                              row["original_days"] + row["build_days"] + row["verification_days"], key)
         self.assertEqual([sum(row[field] for row in self.packages.values())
                           for field in ("original_days", "build_days", "verification_days")],
-                         [2007.5, 713, 581.5])
+                         [2007.5, 716.5, 582])
         self.assertEqual(self.priced_summary["interface_owner_days"], 38.5)
         self.assertEqual(self.priced_summary["owner_days"], self.owner_days)
 
@@ -872,7 +872,7 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         self.assertFalse(any(self.phase[k] == "A" for k in parents))
         a, beside, serial, tail = (sum(self.ticks[k] for k in path) for path in (fixed, capture, mobile, h))
         middle = sum(self.ticks[k] for k, p in self.phase.items() if p not in ("A", "H"))
-        self.assertEqual((a, beside, serial, middle, tail), (82, 75, 71, 6282, 67))
+        self.assertEqual((a, beside, serial, middle, tail), (82, 76, 72, 6287, 67))
 
         def foundation(r, i):
             return max(a, beside + i, serial + r + i)
@@ -883,15 +883,15 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
         # Keep a positive tick on each residual and each early piece.
         # The H schema independently needs at least one more tick.
         most = [self.ticks[k] for k in ("R3", "I20", "Q7")]
-        self.assertEqual(most, [21, 19, 5])
+        self.assertEqual(most, [21, 21, 5])
         best = min(prefix(*moved) for moved in product(*(range(1, n) for n in most)))
-        self.assertEqual(best, 1336)
+        self.assertEqual(best, 1337)
         self.assertEqual(self.priced_summary["positive_split_prefix_lower_bound_days"], best / 2)
         self.assertEqual(self.priced_summary["positive_split_lower_bound_days"], (best + tail + 1) / 2)
         self.assertFalse(self.priced_summary["positive_split_optimum_proven"])
         # The two fixed alternatives move nothing, and 1 + 1 + 3.
-        for moved, schema, total, summary in (((0, 0, 0), 0, 703, self.summary),
-                                              ((1, 1, 3), 1, 703, self.priced_summary)):
+        for moved, schema, total, summary in (((0, 0, 0), 0, 703.5, self.summary),
+                                              ((1, 1, 3), 1, 703.5, self.priced_summary)):
             start = foundation(*moved[:2])
             floors = [summary["intervals"][p]["lower_bound_days"] for p in ("A", "B1-S", "H")]
             self.assertEqual(floors, [start / 2, (prefix(*moved) - start) / 2, (tail + schema) / 2])
@@ -904,8 +904,8 @@ class LiveStaffingTests(CalendarChecks, unittest.TestCase):
 
     def test_live_elapsed_times_and_receipt_windows(self):
         for summary, jobs, fifo, days, a_end, h_ready, policy in (
-                (self.summary, self.jobs, 720.5, 703, 82, 1339, ("opening", 25)),
-                (self.priced_summary, self.priced_jobs, 723, 703, 82, 1338, ("windows", 28))):
+                (self.summary, self.jobs, 724, 703.5, 82, 1340, ("opening", 25)),
+                (self.priced_summary, self.priced_jobs, 725.5, 703.5, 82, 1339, ("windows", 28))):
             with self.subTest(fifo=fifo):
                 self.assertEqual((jobs["A.receipt"].end, jobs["H.ready"].end), (a_end, h_ready))
                 self.assertEqual(max(job.end for job in jobs.values()), 2 * days)

@@ -158,7 +158,7 @@ Of this the rules `check-layers` holds are built, the contact solver, the groups
 | Crate | Layer | Will hold |
 |---|---|---|
 | `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, what keeps bodies out of each other and of obstacles, going on from the last tick's pose, and lanes |
-| `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate. Built so far: whoever is struck gives way and comes back, on their own. Nobody pushes anybody yet |
+| `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate. Built so far: whoever is struck gives way and comes back, and so does whoever holds them or is held by them |
 | `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far: members, clock, contacts, judging, events, poses that never jump, and a blow for one who's struck |
 
 ## The content pipeline

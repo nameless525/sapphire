@@ -267,14 +267,16 @@ struct Case {
     /// The most steps of all held rings together while they come, sway, are struck and let go. While one is struck `four by walls`
     /// took 1919 in one of the 100 others, one more than its 20 tries add up to.
     steps: [u32; 4],
-    /// How many of their solves come to rest while they come, sway and are struck. The fewest is what each ring had at least, added
-    /// up. The test has 1.3 to 2.3 times as many, and with seven steps for a solve it's 2, 5, 18 and 28. The most is twice what any
-    /// of 120 tries had: a solver that calls itself settled while it still moves twice as far has 231, 229, 477 and 309.
+    /// How many of their solves come to rest while they come, sway and are struck. The fewest is what each ring had at least in
+    /// the 20 tries, added up. The test has 1.3 to 2.3 times as many, and with seven steps for a solve it's 2, 5, 18 and 28.
+    /// The most is twice what any of 120 tries had: a solver that calls itself settled while it still moves twice as far has
+    /// 231, 229, 477 and 309.
     settled: RangeInclusive<u32>,
     /// How many solves may give up or cross somebody in the rings that aren't held, from beginning to end. One that does both
-    /// counts twice. **The worst is the ring from 2 in `four`.** Once they've stopped it gave up in some 20 solves and crossed in
-    /// 17, with somebody 11 to 25 mm deep. Of 120 tries 11 had that, which makes 34 to 49, and by walls one did, with 34, so it
-    /// has as much room there. In `six` it was 6 at most and 5 by walls, and both have twice that.
+    /// counts twice. **The worst is the ring from 2 in `four`.** Once they've stopped it gave up in some 20 solves and crossed
+    /// in 17, with somebody 11 to 25 mm deep. Of 120 tries 11 had that, which makes 34 to 49, and by walls one did, with 34, so
+    /// it has as much room there: 76 is half as much again as the most. In `six` it was 6 at most and 5 by walls, and both have
+    /// twice that.
     others_give_up: u32,
     /// The members of all held rings in the frames in which they let go: whose hands are back leaves.
     leaving: u32,
@@ -550,7 +552,8 @@ fn show(name: &str, phase: &str, did: &Phase) -> String {
         a.deepest_um,
     );
     let hands = format!("{met} hands there, {others} not, {:.2} mm", widest * 1e3);
-    eprintln!("{answers}; {} pushed, {} um in a wall; {hands}", c.responses, c.pushed_in_um);
+    let mends = c.solves(SolveFor::Mend).solves;
+    eprintln!("{answers}; {} pushed, {mends} mends, {} um in a wall; {hands}", c.responses, c.pushed_in_um);
     if matches!(phase, "one is struck" | "they stop") {
         format!("{answers}\n")
     } else {
@@ -593,8 +596,13 @@ fn each_try_passes() {
                     "{}: {missed} of 20 tries miss something, and in the others {awake} held rings aren't at rest",
                     case.name
                 );
-                assert_eq!(missed, 0, "{}: tries that miss something", case.name);
                 assert!(awake <= case.awake[1], "{}: {awake} rings weren't at rest in 20 tries", case.name);
+                assert_eq!(
+                    missed, 0,
+                    "{}: tries that miss something. One or two are chance, more are a worse solver: see the head of this \
+                     file",
+                    case.name
+                );
             });
         }
     });

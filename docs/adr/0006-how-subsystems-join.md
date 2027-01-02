@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits and masses from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, [props](#6-props) in the simulation, on the ground that presentation asks, drawn and heard, the contact solver, groups with posing, which a handshake in the look-dev scene uses, and a response that has whoever is struck give way and come back, alone. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. Built so far: the rules `cargo xtask check-layers` holds, `sapphire_body`, a ragdoll's limits and masses from it alone, a ragdoll that doesn't reach the springs, [the frame](#2-the-frame-list-pose-solve-finish) for everyone who is in no group, [what a step tells presentation](#5-what-a-step-tells-presentation) for actors, [props](#6-props) in the simulation, on the ground that presentation asks, drawn and heard, the contact solver, groups with posing, which a handshake in the look-dev scene uses, and a response that has whoever is struck give way and come back, and with them whoever holds them or is held by them. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context

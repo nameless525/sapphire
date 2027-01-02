@@ -1,0 +1,46 @@
+// A move that catches, what its owner plays while it holds and as it lets go (M7 I6), for tests: they add these to
+// slice.moves.ron, as they do party.moves.ron's. No shipped kind has them.
+(
+    type: "sapphire::moves::MoveSetDocument",
+    version: 1,
+    data: (
+        intents: [(name: "seize", buffer: 10, priority: 2)],
+        neutral: [(intent: "seize", move: "seize")],
+        moves: [
+            (
+                // 800 ms, of which 6 ticks catch. Its hitbox has no attack: a touch is an event and nothing more.
+                name: "seize",
+                startup: 12,
+                active: 6,
+                recovery: 30,
+                motion: (
+                    paths: [(
+                        name: "hand",
+                        keys: [
+                            (at: 0, offset: (0.3, 1.1, 0.3)),
+                            (at: 12, offset: (0.2, 1.1, 0.6)),
+                            (at: 18, offset: (0.1, 1.1, 1.0)),
+                            (at: 48, offset: (0.3, 1.0, 0.3)),
+                        ],
+                    )],
+                ),
+                hitboxes: [(name: "seize_hand", from: 12, to: 18, path: "hand", shape: Sphere(radius: 0.35))],
+            ),
+            (
+                // It outlasts the 90 ticks a grab may hold. A light blow is absorbed, and a third one or a skill isn't.
+                name: "seize_hold",
+                startup: 0,
+                active: 110,
+                recovery: 10,
+                armour: [(from: 0, to: 120, threshold: 12)],
+            ),
+            (
+                // Open to blows.
+                name: "seize_lost",
+                startup: 0,
+                active: 10,
+                recovery: 30,
+            ),
+        ],
+    ),
+)

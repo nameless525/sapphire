@@ -51,8 +51,9 @@ use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{
-    Allow, BakedTables, BrainDef, CancelMode, EnemyError, EnemyMind, Hitbox, HurtboxChange, Move, MoveDrive,
-    MoveSet, PathSample, PerfectDodgeWindow, Phase, QUARTERS, RootSample, Shape, Span, Stretch, WarpWindow,
+    Allow, BakedTables, BrainDef, CancelMode, EnemyError, EnemyMind, GrabDef, Hitbox, HurtboxChange, Move,
+    MoveDrive, MoveSet, PathSample, PerfectDodgeWindow, Phase, QUARTERS, RootSample, Shape, Span, Stretch,
+    WarpWindow,
 };
 use sapphire_time::{SimDuration, SimTime};
 use xxhash_rust::xxh3::xxh3_64;
@@ -60,6 +61,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::actors::{ActorId, ActorTable};
 use crate::assist::{TimingAssist, TimingAssistTuning};
 use crate::brain::Brain;
+use crate::checksum::StateHasher;
 use crate::controller::{CharacterController, ResolvedProfile, in_water};
 use crate::cues::{About, CueEvent, CueFrom, CueQueue};
 use crate::intents::{Intent, IntentRing};
@@ -187,13 +189,16 @@ impl RootPath {
 ///
 /// **A set can be a kind of enemy's** (M3 B3): its [`EnemyMind`], the brains that press its intents and its
 /// health's phases, goes in beside it ([`crate::Simulation::add_enemy`]), so a kind of enemy is the set its
-/// fighters play. Two kinds on the same moves add those moves twice.
+/// fighters play. Two kinds on the same moves add those moves twice. So do its moves that catch somebody (M7 I6,
+/// [`crate::Simulation::set_grabs`]).
 #[derive(Resource, Debug, Default)]
 pub struct MoveLibrary {
     /// Each set's revisions still in use, oldest first; the last is current.
     sets: Vec<Vec<Revision>>,
     /// Each set's kind of enemy, by ID.
     minds: Vec<Option<Mind>>,
+    /// Each set's moves that catch, by ID: none for nearly all.
+    grabs: Vec<Vec<GrabDef>>,
     /// What [`Self::add`] takes for these IDs when it reaches them, whatever it's given.
     stand_ins: Vec<(MoveSetId, MoveSet)>,
 }
@@ -220,12 +225,17 @@ fn revision(number: u32, set: MoveSet) -> Revision {
     Revision { number, hash: xxh3_64(&cooked), set, movement, root_paths }
 }
 
+/// Whether a set has every move of a row.
+fn plays(set: &MoveSet, def: &GrabDef) -> bool {
+    [def.catches, def.holds, def.lets_go].into_iter().all(|name| set.find(name).is_some())
+}
+
 impl MoveLibrary {
     /// Start a fresh fight on each latest set. Hashes, resolved profiles and root paths are immutable
     /// preparation; old pinned revisions have no users after the actor pool is reset.
     pub(crate) fn restart(&mut self) {
-        // Minds are what was loaded, already fitted to the newest revisions.
-        let Self { sets, minds: _, stand_ins } = self;
+        // Minds are what was loaded, already fitted to the newest revisions, and what catches goes by name.
+        let Self { sets, minds: _, grabs: _, stand_ins } = self;
         stand_ins.clear();
         for revisions in sets {
             let latest = revisions.pop().expect("a loaded set has a current revision");
@@ -240,6 +250,7 @@ impl MoveLibrary {
         let set = self.take_stand_in(id).unwrap_or(set);
         self.sets.push(vec![revision(0, set)]);
         self.minds.push(None);
+        self.grabs.push(Vec::new());
         id
     }
 
@@ -251,6 +262,47 @@ impl MoveLibrary {
         let hash = xxh3_64(&given.to_cooked()?);
         self.minds[id.0 as usize] = Some(Mind { given, hash, fitted: Some(fitted) });
         Ok(())
+    }
+
+    /// Gives the set `id` the moves that catch, in place of any it had: each row's moves must be in the set.
+    pub(crate) fn set_grabs(&mut self, id: MoveSetId, grabs: Vec<GrabDef>) -> Result<(), EnemyError> {
+        let set = self.current(id).ok_or(EnemyError::Damaged(format!("no set {}", id.raw())))?;
+        if let Some(def) = grabs.iter().find(|def| !plays(set, def)) {
+            let why = format!("its moves haven't got all of what {} catches with", def.catches);
+            return Err(EnemyError::Damaged(why));
+        }
+        self.grabs[id.0 as usize] = grabs;
+        Ok(())
+    }
+
+    /// Whether any set has a move that catches.
+    pub(crate) fn has_grabs(&self) -> bool {
+        self.grabs.iter().any(|rows| !rows.is_empty())
+    }
+
+    /// The set's moves that catch, without those whose moves a live edit has taken out of its current revision.
+    pub(crate) fn grabs(&self, id: MoveSetId) -> impl Iterator<Item = &GrabDef> {
+        let rows = self.grabs.get(id.0 as usize).map_or(&[][..], Vec::as_slice);
+        rows.iter().filter(move |def| self.current(id).is_some_and(|set| plays(set, def)))
+    }
+
+    /// Writes each set's moves that catch, and nothing at all if there are none: every recording made before there were
+    /// any goes on reading the tables it was made on.
+    pub(crate) fn write_grabs(&self, hasher: &mut StateHasher) {
+        for (id, rows) in self.grabs.iter().enumerate().filter(|(_, rows)| !rows.is_empty()) {
+            hasher.bytes(b"sapphire.grab-rows.v1");
+            hasher.u32(id as u32);
+            hasher.u32(rows.len() as u32);
+            for &GrabDef { catches, holds, lets_go, ticks, reach, past, press } in rows {
+                for name in [catches, holds, lets_go] {
+                    hasher.u64(name.as_u64());
+                }
+                hasher.u32(ticks);
+                hasher.f32(reach);
+                hasher.f32(past);
+                hasher.u32(press);
+            }
+        }
     }
 
     /// The kind of enemy the set is, if it's one, fitted to the set's current revision.

@@ -5,8 +5,12 @@
 //! component of each actor because a grab is between two and ends with what happens to either: [`Grabs::end`] is the
 //! one place where it does, for a teleport, a zone's entry, a swap, a defeat and a despawn alike. A restart empties it.
 //!
-//! Doesn't own: which moves grab, for how long and what whoever is held can still do, since no move grabs yet and only
-//! [`crate::Simulation::seize`] begins one; or how it looks. Nothing in a step reads what's drawn of it.
+//! Two things begin one. A move that catches does, by the rule in [`rule`], which also says what whoever is held can't do
+//! and what ends it: [`Seizes::until`] is set for as long as that rule has it. [`crate::Simulation::seize`] does too,
+//! between steps, and such a grab changes nothing in a step.
+//!
+//! Doesn't own: which moves catch, which is a kind of enemy's to say ([`sapphire_moves::GrabDocument`]); or how it
+//! looks. Nothing in a step reads what's drawn of it.
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
@@ -15,6 +19,10 @@ use crate::actors::{ActorId, ActorTable};
 use crate::checksum::StateHasher;
 use crate::party::Party;
 use crate::resolve::Fighter;
+
+pub(crate) mod rule;
+#[cfg(test)]
+mod rule_tests;
 
 /// Whom an actor has hold of, since when and by what: [`crate::ActorView::seizes`], on whoever holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +33,10 @@ pub struct Seizes {
     pub since: u64,
     /// The move that began it, which stays once that move is over.
     pub by: Name,
+    /// The simulation's tick on which its time is up, if a move that catches began it: each press of dodge by whoever is
+    /// held brings that nearer. `None` for one that only [`crate::Simulation::seize`] began, which has no end of its own
+    /// and holds nobody back.
+    pub until: Option<u64>,
 }
 
 /// Every grab there is, by whoever holds, in ID order. Each actor holds one at most, and any number can hold the same
@@ -42,6 +54,22 @@ impl Grabs {
     pub(crate) fn of(&self, holder: ActorId) -> Option<Seizes> {
         let at = self.0.binary_search_by_key(&holder, |&(id, _)| id).ok()?;
         Some(self.0[at].1)
+    }
+
+    /// Every one there is, by whoever holds.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(ActorId, Seizes)> {
+        self.0.iter()
+    }
+
+    /// Whether a move that caught `actor` has them still, which is what holds them back. Somebody that only
+    /// [`crate::Simulation::seize`] has hold of isn't.
+    pub(crate) fn is_held(&self, actor: ActorId) -> bool {
+        self.0.iter().any(|(_, seizes)| seizes.whom == actor && seizes.until.is_some())
+    }
+
+    /// Ends each that `goes_on` says doesn't. It can change them.
+    pub(crate) fn retain(&mut self, mut goes_on: impl FnMut(ActorId, &mut Seizes) -> bool) {
+        self.0.retain_mut(|(holder, seizes)| goes_on(*holder, seizes));
     }
 
     /// Begins one, and says whether it did: not of oneself, not if `holder` has one already, and not unless both are
@@ -93,13 +121,15 @@ impl Grabs {
         if self.0.is_empty() {
             return;
         }
-        hasher.bytes(b"sapphire.grabs.v1");
+        hasher.bytes(b"sapphire.grabs.v2");
         hasher.u32(self.0.len() as u32);
-        for &(holder, Seizes { whom, since, by }) in &self.0 {
+        for &(holder, Seizes { whom, since, by, until }) in &self.0 {
             hasher.u32(holder.raw());
             hasher.u32(whom.raw());
             hasher.u64(since);
             hasher.u64(by.as_u64());
+            hasher.u8(u8::from(until.is_some()));
+            hasher.u64(until.unwrap_or(0));
         }
     }
 }
@@ -143,7 +173,7 @@ mod tests {
                              actors: Res<'_, ActorTable>,
                              party: Res<'_, Party>,
                              fighters: Query<'_, '_, &Fighter>| {
-                let seizes = Seizes { whom, since: clock.0.ticks(), by: Name::new("seize") };
+                let seizes = Seizes { whom, since: clock.0.ticks(), by: Name::new("seize"), until: None };
                 grabs.begin(holder, seizes, (&actors, &party), |entity| fighters.get(entity).ok());
             };
             sim.add_combat_system(CombatSet::TimeScale, rule);

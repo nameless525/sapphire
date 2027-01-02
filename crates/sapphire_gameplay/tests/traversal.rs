@@ -12,7 +12,7 @@ use sapphire_gameplay::{
     WarpTarget, actor_body, replay,
 };
 use sapphire_math::{Vec3, det};
-use sapphire_moves::ControllerProfile;
+use sapphire_moves::{ControllerProfile, GrabDef, MoveSetDocument};
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_time::ScaleSource;
 
@@ -97,6 +97,45 @@ fn a_ledge_of_half_a_metre_to_two_is_mantled_within_45_degrees() {
             assert!(at.z > FACE_Z + 0.3, "past the edge: {what}");
             assert_eq!(view.controller.state.mode, GroundMode::Grounded, "{what}");
             assert!(sim.stats().ledge_casts <= 4, "a mantle's probe is four casts: {what}");
+        }
+    }
+}
+
+/// Somebody who's held (M7 I6) gets neither onto a ledge nor up a face, and the same press does either once they're
+/// free.
+#[test]
+fn a_press_while_somebody_has_hold_of_her_goes_nowhere() {
+    let face = StaticCollider { memberships: Group::World | Group::Climbable, ..ledge(6.0) };
+    for (ahead, caught) in [(ledge(1.0), true), (ledge(1.0), false), (face.clone(), true), (face, false)] {
+        let at = Vec3::Z * (FACE_Z - STANDS_OFF);
+        let (mut sim, actor) = heroine(vec![floor(), ahead], at, 0.0);
+        let text = include_str!("../../sapphire_moves/test_content/slice.moves.ron");
+        let mut document = MoveSetDocument::parse(text).expect("parses");
+        let seize = include_str!("../../sapphire_moves/test_content/seize.moves.ron");
+        document.moves.extend(MoveSetDocument::parse(seize).expect("parses").moves);
+        let moves = sim.add_move_set(document.compile().expect("compiles"));
+        let [catches, holds, lets_go] = ["seize", "seize_hold", "seize_lost"].map(Name::new);
+        let row = GrabDef { catches, holds, lets_go, ticks: 90, reach: 1.1, past: 1.4, press: 15 };
+        sim.set_grabs(moves, vec![row]).expect("it has the moves");
+        // Behind her, out of her way.
+        let position = at - Vec3::Z;
+        let foe = sim.spawn(ActorSpawn { position, moves: Some(moves), ..ActorSpawn::default() }).unwrap();
+        assert!(!caught || sim.force_move(foe, catches));
+        for _ in 0..20 {
+            sim.step(&TickActions::NEUTRAL);
+        }
+        let held = |sim: &Simulation| sim.actor(foe).unwrap().seizes.map(|seizes| seizes.whom);
+        let started = |sim: &Simulation| sim.stats().mantles_started + sim.stats().climbs_started;
+        assert_eq!(held(&sim), caught.then_some(actor));
+        sim.step(&act(actor, Buttons::JUMP, Stick::CENTER));
+        assert_eq!(started(&sim), u64::from(!caught), "in the step of the press");
+        if caught {
+            for _ in 0..90 {
+                sim.step(&TickActions::NEUTRAL);
+            }
+            assert_eq!((held(&sim), started(&sim)), (None, 0), "and it isn't kept for when its time is up");
+            sim.step(&act(actor, Buttons::JUMP, Stick::CENTER));
+            assert_eq!(started(&sim), 1, "free, she goes up");
         }
     }
 }

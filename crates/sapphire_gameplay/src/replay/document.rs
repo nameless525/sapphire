@@ -848,11 +848,13 @@ impl ScenarioSetUp for ScenarioDocument {
         for (path, plan) in roster.enemies.iter().zip(&planned) {
             let source = &mut sources[plan.moves];
             let enemy = plan.document.compile(source.document()?)?;
+            let grabs = plan.document.compile_grabs(source.document()?)?;
             let set = match plan.again {
                 false => loaded[plan.moves],
                 true => sim.add_move_set(source.load()?),
             };
             sim.add_enemy(set, enemy.mind)?;
+            sim.set_grabs(set, grabs)?;
             // A name its moves have too means the kind, which is on a copy if another kind took them first.
             match sets.iter_mut().find(|(name, _)| *name == kind_of(path)) {
                 Some((_, named)) => *named = set,

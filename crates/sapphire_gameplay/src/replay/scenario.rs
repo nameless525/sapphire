@@ -884,6 +884,16 @@ mod tests {
         assert!(format!("{refused:?}").contains("GroundHeights { ground: 1 }"), "{refused:?}");
     }
 
+    /// Only a scenario's document gives a kind its moves that catch (M7 I6). What sets one up in code takes its mind
+    /// alone, so a kind that code names and that came to have any would stand there without them, and say nothing.
+    #[test]
+    fn no_kind_that_code_sets_up_has_a_move_that_catches() {
+        for text in [WARRIOR_ENEMY, CHASER_ENEMY, TEST_ENEMY] {
+            let kind = EnemyDocument::parse(text).expect("reads");
+            assert!(kind.grabs.is_empty(), "{}: give `Simulation::set_grabs` its rows too", kind.name);
+        }
+    }
+
     #[test]
     fn prepared_and_document_starts_take_the_same_tuning_and_cinematics() {
         let prepared = PreparedFight::new(false).unwrap();

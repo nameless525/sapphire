@@ -81,12 +81,12 @@ fn hair_depth(scene: &mut Scene, who: usize) -> f32 {
     -others.flat_map(|one| points.iter().map(|&at| one.distance(at))).fold(0.0, f32::min)
 }
 
-/// The deepest she's drawn in the other as the hold stands and as the other reels from a heavy blow towards her.
+/// The deepest she's drawn in the other as the hold comes in, as it stands and as the other reels from a heavy blow towards her.
 fn while_held(
     mut scene: Scene,
     her: usize,
     (_, tier, far, step): (&str, SpringQuality, f32, u32),
-) -> [f32; 2] {
+) -> [f32; 3] {
     scene.step = step;
     for one in &mut scene.who {
         one.springs.set_substeps(tier.substeps);
@@ -96,7 +96,7 @@ fn while_held(
         one.springs.set_cloth_iterations(tier.cloth.iterations_at(far, true));
     }
     let toward = (scene.who[her].at.translation - scene.who[1 - her].at.translation).normalize();
-    let mut deepest = [0.0_f32; 2];
+    let mut deepest = [0.0_f32; 3];
     for tick in (0..300).step_by(step as usize) {
         if tick == 210 {
             let who = Who { number: 1 - her as u64, body: 0 };
@@ -104,25 +104,31 @@ fn while_held(
             assert!(scene.groups.strike(who, blow));
         }
         scene.frame();
-        if tick >= 120 {
-            let deepest = &mut deepest[usize::from(tick >= 210)];
-            *deepest = deepest.max(hair_depth(&mut scene, her));
-        }
+        let deepest = &mut deepest[usize::from(tick >= 120) + usize::from(tick >= 210)];
+        *deepest = deepest.max(hair_depth(&mut scene, her));
     }
     deepest
 }
 
 /// On every tier her hair is out of whoever holds her, as the hold stands and nearly so as they reel. With nobody told it hangs
 /// over a centimetre deep in each of these.
+///
+/// As the hold comes in the most in these is 16.9 mm, on both phones, side by side with the sides changed. The bound leaves half as
+/// much again: where the first strand that they've come into solves early and not the deepest, or where an entry isn't told of them,
+/// it's about 40.
 #[test]
 fn her_hair_is_drawn_out_of_whoever_holds_her() {
     let pairings = [(ROWS[0], [0, 0], 0), (ROWS[1], [0, 1], 0), (ROWS[2], [0, 1], 0), (ROWS[2], [1, 0], 1)];
     for ((name, make), who, her) in pairings {
         let untold = while_held(Scene { is_told: false, ..make(who) }, her, TIERS[0]);
-        assert!(untold[0] > 0.012, "{name}, {who:?}: {untold:.4?} untold");
+        assert!(untold[1] > 0.012, "{name}, {who:?}: {untold:.4?} untold");
         for tier in TIERS {
-            let [held, reels] = while_held(make(who), her, tier);
-            assert!(held < 0.004 && reels < 0.01, "{}, {name}, {who:?}: {held:.4}, {reels:.4}", tier.0);
+            let [comes, held, reels] = while_held(make(who), her, tier);
+            assert!(
+                comes < 0.025 && held < 0.004 && reels < 0.01,
+                "{}, {name}, {who:?}: {comes:.4}, {held:.4}, {reels:.4}",
+                tier.0
+            );
         }
     }
 }

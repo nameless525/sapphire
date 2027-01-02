@@ -997,8 +997,8 @@ impl Group {
         let around = around.iter().filter(|obstacle| is_readable(obstacle)).take(GroupSize::MOST_AROUND);
         if !around.clone().eq(&self.around) {
             // One in another size isn't where it was either, as its middle is elsewhere, but its sides may be: a caller that
-            // makes a wall thicker behind, or cuts it shorter, moves nothing. Another piece that's as long still counts as
-            // moved.
+            // makes a wall thicker behind, or cuts it shorter, moves nothing. The same size somewhere else still counts as
+            // moved: another piece of a very long wall, or a thin post that everybody has passed.
             let has_moved = |now: &Obstacle| {
                 let is_it = |was: &Obstacle| (was.key, was.shape) == (now.key, now.shape);
                 self.around.iter().any(|was| is_it(was) && was.at != now.at)

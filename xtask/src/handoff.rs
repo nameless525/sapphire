@@ -268,6 +268,9 @@ impl Contract {
         for (id, _) in self.gates.deferred.iter().filter(|(_, gate)| gate.stops.is_empty()) {
             problems.push(format!("gate {id} is deferred and stops no package"));
         }
+        for (id, _) in self.gates.accepted.iter().filter(|(_, gate)| gate.owners.is_empty()) {
+            problems.push(format!("gate {id} is accepted and nobody owns it"));
+        }
 
         for (name, format) in &self.versions {
             let rising = format.next.iter().map(|next| next.version);

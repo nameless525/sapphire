@@ -5,7 +5,7 @@ mod common;
 
 use common::Rng;
 use glam::{Quat, Vec3, Vec4};
-use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z};
+use sapphire_math::det::{quat_from_rotation_y, quat_from_rotation_z, quat_is_normalized};
 use sapphire_math::float_state::FloatState;
 use sapphire_physics::rigid::MAX_RIGID_BODIES;
 use sapphire_physics::{
@@ -352,6 +352,99 @@ fn rigid_bodies_come_out_the_same_on_a_spoiled_thread() {
     for &(name, state) in FloatState::SPOILED {
         for ((what, right), (_, left)) in right.iter().zip(play(state)) {
             assert!(left == *right, "{name}: {what}");
+        }
+    }
+}
+
+/// A field that nobody made level or even, edited under crates that came to rest on it, and taken back. Settled in the
+/// default state, so that what's compared comes of the edits. Where the field is lowest is what a build works out.
+#[test]
+fn a_field_edited_under_crates_comes_out_the_same_on_a_spoiled_thread() {
+    let bumps = |seed: u32, low: f32| {
+        let mut rng = Rng(seed);
+        let heights: Vec<u16> = (0..41 * 41).map(|_| (rng.next() >> 16) as u16).collect();
+        HeightField { height_min: low, height_max: low + 0.7, heights: heights.into(), ..plain(0.0) }
+    };
+    let rotation = turned(Vec4::new(0.05, 0.3, -0.07, 1.0));
+    let position = rotation * Vec3::new(-100.0, 0.0, -100.0);
+    let play = |state: FloatState| {
+        let ground = StaticCollider {
+            shape: StaticShape::HeightField(bumps(7, -0.3)),
+            pose: Pose { position, rotation },
+            ..field(0.0)
+        };
+        let mut world = world(vec![ground]);
+        for id in 0..6_u32 {
+            let n = id as f32;
+            let pose = Pose { rotation, ..Pose::at(Vec3::new(1.3 * n - 3.0, 1.5, 0.4 * n)) };
+            let desc = RigidDesc { pose, friction: 1.0, ..a_crate(Vec3::ZERO) };
+            world.add_rigid(RigidId(id), &desc).unwrap();
+        }
+        settle(&mut world);
+        let before = world.statics_copy();
+        let mut elsewhere = on_the_slab();
+        let mut left = Vec::new();
+        let mut keep = |what: &'static str, world: &PhysicsWorld| {
+            left.push((what, world.lowest_static().map(f32::to_bits), bytes(world)));
+        };
+        // SAFETY: whatever changes the statics or a rigid body takes the default state before it computes anything.
+        unsafe {
+            state.spoil_while(|| {
+                world.replace_height_field(ColliderId(0), bumps(8, -0.6)).unwrap();
+                keep("edited", &world);
+                run(&mut world, 90);
+                keep("stepped", &world);
+                world.retake_statics(&before).unwrap();
+                keep("taken back", &world);
+                run(&mut world, 20);
+                keep("stepped again", &world);
+                world.swap_statics(&mut elsewhere);
+                world.swap_statics(&mut elsewhere);
+                run(&mut world, 30);
+                keep("gone from and come back to", &world);
+            });
+        }
+        left
+    };
+    let right = play(FloatState::DEFAULT);
+    for pair in right.windows(2) {
+        assert!(pair[0].2 != pair[1].2, "nothing happened between {} and {}", pair[0].0, pair[1].0);
+    }
+    for &(name, state) in FloatState::SPOILED {
+        for (right, left) in right.iter().zip(play(state)) {
+            assert!(left == *right, "{name}: {}", right.0);
+        }
+    }
+}
+
+/// A character that goes with a swap wakes the crates within 5 cm of it. Stood so near that it's the last bit that says
+/// whether it's within, the answer is the default state's.
+#[test]
+fn what_a_swap_wakes_is_the_same_on_a_spoiled_thread() {
+    let wakes = |x: f32, state: FloatState| {
+        let (mut here, mut there) = (on_the_slab(), on_the_slab());
+        here.add_rigid(RigidId(0), &a_crate(Vec3::new(0.0, 0.6, 0.0))).unwrap();
+        settle(&mut here);
+        add_player(&mut here, Vec3::new(x, 0.0, 0.0));
+        here.set_character(PLAYER, Vec3::ZERO).unwrap();
+        settle(&mut here);
+        // SAFETY: a swap takes the default state before it computes anything.
+        unsafe { state.spoil_while(|| here.swap_statics(&mut there)) };
+        there.step(DT).unwrap();
+        awake(&there) == 1
+    };
+    for side in [-1.0_f32, 1.0] {
+        let (mut near, mut far) = (0.8_f32.to_bits(), 1.0_f32.to_bits());
+        let at = |bits: u32| side * f32::from_bits(bits);
+        assert!(wakes(at(near), FloatState::DEFAULT) && !wakes(at(far), FloatState::DEFAULT));
+        while far - near > 1 {
+            let middle = near.midpoint(far);
+            let end = if wakes(at(middle), FloatState::DEFAULT) { &mut near } else { &mut far };
+            *end = middle;
+        }
+        for &(name, state) in FloatState::SPOILED {
+            assert!(wakes(at(near), state), "{name}: {} wakes it", at(near));
+            assert!(!wakes(at(far), state), "{name}: {} doesn't", at(far));
         }
     }
 }
@@ -1581,7 +1674,7 @@ fn what_is_taken_can_be_solved() {
         world.step(between(1.0e-4, 0.1)).unwrap();
         for RigidBody { desc, state, .. } in world.rigid_bodies() {
             let numbers = state.position.is_finite() && state.velocity.is_finite() && state.spin.is_finite();
-            assert!(numbers && state.rotation.is_normalized(), "round {round}: {desc:?} is at {state:?}");
+            assert!(numbers && quat_is_normalized(state.rotation), "round {round}: {desc:?} is at {state:?}");
         }
     }
     assert!(taken > 2000, "{taken}");

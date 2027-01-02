@@ -1390,6 +1390,32 @@ mod terrain_tests {
         assert_eq!(feet(&sim, spawned).y, low, "on the dug ground, not in the air over it");
     }
 
+    /// Whoever an edit lifts onto uneven ground stands at the same height, to the bit, when the thread rounds otherwise.
+    #[test]
+    fn an_edit_on_a_spoiled_thread_lifts_to_the_same_ground() {
+        use sapphire_math::float_state::FloatState;
+
+        let lifted = |state: FloatState| {
+            let (mut sim, profile, mut raised) = flat_terrain_run(3.0);
+            for (index, height) in raised.heights.iter_mut().enumerate() {
+                *height += (index * 37 % 101) as u16;
+            }
+            let level = sim.physics().floor_below(Vec3::new(24.0, 60.0, 8.0), 64.0).expect("ground");
+            let stood = [(17.3, 1.7), (22.1, 6.9), (29.7, 13.3)].map(|(x, z)| {
+                let position = Vec3::new(x, level, z);
+                let spawn = crate::ActorSpawn { position, controller: Some(profile), ..Default::default() };
+                sim.spawn(spawn).expect("spawns")
+            });
+            // SAFETY: an edit takes the default state before it computes anything.
+            unsafe { state.spoil_while(|| sim.edit_terrain(&[raised])) }.expect("takes it");
+            stood.map(|actor| feet(&sim, actor).y)
+        };
+        let right = lifted(FloatState::DEFAULT);
+        for &(name, state) in FloatState::SPOILED {
+            assert_eq!(lifted(state), right, "{name}");
+        }
+    }
+
     #[test]
     fn a_lift_only_keeps_a_diver_in_deep_water() {
         use crate::ActorSpawn;

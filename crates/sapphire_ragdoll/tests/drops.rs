@@ -1,8 +1,9 @@
-//! The humanoid ragdoll (M6 A10): dropped on seven beds (a floor, a step, a wall, a two-triangle mesh, a 4 cm slab, a
-//! terrain with a hole and a closed mesh block) it settles within 3 s of owner time and passes through none of them, at
-//! every tier's quality and 30 and 60 frames a second; its limbs rest beside each other; a frozen clock moves nothing;
-//! nothing steps before a start or asleep; the pose it writes lies where its bodies do; a fall is the same bits in any
-//! ragdoll, and plays the same far from the origin; and ten minutes of drops grow nothing and make no NaN.
+//! The humanoid ragdoll (M6 A10): dropped on seven beds (a floor, a step, a wall, a two-triangle mesh, a 4 cm slab,
+//! a terrain with a hole and a closed mesh block) it settles within 4 s of owner time, 19 times in 20 within 3 s,
+//! and passes through none of them, at every tier's quality and 30 and 60 frames a second; its limbs rest beside
+//! each other; a frozen clock moves nothing; nothing steps before a start or asleep; the pose it writes lies where
+//! its bodies do; a fall is the same bits in any ragdoll, and plays the same far from the origin; and ten minutes
+//! of drops grow nothing and make no NaN.
 
 use std::sync::Arc;
 

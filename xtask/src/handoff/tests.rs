@@ -410,6 +410,7 @@ fn a_gate_says_what_it_rests_on_or_what_it_stops() {
         ),
         ("stops = [\"AN0\"]", "stops = []", "gate w10-timing is deferred and stops no package"),
         ("owners = [\"AN0\"]", "owners = [\"AN9\"]", "AN9, which isn't a package"),
+        ("owners = [\"AN0\"]", "owners = []", "is accepted and nobody owns it"),
         ("[gates.met.z3-reviews]", "[gates.met.other]", "gate z3-reviews is missing"),
         ("[gates.met.z3-reviews]", "[gates.met.w10-timing]", "gate w10-timing is in two states"),
     ] {

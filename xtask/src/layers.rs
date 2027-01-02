@@ -811,7 +811,14 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
 }
 
 /// Arithmetic reviewed for both deterministic simulation and reproducible cooks.
-const VECTOR_BANS: [&str; 6] = [
+const VECTOR_BANS: [&str; 13] = [
+    "glam::Vec2::rotate_angle",
+    "glam::Vec3::rotate_axis",
+    "glam::Vec3A::rotate_axis",
+    "glam::Quat::is_normalized",
+    "glam::Quat::mul_quat",
+    "glam::Vec4::dot_into_vec",
+    "glam::Vec4::is_normalized",
     "glam::Vec4::distance",
     "glam::Vec4::distance_squared",
     "glam::Vec4::mul_add",
@@ -1664,6 +1671,13 @@ mod tests {
         assert_eq!(config.placement("sapphire_core"), Some(Placement::Runtime { layer: 0 }));
         assert_eq!(config.placement("sapphire_pipeline"), Some(Placement::Tool));
         assert!(config.crates["sapphire_core"].features.contains("mimalloc"));
+        // The two pages that count them leave out xtask and the vendored ones.
+        let ours = |name: &&String| name.starts_with("sapphire_") || name.starts_with("game_");
+        let count = format!(" {} crates", config.crates.keys().filter(ours).count());
+        for page in ["AGENTS.md", "README.md"] {
+            let text = std::fs::read_to_string(workspace::root().join(page)).unwrap();
+            assert!(text.contains(&count), "{page} doesn't say{count}");
+        }
     }
 
     #[test]
@@ -2281,6 +2295,7 @@ mod tests {
             "glam::Affine3A::to_scale_rotation_translation",
             "glam::Vec3::slerp",
             "glam::Vec3::angle_between",
+            "glam::Vec3::mul_add",
             "sapphire_math::spring::damp",
         ] {
             assert!(bans.contains(ban), "{ban}");

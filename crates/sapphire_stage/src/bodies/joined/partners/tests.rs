@@ -4,8 +4,8 @@
 //! that a tail is in the other):
 //!
 //! - Told of nobody, 27 tails are in the other, by up to 68 mm. Told, five are, and all the rest are out to within a millimetre.
-//!   Those five are where the hold leans on them further than they turn and bend: with no limits none is in by more than 1.5 mm.
-//!   They're as deep as 28 mm where two skirts are 35 cm apart, and 10 side by side.
+//!   Those five are where the hold leans on them: with no limits, neither theirs nor those of the bones before them, none is in by
+//!   more than 1.5 mm. Two are of skirts 35 cm apart, as deep as 28 mm, and three side by side, as deep as 10.
 //! - Shifting from side to side by 16 cm a second nothing else comes in but one strand of the heroine's, whose limits leave it 61
 //!   mm in where it was 70.
 //! - Nobody who came to rest untold stays awake for being told. Aster's skirt trembles by up to 0.9 mm a tick in most of them, as
